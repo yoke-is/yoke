@@ -365,7 +365,7 @@ fn open_again(
         return Started::Stopped;
     }
     crate::kitchen_revive::opened(b.store().dir(), k);
-    log_recovery(b, k, "Asked Kitchen to bring this project's agents back with their saved conversations. Stop everything stops them.");
+    log_recovery(b, k, "Asked their Mac to bring this project's agents back with their saved conversations. Stop everything stops them.");
     started
 }
 
@@ -1837,7 +1837,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
             assert!(audit
                 .entries
                 .iter()
-                .any(|e| e.action.contains("Asked Kitchen to bring")));
+                .any(|e| e.action.contains("Asked their Mac to bring")));
         }
     }
 
@@ -1934,7 +1934,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
         let logged = || {
             let audit = crate::audit::read(f.b.store().dir(), &f.id).unwrap();
             let mut entries = audit.entries.into_iter();
-            entries.any(|e| e.action.contains("Asked Kitchen to bring"))
+            entries.any(|e| e.action.contains("Asked their Mac to bring"))
         };
         assert!(!logged());
         // Its lead is up, so it started whatever the open said.
@@ -1987,7 +1987,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
                 let audit = crate::audit::read(f.b.store().dir(), &f.id).unwrap();
                 let entries = audit.entries.into_iter();
                 entries
-                    .filter(|e| e.action.contains("Asked Kitchen to bring"))
+                    .filter(|e| e.action.contains("Asked their Mac to bring"))
                     .count()
             };
             assert_eq!(asked(), 0, "{host}");
