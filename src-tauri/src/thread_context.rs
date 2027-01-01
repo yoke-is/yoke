@@ -127,6 +127,30 @@ struct SourceRow<'a> {
     source: String,
 }
 
+impl SourceRow<'_> {
+    /// Whether `wanted` is the source of a bot's answer with this id, time and writer, whatever its
+    /// words' fingerprint: the window's copy has its pictures by reference, so its own differs.
+    fn same_bot(&self, wanted: &str) -> bool {
+        self.bot_from.is_some_and(|from| {
+            let prefix = format!(
+                "bot|{}|{}|{}|",
+                self.id,
+                self.at,
+                serde_json::to_string(from).unwrap()
+            );
+            wanted
+                .strip_prefix(&prefix)
+                .and_then(|s| s.split_once(':'))
+                .is_some_and(|(len, hash)| {
+                    !len.is_empty()
+                        && !hash.is_empty()
+                        && len.bytes().all(|b| b.is_ascii_digit())
+                        && hash.bytes().all(|b| b.is_ascii_digit())
+                })
+        })
+    }
+}
+
 fn source_row(event: &Event) -> Option<SourceRow<'_>> {
     let (id, at, text, kind, file, bot_from, tag) = match event {
         Event::Sent { id, at, text, .. } | Event::Steered { id, at, text, .. } => {
@@ -250,23 +274,7 @@ pub(crate) fn select(
             continue;
         }
         let exact = record.source == wanted;
-        let same_bot = record.bot_from.is_some_and(|from| {
-            let prefix = format!(
-                "bot|{id}|{}|{}|",
-                record.at,
-                serde_json::to_string(from).unwrap()
-            );
-            wanted
-                .strip_prefix(&prefix)
-                .and_then(|s| s.split_once(':'))
-                .is_some_and(|(len, hash)| {
-                    !len.is_empty()
-                        && !hash.is_empty()
-                        && len.bytes().all(|b| b.is_ascii_digit())
-                        && hash.bytes().all(|b| b.is_ascii_digit())
-                })
-        });
-        if !exact && !same_bot {
+        if !exact && !record.same_bot(wanted) {
             continue;
         }
         let stored = screened(record.text);
@@ -474,7 +482,8 @@ pub(crate) fn quotes_left_out(
     else {
         return false;
     };
-    (left_out.iter().filter_map(|at| source_row(&events[*at]))).any(|row| row.source == source)
+    (left_out.iter().filter_map(|at| source_row(&events[*at])))
+        .any(|row| row.source == source || row.same_bot(&source))
 }
 
 pub(crate) fn conversation(

@@ -1028,7 +1028,7 @@ mod tests {
                 serde_json::json!({"type": "reply", "id": m, "at": at, "file": "r.md", "seq": null, "is_final": true, "text": "Only for the host"}),
             ),
             line(
-                serde_json::json!({"type": "bot", "id": m, "at": at, "from": "AP", "alias": "AP", "role": "bot", "text": "Hi"}),
+                serde_json::json!({"type": "bot", "id": m, "at": at, "from": "AP", "alias": "AP", "role": "bot", "text": "Hi\n![chart](data:image/png;base64,YQ==)"}),
             ),
         ];
         s.threads.add_from_server(id, &events).unwrap();
@@ -1051,10 +1051,19 @@ mod tests {
         // Sent with its ordinary quote, and no file.
         let answer = context(format!("reply|{m}|r.md"), "Only for the host");
         assert!(file(&answer).is_none());
-        let hash = "Hi".encode_utf16().fold(2_166_136_261u32, |h, c| {
+        // The window's copy has the picture by reference, and its source is made from that.
+        let window = s.threads.history(id).unwrap();
+        let shown = (window.iter().find_map(|e| match e {
+            Event::Bot { text, .. } => Some(text.clone()),
+            _ => None,
+        }))
+        .unwrap();
+        assert!(!shown.contains("data:image"));
+        let hash = shown.encode_utf16().fold(2_166_136_261u32, |h, c| {
             (h ^ u32::from(c)).wrapping_mul(16_777_619)
         });
-        let bot = context(format!("bot|{m}|{at}|\"AP\"|2:{hash}"), "Hi");
+        let len = shown.encode_utf16().count();
+        let bot = context(format!("bot|{m}|{at}|\"AP\"|{len}:{hash}"), "Hi");
         assert!(file(&bot).is_none());
         // Under the message itself there is a file, without them.
         assert!(file(&context(format!("message|{m}"), "The plan?")).is_some());
