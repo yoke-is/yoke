@@ -357,6 +357,7 @@ import type { KitchenStatus, Project } from "../src/logic";
 import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
 import type { HandoffLine } from "../src/handoffLogic";
 import { REACTIONS } from "../src/reactionLogic";
+import { decodeReply } from "../src/replyLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
 import type { LinkPerson, ProductLink } from "../src/components/shippedLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
@@ -2735,6 +2736,16 @@ mockIPC(async (cmd, args) => {
       const before = names[message] ?? null;
       if (name) names[message] = name;
       else delete names[message];
+      return { view: channelsView(a.id), before };
+    }
+    // As channels.rs's move_messages: the message and what answers it, directly or not.
+    case "thread_move": {
+      const { message, channel } = args as { message: string; channel: string };
+      const { placed } = mockChannels(a.id);
+      const before = placed[message] ?? "general";
+      const ids = new Set([message]);
+      for (const e of thread(a.id)) if (ids.has((e.type === "sent" ? decodeReply(e.context)?.id : e.type === "posted" ? e.answers : undefined) ?? "")) ids.add(e.id);
+      for (const id of ids) if (channel === "general") delete placed[id]; else placed[id] = channel;
       return { view: channelsView(a.id), before };
     }
     case "channel_remove": {

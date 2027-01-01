@@ -3430,7 +3430,8 @@ impl KitchenBridge {
     /// Move reply files that were never shown into `~/.yoke/replies/late/`, each `(slot, file,
     /// message)` with a `<file>.msg` naming the message it came for and a `<file>.why` telling
     /// its writer why it wasn't shown and how to say more: in the channel of `thread` the message
-    /// was in, by its id, so that following the note can't put a private channel's in General.
+    /// was in, by its id, so that following the note can't put a private channel's in General. A
+    /// message that can be answered is named instead (`=`), as it can be moved to another channel.
     /// While the channels can't be read, nothing moves.
     pub(crate) fn set_aside_late_replies(
         &self,
@@ -3443,6 +3444,15 @@ impl KitchenBridge {
         }
         check_id(&project.id)?;
         let placed = crate::channels::view(self.store().dir(), thread)?.placed;
+        let events = crate::chat::Threads::new(self.store().dir()).load(thread)?;
+        let deleted = crate::chat::deleted_messages(&events);
+        let answerable = |id: &str| {
+            !deleted.contains(id)
+                && (events.iter()).any(|e| {
+                    matches!(e, crate::chat::Event::Sent { id: m, .. } if m == id)
+                        && !crate::chat::private_to_host(e)
+                })
+        };
         let mut args = vec![project.id.clone()];
         for (slot, file, message) in files {
             check_id(message)?;
@@ -3456,6 +3466,7 @@ impl KitchenBridge {
             if !(channel.chars()).all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
                 return Err(BridgeError::Invalid(format!("bad channel id: {channel:?}")));
             }
+            let channel = if answerable(message) { "=" } else { channel };
             args.push(format!("{file}:{message}:{channel}"));
         }
         let script = format!("set -- {}\n{LATE_SCRIPT}", sh_join(&args));
@@ -4398,7 +4409,10 @@ for pair; do
   printf 'msg-%s\n' "$id" > "$d/late/$n.msg" || exit 1
   {
     printf 'Yoke did not show this: msg-%s already had its final answer or was cancelled. ' "$id"
-    if [ -z "$c" ]; then
+    if [ "$c" = = ]; then
+      printf 'To say more in its thread, write a new file to ~/.yoke/outbox/%s/ with these two lines:\n' "$p"
+      printf '<!-- yoke:agent-chat -->\n{"from":"YOUR_ROSTER_NAME","answers":"msg-%s","text":"YOUR WORDS"}\n' "$id"
+    elif [ -z "$c" ]; then
       printf 'To say more, write a new file to ~/.yoke/outbox/%s/.\n' "$p"
     else
       printf 'To say more in its channel, write a new file to ~/.yoke/outbox/%s/ with these two lines:\n' "$p"
@@ -5825,6 +5839,18 @@ pub(crate) mod tests {
             format!("Yoke did not show this: msg-{private} already had its final answer or was cancelled. To say more in its channel, write a new file to {outbox} with these two lines:\n<!-- yoke:agent-chat -->\n{{\"from\":\"YOUR_ROSTER_NAME\",\"channel\":\"{channel}\",\"text\":\"YOUR WORDS\"}}\n")
         );
         assert!(!d.join("late").join(format!("{gone}.why")).exists());
+
+        // One in the thread is named, so what is said there lands wherever it has been moved.
+        crate::chat::Threads::new(dir)
+            .add_from_server(&project.id, &[crate::guest::tests::said(ID, "Hello")])
+            .unwrap();
+        fs::write(d.join(&gone), "More.").unwrap();
+        (rig.bridge)
+            .set_aside_late_replies(&project.id, &project, &late[1..2])
+            .unwrap();
+        let why = read(format!("{gone}.why"));
+        let names = format!("\"answers\":\"msg-{ID}\",\"text\":");
+        assert!(why.contains(&names), "{why}");
     }
 
     #[test]
