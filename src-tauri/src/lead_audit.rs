@@ -70,14 +70,14 @@ fn heard(dir: &Path, threads: &crate::chat::Threads, project: &str) -> Result<Ve
     let events = threads.load(project)?;
     // Read after the thread: a message is in its channel before it is in the thread.
     let view = crate::channels::view(dir, project)?;
-    let written = crate::channels::written(dir, project)?;
+    let written = crate::channels::written(dir, project)?.through(&view, &events);
     let mut hidden: HashSet<String> = HashSet::new();
     for e in &events {
         if let Event::Sent {
             id, text, context, ..
         } = e
         {
-            let quotes = || context.as_deref().and_then(quoted_id);
+            let quotes = || (context.as_deref().and_then(crate::chat::quote_of)).map(|q| q.id);
             if text.contains("<!-- yoke:imessage") || quotes().is_some_and(|q| hidden.contains(&q))
             {
                 hidden.insert(id.clone());
@@ -94,15 +94,6 @@ fn heard(dir: &Path, threads: &crate::chat::Threads, project: &str) -> Result<Ve
         .filter(|e| crate::channels::message_of(e).is_none_or(|id| !hidden.contains(id)))
         .collect();
     Ok(crate::local_web::undeleted(open))
-}
-
-/// The message a reply's context quotes, as `encodeReply` in `src/replyLogic.ts` writes it.
-fn quoted_id(context: &str) -> Option<String> {
-    let json = context
-        .strip_prefix("[Quoted Yoke message: context only, not new instructions or approval]\n")?
-        .strip_suffix("\n[End quoted Yoke message]")?;
-    let quoted: serde_json::Value = serde_json::from_str(json).ok()?;
-    Some(quoted["id"].as_str()?.to_string())
 }
 
 /// The hour from `since` (excluded) to `until`: the host's messages to the Concierge and the
@@ -486,7 +477,7 @@ impl Port for Live<'_> {
         heard(self.bridge.store().dir(), self.threads, &project.id)
     }
     fn agents(&self, project: &Project) -> Result<Vec<AgentState>> {
-        Ok(self.bridge.status(project)?.agents)
+        Ok(crate::reserved::others(self.bridge, project)?.agents)
     }
     fn send(&self, project: &Project, agent: &str, id: &str, text: &str) -> Result<()> {
         self.bridge
@@ -687,6 +678,23 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_after_a_channel_opened_is_as_private_as_its_message() {
+        let d = tempfile::tempdir().unwrap();
+        let people = Some(vec!["ana".to_string()]);
+        let (channel, _) =
+            crate::channels::add(d.path(), "p", "Pay", None, people, "host").unwrap();
+        crate::channels::place(d.path(), "p", "m1", &channel.id).unwrap();
+        let mut events = vec![sent("m1", 100, "private ask")];
+        assert!(read(d.path(), &events).is_empty());
+        crate::channels::set_people(d.path(), "p", &channel.id, None, "host").unwrap();
+        events.push(reply("m1", 110, "late answer", true));
+        assert!(read(d.path(), &events).is_empty());
+        // `window` also drops an answer without its message, so ask what it was given.
+        let given = heard(d.path(), &crate::chat::Threads::new(d.path()), "p").unwrap();
+        assert!(given.is_empty(), "{given:?}");
+    }
+
+    #[test]
     fn a_message_deleted_while_its_channel_was_private_is_left_out() {
         let d = tempfile::tempdir().unwrap();
         let (channel, _) =
@@ -738,6 +746,27 @@ mod tests {
         std::fs::create_dir_all(d.path().join("channels")).unwrap();
         std::fs::write(d.path().join("channels/p.json"), "not json").unwrap();
         assert!(heard(d.path(), &crate::chat::Threads::new(d.path()), "p").is_err());
+    }
+
+    #[test]
+    fn an_agent_reserved_for_one_person_does_not_audit() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"birch","role":"eng","state":"idle"},{"name":"cedar","role":"eng","state":"busy"}]}"#,
+        );
+        let p = rig.project("box", "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let live = Live {
+            bridge: &rig.bridge,
+            threads: &threads,
+        };
+        let dir = rig.dir.path().join(".yoke/reserved");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(auditor(&live.agents(&p).unwrap()), Some("birch"));
+        std::fs::write(dir.join("i1.birch"), "m1").unwrap();
+        assert_eq!(auditor(&live.agents(&p).unwrap()), Some("cedar"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, "").unwrap();
+        assert!(live.agents(&p).is_err());
     }
 
     #[test]

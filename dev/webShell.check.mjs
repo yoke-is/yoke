@@ -182,7 +182,6 @@ async function checkMissingTask(browser, name) {
     await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
     await page.locator('.app-bar').waitFor();
     await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=viewer&relay=${relay}`);
-    await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     await page.locator('main.chat').getByText('Welcome to the project, Sam.', { exact: true }).waitFor();
     await page.goto(`${origin}/#${new URLSearchParams({ room, kind: 'task', id: bead.id })}`);
     await page.locator('main.board').waitFor();
@@ -208,7 +207,6 @@ async function checkMentionMenu(browser, name, dir, viewport) {
     await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
     await page.locator('.app-bar').waitFor();
     await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=collaborator&relay=${relay}`);
-    await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     await page.locator('main.chat').getByText('Welcome to the project, Sam.', { exact: true }).waitFor();
     assert.deepEqual(await page.locator('.discuss-views button').allTextContents(), ['Chat'], 'Discuss has no Sketch in a browser, which has nowhere to keep one');
     const text = page.locator('.vc-box .vc-text');
@@ -278,6 +276,12 @@ async function checkChannels(browser, name, dir, viewport) {
       hostFrame('dm', 8, { kind: 'channels', from: 'smoke-host', to: member, keys: { 'c-plans': [plansKey.toString('base64url')] }, shared: {
         channels: [{ id: 'c-launch', name: 'launch', at: 1 }, { id: 'c-plans', name: 'plans', at: 2, people: [member, 'bo'] }], names: { [member]: person.name, bo: 'Bo' } } }),
     ]);
+    // The first try to join is turned away, so the link waits in the Join form and Join tries it again.
+    let refused = 0;
+    await context.route(`${relay}/api/rooms/${room}/redeem`, route => {
+      if (route.request().method() !== 'POST' || refused++) return route.fallback();
+      return route.fulfill({ status: 403, headers: { 'access-control-allow-origin': origin }, json: { error: 'not_member' } });
+    });
     const page = await context.newPage();
     // Every state the page is in between two pieces of work, while General is open: a message the
     // channel list files elsewhere must not be there, and the private one never.
@@ -306,7 +310,8 @@ async function checkChannels(browser, name, dir, viewport) {
     const shot = view => page.screenshot({ path: `${dir}/${viewport.width}x${viewport.height}-channels-${view}.png` });
     await thread.getByText('Welcome to the project, Sam.', { exact: true }).waitFor();
     await list.locator('[data-channel="c-plans"]').waitFor();
-    assert.deepEqual(await list.locator('.channel-name').allTextContents(), ['General', 'launch', 'plans']);
+    assert.deepEqual(await list.locator('.channel-name').allTextContents(), ['plans', 'General', 'launch']);
+    assert.equal(await list.locator('.group-list [data-channel="c-plans"]').count(), 1, 'a channel for chosen people is a group');
     assert.equal(await list.locator('.channel-add').count(), 0);
     // Long enough for a redraw that waits for a still page (`whenStill` in src/scrollStill.ts).
     await page.waitForTimeout(1_000);
@@ -348,7 +353,7 @@ async function checkChannels(browser, name, dir, viewport) {
     await thread.getByText('The pricing page is ready to check.').waitFor({ state: 'detached' });
     assert.equal(await page.getByText('support role').count(), 0, 'a channel they are not in never shows');
     const reads = calls.sent.filter(f => f.type === 'dm').map(f => ({ to: f.to, ...guestSaid(f) }));
-    assert.deepEqual(reads, [{ to: 'smoke-host', kind: 'reads', from: member }]);
+    assert.deepEqual(reads, [{ to: 'smoke-host', kind: 'reads', from: member, browser: true }]);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing runs off the window');
     assert.deepEqual(errors, []);
     assert.deepEqual(unexpected, []);
@@ -440,7 +445,6 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
 
     await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=viewer&relay=${relay}`);
     await page.waitForFunction(() => location.hash === '');
-    await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     await page.locator('main.chat').getByText('Welcome to the project, Sam.', { exact: true }).waitFor();
     await shot('chat');
 

@@ -65,7 +65,7 @@ impl Threads {
             ));
         }
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        if !targets(&self.load(thread)?).contains(target) {
+        if !self.outbox_index(thread, |seen| targets(&seen.events).contains(target))? {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "that message isn't in this thread",
@@ -104,7 +104,7 @@ impl Threads {
         if name.is_empty() || !known(&name)? {
             return Ok(None);
         }
-        let Some(target) = named(&self.load(thread)?, &r.to) else {
+        let Some(target) = self.outbox_index(thread, |seen| named(&seen.events, &r.to))? else {
             return Ok(None);
         };
         let author = Author {
@@ -189,6 +189,21 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn the_hosts_reaction_to_an_invited_persons_message_is_there_after_a_restart() {
+        let (d, t) = thread();
+        let mut events = t.load("P").unwrap();
+        let Event::Sent { id, author, .. } = &mut events[0] else {
+            panic!("{events:?}")
+        };
+        (*id, *author) = ("m2".into(), Author::guest("u1", "Sam"));
+        t.append("P", &events[..1]).unwrap();
+        t.react("P", "message|m2", "👍", true, Author::default())
+            .unwrap();
+        let r = reactions(&Threads::new(d.path()));
+        assert_eq!((r.len(), r[0].0.as_str(), r[0].2), (1, "message|m2", true));
     }
 
     #[test]

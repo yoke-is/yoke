@@ -284,7 +284,8 @@ impl Server for Log {
             }),
             ("GET", "/members") => Ok(json!({"host": "user_host", "members": [
                 {"id": "user_host", "name": "Hana"}, {"id": "user_web", "name": "Robin"},
-                {"id": "user_eve", "name": "Eve"}]})),
+                {"id": "user_eve", "name": "Eve"}],
+                "former": [{"id": "user_rio", "name": "Rio"}]})),
             ("GET", "/channels") => {
                 let general = json!({"id": "general", "name": "General", "agents": null,
                     "people": null});
@@ -1070,6 +1071,57 @@ fn an_answer_here_to_a_request_from_the_web_is_posted_to_that_request() {
 }
 
 #[test]
+fn someone_taken_out_is_named_on_what_they_wrote_while_the_server_has_their_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    for (by, agent, id, to) in [
+        ("user_rio", None, "01WEBMESSAGE00000000000001", Value::Null),
+        (
+            "user_rio",
+            Some("bo"),
+            "01WEBMESSAGE00000000000002",
+            Value::Null,
+        ),
+        (
+            "user_web",
+            None,
+            "01WEBMESSAGE00000000000003",
+            json!({"member": "user_rio", "agent": "bo"}),
+        ),
+        (
+            "user_erased",
+            None,
+            "01WEBMESSAGE00000000000004",
+            Value::Null,
+        ),
+    ] {
+        let mut data = json!({"id": id, "text": "hi"});
+        if !to.is_null() {
+            data["to"] = to;
+        }
+        log.say(by, agent, "general", data);
+    }
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    let shown: Vec<(String, String)> = (threads.load(PROJECT).unwrap().into_iter())
+        .filter_map(|e| match e {
+            Event::Sent { author, label, .. } => Some((author.name, label)),
+            _ => None,
+        })
+        .collect();
+    let row = |name: &str, label: &str| (name.to_string(), label.to_string());
+    assert_eq!(
+        shown,
+        [
+            row("Rio", ""),
+            row("bo (Rio)", ""),
+            row("Robin", "bo (Rio)"),
+            row("Someone who left", ""),
+        ]
+    );
+}
+
+#[test]
 fn an_event_that_names_no_writer_isnt_shown() {
     let dir = tempfile::tempdir().unwrap();
     let threads = Threads::new(dir.path());
@@ -1536,7 +1588,10 @@ fn a_message_that_is_no_ask_of_one_agent_here_is_no_request() {
     let threads = Threads::new(dir.path());
     let log = Log::new();
     let mut events = Vec::new();
-    for (n, what) in ["elsewhere", "setup", "group", "group"].iter().enumerate() {
+    for (n, what) in ["elsewhere", "setup", "@Dana hi", "group", "group"]
+        .iter()
+        .enumerate()
+    {
         let mut e = host_message(&format!("01HOSTMESSAGE000000000001{n}"), what, Some("ada"));
         if let Event::Sent {
             to,
@@ -1547,7 +1602,7 @@ fn a_message_that_is_no_ask_of_one_agent_here_is_no_request() {
         {
             match *what {
                 "elsewhere" => *to = "another".into(),
-                "setup" => *unwatched = true,
+                "setup" | "@Dana hi" => *unwatched = true,
                 _ => *group_id = Some("g1".into()),
             }
         }
@@ -1555,7 +1610,10 @@ fn a_message_that_is_no_ask_of_one_agent_here_is_no_request() {
     }
     threads.add_from_server(PROJECT, &events).unwrap();
     sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
-    assert_eq!(posted_texts(&log), ["elsewhere", "setup", "group"]);
+    assert_eq!(
+        posted_texts(&log),
+        ["elsewhere", "setup", "@Dana hi", "group"]
+    );
     assert!(log.posted.borrow().iter().all(|b| b.get("to").is_none()));
     assert!(changes(&log).is_empty());
 }
