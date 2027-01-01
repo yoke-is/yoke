@@ -15,7 +15,7 @@ import { mentionedAgent, seenAgents, type MentionWorld } from "../agentMentionLo
 import { agents } from "../agents";
 import { readsSame, setClocks } from "../arrivalRedraw";
 import { openLive } from "./liveView";
-import { openAgentPanel } from "./agentPanel";
+import { closeSidePanels, openAgentPanel } from "./agentPanel";
 import { messagePill, messageReferences } from "./messageReference";
 import { call, initBeads, render, setView, state } from "../app";
 import { keepAttachmentButton, keepMessageAction } from "./keepInLibrary";
@@ -1925,6 +1925,34 @@ function messageSecretLink(p: Project, id: string, author: string, read: () => s
   return share && focusKeyed(share, `message-secret-link:${p.id}:${id}`);
 }
 
+/** The pill a known @name in a message draws as: a person's, an agent's or a group's. `whole` is
+ *  `wholeNames(p)`. */
+function mentionPill(p: Project, roster: readonly Mentionable[], written: string, whole: readonly PersonMention[]): HTMLElement {
+  const person = shownPeople(whole, roster).find((k) => handleKey(k.handle) === handleKey(written.slice(1)));
+  if (person) return personMentionPill(p, person, written);
+  const group = roster.filter(isGroupMention).find((k) => k.handle === written.slice(1).toLowerCase());
+  // An agent's @name is its pill, as a reply's mention of it is: pressing it opens the agent.
+  return group ? groupMentionPill(group, written) : agentMentionPill(p, written) ?? h("span", { class: "mention" }, written);
+}
+
+/** `text` with each @name the chat knows as its pill, and the rest as `plain` draws it. `leave` is called
+ *  before a pill opens someone's panel, for a task open over a page that shows none. */
+export function withMentions(p: Project, text: string, plain: (text: string) => (Node | string)[], leave?: () => void): (Node | string)[] {
+  if (!text.includes("@")) return plain(text);
+  const [roster, whole] = [knownMentions(p, "host"), wholeNames(p)];
+  const opens = (pill: HTMLElement) => {
+    if (leave && pill.matches("button")) pill.addEventListener("click", () => {
+      leave();
+      // One left open in that chat would be shut by the pill's press, not shown.
+      closeSidePanels(p.id);
+    }, true);
+    return pill;
+  };
+  // A person's whole name first, or its first word would name an agent.
+  return spacedNameRuns(text, whole).flatMap((run) => typeof run !== "string" ? [opens(personMentionPill(p, run.mention, run.text))]
+    : splitMentions(run, roster).flatMap((r) => (r.mention ? [opens(mentionPill(p, roster, r.text, whole))] : plain(r.text))));
+}
+
 /** A sent message's words as its bubble draws them: Markdown, with people, agents, groups and tasks as pills,
  *  then a card for each Library item they name. */
 export function sentWords(p: Project, body: string, roster: Mentionable[], scope: string, tools?: ReturnType<typeof imageTools>, owner?: object): HTMLElement[] {
@@ -1947,12 +1975,8 @@ export function sentWords(p: Project, body: string, roster: Mentionable[], scope
   const paint = withArci((run) => run.split(marker).flatMap((part, i) => {
     if (!part) return [];
     if (i % 2) {
-      const { text: written, person: named } = handles[Number(part)];
-      const person = named ?? shownPeople(people(), roster).find((k) => handleKey(k.handle) === handleKey(written.slice(1)));
-      const group = person ? undefined : roster.filter(isGroupMention).find((k) => k.handle === written.slice(1).toLowerCase());
-      if (person) return [personMentionPill(p, person, written)];
-      // An agent's @name is its pill, as a reply's mention of it is: pressing it opens the agent.
-      return [group ? groupMentionPill(group, written) : agentMentionPill(p, written) ?? h("span", { class: "mention" }, written)];
+      const { text: written, person } = handles[Number(part)];
+      return [person ? personMentionPill(p, person, written) : mentionPill(p, roster, written, people())];
     }
     return agentRuns(p, unwrapPills(beadRuns(p, part)), people);
   }));
@@ -2166,6 +2190,16 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   if (!help && !server && mine && !isReaction(t) && ids && chat.filedFor.has(t.to) && !chat.beadReadPending.has(t.to) && !read(() => !!chat.beadsUnread.get(t.to)?.has(t.id)) && notFiled(t, ids, filed)) {
     f.append(h("div", { class: "working note not-filed", title: `No reply names a bead for this message, so ${name} may not have filed it.` }, grouped ? `${name}: not filed yet` : "Not filed yet"));
   }
+  f.append(waitNodes(p, t, name, grouped));
+  return f;
+}
+
+/** What the chat says under message `t` while its answer from `name` is awaited, or that it was cancelled. */
+function waitNodes(p: Project, t: Turn, name: string, grouped: boolean): DocumentFragment {
+  const f = document.createDocumentFragment();
+  const target = state.projects.find((x) => x.id === t.to);
+  const mine = isMine(t, viewerIn(p.id));
+  const server = onServer(p.id);
   if (t.bot) {
     if (chat.live.has(t.id) && !t.replies.some((r) => !r.note)) f.append(waitingLine(`Waiting for ${name}`, t.at, null));
     return f;
@@ -2234,6 +2268,25 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     );
   }
   return f;
+}
+
+/** Who has the message sent as `ids` (one turn for each agent it went to), for its place in a card's
+ *  discussion: what happened to it, and the chat's own lines while an answer is awaited. In a project
+ *  on the server only a message to an agent has a state, and its line there says all but "Answered".
+ *  One written to people has none anywhere: no agent has it.
+ *  One still being sent, or that didn't go, has only its line: no agent has it. */
+export function messageStatus(p: Project, ids: readonly string[]): { words: string; lines: HTMLElement[] } | null {
+  const server = !!onServer(p.id);
+  const sent = threadTurns(p.id).filter((t) => ids.includes(t.id) && (!server || !!t.cook) && !t.toPeople && !t.posted && !t.bot && !t.steered && !t.interrupted && t.author.role !== "notice" && !isHelpTurn(t) && !isReaction(t));
+  if (!sent.length) return null;
+  const events = chat.threads.get(p.id) ?? [];
+  const said = sent.map((t) => {
+    const name = answererOf(p, t);
+    const lines = [...waitNodes(p, t, name, sent.length > 1).children] as HTMLElement[];
+    const words = t.replies.some((r) => r.isFinal && !r.note) ? `Answered by ${name}` : t.cancelled || server || t.sending || t.notSent ? "" : pickupConfirmed(events, t.id) ? `Picked up by ${name}` : `Sent to ${name}`;
+    return { words, lines };
+  });
+  return { words: said.map((x) => x.words).filter(Boolean).join(" · "), lines: said.flatMap((x) => x.lines) };
 }
 
 /** That there is no answer though Yoke has asked again a few times, with the press to ask now. It says
