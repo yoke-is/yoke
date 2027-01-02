@@ -388,6 +388,16 @@ it("hides every empty section and says once that nothing needs you", async () =>
   expect(el.querySelector(".inbox-empty")?.textContent).toBe("Nothing needs you right now.");
 });
 
+it("each item that opens a card has a focus key of its own, the same on every draw", async () => {
+  const { inboxView } = await import("./inboxView");
+  needs.ids = ["t-1", "t-2"];
+  const keys = () => [...inboxView().querySelectorAll<HTMLElement>("section:is([aria-label='Needs you'], [aria-label='Tasks that need you']) .inbox-item")].map((b) => b.dataset.focusKey);
+  const first = keys();
+  expect(first).toHaveLength(3);
+  expect(first.every(Boolean) && new Set(first).size === 3).toBe(true);
+  expect(keys()).toEqual(first);
+});
+
 it("Mark all read clears task news too", async () => {
   const { addTaskNews } = await import("../taskNews");
   addTaskNews("p", [{ change: { id: "t1", title: "Sign the Mac build", to: "blocked" }, why: "accountable" }], Date.now());

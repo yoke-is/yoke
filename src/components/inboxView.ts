@@ -1,7 +1,7 @@
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { conciergeName } from "../agentLogic";
 import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent, projectLabel } from "../logic";
@@ -27,6 +27,7 @@ import { markTicketsRead, moreTickets, unreadTickets, type TicketUpdate } from "
 import { blockedFor } from "../blockedFor";
 import { startAsking } from "../shippedAskLogic";
 import { SHIPPED_TITLE, endShippedAnswers, shippedAsks, shippedRow } from "./shippedAsks";
+import { handsAsk } from "./handsAsk";
 import { needsYouTasks } from "./needsYouTasks";
 import { urgentProjects, urgentSection } from "./urgentTasks";
 import { stillAsked, taskAsksVersion } from "../taskAsks";
@@ -355,7 +356,7 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
     ], () => openInboxTask(n.project, n.id, row), "inbox-item");
     row.setAttribute("title", "Open what it needs from you");
     opensInboxTask(row, n.project, n.id);
-    return h("li", {}, row);
+    return h("li", {}, focusKeyed(row, `inbox:news:${n.project}:${n.id}`));
   };
   const labelled = (t: { project: string; id: string }, p: Priority) => {
     const project = projectName(t.project);
@@ -370,7 +371,7 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
     ], () => openInboxTask(t.project, t.id, row), "inbox-item");
     row.setAttribute("title", "Open what it needs from you");
     opensInboxTask(row, t.project, t.id);
-    return h("li", {}, row);
+    return h("li", {}, focusKeyed(row, `inbox:task:${t.project}:${t.id}`));
   };
   return h(
     "section",
@@ -860,6 +861,7 @@ function section(title: string, all: InboxItem[], now: number, f: InboxFilter, a
         else if (answer) openInboxCard({ kind: "ask", item: i, discuss: () => open(i, true) });
         else open(i, false);
       }, i.mention ? "inbox-item mentioned" : "inbox-item");
+      focusKeyed(row, `inbox:${title}:${i.project}:${i.key}`);
       row.setAttribute("title", answer ? "Open what it needs from you" : `Open in ${i.projectName}'s chat`);
       return h("li", hostOnlyMark(chat.threads.get(i.project), i.key), row, messagePictures(i.text, i.project, `inbox ${i.project} ${i.key}`));
     }));
@@ -978,7 +980,7 @@ export function inboxView(): HTMLElement {
     // Someone is waiting on each of these, so they come before the tasks and questions, however many.
     requestsSection(held, f),
     section(NEEDS_YOU_TITLE, inbox.answer, now, f, true),
-    handsSection((project, task) => keeps(f, project, task ? taskPriority(project, task) : null), (project, task) => (task ? taskPriority(project, task) : null), (project) => keeps({ ...f, priorities: [] }, project, null), (project, id) => merging.has(`${project} ${id}`)),
+    handsSection((project, task) => keeps(f, project, task ? taskPriority(project, task) : null), (project, task) => (task ? taskPriority(project, task) : null), (project) => keeps({ ...f, priorities: [] }, project, null), (project, id) => merging.has(`${project} ${id}`), { ask: (project, task, say, steps) => handsAsk(project, task, say, steps, () => openTaskAsk(project, task)), open: openTaskAsk }),
     needsYouSection(needing.filter((t) => !isMerge(t)), newsToList().filter((n) => !isMerge(n)), now, f),
     projectsSection(f),
     urgentSection((project) => keeps(f, project, 0)),

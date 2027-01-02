@@ -1108,6 +1108,19 @@ it("says on the one message of a card that may not have reached the lead, as a d
   chat.chat.threads.clear();
 });
 
+it("closing a card gives focus back to its Inbox item, also after a redraw replaced it", async () => {
+  const { openInboxCard, closeInboxCard } = await import("./inboxCard");
+  document.body.innerHTML = '<div id="list"><button data-focus-key="other"></button><button data-focus-key="item"></button></div>';
+  const list = document.getElementById("list")!;
+  list.querySelector<HTMLButtonElement>('[data-focus-key="item"]')!.focus();
+  openInboxCard({ kind: "ask", item: { project: "p", projectName: "Yoke", key: "q1", at: 1, who: "vale", asker: "vale", text: "Shall I merge now?" }, discuss: vi.fn() });
+  list.innerHTML = list.innerHTML;
+  closeInboxCard();
+  await Promise.resolve();
+  expect((document.activeElement as HTMLElement).dataset.focusKey).toBe("item");
+  document.body.replaceChildren();
+});
+
 it("a task held for one reading names a Concierge only where there is one", async () => {
   const { openInboxCard, closeInboxCard, inboxCardOverlay } = await import("./inboxCard");
   const held = { bead: { ...detail.bead, status: "blocked", labels: ["one-reading"] }, comments: [] };

@@ -397,6 +397,47 @@ export const SCENES = {
       return { selector: '.viewer-share-options', pad: 40 };
     },
   },
+  'chat-search-bar': {
+    alt: 'Search chats beside Chat and Sketch in Discuss',
+    steps: [
+      { text: 'Search the messages and replies this window holds across your chats.', at: '.chat-search' },
+      { text: 'Open the folded Agents panel beside search.', at: '.agents-panel-open' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'chat');
+      const launch = page.getByRole('button', { name: 'Search chats', exact: true });
+      for (const [width, colorScheme] of [[760, 'dark'], [1280, 'light']]) {
+        await page.setViewportSize({ width, height: 675 });
+        await page.emulateMedia({ colorScheme });
+        await page.waitForFunction(() => {
+          const button = document.querySelector('.chat-search');
+          if (!button) return false;
+          const bar = button.closest('.build-bar'), r = button.getBoundingClientRect();
+          return bar.scrollWidth <= bar.clientWidth && button.contains(document.elementFromPoint(r.right - 2, r.top + r.height / 2));
+        }, undefined, { timeout: 3000 }).catch(() => { throw new Error(`Chat search overflows or cannot be pressed at ${width}px`); });
+      }
+      await launch.focus();
+      await page.keyboard.press('Enter');
+      const input = page.getByRole('combobox', { name: 'Search chats', exact: true });
+      await input.fill('fresher ranking');
+      await page.locator('.command-results [aria-label="Messages"] .command-option').first().waitFor();
+      await page.evaluate(async () => (await import('/src/app.ts')).render());
+      if (await input.inputValue() !== 'fresher ranking' || !await input.evaluate((el) => el === document.activeElement)) throw new Error('A redraw lost the chat search or its focus');
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => document.activeElement?.classList.contains('chat-search'));
+      await page.getByRole('button', { name: 'Collapse the agents panel', exact: true }).click();
+      await page.locator('.build-bar > .agents-panel-open').waitFor();
+      const spacing = await launch.evaluate((button) => {
+        const bar = button.closest('.build-bar');
+        const controls = [button, ...[...bar.children].slice([...bar.children].indexOf(button) + 1).filter((el) => el.matches('.new-chat, .agents-panel-open'))];
+        const gaps = () => controls.slice(1).map((el, i) => el.getBoundingClientRect().left - controls[i].getBoundingClientRect().right);
+        const normal = gaps();
+        return normal;
+      });
+      if (!spacing.length || spacing.some((gap) => gap < 0 || gap > 14)) throw new Error(`Chat search leaves a gap beside the folded Agents opener: ${spacing}`);
+      return { selector: '.build-bar', pad: 24 };
+    },
+  },
   'search-filters': {
     alt: 'Chat search with filters for the writer, mentions, links, threads and Activity',
     steps: [
