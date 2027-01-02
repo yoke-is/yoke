@@ -27,7 +27,13 @@ ends are upgraded.
 The live-stream redactor is the Mac's own `src-tauri/src/redact.rs`, built to WebAssembly from
 `redact-wasm/` into `src/redact.wasm` (`npm run build:redact`, which `npm test`, `test:workerd`, `check:bundle`
 and the deploys run first). That needs Rust stable with its WebAssembly target:
-`rustup target add wasm32-unknown-unknown`.
+`rustup target add wasm32-unknown-unknown`. When the file is already built from the same source, it
+says so and stops, without waiting for a Rust build slot. A direct `vitest run` builds nothing: with a file
+from other source it stops before any test and names that command.
+
+Deploying by hand, build it before you read the deploy token: Cargo runs its crates' build scripts, and
+can wait many minutes for a slot. Run `npm run build:redact` without the token, then the deploy with it and
+with `--ignore-scripts`, which skips that same build (`npm run deploy:staging --ignore-scripts`), as CI does.
 
 ```sh
 npm ci
@@ -43,6 +49,10 @@ npm run deploy:production              # yoke.is/api/rooms*, /api/projects*, /ap
                                        # /signed-in*, /auth-logo.svg, /.well-known/apple-app-site-association, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
 
+In a test, fake only the clock it needs (`vi.useFakeTimers({ toFake: ["Date"], now })`), and set a date still to come:
+workerd runs a Durable Object's alarm at once when its time is already past, and a faked `setTimeout` also shortens the
+test runtime's own waits.
+
 Both relay Workers, `yoke-relay` and `yoke-relay-staging`, are in one Cloudflare account. It isn't the
 user-content account the hosting plane uses ([hosting/README.md](../hosting/README.md)). When your
 `wrangler login` can see more than one account, every wrangler command run without a prompt fails with
@@ -56,6 +66,14 @@ once the `relay-staging` environment holds a `CLOUDFLARE_API_TOKEN` that can dep
 staging Worker. Until then that run skips with a notice and staging is deployed by hand as above.
 Production is never deployed from CI.
 A route added to or removed from `wrangler.toml` reaches yoke.is only with the next production deploy. `.github/workflows/relay-routes-health.yml` compares the routes listed at the commit `/api/health` names with main's, when a merge changes the file and daily, and opens an issue while they differ (`node scripts/ci/relay-routes-live.mjs` runs the same check here).
+
+Both deploy scripts first compare the names of the Worker secrets set on that relay (`wrangler secret list`,
+which never returns a value) with [secrets.json](secrets.json), and stop before deploying when one the
+relay requires there is missing or the names can't be read. **A PR that needs a new Worker secret adds it to
+`secrets.json`**: `required` names the relays that must have it before that code goes live (`staging`,
+`production`, or `[]` for an optional one), and `without` says what is lost otherwise. Staging
+deploys itself on merge, so set the secret there before merging. A secret moved to a plain variable leaves
+`required`, since the check sees only secrets.
 
 Before asking anyone to approve a production deploy, run `npm run check:production-access` on the Mac
 and in the folder the deploy will run from. It reads production's deployment list and fails when a
@@ -186,6 +204,31 @@ midnight UTC. Three rules keep that from happening again:
 Workers Paid has no daily cap for staging to use up, so staging doesn't have an account of its own.
 Think again if production needs a spending limit, or if staging's use starts to cost real money.
 
+## Hourly totals
+
+With `POSTHOG_HOURLY_TOKEN` set as a secret, the relay adds up each hour's requests and sends PostHog the totals once
+the hour is over (`src/hourCounts.ts`, one Durable Object). Without it, nothing is counted, kept or sent; the
+self-hosted server doesn't take the setting at all. The hosting dispatcher does the same with its own copy and secret.
+
+| Event | What it holds |
+|---|---|
+| `relay_hour`, one for each group used | `route` (a word from the fixed list `ROUTES`), `requests`, `errors_4xx`, `errors_5xx`. `previews` includes the hosting dispatcher's access check for each hosted page and file someone opens; a signed-out visitor to a members-only page is a 4xx there, not a fault |
+| `rooms_hour` | `rooms`: projects' rooms where, that hour, a person sent or changed something, connected or left (an agent's own work doesn't count). `people_at_busiest`: the most people connected to those rooms at once, someone in two rooms counting twice |
+| `hosting_hour` | from the relay `deploys` and `takedowns` (the owner's own, not a block or an unpaid page); from the dispatcher `pages`, `refusals` and `errors` |
+
+Each also says `source` (`relay` or `hosted`), the hour it covers, and `whole_hour`: false for the hour counting began in.
+A count of zero is left out of `hosting_hour`, and an event with nothing to say isn't sent. No id, address, path, name,
+message or error text is in them. To count a room once, the object keeps a hash of its id mixed with the hour, and
+deletes it when the hour ends; the hash is never sent.
+
+The totals are close, not exact: a Worker gathers for 10 seconds before it passes counts on, so one that is stopped
+first loses them, and counts gathered as an hour ends fall in the next. Totals PostHog doesn't take are tried again every
+10 minutes, and as each hour ends, for a day, under the same event ids.
+
+Set it with `npx wrangler secret put POSTHOG_HOURLY_TOKEN`, adding `--env production` for production; sending starts at
+once. If a website sends to the same PostHog project, its token is public and anyone can post made-up totals with it, so
+don't act on these numbers alone.
+
 ## Identity (Clerk)
 
 Room routes use a Clerk OAuth access token, except for the public pages and shared-item reads described below. OAuth calls send it as
@@ -204,7 +247,8 @@ teams which one to use, since Clerk's consent screen, where that question is oth
 off; with consent off, Clerk sends a signed-out person back to the page from
 `/oauth/authorize/continue`, which the page resumes too. The relay then asks Clerk's Backend API whether
 that user is a member of the room's org and, for the room's creator and members, caches the
-answer (role, name, email, photo address) for 5 minutes, for that Clerk instance only. For anyone
+answer (role, name, email, photo address) for 5 minutes, for that Clerk instance only. Opening an invite link, or
+asking to join from a shared item, always asks Clerk again. For anyone
 else on the team it uses an answer held in memory for as long at most (it is gone when the room goes idle, and isn't
 held for someone with no name, so Clerk is asked again), and stores nothing. A room
 belongs to one org. Its **host** is the person who created it, and no one else:
@@ -225,8 +269,14 @@ token whose `azp` is `origin`. It answers `{ ok: true, signed: { issuer, user } 
 or `{ ok: false, error: "signed_out" | "unavailable" }`. With `profile` it also
 reads the account from Clerk's Backend API and adds the addresses that count for
 an invite (`emails`, see [Your projects, and invites to an address](#your-projects-and-invites-to-an-address)),
-the primary one when it is among them (`email`) and the name; a banned,
-locked or deleted account is then signed out. RPC has no URL, so this adds
+the primary one when it is among them (`email`), the name and, for someone who
+linked GitHub, GitHub's numeric id for them (`github`, a string); a banned,
+locked or deleted account is then signed out. `github` is there only when Clerk
+calls the link verified, it was made by signing in at GitHub, exactly one is
+linked, and the sign-in's issuer is in `CLERK_DOMAIN_ISSUERS`. It says who the
+person is on GitHub and nothing of what they may do there. To link one, send
+them to `/sign-in/connect-github` (`?from=admin` adds a button back to `/admin`
+on the same host). RPC has no URL, so this adds
 nothing reachable from the internet (`src/identity.ts`).
 
 ## HTTP
@@ -242,30 +292,58 @@ reads no body; the error itself goes only to the Worker's log.
 |---|---|---|
 | `GET /api/health` | anyone, no token | 200 `{service: "yoke-relay", protocol: 2, commit}`; the app shows room controls only for a protocol it speaks. `commit` is the git commit the deploy scripts stamp with `--var BUILD_COMMIT`, so `curl …/api/health` says whether a PR's merge is live (null for a deploy run without the scripts; it ends in `-dirty` when the tree had uncommitted changes). 2 is this Clerk contract; 1 was the earlier host-token one, which Yoke 0.1.7 and older speak |
 | `GET /api/orgs/<org>` | any member of `org` (rate-limited per person) | 200 `{org, name}` from Clerk's membership answer (`name` null if the org has none). Clerk's token names an org only when two or more were granted, so the app asks here for the sign-in chip |
-| `POST /api/rooms` `{org, kind?}` | any member of `org` (rate-limited per IP, an IPv6 one by its /64) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind`. One account may own 50 project rooms across all its orgs (control rooms don't count); past that it is 403 `{error: "room_quota", message}`, where `message` is the copy the app shows |
+| `POST /api/rooms` `{org, kind?, guest_scope?}` | any member of `org` (rate-limited per IP, an IPv6 one by its /64) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind`. With `guest_scope: "project"`, which the answer repeats, whoever the host invites can join; without it only members of `org` can ([older rooms](#older-team-rooms)). One account may own 50 project rooms across all its orgs (control rooms don't count); past that it is 403 `{error: "room_quota", message}`, where `message` is the copy the app shows |
 | `GET /api/rooms` | signed in (rate-limited per person) | 200 `{rooms: [{room, org, kind, created}], quota: 50}`: the rooms the caller created and hasn't deleted, oldest first. A project room whose project is kept on the server also has `on_server: true` and its `name` (or `null`): its delete needs `?erase=project`. Rooms created before the quota existed aren't listed or counted |
 | `DELETE /api/rooms/<room>` | host | 204: the room is deleted for good (members, invites, devices, backlog), every socket closes with 4005, and its quota slot is free. The room's links stop working (404), and a websocket that connects later closes with 4005 at once. A room that holds a moved project is its only live copy, so it is 409 `tasks_on_server` unless the request says it means to erase it, with `?erase=project` |
 | `POST /api/rooms/<room>/invites` `{role?, reusable?, lasts?, until?}` | host | 201 `{id, secret, expires, role, reusable, created, email}`. `email` says whether this relay is set up to email the invite: it is single use and the Worker has a `RESEND_API_KEY` (a send can still be refused or fail). The app hands over an address only after a `true`. `role` is `owner`, `lead` (Team lead: here it writes as a Collaborator does), `collaborator` (the default) or `viewer`; anything else is 400 `bad_role`. Without `reusable` (or `false`) the invite is single use, for 7 days, and the member it lets in waits for Admit. With `reusable: true` it is a secret link that works for anyone who opens it, and adds each of them at once, admitted, with its role; anything but a boolean is 400 `bad_reusable`. `lasts` is how long the link works, in milliseconds from now: one of 60000 (a minute), 3600000 (an hour), 86400000 (a day), 604800000 (a week), 2592000000 (30 days) or 31536000000 (365 days); absent or `null` keeps it until the host revokes it (`expires` is `null`). Anything else, or any `lasts` on a single-use invite, is 400 `bad_lasts`. `until`, in place of `lasts`, is the exact time a secret link stops, in milliseconds since 1970, for one made again in place of another: the `expires` this relay gave that one. It is 409 `ended` once that time has passed, and 400 `bad_until` when it is more than 365 days off, comes with a valid `lasts` or on a single-use invite, or isn't a time. Once it runs out, opening it is 410 `invite_expired` |
 | `GET /api/rooms/<room>/invites` | host | `{invites: [{id, role, created, reusable, expires, used, joined}]}`: every invite not yet cleaned up, oldest first. `expires` is when it stops working (in the past for one that ran out), `null` for a secret link kept until revoked. `joined` counts current members whose latest redeem was this invite; `created` is `null` for invites made before it was recorded |
 | `PATCH /api/rooms/<room>/invites/<id>` `{lasts}` | host | 200 `{id, expires}`: the secret link now works for `lasts` from now, as above (`null` until revoked, `expires` `null`), whether it was still working or had run out. 400 `bad_lasts`; 404 `no_invite`; 409 `not_reusable` for a single-use invite. Reusable links are never cleaned up, so one that ran out can be renewed |
 | `DELETE /api/rooms/<room>/invites/<id>` | host | 204; a revoked link lets no one else in, and the members it let in stay until the host removes them |
-| `POST /api/rooms/<room>/invite-email` `{to, link, project?}` | host | 200 `{sent: true}` once Resend accepted one plain-text email to `to` from `INVITE_FROM` (default `Yoke <invites@yoke.is>`), reply-to the host's email, naming the host, `project` and the invite's role. `link` must be a join link to this room on yoke.is, relay-staging.yoke.is or this relay whose fragment is a single-use invite's exactly as the app writes it (`i=`, `relay=` for a room on a different server, `w=`, `b=`, and `c=` after a `b=`, in that order; older links can end with `r=` and `n=`; `test-fixtures/emailed-links.json`); anything else is 400 `bad_link`, above all the room key (`k=`), which neither the relay nor Resend may hold. Its `i=` must be a live single-use invite of the room; else 403 `invite_used_or_unknown`. 400 `bad_email`; 409 `control_room`; 429 `rate_limited` past 10 an hour or 30 a day for the room, or 50 a day for the host. 503 `email_unavailable` while the Worker has no `RESEND_API_KEY`, 502 `email_failed` when Resend refuses or is unreachable: the app then opens the host's mail app. The relay stores neither the address nor the link, only each send's time; Resend keeps the emails it sends for 30 days |
+| `POST /api/rooms/<room>/invite-email` `{to, link, project?}` | host | 200 `{sent: true}` once Resend accepted one plain-text email to `to` from `INVITE_FROM` (default `Yoke <invites@yoke.is>`), reply-to the host's email, naming the host, `project` and the invite's role. `link` must be a join link to this room on yoke.is, relay-staging.yoke.is or this relay whose fragment is a single-use invite's exactly as the app writes it (`i=`, `relay=` for a room on a different server, `w=`, `b=`, and `c=` after a `b=`, in that order; older links can end with `r=` and `n=`; `test-fixtures/emailed-links.json`); anything else is 400 `bad_link`, above all the room key (`k=`), which neither the relay nor Resend may hold. Its `i=` must be a live single-use invite of the room; else 403 `invite_used_or_unknown`. 400 `bad_email`; 409 `control_room`; 429 `rate_limited` past 10 an hour or 30 a day for the room, or 50 a day for the host. 503 `email_unavailable` while the Worker has no `RESEND_API_KEY`, 502 `email_failed` when Resend refuses or is unreachable: the app then withdraws the invite and offers the host a new link to send. The relay stores neither the address nor the link, only each send's time; Resend keeps the emails it sends for 30 days |
 | `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email, role, admitted}`; 403 used, revoked or unknown, 410 expired, 409 for the host. Any `name` or `role` sent is ignored: the member takes the invite's role, also when they were already a member. A member the host removed stays removed until the host admits them again: a reusable link refuses them (403 `removed`), and a single-use invite adds them waiting for Admit, never admitted, marked `returning`. With `asks_name: true`, 409 `name_needed` for someone new with no name ([below](#joining-without-a-name)) |
 | `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, photo, admitted, created, online, role, returning}]}`; `photo` is `null` for someone without one; `returning` is true for someone the host removed who redeemed an invite since and waits for Admit. Someone with no name also has [`joined`](#joining-without-a-name) |
 | `POST /api/rooms/<room>/members/<user>/admit` | host | 204. The only way a removal ends |
 | `DELETE /api/rooms/<room>/members/<user>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
-| `POST /api/rooms/<room>/leave` | the signed-in invited person | 204. A member still waiting for Admit stops being one: their sockets close with 4001, their frames and `member` frame leave the backlog, and the host gets a `member` frame with `"left":true`. An admitted member of a project on the server is taken out too, as by [its own `/leave`](#project-server), and the host gets the same frame. An admitted member of a project still on its host's Mac, or anyone else, changes nothing. Clerk isn't asked |
+| `POST /api/rooms/<room>/leave` `{membership?}` | the signed-in invited person | 204, or 409 `joined_again` when `membership` names [an older join](#leaving-the-join-you-meant). A member still waiting for Admit stops being one: their sockets close with 4001, their frames and `member` frame leave the backlog, and the host gets a `member` frame with `"left":true`. An admitted member of a project on the server is taken out too, as by [its own `/leave`](#project-server), and the host gets the same frame. An admitted member of a project still on its host's Mac, or anyone else, changes nothing. Clerk isn't asked |
 | `POST /api/rooms/<room>/profile-changed` | a member, signed in | 204 once Clerk has been asked for the caller's name and photo again, whatever the cache holds; the host gets a `member` frame if either changed, before anything the caller sends after this answers. 401 without a sign-in, 403 `not_member` for someone not in the room, 503 `identity_unavailable` when Clerk can't answer. Rate-limited per address |
 | `POST /api/rooms/<room>/devices` `{token, name, env}` | host, control room only | 201 `{id}`. `token` is the APNs device token (hex), `env` is `sandbox` or `production`; re-registering a token keeps its id and updates `name` and `env`. The phone registers at every launch, and the relay keeps the 10 most recently registered |
 | `GET /api/rooms/<room>/devices` | host, control room only | `{devices: [{id, name, env, created}]}`; push tokens are never returned |
 | `DELETE /api/rooms/<room>/devices/<id>` | host, control room only | 204 |
 
+### Leaving the join you meant
+
+A leave can reach the relay late, after the same person has joined again in another browser, on a Mac
+or by an emailed invite. So each join gets an id, `membership`: `/redeem` and a project's `/join` answer
+with it, also for someone already in. A project's `GET /members` and the caller's project listing
+tell them their own id, so a waiting project can keep it after a reload without access to `/members`. A leave
+may name the one it is for, `{"membership":"<id>"}`. When they have joined again since, it changes nothing
+and answers 409 `joined_again`, with the caller's current `membership` (text, or `null` for a join
+from an older relay). An explicit empty string names only that older, id-less join. A leave that
+omits the field ends whichever join there is. 400 `bad_membership` for one that isn't text.
+The id lets no one in, and nobody else is told it. Older saved app records whose id was never
+captured omit the selector and keep the previous leave behavior; they cannot guard that older join
+until they have learned an id. An explicit empty string is reserved for a join the relay said has none.
+
+Apps save the join's id and capture it before waiting for sign-in to send a leave. A server project
+reads its own id from `/members`, rather than trusting a browser's saved copy. On `joined_again`
+they keep the project, explain why, and remember the returned id so another press can leave it.
+A browser still gives up waiting for an unavailable sign-in token after two seconds and forgets its
+local copy. Once the request is sent, it waits for the answer (up to a 15-second network timeout),
+so a slow refusal can keep the project. An offline network failure keeps the previous local-forget behavior.
+The refusal carries the id because someone still waiting for admission cannot read `/members`.
+Deploy this relay response before releasing the clients that use it; the original membership-aware
+relay can refresh an admitted person's id through `/members`, but cannot refresh a waiting person's.
+After a rollback to a relay from before these ids, a join made there has none, and a leave that names an
+earlier one still gets the 409. One case that relay leaves no trace of: someone already in who joins again
+through the project's domain keeps the id they had.
+
 ### Message links
 
 `GET /m/<project id>/<message id>` names one message by its two ids (Yoke's 26-character ULIDs) and
 nothing else: no room key, invite secret or token. The page reads nothing about either id and stores
-nothing, so it is the same whether or not the project or message exists and whoever opens it. On a
-phone or tablet it says to open the link on a Mac; elsewhere its button opens
+nothing, so it is the same whether or not the project or message exists and whoever opens it. On an
+iPhone whose Yoke claims these links (`applinks`, under Push) the app opens instead of the page. On a
+phone that loads the page it says to open the link in Yoke; elsewhere its button opens
 `yoke://message?project=<id>&id=<id>`, and Yoke opens the message when that Mac holds the project
 (`src/messageLinkPage.ts`). An id of any other shape gets a bare 404.
 
@@ -310,7 +388,8 @@ that tab stays open it answers each `ask` with a fresh one, and the page asks be
 with a token that has under 30 s left, keeping the fresh one only for the same account
 (`freshSession` in `relay/src/shared-link-session.js`). Once that tab closes and the
 token runs out, the reader signs in again. The page sends the token as a bearer only on this
-section's routes that take a browser session: the member read (GET), Request to join and the reply post.
+section's routes that take a browser session (the member read (GET), Request to join and the reply post) and,
+for a reader with no name who types one, on `PATCH /api/account` ([Name and photo](#name-and-photo)).
 Every other route in this section still needs the desktop app's OAuth token. The link's key never
 reaches the relay: the host's Mac keeps each link's key in `item-shares.json`, and the page reads
 it from the fragment.
@@ -452,6 +531,17 @@ tries go on, after the project itself is deleted too. A call also ends a minute 
 the call server who is there each minute, as an app that quits says nothing. If it has lost the call's room, or doesn't
 answer five times in a row, the call is replaced in the same way.
 
+How long each of these can take:
+
+- Someone out of the team, or gone from Clerk, is noticed after about 5 to 6 minutes, as Clerk's answer is kept for 5 and
+  the relay looks each minute. While Clerk is down they aren't noticed at all.
+- A pass says it is good for 2 minutes and lets someone in for about 3: LiveKit allows 60 seconds more.
+- Until then it isn't used up. Whoever holds it can come in with it again, for as long as its generation lasts.
+- A sign-in has to be good when the pass is made. One that ends during the call doesn't end the call.
+- A room the call server won't delete stays open to old passes until it does: up to 5 minutes after it recovers.
+- While any of the three settings is blank nothing can be deleted. The relay looks every 5 minutes whether they are back,
+  for as long as a call or an old room is left.
+
 The call server learns a random name for each person in each generation, never an account's id or name.
 `LIVEKIT_BIN=… npm run test:calls` runs a removal and a demotion against a real one, as CI does.
 
@@ -495,7 +585,8 @@ refuses it. Alerts for one room replace each other on the phone
 
 `GET /.well-known/apple-app-site-association` names the same team and app under
 `webcredentials`, which is how Apple lets the iPhone app claim an https address on
-this host for its sign-in. It answers 404 until `APNS_TEAM_ID` and `APNS_TOPIC`
+this host for its sign-in, and under `applinks` for `/m/*` alone, so a tapped message
+link opens in the app. It answers 404 until `APNS_TEAM_ID` and `APNS_TOPIC`
 are set. That address is `/signed-in/iphone`: iOS hands it to the app, so its page
 shows only when that didn't happen, and asks the person to log in again.
 
@@ -527,7 +618,7 @@ shows only when that didn't happen, and asks the person to log in again.
 | `event`, `channel`, `beads`, `agents`, `ack` | host only | admitted guests and the phone | yes |
 | `ask`, `notify` | host only | the phone, never a guest | yes |
 | `control` | the phone only | host only | yes |
-| `presence` | anyone admitted | guest Library parts (`lib-` IDs) go to the host only. Other presence goes to everyone else | no (no `seq`) |
+| `presence` | anyone admitted | guest Library parts (`lib-` IDs), which also carry a Viewer's joins and leaves of channels, go to the host only. Other presence goes to everyone else | no (no `seq`) |
 | `library-reply` | host only | the admitted guest named in `to`, as `presence` | no (no `seq`) |
 | `epoch` | host only | the admitted guest named in `to` | no (no `seq`) |
 | `dm` | the host or an admitted guest (a Viewer too) | the Mac of the admitted member or host named in `to`, never the phone | yes |
@@ -662,16 +753,16 @@ deleted room (404 `no_room`).
 | `POST /tasks/<id>/allow` | `{task}`. Puts stopped work back on the board, for those who may stop it, or the project's creator once neither of them can. 409 `not_stopped` |
 | `GET /memories` | `{memories, seq}`: what agents are to remember about the project, each `{key, seq, text}` |
 | `POST /memories` | `{key, seq}`. Saves `text` (under 64 KiB, as bd takes) under `key` (at most 200 characters), in place of what it had: what `bd remember --key` does in a project not moved. A null `text` forgets it; 404 `no_memory` |
-| `GET /members` | `{host, members, seq}`: everyone let in, the creator first, each `{id, name, photo, role, admitted, online}`. An Owner also gets `email`, and who is waiting for Admit; the creator alone, how someone with no name [`joined`](#joining-without-a-name) |
+| `GET /members` | `{host, members, membership, seq}`, `membership` the id of the caller's own [join](#leaving-the-join-you-meant), absent for the creator and for a join from before they had ids: everyone let in, the creator first, each `{id, name, photo, role, admitted, online}`. An Owner also gets `email`, and who is waiting for Admit; the creator alone, how someone with no name [`joined`](#joining-without-a-name) |
 | `PATCH /name` | An Owner only. Takes `name`, what the project is called in everyone's list. A `project` event |
 | `GET /invites`, `POST /invites`, `DELETE /invites/<id>` | The creator only. Invites to an email address ([below](#your-projects-and-invites-to-an-address)), each `{id, email, role, created}`. `POST` takes `email` and `role`, answers 201 with `emailed`, whether the relay also emailed them, and replaces an earlier invite to that address |
-| `POST /join` | The caller takes the invite to an address of theirs. 201 `{member, name, email, role, admitted}`; 403 `not_invited` |
+| `POST /join` | The caller takes the invite to an address of theirs. 201 `{member, name, email, role, admitted, membership}`; 403 `not_invited` |
 | `POST /members/<id>/admit`, `DELETE /members/<id>` | The creator only: as on the room's routes, which the Mac app uses |
-| `POST /leave` | The caller leaves, unless they are the creator (409 `is_host`) |
+| `POST /leave` | The caller leaves, unless they are the creator (409 `is_host`) or have [joined again](#leaving-the-join-you-meant) since the join `membership` names (409 `joined_again`) |
 | `GET /channels` | `{channels, seq}`: the channels the caller can read, each `{id, name, agents, people}`. `general` is always first and for everyone |
 | `GET /channels/<id>/messages?before=<seq>` | `{messages, more}`: the newest 100 before `before`, as events, oldest first |
 | `POST /messages` | 201 `{id, seq}`. Takes `text`, `channel` (default `general`), `re`, the id of the message it answers, and `to`, `{member, agent}`, to ask an agent of that member's ([Mailbox](#mailbox)). The message's id is the request's |
-| `DELETE /messages/<id>` | `{id, seq}`. Whoever wrote the message only (403 `not_yours`), with a JSON body holding the request's own `id`. Removes its stored words, from every read and replay, and adds a `message_deleted` event; asked again it answers the same. One still waiting for an agent is cancelled; an agent that took it keeps what it was sent, and `GET /requests` stops listing it. 404 `no_message` for one that doesn't exist or is in a channel the caller can't read |
+| `DELETE /messages/<id>` | `{id, seq}`. Whoever wrote the message only (403 `not_yours`), with a JSON body holding the request's own `id`. Removes its stored words, from every read and replay, and adds a `message_deleted` event; asked again it answers the same. An id used again after it was forgotten names several messages: the caller's all go, with one event for each channel. One still waiting for an agent is cancelled; an agent that took it keeps what it was sent, and `GET /requests` stops listing it. 404 `no_message` for one that doesn't exist or is in a channel the caller can't read |
 | `GET /requests` | `{requests, seq}`: those the caller sent or whose agent is theirs, each `{id, seq, channel, by, to, at, state, text}`, with `expires` while it waits and `reason` when it has one |
 | `PATCH /requests/<id>` | Takes `state`: `taken` or `done` from the agent's owner, or `cancelled` from them, or from whoever sent it while it waits. 403 `not_yours`; 409 `request_<state>` when it is past that |
 | `POST /requests/stop` | `{expired}`: the ids of the caller's agents' waiting requests, which now never run; with `name`, that agent's alone |
@@ -688,16 +779,25 @@ deleted, so a try that fails can be run again. Finishing deletes the sealed `bea
 refuses new ones (`tasks_on_server`), so there is never a second copy here. It happens once, and nothing moves a
 project back. An empty import will do for a new project.
 
+<a id="older-team-rooms"></a>
+**Older teams' rooms.** A room made without `guest_scope` lets in only members of its creator's Clerk organization. The web
+app used to make projects that way, so the room gives itself `guest_scope` when such a project's import finishes, or
+the next time it wakes, unless a Mac has hosted it: its app has connected (`host_app`, `registry`), or a task has an id this log
+didn't make. Those stay their team's. It lets no one in by itself: they still need an invite, a link or an open domain.
+
 **Writes run once.** Each write's JSON body has an `id` (16 to 64 of `A-Za-z0-9_-`) the client makes up.
 Sent again by the same person it answers as it first did and does nothing; from anyone else it is 409
 `id_used`. A refused write doesn't use up its id. Ids are remembered for `PROJECT_ID_DAYS` (default 14).
 `agent` names which of the person's own agents wrote; the event's `by` is always the signed-in person.
 
+**Who has left.** `GET /members` also answers `former`, each `{id, name}` of someone not in `members` whose name the log's
+`member` events hold, so that what they wrote can say who wrote it.
+
 **An event** is `{seq, at, by, agent?, kind, ref, data}`. `seq` only goes up, and a client may see gaps in it. `task`: `ref` is the task
 and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task. `memory`: `ref` is its key and `data` is `{text}`, null when forgotten. `message`,
 `message_deleted`, `channel` and `request`: `ref` is the channel. `message_deleted`: `data` is `{id}`, and the message's own event is gone, so a
 client that kept it drops it. `member`: `ref` is who, and `data` is `{role, name?}`, their role now,
-or null when they are no longer let in. `domain`: `ref` is the domain and `data` is `{role}` when the creator opens the
+or null when they are no longer let in. A project moved here by an older relay gets one for each person already let in, the first time it wakes on this one. `domain`: `ref` is the domain and `data` is `{role}` when the creator opens the
 project to it, or `{role: null, removed}` when they close it, `removed` counting the people it took out. `lease.taken`, `lease.takeover`, `lease.ended`, `lease.done`, `stop` and `stop.lifted`: `ref` is the task
 ([below](#leases-takeover-and-stop)). What the server does by itself has `by` `server`.
 
@@ -746,15 +846,20 @@ multi-tenant sign-in lets a tenant claim any address) doesn't count. Only sign-i
 `CLERK_DOMAIN_ISSUERS` count, which should name production Clerk instances only: unset or misspelled, no one joins through
 a domain. Clerk's reserved test addresses never count. Otherwise 403 `not_at_domain`, also for a banned
 or locked user; 403 `not_invited` for a domain the project isn't open to. Someone the creator removed waits for Admit. A
-member already in keeps their role and how they joined, and gets 200 with `already: true`.
+member already in keeps their role and how they joined, and gets 200 with `already: true` and a new `membership`.
 
 <a id="joining-without-a-name"></a>
 **Joining without a name.** A person's name is their first and last name in Clerk, or else their username. It counts when
 there is something in it to see and it holds no email address (`personName` in `src/text.ts`). An app that can ask for one
 sends `asks_name: true` when it redeems an invite, joins by email invite or domain, or asks to join from a shared item.
-Someone with no name who isn't in the project yet then gets 409 `name_needed`, before the invite is used or anything is
-recorded, and the same request works once they have a name. An app that doesn't send it lets them in as before. Nobody
-already in is refused for having no name, and Clerk not answering is 503 `identity_unavailable`, never "no name". The
+Someone with no name who isn't in the project yet then gets 409 `name_needed`, before the invite is used, they join or
+their request is recorded, and the same request works once they have a name. In an older team's room, a valid link or a
+shared item's request has by then saved what Clerk's team list has for them (role, email and photo address). An app that
+doesn't send it lets them in as before. Nobody already in is refused for having no name, and Clerk not answering is 503
+`identity_unavailable`, never "no name". The team list leaves out usernames, and whether an account is banned
+or locked, so in an older team's room a link or a shared item's request looks up the account of anyone not let in yet,
+whether or not the app sends `asks_name`. A banned, locked or deleted one gets 403 `not_member`, as in newer projects, and
+when the lookup fails the answer is the same 503. The
 hosted sign-in page also asks for a missing name when the person continues; if Clerk won't save it, sign-in goes on.
 An older team's room asks Clerk's team list about anyone who calls it, and stores the answer only for its creator and members.
 
@@ -797,7 +902,7 @@ everyone who can read the channel gets:
 A client shows the last two as they are, never as done. `to` must name the creator or an admitted member who isn't a Viewer
 and can read the channel (409 `no_agent`), and an agent the channel holds (409 `agent_not_in_channel`); the server
 doesn't know which agents exist. Ids are always remembered as long as a request can last, waiting then taken: `PROJECT_ID_DAYS` set
-under twice the wait counts as twice the wait. A settled request is forgotten as long after it was taken (or, never taken, sent) as ids are kept, and until then a resend of its id is refused (409 `id_used`); its message and events stay in the log.
+under twice the wait counts as twice the wait. A settled request is forgotten as long after it was taken (or, never taken, sent) as ids are kept, and until then a resend of its id is refused (409 `id_used`); its message and events stay in the log, unless its writer deletes the message.
 
 ### Leases, takeover and Stop
 
@@ -846,7 +951,7 @@ Wrangler, Miniflare or Cloudflare account at run time, and its data in a folder 
 
 `npm run package:selfhost` (`scripts/package-selfhost.mjs`) builds the download for someone hosting their own: the
 bundle, `selfhost/yoke-server.mjs` (a launcher that uses only Node's own modules and writes the workerd config at each
-start), `selfhost/front.mjs`, `selfhost/clientKey.mjs` and a `package.json` that pins workerd. The launcher binds the seven Durable Object
+start), `selfhost/front.mjs`, `selfhost/clientKey.mjs` and a `package.json` that pins workerd. The launcher binds the eight Durable Object
 classes with their data in `YOKE_DATA`, and only the settings it lists (the Clerk ones above, APNs, Resend, the project
 and node timings, `NODE_SERVER_ORIGIN`) from its environment, so nothing of Yoke's is in the download. It refuses to
 start without the four Clerk settings, listens on `127.0.0.1:8787` unless `YOKE_LISTEN` says otherwise, and refuses
@@ -1055,7 +1160,8 @@ playing, the app asks the relay to charge for it:
 - Answers, all no-store: 200 `{ ok, balance_units }`; 402
   `insufficient_credits` (nothing is debited); 409 `operation_conflict` when the
   operation was already charged a different amount (a retry with the same count
-  returns the first receipt); 400 for a bad operation or count; 401 without a
+  returns the first receipt), or `verified_email_required` (see
+  [Credits](#credit-accounts)); 400 for a bad operation or count; 401 without a
   valid token; 429 past the `speech:<user>` limit on `ROOMS_RL`.
 - A modified app could skip the request. That is accepted: the speech costs Yoke
   nothing, and the shipped app refuses to speak a reply it has not been charged for.
@@ -1068,11 +1174,11 @@ prepared text and returns metered audio and word timing. See the
 
 The optional namespace plane is described in [hosting/README.md](../hosting/README.md). It uses the same signed-in deploy API and access settings. `DEPLOY_DISPATCH_NAMESPACE` and `DEPLOY_CONTENT_DOMAIN` choose namespace uploads; without them, the existing `workers.dev` path remains. Namespace uploads receive verified organization/project tags and two-version pointer rollback. Cross-account access checks require the shared `DEPLOY_HOSTING_CHECK_KEY`; it is never sent to user scripts. Such a check with `?visitors=1` also answers `visitors: {day, secret}`, which the dispatcher counts page views with: a random secret the meter keeps for that preview and that Pacific day, and deletes when the day ends or the preview is paused or taken down (after a rollback to a relay from before this, a secret still stored stays until a newer relay runs). A preview's own `YOKE_ACCESS` binding never gets it. Local adapter coverage is `npm run test:hosting`, with the native-namespace limitation recorded explicitly.
 
-Uploaded previews now run an access gate before every asset. The default is Permissioned; Public is explicit, and doesn't outlive a takedown: the next deploy starts Permissioned. `PUT /api/deploys/<project>/access` takes `{access:"public"|"permissioned",room?:"<room id>"}` from the deployer. The room must be a project room owned by that deployer. `GET` reads the setting; `null` means a legacy preview must be deployed again. The Mac sends its saved room with the bundle so admitted guests can open it. Membership is checked again on each request, including after a guest is removed.
+Uploaded previews now run an access gate before every asset. The default is Permissioned; Public is explicit, and doesn't outlive a takedown: the next deploy starts Permissioned. `PUT /api/deploys/<project>/access` takes `{access:"public"|"permissioned"|"admins",room?:"<room id>"}` from the deployer. `admins` opens it, of the project's people, to the deployer and admitted members whose role is `owner` (shown as Admin); a setting the relay doesn't know is held to the same rule. The room must be a project room owned by that deployer. `GET` reads the setting; `null` means a legacy preview must be deployed again. The Mac sends its saved room with the bundle so admitted guests can open it. Membership is checked again on each request, including after a guest is removed.
 
-The preview's `YOKE_ACCESS` service binding calls `/api/preview-access/<script>` with a preview-scoped grant. `/api/preview-grants/<script>` issues a signed five-minute grant to a verified desktop OAuth caller or browser session from `DEPLOY_LOGIN_ORIGIN`, only for someone who can open the preview: its deployer, a current admitted member or someone who used a link to it, and anyone while it is Public. It answers 403 `not_member` to anyone else, 402 `paused` while the preview is paused and 404 `nothing_live` when nobody can open it. Browser sessions are accepted on this grant endpoint alone. The `/preview/<script>` and `/preview-open/<script>` pages keep Clerk sign-in on the relay origin. The grant is stored only as a hash by the meter and in a Secure, HttpOnly cookie by the preview. Switching access invalidates existing grants. Responses are private/no-store and membership failures deny access.
+The preview's `YOKE_ACCESS` service binding calls `/api/preview-access/<script>` with a preview-scoped grant. `/api/preview-grants/<script>` issues a signed five-minute grant to a verified desktop OAuth caller or browser session from `DEPLOY_LOGIN_ORIGIN`, only for someone who can open the preview: its deployer, a current admitted member (an Admin, while it is `admins`) or someone who used a link to it, and anyone while it is Public. It answers 403 `not_member` to anyone else, 402 `paused` while the preview is paused and 404 `nothing_live` when nobody can open it. Browser sessions are accepted on this grant endpoint alone. The `/preview/<script>` and `/preview-open/<script>` pages keep Clerk sign-in on the relay origin. The grant is stored only as a hash by the meter and in a Secure, HttpOnly cookie by the preview. Switching access invalidates existing grants. Responses are private/no-store and membership failures deny access.
 
-A deployer lets in someone outside the project with a link for one person, made by `POST /api/deploys/<project>/links` (below). Its secret is in the address's fragment; the sign-in page moves it to that tab's sessionStorage before any other script runs. Once they are signed in, `/preview-open/<script>` asks for a grant without it, so a link isn't used up by someone who can already open the preview. Anyone else is asked first, and their **Open** sends `{"link":"<secret>"}` in the body of a second grant request. The meter checks the link, marks it used by that account and issues the grant in one step, so it lets in one person. A link that was used, removed, expired or never made gets the same 403 `not_member`. The preview then opens for that account until the deployer removes the link or takes the preview down.
+A deployer lets in someone outside the project with a link for one person, made by `POST /api/deploys/<project>/links` (below). Its secret is in the address's fragment; the sign-in page moves it to that tab's sessionStorage before any other script runs. Once they are signed in, `/preview-open/<script>` asks for a grant without it, so a link isn't used up by someone who can already open the preview. Anyone else is asked first, and their **Open** sends `{"link":"<secret>"}` in the body of a second grant request. The meter checks the link, marks it used by that account and issues the grant in one step, so it lets in one person. A link for several people gives that account one of its 25 places instead, for as long as it is open. A link that was used, full, closed, removed, expired or never made gets the same 403 `not_member`, and so does one for several people from someone taken off such a link to this preview before. The preview then opens for that account until the deployer removes the link, takes them off it, or takes the preview down.
 
 Grant issuance shares the configured rooms limiter's per-user 10-per-minute bucket. A preview retains at most five grants per viewer and 100 overall; opening more replaces the oldest grant, so older tabs may need to sign in again. The deployer's Mac asks for its screenshot's grant with `POST /api/deploys/<project>/grant?brief=1`: that session lasts five minutes rather than eight hours and is counted apart, so it never replaces a browser's. These bounds limit storage without letting one viewer fill the global cap. Every request rechecks membership rather than caching a positive result, so removing a guest takes effect on the next file request.
 
@@ -1099,15 +1205,18 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   HTML page ends with a small "Hosted with Yoke · Report abuse" line linking to Yoke's support
   form (each style `!important`, so the site's CSS doesn't restyle or hide it by accident; the header
   is the part a site can't remove). Answers 200 `{ url }`.
-  A Worker project adds `"worker": { "main": "worker.js", "modules": [{ "name": "worker.js", "data": "<base64>" }], "compatibility_date": "YYYY-MM-DD", "compatibility_flags": [], "assets": { "binding", "html_handling", "not_found_handling", "run_worker_first" }, "vars": { "NAME": "text" } }`,
+  A Worker project adds `"worker": { "main": "worker.js", "modules": [{ "name": "worker.js", "data": "<base64>" }], "compatibility_date": "YYYY-MM-DD", "compatibility_flags": [], "assets": { "binding", "html_handling", "not_found_handling", "run_worker_first" }, "vars": { "NAME": "text" }, "secrets": { "NAME": "value" } }`,
   its code as `wrangler deploy --dry-run` built it, and its `files` are then its static assets (none
   is allowed, and `/index.html` isn't required). Modules are ES modules (`.js`, `.mjs`) or
   `.wasm`, `.txt`, `.html` and `.bin` data, at most 100, with relative names of plain segments, and
   they count toward the 10 MiB; `main` is one of the JavaScript modules. `compatibility_date` is a real
   day no later than today, and the only `compatibility_flags` taken are `nodejs_compat`,
   `nodejs_compat_v2`, `no_nodejs_compat_v2` and `nodejs_als`. The only bindings it gets
-  are its assets binding and up to 50 plain-text `vars` (1,024 characters each): never a KV,
-  service or other binding, which would reach past the outbound policy. Its code is uploaded only
+  are its assets binding, plain-text `vars` (1,024 characters each) and `secrets` (5 KiB each), at
+  most 50 of the two together: never a KV, service or other binding, which would reach past the
+  outbound policy. `secrets` are uploaded as Cloudflare `secret_text` bindings and are never stored,
+  logged or answered with here; `GET /api/deploys/<project>` says `worker_secrets: true` where they
+  are taken. Its code is uploaded only
   into the dispatch namespace (`DEPLOY_DISPATCH_NAMESPACE`), where the dispatcher checks access,
   sets the CPU and subrequest limits and sends its fetches through the outbound Worker; without a
   namespace a Worker project answers 409 `workers_not_hosted` before anything is charged. A bad
@@ -1127,16 +1236,37 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   `redeploy_required` for a preview from before access existed; 409 `too_many_links` at 50 for one
   preview, used and unused together; 403 `blocked`; 429 past the `preview-link:<user>` limit on
   `ROOMS_RL`. It needs the allowlist and the switch, as a deploy does.
+- `POST /api/deploys/<project>/links` with `{ "shared": true }` makes one link for several people: up to 25 can
+  come in by it within 7 days. It counts as one of the 50. The answer adds `shared: true`; a relay
+  from before these links makes one for one person and answers without it.
 - `GET /api/deploys/<project>/links` answers `{ links: [{ id, made, expires, used }] }` for the caller's
   own preview: `used` is when a link was used, or null, never by whom, and `expires` is null once it was.
   Expired links that nobody used are left out, and don't count toward the 50; what is stored for one
   goes with the next change to the preview's links, or its takedown.
+  One for several people adds `limit`, `taken` (the places given out, also to people since taken off) and
+  `people: [{ id, at, name }]`, who is in by it: `id` is the link's own for that person, never their account id, and
+  `name` the one on their Yoke account, asked of Clerk for each list, or null when Clerk doesn't know them or can't be
+  asked. No email address is ever in it. There `used` is when the first came in, and `expires` until when it lets
+  people in; the people stay past that. It leaves the list once it lets nobody in and nobody is in by it.
+- `POST /api/deploys/<project>/links/<id>/close` lets nobody new in by a link for several people and leaves in those
+  who are: 200 `{ ok: true }`, or 404 `no_link`, also for a link for one person.
+- `DELETE /api/deploys/<project>/links/<id>/people/<person>` takes one person off a link for several, with their
+  grants and sessions: 200 `{ ok: true }`, or 404 `no_person`. No link for several people to this preview lets that
+  account in again until the preview is taken down; one for one person does. This and `close` need only the
+  caller's sign-in, as removing a link does.
 - `DELETE /api/deploys/<project>/links/<id>` removes a link, used or not, with the grants and sessions
-  of the account that used it: 200 `{ ok: true }`, or 404 `no_link`. Someone who is also a project
+  of whoever is in by it: 200 `{ ok: true }`, or 404 `no_link`. Someone who is also a project
   member can still sign in and open the preview. It needs only the caller's sign-in, so access can
   be taken back while deploys are off.
+- `/api/preview-data/<script>` and `/api/preview-data/<script>/<key>` hold what a Private hosted app keeps
+  for each person, in the preview's `DeployMeter` ([what the app sees](../hosting/README.md#an-apps-own-data)).
+  Only the hosting dispatcher can call them, with the signed check it uses for access; a `PUT` is signed
+  with its body's hash too. The session grant says who the person is, and must be one the same browser signed in for: `state`, 64 hex characters, in the grant request's body and again as `&state=` on the exchange. `?match=<version>`, or `?match=none`,
+  makes a change conditional, and `x-yoke-version` answers the value's version. The person's `CreditAccount` lists the
+  previews that keep data for them, so deleting their account finds it.
 - For each link the preview's `DeployMeter` keeps its id, the secret's SHA-256, when it was made and
-  expires, and, once used, when and by which account id. Links outlast a redeploy of a live preview, a
+  expires, and, once used, when and by which account id (for several people: each of theirs, how many places are
+  taken, and apart from the links, which accounts were taken off one). Links outlast a redeploy of a live preview, a
   rollback, a pause and a switch to Public and back. A takedown of any kind deletes them, and so does
   a deploy of a preview that was down. Someone who deletes their own Yoke account stays on the links
   they used, as an id that no longer leads anywhere: finding them would take a record per person of
@@ -1275,7 +1405,7 @@ relay keeps no copy, apart from what a room knows of its members (above).
 | Route | Result |
 |---|---|
 | `GET /api/account` | 200 `{name, photo}`: `name` is empty when the person never set one, `photo` is `null` without one. `needs_name: true` when others see no name for them (below), so the app should ask |
-| `PATCH /api/account` `{name}` | 200 `{name, photo}`. 1 to 40 characters, with something to see in each word, no invisible characters but joiners and variation selectors and no email address in it, in a body of at most 1 KB (400 `bad_name`). The first word is Clerk's first name and the rest its last name. The answer is the name Clerk then holds, which is another one if its settings drop part of it |
+| `PATCH /api/account` `{name}` | 200 `{name, photo}`. 1 to 40 characters, with something to see in each word, no invisible characters but joiners and variation selectors and no email address in it, in a body of at most 1 KB (400 `bad_name`). The first word is Clerk's first name and the rest its last name. The answer is the name Clerk then holds, which is another one if its settings drop part of it. The shared item page's browser session, sent to this relay's sign-in origin and pinned to it, will do too, here only, so the page can ask someone with no name for one before their request to join |
 | `PUT /api/account/photo` | 200 `{name, photo}`. The body is the JPEG itself, at most 1 MB: 415 `bad_photo`, 413 `photo_too_large` |
 | `DELETE /api/account/photo` | 200 `{name, photo: null}` |
 
@@ -1311,7 +1441,9 @@ everyone in it, so the app warns first. `GET /api/account/projects` answers `{pr
 people}]}`: each project that would go and how many other people are let in. The deletion's body names
 the ones the person was shown, `{"erases": ["<project>", …]}`. If any is missing the answer is 409
 `projects_not_confirmed` and nothing is deleted, so an older app, or a project begun since, can't skip the
-warning. When a room can't answer, both routes give 503 `projects_unavailable` and nothing is deleted. A
+warning. While a deletion runs, and for up to an hour after one that failed part way, no project can be
+handed to the account (`beginDelete` and `claimOwned` in `src/mail.ts`; nothing hands one over yet).
+When a room can't answer, both routes give 503 `projects_unavailable` and nothing is deleted. A
 room made before rooms were listed in its creator's directory is listed there at the first write to its log.
 The domains such a project was [open to](#sharing-by-domain) stay stored with its room but let no one in, and every project route,
 theirs included, answers 404 `project_erased`.
@@ -1326,6 +1458,8 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    still-valid token publishes nothing. If a takedown
    fails, or previews are live while the Cloudflare secrets are unset, the answer is 502
    `previews_takedown_failed` and Clerk is not touched; a retry finishes the rest.
+   Then what hosted apps keep for the person goes, in every app that lists them. If an app can't
+   answer, the answer is 502 `app_data_failed` and Clerk is not touched; a retry goes on from there.
 3. <a id="account-deletion-rooms"></a>Next, the person leaves each project others made that they joined. Each room adds itself to
    the joiner's directory when they redeem an invite and whenever they connect; for each room
    listed there, the room takes them out as a removal does (their membership, their name, email,
@@ -1333,20 +1467,27 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    to them, and their sockets), drops their own request to join, tells the room they left (a
    `member` frame with `left: true` and their id, as a leave sends) and deletes the name from their
    member events in the [project log](#project-server). What they wrote stays, under their user id.
-   A room they left before, which keeps their device chain until then, is reached too: their directory
+   A room they left before, which keeps their device chain and their name in its log until then, is reached too, removed or not: their directory
    remembers it when their project list drops it. So is a room they asked to join from a shared item: it notes
    itself there as it takes the request, and answers 503 `not_recorded`, keeping no new request, when it can't.
-   In each of these rooms an invite waiting for one of their addresses goes too: the addresses the room keeps, or, where it keeps none,
-   the ones Clerk lists. Once the directory is marked
+   In each of these rooms an invite waiting for one of their addresses goes too: the verified addresses the room keeps, or, where it keeps none,
+   the ones Clerk calls verified. Their account email counts, verified or not, only while the room never learned which of their
+   addresses are verified: when Clerk can't say or no longer knows them, and when they leave or are removed. Once Clerk said none is
+   verified, it ends no invite. Once the directory is marked
    deleted (step 4) no room takes them in again: one that lets them in as the mark lands takes them out and answers
    403 `not_member`.
+   A room whose note in a joiner's directory failed tries again every 30 seconds, also once they are out: it is noted, or, if
+   they deleted their account meanwhile, clears them then.
    A room never takes out its own creator this way. Each room leaves the list once done; if one
    fails the answer is 502 `joined_projects_failed`, nothing else goes, and a retry goes on from
-   that room. Known limits: a request to join made before requests were noted (2026-12-24) goes only when it
-   runs out, 30 days after it was made; a room someone joined before rooms listed themselves (2026-12-19), and
-   hasn't connected to since, isn't listed, so it keeps them; so does one made before rooms kept their own id, until they
+   that room. Known limits: a request to join taken by a relay from before requests were noted (yoke.is's
+   deploy of 2026-12-26 06:06 UTC and every one before it) goes only when it runs out, 30 days after it
+   was made, and so does one whose room restarted as it was noted, unless they ask again; a room someone
+   joined before rooms listed themselves (2026-12-19), and hasn't connected to since, isn't listed, so it keeps them; so does one made before rooms kept their own id, until they
    connect to it again; an invite to an address they added after the room last asked Clerk goes only when it runs
-   out; while a deploy has a new Worker ask a directory still on older code, a deletion answers 502
+   out; a project they had been taken out of, or left with no device chain of theirs in it,
+   can drop off the list the next time their projects are listed (`GET /api/projects`), and then its log
+   keeps their name, which `GET /members` still gives as `former`; while a deploy has a new Worker ask a directory still on older code, a deletion answers 502
    `joined_projects_failed` and works once the directory is new too; and deletion reaches only the relay
    the app deletes through, so rooms on another relay (`relay-staging.yoke.is`) keep them.
 4. Next, the person's directory is marked deleted, and the item and video links shared from every
@@ -1389,8 +1530,10 @@ handler. An account already started keeps its balance. The grant is never renewe
 It goes once per mailbox, not per account: before the first entry the relay reads the
 person's verified addresses from Clerk and grants nothing when any of their mailboxes
 (lowercased, without a `+tag`, and without dots at Gmail) is marked as having had a
-grant, then marks them. Deleting an account whose ledger had the grant marks them too,
-so a new account with the same mailbox starts at zero. Each mark is a `CreditAccount`
+grant, then marks them. An account whose ledger had its grant before mailboxes were marked
+has them marked the next time it is used: at most one try an hour until one succeeds, and
+the request goes on whatever Clerk answers. Deleting an account whose ledger had the grant
+marks them too, so a new account with the same mailbox starts at zero. Each mark is a `CreditAccount`
 object named `signup-mailbox:` and the HMAC-SHA-256, in hex, of the mailbox under the
 Worker secret `SIGNUP_MAILBOX_KEY`, so a guessed address can't be matched to a record
 without that key. It stores no address, only the user id that claimed it, and is kept
@@ -1401,7 +1544,14 @@ an account whose ledger started with the grant keeps every claim its requests ma
 and one that started without it gives them back.
 
 While Clerk can't be read, or the person has no verified address, routes that would
-start the ledger refuse the request and decide nothing. Without `SIGNUP_MAILBOX_KEY`
+start the ledger refuse the request and decide nothing. For no verified address every one of
+them (credits, read-aloud, Memory and deploys) answers 409 `verified_email_required`, and the
+app asks the person to verify one at `/sign-in/verify-email#<user id>` on the same relay: Clerk
+emails a code to an address already on the account and marks it verified, and the page says so when
+the browser is logged in to another account than the app. A banned, locked or unknown user gets the
+route's ordinary failure instead. Those tries are limited per person (`credits-start:<user>` on `ROOMS_RL`),
+before Clerk is asked: past the limit `GET /api/credits` answers 429, and the other routes
+their ordinary failure. Without `SIGNUP_MAILBOX_KEY`
 they do the same, and the relay logs `sign-up grant refused: SIGNUP_MAILBOX_KEY is not
 set`; deleting an account then still goes ahead, keeping no mark for its mailboxes, and
 logs that too. Changing the key forgets

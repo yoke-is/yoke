@@ -100,9 +100,10 @@ try {
     assert.equal(await page.locator('nav.side .project-switch .name-text').innerText(), lastName, 'picking it switches to it');
     await page.close();
   } catch (e) {
-    failures.push(`${width}x${height}: ${e.message}`);
+    failures.push(e);
+    console.log(`${width}x${height} FAILED: ${e.message}`);
   }
-  assert.deepEqual(failures, []);
+  if (failures.length) throw failures[0];
 } finally {
   await browser.close();
 }

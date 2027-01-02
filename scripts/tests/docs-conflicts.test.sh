@@ -65,13 +65,15 @@ sed -i.bak -e 's/^- two$/- two, as this branch says/' -e 's/^- four, as main say
 rm -f "$tmp/work/AGENTS.md.bak"
 g commit -q -am mine
 
-# gh stand-in: prints $tmp/gh.json, or fails while $tmp/gh.fail exists; logs each call.
+# gh stand-in: prints as many pull requests of $tmp/gh.json as --limit asks for, or fails while
+# $tmp/gh.fail exists; logs each call.
 mkdir -p "$tmp/bin"
 cat > "$tmp/bin/gh" <<EOF
 #!/bin/bash
 echo "gh \$*" >> "$tmp/gh.log"
 [ -e "$tmp/gh.fail" ] && { echo "gh: HTTP 502" >&2; exit 1; }
-cat "$tmp/gh.json"
+while [ \$# -gt 0 ] && [ "\$1" != --limit ]; do shift; done
+jq --argjson n "\$2" '.[:\$n]' "$tmp/gh.json"
 EOF
 chmod +x "$tmp/bin/gh"
 # PR 13 lists 100 other files, gh's cap, so only git can say it changes AGENTS.md.
@@ -119,6 +121,22 @@ lacks "$out" "line 5: - two" "before 'two' conflicts with PR 11"
 lacks "$out" "line 6: - three" "after 'two' conflicts with PR 11"
 lacks "$out" "line 9: - six" "before 'six' conflicts with PR 13"
 lacks "$out" "end of section" "after 'six' conflicts with PR 13"
+
+# A busy repository: PR 11 comes after 600 others, and its conflict is still found.
+cp "$tmp/gh.json" "$tmp/few.json"
+jq '[range(600) | {number: (1000 + .), headRefOid: "none", files: [{path: "other.txt"}]}] + .' "$tmp/few.json" > "$tmp/gh.json"
+git -C "$tmp/clone" checkout -q mine
+out=$(run AGENTS.md)
+code=$?
+[ "$code" -eq 1 ] && ok "reads past 600 open PRs" || bad "exit $code with 604 open PRs, want 1"
+has "$out" "NEW CONFLICT #11 at ${a:0:8} in AGENTS.md" "names the conflicting PR after 600 others"
+jq '[range(5000) | {number: (1000 + .), headRefOid: "none", files: []}] + .' "$tmp/few.json" > "$tmp/gh.json"
+out=$(run AGENTS.md)
+code=$?
+[ "$code" -eq 2 ] && ok "exits 2 when the list may be cut short" || bad "exit $code at the limit, want 2"
+has "$out" "the list may be cut short" "says the list may be cut short"
+cp "$tmp/few.json" "$tmp/gh.json"
+git -C "$tmp/clone" checkout -q --detach origin/main
 
 out=$(run AGENTS.md --section "Nowhere")
 code=$?

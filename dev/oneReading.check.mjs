@@ -3,13 +3,13 @@
 // listed in the Inbox's Tasks that need you. The host answers it with a button or its key, takes that
 // back, and under Stop the card says agents are told after Resume.
 //   python3 scripts/check-ui.py -- node dev/oneReading.check.mjs OUT_DIR
+import { screenshotFolder } from './screenshotFolder.mjs';
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import { openReplies } from './threadFixture.mjs';
 
-const out = process.argv[2] ?? 'evidence/one-reading';
-await mkdir(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
+
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
@@ -80,7 +80,11 @@ try {
   await boardCard.waitFor();
   assert.equal(await page.locator("section.lane[aria-label='Blocked'] .card[data-bead-id='yoke-7k2.6']").count(), 1, 'the held task is in Blocked');
   assert.match(await boardCard.locator('p.why.needs-you').innerText(), /Two people's asks need one reading/);
-  const red = await boardCard.locator('.task-id-pill .dot').evaluate((el) => getComputedStyle(el).backgroundColor);
+  // Found and read in one step: the Board can redraw between two, and a mark that has left the page has no colour.
+  const red = await (await page.waitForFunction(() => {
+    const dot = document.querySelector(".board-view .card[data-bead-id='yoke-7k2.6'] .task-id-pill .dot");
+    return dot && getComputedStyle(dot).backgroundColor;
+  })).jsonValue();
   assert.equal(red, 'rgb(166, 27, 27)', `the held task's mark is red, got ${red}`);
   await page.screenshot({ path: `${out}/board.png` });
   await boardCard.click();

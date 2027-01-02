@@ -31,7 +31,7 @@ const card = vi.hoisted(() => ({ openInboxCard: vi.fn() }));
 vi.mock("./inboxCard", () => card);
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: () => false }));
 vi.mock("../statusLights", () => ({ lightOf: () => null, lightBesidesInbox: () => null }));
-vi.mock("../room", () => ({ heldRequests: () => [], answerHeld: vi.fn() }));
+vi.mock("../room", () => ({ heldRequests: () => [], addedHires: () => [], answerHeld: vi.fn() }));
 
 const bead = (id: string, title: string, priority = 2): Bead => ({ id, title, description: "", status: "blocked", issue_type: "task", priority, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
 const note = (text: string): Comment[] => [{ author: "kim", text, created_at: "2026-12-18T09:00:00Z" }];
@@ -93,12 +93,22 @@ it("Review opens the approval card, whose Open on the Board opens the task; the 
   const { inboxView } = await inbox();
   const ask = inboxView().querySelectorAll(".merge-ask")[1];
   expect(text(ask)).not.toContain("Approve");
+  expect(ask.querySelector<HTMLElement>(".merge-review")!.dataset.focusKey, "focus comes back to it when the card closes").toMatch(/^inbox:merge:/);
   press(ask, "Review");
   const [source] = card.openInboxCard.mock.calls[0];
   expect(source).toMatchObject({ kind: "task", news: { project: "p", id: "t-1", title: "Show the total" } });
   source.discuss();
   expect(app.select).toHaveBeenCalledWith("p");
   expect(board.landOn).toHaveBeenCalledWith("t-1", false);
+});
+
+it("a merge's title opens its task over the Inbox, in its own project", async () => {
+  const { inboxView } = await inbox();
+  const { inboxTaskRequest, clearChatTask } = await import("./chatTaskPanel");
+  press(inboxView().querySelectorAll(".merge-ask")[0], "Sort the list");
+  expect(inboxTaskRequest()).toMatchObject({ project: "q", id: "u-1" });
+  expect([card.openInboxCard.mock.calls, app.setMode.mock.calls, app.select.mock.calls]).toEqual([[], [], []]);
+  clearChatTask();
 });
 
 it("an approved merge leaves the section once its task is read again", async () => {

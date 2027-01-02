@@ -1,7 +1,9 @@
 //! Best-effort outbound screen: prefer hiding a suspicious word (including
 //! hashes/paths) to leaking a key. This cannot recognize every secret. Keep the
-//! policy in sync with secretRedaction.ts and the shared fixtures.
+//! policy in sync with secretRedaction.ts and the shared fixtures; only this side
+//! looks past a terminal's codes so far.
 
+use crate::redact::{terminal_codes, CODE_READ_AS};
 use regex::Regex;
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -100,16 +102,16 @@ const STRICT_PREFIXES: &[&str] = &[
 ];
 
 fn strict_prefixed(word: &str) -> bool {
+    let telling = |b: &u8| b.is_ascii_uppercase() || b.is_ascii_digit();
+    let last = word.as_bytes().iter().rposition(telling);
     STRICT_PREFIXES.iter().any(|prefix| {
         word.match_indices(prefix).any(|(at, _)| {
-            let tail = &word[at + prefix.len()..];
+            let tail = at + prefix.len();
             (at == 0
                 || !(word.as_bytes()[at - 1].is_ascii_alphanumeric()
                     || word.as_bytes()[at - 1] == b'_'))
-                && tail.len() >= 8
-                && tail
-                    .bytes()
-                    .any(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                && word.len() - tail >= 8
+                && last.is_some_and(|last| last >= tail)
         })
     })
 }
@@ -147,20 +149,18 @@ pub fn spans(text: &str, strict: bool) -> Vec<Range<usize>> {
     } else {
         Vec::new()
     };
+    // Each is dropped as it is passed.
+    let mut pem = pem.into_iter().peekable();
     let is_word = |c: char| c.is_ascii_alphanumeric() || "_+/=-".contains(c);
     let mut at = 0;
     while let Some(c) = text[at..].chars().next() {
-        if let Some(block) = pem.iter().find(|r| r.start == at) {
-            out.push(block.clone());
+        if let Some(block) = pem.next_if(|r| r.start == at) {
             at = block.end;
+            out.push(block);
             continue;
         }
         let rest = &text[at..];
-        let stop = pem
-            .iter()
-            .find(|r| r.start > at)
-            .map_or(text.len(), |r| r.start)
-            - at;
+        let stop = pem.peek().map_or(text.len(), |r| r.start) - at;
         let (len, hide) = match public_link(rest).filter(|_| !strict) {
             Some((link, id)) => (link.len(), prefixed(id)),
             None if is_word(c) => {
@@ -189,16 +189,78 @@ pub fn spans(text: &str, strict: bool) -> Vec<Range<usize>> {
     out
 }
 
-pub fn redact(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    for span in spans(text, false) {
-        out.push_str(&text[at..span.start]);
-        out.push_str(MARKER);
-        at = span.end;
+/// The most codes after one that a stretch of text read from it goes on past, within its line, so what
+/// reading a line of many colours costs stays bounded.
+const CODES_READ: usize = 8;
+
+/// What `find` finds in `text`, however a terminal's codes in it are read, as byte ranges of it, not
+/// sorted. A colour's code ends in a letter, which joins a key after it, and one inside a key splits
+/// it. So the text is read as written, with each code as the end of a word, and with the codes left
+/// out: whole, and from each code between two parts of a word on, for a key with one on both sides.
+pub(crate) fn past_codes(
+    text: &str,
+    find: impl Fn(&str) -> Vec<Range<usize>>,
+) -> Vec<Range<usize>> {
+    let mut hits = find(text);
+    let Some((coded, map)) = terminal_codes(text) else {
+        return hits;
+    };
+    let original = |r: Range<usize>| map[r.start].start..map[r.end - 1].end;
+    hits.extend(find(&coded).into_iter().map(original));
+    let mut without = |stretch: Range<usize>| {
+        let mut left = String::with_capacity(stretch.len());
+        let mut went = Vec::with_capacity(stretch.len());
+        for (at, c) in coded[stretch.clone()].char_indices() {
+            if c != CODE_READ_AS {
+                left.push(c);
+                went.extend((0..c.len_utf8()).map(|b| stretch.start + at + b));
+            }
+        }
+        let found = find(&left).into_iter();
+        hits.extend(found.map(|r| original(went[r.start]..went[r.end - 1] + 1)));
+    };
+    without(0..coded.len());
+    let mut before = false;
+    for (at, c) in coded.char_indices() {
+        if c != CODE_READ_AS {
+            before = c.is_ascii_alphanumeric() || c == '_';
+            continue;
+        }
+        let from = at + c.len_utf8();
+        if before && !coded[from..].starts_with(CODE_READ_AS) {
+            let mut codes = 0;
+            let end = coded[from..].find(|c: char| {
+                codes += usize::from(c == CODE_READ_AS);
+                c == '\n' || codes > CODES_READ
+            });
+            without(from..end.map_or(coded.len(), |len| from + len));
+        }
     }
-    out.push_str(&text[at..]);
+    hits
+}
+
+/// `text` with each of `hide`, byte ranges of it in any order, as one `mark`. A part of what
+/// another one hid adds no second marker.
+pub(crate) fn marked(text: &str, mut hide: Vec<Range<usize>>, mark: &str) -> String {
+    hide.sort_by_key(|r| r.start);
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for r in hide {
+        if r.end <= done {
+            continue;
+        }
+        if r.start >= done {
+            out.push_str(&text[done..r.start]);
+            out.push_str(mark);
+        }
+        done = r.end;
+    }
+    out.push_str(&text[done..]);
     out
+}
+
+pub fn redact(text: &str) -> String {
+    marked(text, past_codes(text, |t| spans(t, false)), MARKER)
 }
 
 /// The groups a shape in [`LABELLED`] names its value with; `o` follows an option, and
@@ -413,22 +475,7 @@ pub fn redact_for_memory(text: &str) -> String {
         }
         at += len;
     }
-    hide.sort_by_key(|r| r.start);
-    let mut out = String::with_capacity(text.len());
-    let mut done = 0;
-    for r in hide {
-        if r.end <= done {
-            continue;
-        }
-        // A part of what the last one hid adds no second marker.
-        if r.start >= done {
-            out.push_str(&text[done..r.start]);
-            out.push_str(MARKER);
-        }
-        done = r.end;
-    }
-    out.push_str(&text[done..]);
-    out
+    marked(text, hide, MARKER)
 }
 
 /// `lines` with each secret-looking word replaced by [`MARKER`], a word a terminal wrapped onto
@@ -461,32 +508,20 @@ pub fn redact_lines_glued(lines: &[&str], part: impl Fn(&str) -> &str) -> Vec<St
             (start..start + core.len(), at)
         })
         .collect();
-    let across = spans(&glued, false);
+    let across = past_codes(&glued, |t| spans(t, false));
     lines
         .iter()
         .zip(&cores)
         .map(|(l, (core, at))| {
             let end = at + core.len();
-            let mut hide = spans(l, false);
+            let mut hide = past_codes(l, |t| spans(t, false));
             hide.extend(
                 across
                     .iter()
                     .filter(|s| s.start < end && s.end > *at)
                     .map(|s| core.start + s.start.max(*at) - at..core.start + s.end.min(end) - at),
             );
-            hide.sort_by_key(|r| r.start);
-            let mut out = String::with_capacity(l.len());
-            let mut done = 0;
-            for r in hide {
-                if r.end <= done {
-                    continue;
-                }
-                out.push_str(&l[done..r.start.max(done)]);
-                out.push_str(MARKER);
-                done = r.end;
-            }
-            out.push_str(&l[done..]);
-            out
+            marked(l, hide, MARKER)
         })
         .collect()
 }
@@ -726,6 +761,121 @@ mod tests {
             ["x [REDACTED SECRET] y", "plain words here"]
         );
         assert!(redact_lines(&[]).is_empty());
+    }
+
+    /// The ways a text is screened here past a terminal's codes: whole, and its lines glued trimmed or whole.
+    fn screens(text: &str) -> [(&'static str, String); 3] {
+        let lines: Vec<&str> = text.split('\n').collect();
+        fn whole(line: &str) -> &str {
+            line
+        }
+        [
+            ("redact", redact(text)),
+            ("redact_lines", redact_lines(&lines).join("\n")),
+            ("whole lines", redact_lines_glued(&lines, whole).join("\n")),
+        ]
+    }
+
+    #[test]
+    fn a_key_beside_a_terminal_code_or_split_by_one_is_hidden_on_every_screen() {
+        for code in crate::redact::tests::CODES {
+            for (a, b) in [
+                ("ghp_ABCDEF", "GHIJKLMNOPQRSTUVWX"),
+                ("AKIAABCD", "EFGHIJKLMNOP"),
+            ] {
+                for (screen, out) in screens(&format!("see {code}{a}{b}\u{1b}[0m done")) {
+                    assert_eq!(
+                        out,
+                        format!("see {code}{MARKER}\u{1b}[0m done"),
+                        "{screen} {code:?}"
+                    );
+                }
+                for text in [
+                    format!("see {a}{code}{b} done"),
+                    format!("so{code}{a}{b}{code}more"),
+                    format!("so{code}{a}\u{1b}[7m{b}{code}more"),
+                ] {
+                    for (screen, out) in screens(&text) {
+                        assert!(
+                            !out.contains(a) && !out.contains(b),
+                            "{screen} {text:?}: {out:?}"
+                        );
+                        assert!(out.ends_with("done") || out.ends_with(MARKER), "{out:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_coloured_key_wrapped_onto_the_next_line_is_hidden_on_both() {
+        for code in crate::redact::tests::CODES {
+            for text in [
+                format!("see {code}AKIAABCD\nEFGHIJKLMNOP{code} done"),
+                format!("see AKIAABCD{code}\n{code}EFGHIJKLMNOP done"),
+            ] {
+                // Only these two glue lines.
+                for (screen, out) in &screens(&text)[1..] {
+                    assert!(
+                        !out.contains("ABCD") && !out.contains("EFGH"),
+                        "{screen} {text:?}: {out:?}"
+                    );
+                    assert!(out.starts_with("see ") && out.ends_with(" done"), "{out:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_coloured_key_that_starts_a_line_is_hidden_though_the_line_before_ends_in_a_word() {
+        for code in crate::redact::tests::CODES {
+            let text = format!("and so\nAKIAABCD{code}EFGHIJKLMNOP done");
+            for (screen, out) in screens(&text) {
+                assert_eq!(out, format!("and so\n{MARKER} done"), "{screen} {code:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_whose_first_letter_could_end_a_code_is_hidden_on_every_screen() {
+        for cut in ["\u{1b}[", "\u{1b}("] {
+            for (screen, out) in screens(&format!("{cut}AKIAABCDEFGHIJKLMNOP done")) {
+                assert_eq!(out, format!("{cut}{MARKER} done"), "{screen}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_in_a_line_of_many_colours_is_hidden_and_the_rest_stays() {
+        let line =
+            "\u{1b}[34msrc\u{1b}[0m/\u{1b}[1mmain\u{1b}[0m.\u{1b}[33mrs\u{1b}[0m ".repeat(12);
+        let key = "so\u{1b}[31mghp_ABCDEF\u{1b}[1mGHIJKLMNOPQRSTUVWX\u{1b}[0m";
+        for (screen, out) in screens(&format!("{line}{key} ok")) {
+            assert_eq!(
+                out,
+                format!("{line}so\u{1b}[31m{MARKER}\u{1b}[0m ok"),
+                "{screen}"
+            );
+        }
+    }
+
+    #[test]
+    fn coloured_text_with_no_key_is_unchanged_on_every_screen() {
+        let listing =
+            "\u{1b}[34msrc\u{1b}[0m/\u{1b}[1mmain\u{1b}[0m.\u{1b}[33mrs\u{1b}[0m ".repeat(20);
+        for said in [
+            listing.as_str(),
+            "\u{1b}[1m\u{1b}[32m    Finished\u{1b}[0m `dev` profile in 3.20s",
+            "test redact::tests::x ... \u{1b}[32mok\u{1b}(B\u{1b}[m",
+            "\u{1b}[31m-old\u{1b}[m\n\u{1b}[32m+new\u{1b}[m",
+            "rate(http_requests_total[5m]) > 3, left[mid:hi] and a[m[K]",
+            "cut short \u{1b}[31",
+            "\u{1b}[31",
+        ] {
+            for (screen, out) in screens(said) {
+                assert_eq!(out, said, "{screen}");
+            }
+        }
     }
 
     #[test]
