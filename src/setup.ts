@@ -109,13 +109,12 @@ function leave() {
   state.setup = false;
 }
 
-/** Saves `answer`, now that agents have started, and gives what to say if that failed. Leaving setup
- *  meanwhile drops it. */
+/** Saves `answer` and gives what to say if that failed. Leaving setup meanwhile drops it. */
 async function saveAnswer(answer: typeof autonomy): Promise<string | null> {
   try {
     await answer?.save(() => autonomy === answer);
   } catch (e) {
-    if (autonomy === answer) return `Yoke didn't save how much your agents may do without asking, so the setting stays as it was. Change it in Settings, under Autonomy. (${toUiError(e).message})`;
+    if (autonomy === answer) return `${trouble("Yoke didn't save how much your agents may do without asking", e).say} The setting stays as it was: change it in Settings, under Autonomy.`;
   }
   return null;
 }
@@ -205,9 +204,18 @@ function ownProject(): Project | undefined {
   return own.find((p) => p.id === state.selected) ?? own[0];
 }
 
-function openOwn(p: Project) {
+/** `answer` is the one setup asked for: agents may run already, so opening a project keeps it too. */
+async function openOwn(p: Project, answer: typeof autonomy) {
+  let unsaved: string | null = null;
+  if (answer) {
+    working = "open";
+    render();
+    unsaved = await saveAnswer(answer);
+    working = null;
+  }
   leave();
   select(p.id);
+  if (unsaved) showNotice(unsaved);
 }
 
 async function openSous() {
@@ -296,7 +304,9 @@ export function setupView(): HTMLElement {
   const failed = error ?? (mine ? null : openError);
   const waiting = state.projects.filter(withoutAgents);
   if (making) (storage ??= projectStorage()).element.disabled = busy;
-  if (autonomy) autonomy.element.disabled = busy;
+  // Asked where agents can be started.
+  const asked = making || (ready && waiting.length > 0) ? autonomy : null;
+  if (asked) asked.element.disabled = busy;
   const at = (s: Step) => (SHOWN.includes(s.id) ? SHOWN.indexOf(s.id) : SHOWN.length);
   const shown = [...steps].sort((a, b) => at(a) - at(b));
   // The last row's first button is what finishing setup takes; the keyboard goes there.
@@ -319,8 +329,7 @@ export function setupView(): HTMLElement {
       ? h("p", { class: "note" }, "Sign in in the Terminal window, then come back. ", checkAgain("setup-check"))
       : null,
     checkError ? problem(checkError, checkAgain("setup-recheck")) : null,
-    // Asked where agents can be started.
-    making || (ready && waiting.length > 0) ? autonomy?.element : null,
+    asked?.element,
     making ? h("div", { class: "add-form" }, storage?.fold) : null,
     // Why a folder didn't open is moot once there is a project.
     failed ? problem(failed) : null,
@@ -331,7 +340,7 @@ export function setupView(): HTMLElement {
       "div",
       { class: "actions" },
       ready ? null : last(all ? "Installing…" : "Install what's missing", () => void installAll(), steps.length === 0),
-      mine && ready ? last(`Open ${mine.name}`, () => openOwn(mine)) : null,
+      mine && ready ? last(`Open ${mine.name}`, () => void openOwn(mine, asked)) : null,
       ...(ready ? waiting.map((p) => focusKeyed(disable(button(working === p.id ? "Starting…" : `Start agents in ${p.name}`, () => void startAgents(p), "btn"), busy), `setup-start-${p.id}`)) : []),
       // Not before the projects are read: there may be one already.
       making ? last(working === "open" ? "Opening…" : "Choose a folder and open its lead agent…", () => void openSous(), !state.loaded) : null,

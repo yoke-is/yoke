@@ -92,6 +92,9 @@ try {
   assert.equal(await none.count(), 1, 'nobody asked for agents yet');
   await none.getByRole('button', { name: 'Bring your own agents' }).click();
   await setup.getByText("Starting a project's agents tells Claude to trust its folder").waitFor();
+  assert.equal(await setup.getByRole('radio', { checked: true }).count(), 1, 'asked how much they may do');
+  const go = await setup.getByRole('button', { name: 'Start agents in Garden', exact: true }).boundingBox();
+  assert.ok(go.y + go.height < 820, 'the button that starts agents shows without scrolling');
   await shot('9b-start-agents');
   await setup.getByRole('button', { name: 'Start agents in Garden', exact: true }).click();
   await page.locator('aside.panel ul.agents li').first().waitFor();

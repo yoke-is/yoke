@@ -52,17 +52,17 @@
 .first-run-mark { width: 24px; height: 24px; display: grid; place-items: center; border: 2px solid var(--rule-strong); border-radius: 50%; background: var(--white); }
 .first-run-parts .done .first-run-mark { border-color: var(--ok-text); color: var(--ok-text); }
 .first-run-setup .add-form { width: auto; }
-/* Ready: a folder is all that's left to choose, so what the parts are for goes and the list closes up: the button that opens one still shows. */
-.first-run-setup:has(.project-storage) :is(.first-run-kinds, .first-run-agents + .note, .first-run-parts p:not(.error)) { display: none; }
-.first-run-setup:has(.project-storage) .first-run-agents { margin-top: 20px; padding-top: 16px; }
-.first-run-setup:has(.project-storage) .first-run-tally { margin-top: 6px; }
-.first-run-setup:has(.project-storage) .first-run-scroll { padding-block: 24px; }
-.first-run-setup:has(.project-storage) .first-run-card:first-child { padding-block: 26px; }
-.first-run-setup:has(.project-storage) .first-run-parts li { padding: 8px 0; }
+/* Ready: agents can start, so what the parts are for goes and the list closes up: the button that opens one still shows. */
+.first-run-setup:has(.project-storage, .setup-autonomy) :is(.first-run-kinds, .first-run-agents + .note, h1 + .note, .first-run-parts p:not(.error)) { display: none; }
+.first-run-setup:has(.project-storage, .setup-autonomy) .first-run-agents { margin-top: 20px; padding-top: 16px; }
+.first-run-setup:has(.project-storage, .setup-autonomy) .first-run-tally { margin-top: 6px; }
+.first-run-setup:has(.project-storage, .setup-autonomy) .first-run-scroll { padding-block: 24px; }
+.first-run-setup:has(.project-storage, .setup-autonomy) .first-run-card:first-child { padding-block: 26px; }
+.first-run-setup:has(.project-storage, .setup-autonomy) .first-run-parts li { padding: 8px 0; }
 .first-run-setup .project-storage { margin-top: 6px; }
 /* How much agents may do without asking: each choice beside its button. */
-/* The question takes the room of the parts that are ready, which the line above counts, so the button that opens a folder still shows. */
-.first-run-setup:has(.project-storage):has(.setup-autonomy) .first-run-parts .done { display: none; }
+/* The question takes the room of the parts that are ready, which the line above counts, so the button that starts agents still shows. */
+.first-run-setup:has(.setup-autonomy) .first-run-parts .done { display: none; }
 .setup-autonomy { min-width: 0; margin: 18px 0 14px; padding: 0; border: 0; display: grid; gap: 10px; }
 .setup-autonomy legend { padding: 0; margin-bottom: 10px; font-weight: 600; }
 .setup-autonomy label { display: flex; align-items: baseline; gap: 8px; }

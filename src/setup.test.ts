@@ -413,6 +413,18 @@ describe("host setup", () => {
       expect(order.indexOf("set_risk_levels")).toBeGreaterThan(order.indexOf("give_own_team"));
     });
 
+    it("keeps the answer when a project that has its agents is opened instead, and asks nothing of one alone", async () => {
+      const shop = { id: "o", name: "Shop", folder: "/shop", kitchen: { host: "local", name: "shop" } };
+      for (const [projects, saved] of [[[shop, garden], [{ ...LEVELS, autonomy: "intern", ask_before_merging_at: "low" }]], [[shop], []]] as const) {
+        await ready();
+        Object.assign(app.state, { projects });
+        if (saved.length) choose("intern");
+        press("Open Shop");
+        await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("o"));
+        expect(saves()).toEqual(saved);
+      }
+    });
+
     it("doesn't ask where no agents are left to start", async () => {
       await ready();
       Object.assign(app.state, { projects: [{ ...garden, kitchen: { host: "local", name: "garden" } }] });
@@ -454,7 +466,7 @@ describe("host setup", () => {
       await ready({ set_risk_levels: () => { throw { kind: "failed", message: "disk full" }; } });
       choose("intern");
       press(OPEN);
-      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith("Yoke didn't save how much your agents may do without asking, so the setting stays as it was. Change it in Settings, under Autonomy. (disk full)"));
+      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith("Yoke didn't save how much your agents may do without asking. Try again, and use Report a problem if it keeps happening. The setting stays as it was: change it in Settings, under Autonomy."));
       expect(app.select).toHaveBeenCalledWith("p1");
     });
 
@@ -475,7 +487,7 @@ describe("host setup", () => {
       choose(level);
       saved = { ...LEVELS, autonomy: "yolo", ask_before_merging_at: "very-high" };
       press(OPEN);
-      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith(expect.stringContaining("the setting stays as it was. Change it in Settings, under Autonomy. (A level was chosen there since setup asked.)")));
+      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith(expect.stringContaining("Yoke didn't save how much your agents may do without asking: A level was chosen in Settings since setup asked. The setting stays as it was")));
       expect(saves()).toEqual([]);
     });
   });
