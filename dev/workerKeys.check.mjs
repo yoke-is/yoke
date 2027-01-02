@@ -2,11 +2,10 @@
 // is saved by name, survives redraws while it is typed, and is nowhere on the page once saved.
 //   python3 scripts/check-ui.py -- node dev/workerKeys.check.mjs OUT_DIR
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import { screenshotFolder } from "./screenshotFolder.mjs";
 import { chromium } from "playwright-core";
 
-const out = process.argv[2] ?? "evidence/worker-keys";
-await mkdir(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
 const browser = await chromium.launch({ headless: true });
 const KEY = "sk_test_made-up-key-for-this-check";
 try {

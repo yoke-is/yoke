@@ -18,6 +18,19 @@ export function onItsWay(p: Project): boolean {
   return !!v && isGuestIn(p.id) && v.admitted && !shutOut(v) && !v.problem && v.connected && v.host_online;
 }
 
+/** Whether the project's first word came: its agents, or that none are running. */
+function heard(p: Project): boolean {
+  const status = state.status.get(p.id);
+  return !!status && typeof status === "object" && ("agents" in status || status.kind === "agents_closed");
+}
+
+/** What the Board says of a joined project's tasks that haven't come; null when they can't now. The host
+ *  sends them ahead of its agents, so agents without tasks can mean it has none set up. */
+export function tasksAwaited(p: Project): string | null {
+  if (!onItsWay(p)) return null;
+  return heard(p) ? "No tasks have come yet." : "Loading tasks…";
+}
+
 /** In place of a joined project's empty view: that this guest waits to be let in, or, in the chat of
  *  one let in, that nothing has come from the project yet. Null once there is anything to show. */
 export function waitingRoom(p: Project, where: "chat" | "board" | "library"): HTMLElement | null {
@@ -34,9 +47,7 @@ export function waitingRoom(p: Project, where: "chat" | "board" | "library"): HT
   }
   // The agents, or that none are running, come with the project's first word, even when nobody has
   // written in its chat.
-  const status = state.status.get(p.id);
-  const heard = !!status && typeof status === "object" && ("agents" in status || status.kind === "agents_closed");
-  return where === "chat" && onItsWay(p) && !heard
+  return where === "chat" && onItsWay(p) && !heard(p)
     ? h("p", { class: "muted", role: "status" }, "Loading the chat…")
     : null;
 }

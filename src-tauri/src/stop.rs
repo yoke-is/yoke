@@ -176,8 +176,14 @@ pub struct StopState {
     pub running: Vec<String>,
     /// Each project kitchen and where the stop left it.
     pub kitchens: Vec<KitchenStop>,
-    /// Local cleanup is complete and every kitchen has answered or timed out. Resume may run.
+    /// `swept`, and nothing is still `finishing`. Resume may run.
     pub settled: bool,
+    /// Local cleanup is complete and every kitchen has answered or timed out.
+    #[serde(skip)]
+    pub swept: bool,
+    /// Work that had begun and can't be called back, which the stop waits for.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub finishing: Vec<String>,
     /// A pass over the project kitchens has finished during this stop.
     pub checked: bool,
     /// Why the project kitchens couldn't be found.
@@ -230,6 +236,24 @@ struct Passing<'a>(&'a AtomicUsize);
 impl Drop for Passing<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Work a stop can't call back once it has begun, named in `StopState::finishing` until dropped: a
+/// stop isn't settled, and Resume waits, while any is held.
+pub struct UnderWay(Arc<Stop>, &'static str);
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        {
+            let mut held = self.0.held();
+            if let Some(i) = held.iter().position(|w| *w == self.1) {
+                held.swap_remove(i);
+            }
+        }
+        if self.0.is_stopped() {
+            self.0.changed();
+        }
     }
 }
 
@@ -302,6 +326,8 @@ pub struct Stop {
     cleanup: OnceLock<Watcher>,
     /// Suspend passes and local cleanup still running. Resume waits for both.
     passing: AtomicUsize,
+    /// What each `UnderWay` still held is for. Resume waits for these too.
+    under_way: Mutex<Vec<&'static str>>,
     /// Kitchens a Resume suspended and hasn't reopened yet, as `REOPEN_FILE` holds them: no
     /// problem while a reopen is under way, the reason once one failed.
     reopening: Mutex<Vec<KitchenStop>>,
@@ -404,6 +430,7 @@ impl Stop {
             starting: Starting::default(),
             cleanup: OnceLock::new(),
             passing: AtomicUsize::new(0),
+            under_way: Mutex::new(Vec::new()),
             reopening: Mutex::new(reopening),
             dropped: Mutex::new(Vec::new()),
             watchers: Mutex::new(Vec::new()),
@@ -524,6 +551,18 @@ impl Stop {
         move || !me.is_stopped() && me.stops.load(Ordering::SeqCst) == before
     }
 
+    fn held(&self) -> std::sync::MutexGuard<'_, Vec<&'static str>> {
+        self.under_way.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Count work as under way; `what` names it for people. Take it before asking whether anything
+    /// is stopped: then either the answer is yes, or a stop that comes later isn't settled until
+    /// this is dropped.
+    pub fn under_way(self: &Arc<Self>, what: &'static str) -> UnderWay {
+        self.held().push(what);
+        UnderWay(Arc::clone(self), what)
+    }
+
     /// The stop as something pressed now sees it, for as long as that takes.
     pub fn pressed(&self) -> Pressed<'_> {
         Pressed {
@@ -552,8 +591,11 @@ impl Stop {
             .collect::<Vec<_>>();
         let checked = saved.as_ref().is_some_and(|s| s.checked);
         let kitchens_problem = saved.as_ref().and_then(|s| s.kitchens_problem.clone());
-        let settled = self.passing.load(Ordering::SeqCst) == 0
+        let swept = self.passing.load(Ordering::SeqCst) == 0
             && kitchens.iter().all(|k| k.result != Outcome::Pending);
+        let mut finishing: Vec<String> = self.held().iter().map(|w| w.to_string()).collect();
+        finishing.sort();
+        finishing.dedup();
         let reopening = self.reopening().clone();
         StopState {
             stopped: saved.is_some(),
@@ -561,7 +603,9 @@ impl Stop {
             by: saved.map(|s| s.by),
             running: STILL_RUNNING.iter().map(|s| s.to_string()).collect(),
             kitchens,
-            settled,
+            settled: swept && finishing.is_empty(),
+            swept,
+            finishing,
             checked,
             kitchens_problem,
             not_reopened: reopening
@@ -974,6 +1018,7 @@ impl Stop {
             };
             // Another stop, pressed while this waited its turn, isn't the one to resume.
             if self.passing.load(Ordering::SeqCst) > 0
+                || !self.held().is_empty()
                 || self.stops.load(Ordering::SeqCst) != seen
                 || pending(s)
             {
@@ -1436,6 +1481,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("knightwatch_pulls", "read open pull requests"),
     ("knightwatch_review", "review a pull request"),
     ("knightwatch_setup", "check Knightwatch setup"),
+    ("merge_queue_jump", "move a pull request to the front"),
     ("orphan_previews", "check for previews of removed projects"),
     ("orphan_take_down", "take a preview down"),
     ("page_preview_share", "share a preview"),
@@ -1658,6 +1704,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "deploy_inspect",
     "deploy_merged_count",
     "deploy_note_read",
+    "merge_queue",
+    "merge_queue_undo",
     "nearby_macs",
     "node_agent_stop",
     // Ends an agent, as `node_agent_stop` does.

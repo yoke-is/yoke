@@ -54,7 +54,10 @@ case "$op" in
   *) exit 64 ;;
 esac
 if [ -e "$w" ]; then echo waiting
-elif [ -e "$t" ]; then echo taken
+elif [ -e "$t" ]; then
+  # Moving a file changes the time its entry last changed, so that is when it was taken. One more
+  # second, as both times are whole ones.
+  c=$(stat -f %c "$t" 2>/dev/null) && echo "taken $(( $(date +%s) - c + 1 ))" || echo taken
 elif [ -e "$x" ]; then echo withdrawn
 else echo nowhere; fi
 "#;
@@ -63,11 +66,17 @@ else echo nowhere; fi
 pub fn place(said: &str) -> Place {
     match said.trim() {
         "waiting" => Place::Waiting,
-        "taken" => Place::Taken,
+        said if said.split(' ').next() == Some("taken") => Place::Taken,
         "withdrawn" => Place::Withdrawn,
         "nowhere" => Place::Nowhere,
         _ => Place::Unknown,
     }
+}
+
+/// How long ago, in ms, [`REMOTE`] says a taken file was taken, by its own Mac's clock.
+pub fn taken_ago(said: &str) -> Option<u64> {
+    let seconds: i64 = said.trim().strip_prefix("taken ")?.parse().ok()?;
+    Some(u64::try_from(seconds).unwrap_or(0).saturating_mul(1000))
 }
 
 /// The handoff folders on one Mac: `~/.yoke/handoffs`.
@@ -163,6 +172,20 @@ impl Files {
             }
         }
         Ok(Place::Nowhere)
+    }
+
+    /// How long ago, in ms, `agent` took the file. None if it isn't there.
+    pub fn taken_ago(&self, agent: &str, id: &str, n: u32) -> Option<u64> {
+        use std::os::unix::fs::MetadataExt;
+        check_agent(agent).ok()?;
+        let taken = fs::metadata(self.taken(agent, &name(id, n).ok()?)).ok()?;
+        // Moving a file changes the time its entry last changed.
+        let at = taken.ctime() * 1000 + taken.ctime_nsec() / 1_000_000;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        let now = i64::try_from(now.as_millis()).ok()?;
+        Some(u64::try_from(now - at).unwrap_or(0))
     }
 
     /// Take the words, as `agent`: once, and only from its own folder. For agents that take
