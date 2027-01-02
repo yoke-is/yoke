@@ -251,6 +251,10 @@ and the frame that would undo it, handled later on the same socket loop, can't r
 21. **Yoke doesn't ask what it can work out.** Fail a new question in the app (a banner, a
    dialog, a card, a setup step) unless the PR says why Yoke can't know the answer, and a test
    shows no question when only one answer is possible.
+22. **A change that rewrites saved records says so.** When an update rewrites or deletes what
+   people already have saved, the PR says which records, and whether a later version can restore
+   them. Fail one that doesn't. One that can't be restored also needs the project lead's yes to
+   exactly those records, named in the PR.
 
 ## Checks
 
