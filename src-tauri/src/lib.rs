@@ -7525,7 +7525,7 @@ fn memory_read_for(
         };
         let now = chat::now_ms();
         // The swarm is named by its runtime id once, from this one copy of the project, before
-        // any lock and only when the host allowed sessions. Its screens are then read by that id
+        // any lock and only when the host allowed sessions. Its sessions are then read by that id
         // alone, and each check compares it with the saved marks, so a mark saved during the
         // read still holds and a move or a reused name can't swap the swarm that is read.
         let read = if config.sparkle_transcripts_chosen(&id) {
@@ -7538,7 +7538,7 @@ fn memory_read_for(
         let (events, unkept) = match &read {
             Some((swarm, pinned)) => {
                 memory_events(&id, events, &dir, now, &hold, &|| b.config(), swarm, || {
-                    screens_of(b, pinned, now, &|| stop.is_stopped())
+                    sessions_of(b, pinned, &dir, swarm, now, &|| stop.is_stopped())
                 })
             }
             None => (events, false),
@@ -7609,7 +7609,7 @@ fn memory_asking(
 /// The events Memory reads for `id`: `events`, plus the agents' terminal sessions of swarm
 /// `swarm` (a runtime id) only when its host allowed them and that swarm's lead was never handed
 /// the host's iMessage (`sparkle_transcripts_allowed`, asked of the live config `config` reads).
-/// Only then, and at most once a minute (`transcripts::due`), are the screens read (`screens`,
+/// Only then, and at most once a minute (`transcripts::due`), are the sessions read (`sessions`,
 /// from that swarm)
 /// and taken into the transcript log, while `hold` keeps the signed-in person steady and only if
 /// the config still allows them then; the log's chunks from that swarm are added in time order,
@@ -7624,7 +7624,7 @@ fn memory_events(
     hold: sparkle::Holder,
     config: &dyn Fn() -> store::Config,
     swarm: &str,
-    screens: impl FnOnce() -> Result<Vec<(String, Vec<String>)>, String>,
+    sessions: impl FnOnce() -> Result<Vec<(String, transcripts::Read)>, String>,
 ) -> (Vec<chat::Event>, bool) {
     let swarm_ids = [swarm.to_string()];
     let allowed = || config().sparkle_transcripts_allowed(id, &swarm_ids);
@@ -7635,20 +7635,20 @@ fn memory_events(
     let mut unkept = due.is_err();
     if due == Ok(true) {
         // A read that fails counts too, so an unreachable swarm isn't asked on every open.
-        let (read, failed) = match screens() {
-            Ok(screens) => (screens, None),
+        let (read, failed) = match sessions() {
+            Ok(sessions) => (sessions, None),
             Err(e) => (Vec::new(), Some(e)),
         };
         let mut read = Some(read);
         let kept = hold(&mut || {
-            let screens = read.take().unwrap_or_default();
+            let sessions = read.take().unwrap_or_default();
             // An untick during the read (seconds) already deleted the log: don't write it back.
             // Best effort: one landing between this check and the write still loses that race.
             if !allowed() {
                 return Ok(());
             }
             // `capture` tells the app log why.
-            unkept = transcripts::capture(dir, id, swarm, screens, now).is_err();
+            unkept = transcripts::capture(dir, id, swarm, sessions, now).is_err();
             Ok(())
         });
         if let Some(e) = failed.or(kept.err()) {
@@ -7666,21 +7666,24 @@ fn memory_events(
     (events, unkept)
 }
 
-/// After this long, one Memory read starts no more screen reads; the rest wait for the next.
+/// After this long, one Memory read starts no more session reads; the rest wait for the next.
 /// A read already under way can take the bridge's own call limit.
-const SCREENS_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+const SESSIONS_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Each of the project's agents and its whole screen, one after another, starting none after
-/// `SCREENS_FOR` or once everything is stopped; one not reached is left for the next read.
+/// Each of the project's agents and what is new in its session, one after another, starting none
+/// after `SESSIONS_FOR` or once everything is stopped; one not reached is left for the next read.
 /// Each minute starts at a different agent, so slow ones early in the list can't keep the rest
 /// from ever being read.
-fn screens_of(
+fn sessions_of(
     b: &KitchenBridge,
     p: &store::Project,
+    dir: &std::path::Path,
+    swarm: &str,
     now: u64,
     stopped: &dyn Fn() -> bool,
-) -> Result<Vec<(String, Vec<String>)>, String> {
-    let until = std::time::Instant::now() + SCREENS_FOR;
+) -> Result<Vec<(String, transcripts::Read)>, String> {
+    let until = std::time::Instant::now() + SESSIONS_FOR;
+    let cursors = transcripts::cursors(dir, &p.id, swarm);
     let mut agents = b.status(p).map_err(|e| e.to_string())?.agents;
     if !agents.is_empty() {
         let start = (now / transcripts::MIN_GAP_MS) as usize % agents.len();
@@ -7690,9 +7693,14 @@ fn screens_of(
         .iter()
         .take_while(|_| std::time::Instant::now() < until && !stopped())
         .filter_map(|a| {
-            agents::peek(b, p, &a.name, true)
-                .ok()
-                .map(|screen| (a.name.clone(), screen.lines))
+            let since = cursors.get(&a.name).map(String::as_str);
+            match agents::session(b, p, &a.name, since) {
+                Ok(read) => Some((a.name.clone(), read)),
+                Err(e) => {
+                    applog::write(&format!("Memory: {}'s session wasn't read: {e}", a.name));
+                    None
+                }
+            }
         })
         .collect())
 }
@@ -13961,7 +13969,7 @@ mod tests {
             &|c| c(),
             &|| config.clone(),
             "i1",
-            || Ok(vec![("eng1".into(), screen("in the old swarm"))]),
+            || Ok(vec![("eng1".into(), screen("in the old swarm").into())]),
         );
         assert_eq!(kept.len(), 1);
         // i1's lead is then handed the host's iMessage, and the project moves to swarm i2.
@@ -13974,7 +13982,7 @@ mod tests {
             &|c| c(),
             &|| config.clone(),
             "i2",
-            || Ok(vec![("eng1".into(), screen("in the new swarm"))]),
+            || Ok(vec![("eng1".into(), screen("in the new swarm").into())]),
         );
         let texts: Vec<_> = after
             .iter()
@@ -14078,7 +14086,7 @@ mod tests {
             &|c| c(),
             &live,
             "i1",
-            || Ok(vec![("eng1".into(), screen.clone())]),
+            || Ok(vec![("eng1".into(), screen.clone().into())]),
         );
         assert_eq!(first.len(), 1, "a chunk is kept and sent: {first:?}");
         // The next read: the swarm's lead is handed the host's iMessage while screens are read.
@@ -14094,7 +14102,7 @@ mod tests {
                 config.borrow_mut().hold_imessage_swarm(&swarm());
                 Ok(vec![(
                     "eng1".into(),
-                    [screen.clone(), vec!["n1".into()]].concat(),
+                    [screen.clone(), vec!["n1".into()]].concat().into(),
                 )])
             },
         );
@@ -14137,7 +14145,7 @@ mod tests {
             "i1",
             || {
                 read.set(true);
-                Ok(vec![("eng1".into(), screen.to_vec())])
+                Ok(vec![("eng1".into(), screen.to_vec().into())])
             },
         );
         let api = RecordingSparkle::default();
@@ -14215,7 +14223,10 @@ mod tests {
                 // The host unticks the project, which deletes the log, mid-read.
                 config.borrow_mut().set_sparkle("p1", false);
                 crate::transcripts::forget(d.path(), "p1");
-                Ok(vec![("eng1".into(), vec!["$ cargo test".into()])])
+                Ok(vec![(
+                    "eng1".into(),
+                    vec!["$ cargo test".to_string()].into(),
+                )])
             },
         );
         assert!(events.is_empty(), "{events:?}");
@@ -14240,7 +14251,7 @@ mod tests {
             let live = || config.clone();
             super::memory_events("p1", Vec::new(), d.path(), now, hold, &live, "i1", || {
                 reads.set(reads.get() + 1);
-                Ok(vec![("eng1".into(), vec!["$ cargo test".into()])])
+                Ok(vec![("eng1".into(), vec!["$ cargo test".into()].into())])
             })
             .1
         };
@@ -14330,6 +14341,124 @@ mod tests {
         let (sent, read) = read_memory(&config, d.path(), 61_000, &second);
         assert!(read);
         assert_eq!(sent, ["(terminal session)\nn1"]);
+    }
+
+    #[test]
+    fn each_agents_session_is_read_from_where_its_last_read_ended() {
+        use crate::transcripts::{capture, Read, Turns};
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            rig.dir.path().join("transcript.json"),
+            r#"{"turns":[],"cursor":"s1:9"}"#,
+        )
+        .unwrap();
+        let read = || super::sessions_of(&rig.bridge, &p, d.path(), "i1", 0, &|| false).unwrap();
+        let first = read();
+        assert!(!first.is_empty());
+        capture(d.path(), &p.id, "i1", first, 1).unwrap();
+        let resumed = |(_, r): &(String, Read)| matches!(r, Read::Turns(Turns { since: Some(c), .. }) if c == "s1:9");
+        assert!(read().iter().all(resumed));
+        let last = rig.calls().pop().unwrap();
+        assert!(
+            last.contains(&"--since".to_string()) && last.contains(&"s1:9".to_string()),
+            "{last:?}"
+        );
+        // The project has moved to a swarm with an agent of the same name: a place in the first
+        // one's conversation would have the kitchen give all of the other's.
+        super::sessions_of(&rig.bridge, &p, d.path(), "i2", 0, &|| false).unwrap();
+        let last = rig.calls().pop().unwrap();
+        assert!(
+            last[0] == "transcript" && !last.contains(&"--since".to_string()),
+            "{last:?}"
+        );
+    }
+
+    #[test]
+    fn memory_sends_each_turn_an_agent_said_once_and_nothing_from_before_its_first_read() {
+        use crate::transcripts::{cursors, Read, Turn, Turns};
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        let api = RecordingSparkle::default();
+        // A stand-in for `kitchen transcript`: the turns of this conversation after the cursor.
+        let said = std::cell::RefCell::new(vec![("assistant", "Before".to_string())]);
+        let look_in = |swarm: &str, now| {
+            let (events, _) = super::memory_events(
+                "p1",
+                Vec::new(),
+                d.path(),
+                now,
+                &|change| change(),
+                &|| config.clone(),
+                swarm,
+                || {
+                    let said = said.borrow();
+                    let since = cursors(d.path(), "p1", swarm).get("eng1").cloned();
+                    let from = (since.as_ref()).map_or(said.len(), |c| c.parse().unwrap());
+                    let turn = |(role, text): &(&str, String)| Turn {
+                        role: role.to_string(),
+                        text: text.clone(),
+                    };
+                    Ok(vec![(
+                        "eng1".into(),
+                        Read::Turns(Turns {
+                            since,
+                            turns: said[from..].iter().map(turn).collect(),
+                            cursor: Some(said.len().to_string()),
+                        }),
+                    )])
+                },
+            );
+            super::memory_read_in(
+                &api,
+                &Vec::new,
+                None,
+                d.path(),
+                "p1",
+                "Search",
+                &events,
+                "",
+                std::time::Duration::ZERO,
+                &|| true,
+                &|| true,
+                &|change| change(),
+            );
+            std::mem::take(&mut *api.0.lock().unwrap())
+        };
+        let look = |now| look_in("i1", now);
+        assert_eq!(look(1_000), [] as [&str; 0]);
+        said.borrow_mut().extend([
+            ("user", format!("Use {SECRET}\nand ship")),
+            ("assistant", "Shipped.".into()),
+        ]);
+        let sent = look(61_000);
+        assert_eq!(
+            sent,
+            [format!(
+                "(agent session)\nTo the agent: Use {}\nand ship\nAgent: Shipped.",
+                crate::secrets::MARKER
+            )]
+        );
+        let kept = std::fs::read_to_string(d.path().join("memory/transcripts-p1.json")).unwrap();
+        assert!(!kept.contains(SECRET), "{kept}");
+        assert_eq!(look(121_000), [] as [&str; 0]);
+        said.borrow_mut().push(("assistant", "Next.".into()));
+        assert_eq!(look(181_000), ["(agent session)\nAgent: Next."]);
+        // Moved to a swarm with an agent of the same name, and back: what an agent said while the
+        // project was elsewhere never goes.
+        assert_eq!(look_in("i2", 241_000), [] as [&str; 0]);
+        said.borrow_mut().push(("assistant", "There.".into()));
+        assert_eq!(look_in("i2", 301_000), ["(agent session)\nAgent: There."]);
+        said.borrow_mut().push(("assistant", "Meanwhile.".into()));
+        let back = look(361_000).concat();
+        assert!(
+            !back.contains("There.") && !back.contains("Meanwhile."),
+            "{back}"
+        );
+        said.borrow_mut().push(("assistant", "Back.".into()));
+        assert_eq!(look(421_000), ["(agent session)\nAgent: Back."]);
     }
 
     #[test]

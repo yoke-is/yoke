@@ -5290,7 +5290,7 @@ pub(crate) mod tests {
             "its Mac by another name"
         );
         assert!(b.sparkle_transcripts_allowed(&apart.id), "another swarm");
-        // Memory reads the swarm it checked by that id alone, for the list and each screen.
+        // Memory reads the swarm it checked by that id alone, for the list and each session or screen.
         let (swarm, read) = b.memory_swarm(&apart).unwrap();
         assert_eq!(swarm, "i0");
         let _ = b.status(&read);
@@ -5302,6 +5302,19 @@ pub(crate) mod tests {
         assert_eq!(
             rig.calls().last().unwrap(),
             &["peek", "--kitchen-id", "i0", "--full", "--", "eng1"]
+        );
+        let _ = crate::agents::session(b, &read, "eng1", Some("s1:4"));
+        assert_eq!(
+            rig.calls().last().unwrap(),
+            &[
+                "transcript",
+                "--kitchen-id",
+                "i0",
+                "--since",
+                "s1:4",
+                "--",
+                "eng1"
+            ]
         );
 
         // Renamed: a project that names it by its new name is kept out, and one by its old name,
@@ -7462,6 +7475,7 @@ case "$1" in
   # A `ticket-refused` file holds an error kitchen prints before it queues anything.
   ticket) echo '{{"status":"queued","ticket":"t1"}}'; if [ -e {dir}/ticket-refused ]; then cat {dir}/ticket-refused >&2; exit 1; fi; if [ -e {dir}/ticket-reply-unreadable ]; then echo 'ERR_KITCHEN UNSUPPORTED: supervisor response uses kitchen format version 8, but this kitchen reads up to version 7' >&2; exit 1; fi ;;
   # A `peek.json` file is the screen every peek shows.
+  transcript) if [ -e {dir}/transcript.err ]; then cat {dir}/transcript.err >&2; exit 1; fi; exec cat {dir}/transcript.json ;;
   peek) [ -e {dir}/peek.json ] && exec cat {dir}/peek.json
     case "$*" in
       *blank*) echo '{{"agent":"blank","state":"idle","lines":["",""]}}' ;;
