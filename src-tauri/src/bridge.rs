@@ -733,6 +733,20 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// Whether the front line may have the messages of `p`, a project hosted here. It may in every
+    /// one with agents, unless AI is off, [`FRONT_LINE_OFF`] is there or can't be looked for, or
+    /// the project's chat is on a server, whose readers can't be checked here.
+    ///
+    /// [`FRONT_LINE_OFF`]: crate::chat::FRONT_LINE_OFF
+    pub(crate) fn front_line(&self, p: &Project) -> bool {
+        let dir = self.store.dir();
+        let off = dir.join(crate::chat::FRONT_LINE_OFF).try_exists();
+        !off.unwrap_or(true)
+            && !self.config().no_ai_enabled
+            && !p.without_agents()
+            && !crate::project_chat::synced(dir, &p.id)
+    }
+
     /// Guest mode on or off: while on, every tool lookup and run is refused.
     pub fn set_guest(&self, on: bool) {
         self.guest.store(on, Ordering::SeqCst);
@@ -1305,6 +1319,17 @@ impl KitchenBridge {
         argv: &[String],
         timeout: Duration,
     ) -> Result<Output> {
+        self.run_command(host, cwd, argv, timeout, false)
+    }
+
+    fn run_command(
+        &self,
+        host: &str,
+        cwd: Option<&str>,
+        argv: &[String],
+        timeout: Duration,
+        kitchen_command: bool,
+    ) -> Result<Output> {
         self.no_guest()?;
         let (first, rest) = argv
             .split_first()
@@ -1319,10 +1344,14 @@ impl KitchenBridge {
         let starts_agents = matches!(
             rest.first().map(String::as_str),
             Some("open" | "resume-only")
-        );
+        ) || (rest.first().is_some_and(|a| a == "recover-change")
+            && !rest.iter().any(|a| a == "--check"));
         let id = self.kitchen_named(host, first, &program, rest);
         // A build of its own is given by its path (`kitchen_builds`).
-        let script = if (first == "kitchen" || first.ends_with("/kitchen")) && starts_agents {
+        // A configured Kitchen can have another filename; its caller knows what it runs.
+        let script = if (kitchen_command || first == "kitchen" || first.ends_with("/kitchen"))
+            && starts_agents
+        {
             remote_resume_script(cwd, &full, id.as_deref(), timeout)
         } else {
             remote_script(cwd, &full, id.as_deref())
@@ -1357,7 +1386,8 @@ impl KitchenBridge {
         program: &str,
         rest: &[String],
     ) -> Option<String> {
-        if first != "kitchen" || !crate::kitchen_builds::is_yokes(program) {
+        // On this Mac, a program that isn't Yoke's own is the one the person chose.
+        if first != "kitchen" || (host == LOCAL && !crate::kitchen_builds::is_yokes(program)) {
             return None;
         }
         let words = || rest.iter().take_while(|a| *a != "--");
@@ -1870,7 +1900,7 @@ impl KitchenBridge {
         let mut argv = vec![program.to_string(), sub.to_string()];
         argv.extend(kitchen_selector(kitchen));
         argv.extend(rest.iter().map(|s| s.to_string()));
-        let out = self.run(host, None, &argv, timeout)?;
+        let out = self.run_command(host, None, &argv, timeout, true)?;
         if !out.success() {
             return Err(kitchen_failed(sub, host, &out));
         }
@@ -1920,13 +1950,39 @@ impl KitchenBridge {
     pub fn suspend_kitchen(&self, host: &str, id: &str) -> Result<()> {
         // One suspended on purpose stays down even if its Mac then restarts.
         crate::kitchen_revive::forget(self.store().dir(), host, id);
-        self.kitchen_call_within(
-            host,
-            "",
-            &["suspend", "--kitchen-id", id],
-            crate::stop::SUSPEND_TIMEOUT,
-        )
-        .map(drop)
+        let by = |program: &str| {
+            let args = ["suspend", "--kitchen-id", id];
+            self.kitchen_call_by(host, program, "", &args, crate::stop::SUSPEND_TIMEOUT)
+                .map(drop)
+        };
+        let first = by("kitchen");
+        if host == LOCAL || matches!(first, Err(BridgeError::Unreachable(_))) {
+            return first;
+        }
+        // The program that Mac chose can refuse, or do nothing and say it did. The one that lists its
+        // swarms decides, and is asked next: unlike a start or a ticket, a second suspend does no harm.
+        let Err(running) = self.ended_there(host, id, first.is_ok()) else {
+            return Ok(());
+        };
+        let second = by(&self.tool(host, "kitchen")?);
+        let ended = self.ended_there(host, id, second.is_ok());
+        ended.map_err(|_| first.and(second).err().unwrap_or(running))
+    }
+
+    /// Whether swarm `id` no longer runs on `host`, by a fresh list. `wait` gives it a moment: its
+    /// supervisor answers a suspend before it exits.
+    fn ended_there(&self, host: &str, id: &str, wait: bool) -> Result<()> {
+        let until = Instant::now() + Duration::from_secs(if wait { 5 } else { 0 });
+        while (self.list_kitchens_within(host, STOP_LIST_TIMEOUT)?.iter())
+            .any(|k| k.id == id && k.running)
+        {
+            if Instant::now() >= until {
+                let why = format!("the agents on {host} are still running");
+                return Err(BridgeError::Failed(why));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Ok(())
     }
 
     /// `kitchen open --resume` on `k`, by `id` when known, with its sous in the kitchen's own host
@@ -4681,7 +4737,7 @@ pub(crate) const MAY_STILL_FINISH: &str = "may still finish";
 /// A one-shot GUI-domain job inherits the desktop audit session rather than SSH's.
 /// Keep its result separate from launchctl's output, and never fall back to SSH
 /// when the account has no desktop session. AbandonProcessGroup lets the detached
-/// supervisor survive removal of this short-lived launcher.
+/// supervisor survive removal of this short-lived launcher. The job gets the connection's PATH and HOME.
 fn remote_resume_script(
     cwd: &str,
     argv: &[String],
@@ -4691,7 +4747,7 @@ fn remote_resume_script(
     // Reserve SSH's eight-second connection budget plus time for result cleanup.
     let seconds = timeout.as_secs().saturating_sub(10).max(1);
     let command = format!(
-        "PATH=$(cat \"$1/path\"; printf .)\nPATH=${{PATH%.}}\nexport PATH\n(\n{}\n) >\"$1/stdout\" 2>\"$1/stderr\"\nprintf '%s\\n' \"$?\" >\"$1/result.tmp\"\nmv -f \"$1/result.tmp\" \"$1/result\"\n",
+        "PATH=$(cat \"$1/path\"; printf .)\nPATH=${{PATH%.}}\nHOME=$(cat \"$1/home\")\nexport PATH HOME\n(\n{}\n) >\"$1/stdout\" 2>\"$1/stderr\"\nprintf '%s\\n' \"$?\" >\"$1/result.tmp\"\nmv -f \"$1/result.tmp\" \"$1/result\"\n",
         remote_script(cwd, argv, kitchen)
     );
     let mut end = "YOKE_RESUME_SCRIPT".to_string();
@@ -4719,6 +4775,7 @@ cleanup() {{
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 printf '%s' "$PATH" >"$dir/path"
+printf '%s' "$HOME" >"$dir/home"
 cat >"$dir/run.sh" <<'{end}'
 {command}
 {end}
@@ -7702,7 +7759,7 @@ if action == 'bootstrap':
     (root / 'job-dir').write_text(str(pathlib.Path(sys.argv[3]).parent))
     if (root / 'no-result').exists():
         sys.exit(0)
-    subprocess.run(job['ProgramArguments'], env=dict(os.environ, GUI_SESSION='yes', PATH='/usr/bin:/bin'), check=True)
+    subprocess.run(job['ProgramArguments'], env=dict(os.environ, GUI_SESSION='yes', PATH='/usr/bin:/bin', HOME='/var/empty'), check=True)
 elif action != 'bootout':
     raise AssertionError(action)
 "#).unwrap();
@@ -7714,7 +7771,10 @@ root=$(dirname "$0")
 printf '%s\n' "$1" >>"$root/lifecycle.log"
 case "$1" in
   suspend) exit 0 ;;
-  open|resume-only)
+  open|resume-only|recover-change)
+    if [ "$1" = recover-change ]; then
+      case " $* " in *" --check "*) echo '{"code":"supported"}'; exit 0 ;; esac
+    fi
     if [ "$GUI_SESSION" != yes ]; then echo 'Claude is not logged in' >&2; exit 1; fi
     command -v claude >/dev/null || exit 2
     printf '%s\n' "$@"
@@ -7740,6 +7800,23 @@ esac
             .kitchen_call("box", "", &["resume-only", "--kitchen-id", "i1"])
             .unwrap();
         assert_eq!(out, "resume-only\n--kitchen-id\ni1\n");
+    }
+
+    #[test]
+    fn a_remote_start_finds_the_swarms_own_build_by_the_connections_home() {
+        let rig = gui_rig();
+        let d = rig.dir.path();
+        fs::write(d.join("resume-success"), "").unwrap();
+        let (own, link) = (d.join("own"), d.join(".kitchen/kitchens/i1/bin"));
+        fs::create_dir(&own).unwrap();
+        fs::create_dir_all(&link).unwrap();
+        fs::copy(d.join("kitchen"), own.join("kitchen")).unwrap();
+        fs::write(own.join("resume-success"), "").unwrap();
+        std::os::unix::fs::symlink(own.join("kitchen"), link.join("kitchen")).unwrap();
+        let args = ["resume-only", "--kitchen-id", "i1"];
+        rig.bridge.kitchen_call("box", "", &args).unwrap();
+        assert!(own.join("lifecycle.log").exists());
+        assert!(!d.join("lifecycle.log").exists());
     }
 
     #[test]
@@ -7800,6 +7877,95 @@ esac
         assert!(!Path::new(&dir).exists());
     }
 
+    fn recovery_program(rig: &Rig, named: Option<&str>) -> String {
+        let Some(name) = named else {
+            return "kitchen".into();
+        };
+        let program = rig.dir.path().join(name);
+        if name != "kitchen" {
+            fs::copy(rig.dir.path().join("kitchen"), &program).unwrap();
+        }
+        program.to_str().unwrap().into()
+    }
+
+    #[test]
+    fn remote_change_recovery_uses_the_desktop_for_named_and_selected_builds() {
+        for named in [None, Some("kitchen"), Some("chosen-engine")] {
+            let rig = gui_rig();
+            let program = recovery_program(&rig, named);
+            fs::write(rig.dir.path().join("resume-success"), "").unwrap();
+            let answer = rig
+                .bridge
+                .kitchen_call_by(
+                    "box",
+                    &program,
+                    "",
+                    &["recover-change", "--kitchen-id", "i1"],
+                    CALL_TIMEOUT,
+                )
+                .unwrap();
+            assert_eq!(answer, "recover-change\n--kitchen-id\ni1\n");
+            let log = fs::read_to_string(rig.dir.path().join("launchctl.log")).unwrap();
+            assert!(log.contains("bootstrap gui/"));
+            assert!(log.contains("bootout gui/"));
+            let dir = fs::read_to_string(rig.dir.path().join("job-dir")).unwrap();
+            assert!(!Path::new(&dir).exists());
+        }
+    }
+
+    #[test]
+    fn remote_change_recovery_refuses_without_a_desktop_and_never_falls_back_to_ssh() {
+        for named in [None, Some("kitchen"), Some("chosen-engine")] {
+            for marker in ["no-gui", "deny-bootstrap"] {
+                let rig = gui_rig();
+                let program = recovery_program(&rig, named);
+                fs::write(rig.dir.path().join(marker), "").unwrap();
+                let error = rig
+                    .bridge
+                    .kitchen_call_by(
+                        "box",
+                        &program,
+                        "",
+                        &["recover-change", "--kitchen-id", "i1"],
+                        CALL_TIMEOUT,
+                    )
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    error.contains(if marker == "no-gui" {
+                        "logged-in desktop session"
+                    } else {
+                        "bootstrap denied"
+                    }),
+                    "{named:?} {marker}: {error}"
+                );
+                assert!(!rig.dir.path().join("lifecycle.log").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn remote_change_recovery_check_needs_no_desktop_and_starts_no_job() {
+        for named in [None, Some("kitchen"), Some("chosen-engine")] {
+            let rig = gui_rig();
+            let program = recovery_program(&rig, named);
+            fs::write(rig.dir.path().join("no-gui"), "").unwrap();
+            let answer = rig
+                .bridge
+                .kitchen_call_by(
+                    "box",
+                    &program,
+                    "chef",
+                    &["recover-change", "--check"],
+                    CALL_TIMEOUT,
+                )
+                .unwrap();
+            assert_eq!(answer.trim(), r#"{"code":"supported"}"#);
+            assert!(!rig.dir.path().join("launchctl.log").exists());
+            assert!(!rig.dir.path().join("job-dir").exists());
+        }
+    }
+
     #[test]
     fn remote_stop_resume_and_subsequent_json_status_use_the_desktop_launcher() {
         let rig = gui_rig();
@@ -7817,7 +7983,7 @@ esac
         assert!(rig.bridge.list_kitchens("box").unwrap().is_empty());
         assert_eq!(
             fs::read_to_string(rig.dir.path().join("lifecycle.log")).unwrap(),
-            "suspend\nresume-only\nls\n"
+            "suspend\nls\nresume-only\nls\n"
         );
     }
 
@@ -7922,6 +8088,7 @@ esac
     fn the_stop_suspends_and_reopens_kitchens_by_id_and_never_closes_one() {
         for host in [LOCAL, "box"] {
             let rig = Rig::new();
+            rig.kitchen_cases(r#"  ls) echo '{"kitchens":[]}' ;;"#);
             rig.bridge.suspend_kitchen(host, "i1").unwrap();
             let k = KitchenRef {
                 host: host.into(),
@@ -7929,8 +8096,11 @@ esac
             };
             rig.bridge.resume_transport(&k, Some("i1")).unwrap();
             rig.bridge.resume_transport(&k, None).unwrap();
+            let mut calls = rig.calls();
+            // Over SSH, a fresh list says whether it stopped.
+            calls.retain(|c| host == LOCAL || c[0] != "ls");
             assert_eq!(
-                rig.calls(),
+                calls,
                 [
                     vec!["suspend", "--kitchen-id", "i1"],
                     vec!["resume-only", "--kitchen-id", "i1"],
@@ -8209,7 +8379,7 @@ esac
         let original = fs::read_to_string(&kitchen).unwrap();
         let resumed = home.join("resumed");
         let check = format!(
-            "if [ \"$1\" = resume-only ]; then\n  claude --version >{} || {{ echo \"Claude Code not found in PATH $PATH\" >&2; exit 1; }}\nfi\n",
+            "[ \"$1\" != ls ] || {{ echo '{{\"kitchens\":[]}}'; exit; }}\nif [ \"$1\" = resume-only ]; then\n  claude --version >{} || {{ echo \"Claude Code not found in PATH $PATH\" >&2; exit 1; }}\nfi\n",
             sh_quote(resumed.to_str().unwrap())
         );
         fs::write(

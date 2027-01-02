@@ -102,6 +102,8 @@ pub trait Hands {
     /// Ask kitchen for the attempt's ticket.
     fn send(&mut self, record: &Record, to: &Target, n: u32) -> Sent;
     fn look(&mut self, to: &str, id: &str, n: u32) -> Place;
+    /// How long before `now`, in ms, the file last seen `Taken` was taken. None when nothing says.
+    fn taken_ago(&mut self, to: &str, id: &str, n: u32) -> Option<u64>;
     /// `Files::withdraw`.
     fn withdraw(&mut self, to: &str, id: &str, n: u32, after_turn: bool) -> Place;
     /// `Files::delete`. False: try again later.
@@ -1100,9 +1102,11 @@ impl Record {
         match place {
             Place::Taken => {
                 self.attention = false;
+                let ago = h.taken_ago(&a.to.name, &self.id, a.n).unwrap_or(0);
                 if let Some(a) = self.handoff.as_mut() {
                     a.next = None;
-                    a.taken_at = Some(h.now());
+                    let sent = a.sent_at.unwrap_or(0);
+                    a.taken_at = Some(h.now().saturating_sub(ago).max(sent));
                 }
                 self.to(State::Taken, h)
             }

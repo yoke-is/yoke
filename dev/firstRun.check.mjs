@@ -37,6 +37,8 @@ const fits = (page, where) => page.evaluate(() => {
   for (const card of cards) {
     const c = card.getBoundingClientRect();
     for (const el of card.querySelectorAll('*')) {
+      // What a closed fold holds is laid out but not drawn.
+      if (!el.checkVisibility()) continue;
       const r = el.getBoundingClientRect();
       if (r.width && (r.left < c.left || r.right > c.right || r.top < c.top || r.bottom > c.bottom)) bad.push(`${el.tagName}.${el.className?.baseVal ?? el.className} leaves its card`);
     }
@@ -87,7 +89,7 @@ try {
   const page = await open('small', 'light');
   // WebKit leaves links out of Tab unless Option is held, as Safari does.
   const links = kind === 'webkit' ? [] : ['The Operating Handbook', 'Docs'];
-  assert.deepEqual(await tabbed(page, links.at(-1) ?? 'Join'), ['Start a project', 'Have an invite link?', 'Join', ...links]);
+  assert.deepEqual(await tabbed(page, links.at(-1) ?? 'Join'), ['Start a project', 'Log in', 'Have an invite link?', 'Join', ...links]);
   await setUp(page);
   assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Make a project without agents', 'setup starts on its first button');
   assert.equal(await page.locator('.first-run-parts li').count(), 5);

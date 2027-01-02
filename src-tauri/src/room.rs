@@ -751,8 +751,9 @@ pub struct Room {
     /// `HostRoom::channel_keys`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     channel_keys: BTreeMap<String, ChannelKeys>,
-    /// Lines of the thread shared while their private channel was no longer for some of those they
-    /// were written for, by place, and who those are: each goes again once they may read it.
+    /// Lines of the thread shared while their private channel wasn't for some of those they were
+    /// written for (everyone, for one from while it was open), by place, and who those are: each
+    /// goes again once they may read it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     missed: BTreeMap<usize, BTreeSet<String>>,
     /// What each member was last handed of those keys and of the channels, and when.
@@ -8036,9 +8037,15 @@ impl HostRoom {
                     if let Some(key) = crate::front_facts::key_of(&e) {
                         note_heard(&mut self.room.heard, &spell.channel.id, &readers, key);
                     }
-                    let missed: BTreeSet<String> = (spell.meant.iter())
-                        .filter(|m| self.owed(m) && !readers.contains(**m))
-                        .map(|m| m.to_string())
+                    // Written while its channel was open, it is for everyone, those waiting for
+                    // Admit included: once let in, they are sent the last day's open lines too.
+                    let all = (self.room.members.iter())
+                        .filter(|_| spell.was_open)
+                        .map(|m| m.id.as_str());
+                    let missed: BTreeSet<String> = (spell.meant.iter().copied())
+                        .chain(all)
+                        .filter(|m| self.owed(m) && !readers.contains(*m))
+                        .map(String::from)
                         .collect();
                     if !missed.is_empty() {
                         self.room.missed.insert(from + i, missed);
@@ -10834,6 +10841,45 @@ pub(crate) mod tests {
         let told = says(&mut h, &sous, 2, "q", to_lee(&theirs));
         assert_eq!(told, [Ack::Refused { error }]);
         assert_eq!(sous.to_people.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_message_only_to_people_is_refused_when_its_private_time_cant_be_told() {
+        for times in [1, 2] {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = admitted(d.path(), &sous);
+            h.room.auto_approve = false;
+            let sam = || Some(vec!["m1".to_string()]);
+            let (c, _) = crate::channels::add(d.path(), "P", "Plans", None, sam(), "Dan").unwrap();
+            sous.stopped.set(true);
+            let body = serde_json::json!({"text": "@Lee ready?", "channel": c.id});
+            let told = says(&mut h, &sous, 1, "p", body);
+            assert_eq!(told, [Ack::Held { error: None }]);
+            if times == 2 {
+                for people in [None, sam()] {
+                    crate::channels::set_people(d.path(), "P", &c.id, people, "Dan").unwrap();
+                }
+            }
+            // As a Yoke left it that noted only that the channel was private, not which time.
+            let held = &mut h.room.held[0];
+            assert!(held.in_private);
+            (held.spell, held.private_list) = (None, None);
+            h.save().unwrap();
+            let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+            sous.stopped.set(false);
+            let out = h.release_passing(&sous);
+            let told = acks(&h, &out);
+            if times == 1 {
+                let message = sous.to_people.borrow()[0].0.clone();
+                assert_eq!(told, [Ack::Sent { message }]);
+            } else {
+                let error = WRITTEN_PRIVATE.into();
+                assert_eq!(told, [Ack::Refused { error }]);
+                assert!(sous.to_people.borrow().is_empty());
+            }
+            assert!(h.room.held.is_empty() && sous.sent.borrow().is_empty());
+        }
     }
 
     #[test]

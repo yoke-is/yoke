@@ -1,6 +1,6 @@
 # Choosing project storage
 
-In **Set up this Mac** or **Add project**, choose a location for each component under **Project storage**. Keeping all three defaults needs no account or database. Opening a folder already in Yoke preserves its settings. These choices apply to the new project only. They do not migrate earlier records.
+In **Set up this Mac** or **Add project**, open **I'm technical, let me decide** and choose a location for each component under **Project storage**. Keeping all three defaults needs no account or database. Opening a folder already in Yoke preserves its settings. These choices apply to the new project only. They do not migrate earlier records.
 
 | Component | Local default | Postgres | Service |
 | --- | --- | --- | --- |
