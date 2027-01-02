@@ -39,7 +39,7 @@ it("shows one line on the handoff in place of every other waiting line", () => {
   expect(lines(el)).toEqual(["Sent to Researcher 1 · not picked up yet"]);
   expect(el.querySelector(".msg.me .received")?.textContent).toBe("Received");
   // In the channel, as an ordinary message: not a progress update in a thread.
-  expect(el.querySelector(".msg.under-ask:not(.progress) .reply-body")?.textContent).toBe("Passing it on.");
+  expect(el.querySelector(".msg.under-ask:not(.progress) .reply-body .clamp-words")?.textContent).toBe("Passing it on.");
   expect(el.querySelector(".thread-bar")).toBeNull();
   stands({ stage: "findings_in", to: "researcher-1", lead_ticket: "t2" });
   expect(lines(draw(reply("front-m1", false, "Passing it on.")))).toEqual(["Dragon is finishing the answer"]);

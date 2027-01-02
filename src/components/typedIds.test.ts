@@ -42,7 +42,7 @@ async function reply(text: string) {
  const { chat } = await import("../chat");
  const { chatView } = await import("./threadTestHelpers");
  chat.threads.set("p", [{ type: "sent", id: "ask", at: 1, text: "Status", to: "p", label: "Concierge" }, { type: "reply", id: "ask", at: 2, file: "ask.md", seq: null, is_final: true, text }] as never);
- return chatView(project as never).querySelector<HTMLElement>('[data-msg="ask#0"] .reply-body')!;
+ return chatView(project as never).querySelector<HTMLElement>('[data-msg="ask#0"] .reply-body .clamp-words')!;
 }
 const pillsIn = (el: Element) => [...el.querySelectorAll(".bead-pill")].map((p) => p.textContent!.replace(/\s+/g, " ").trim());
 it("draws a reference alone in backticks as its pill, in prose, bold, lists, quotes and tables", async () => {

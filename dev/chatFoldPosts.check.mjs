@@ -158,7 +158,8 @@ async function sendAndBack(engine) {
     });
     await post('n0', lines(20, 'The demo page, part'));
     await page.locator('.thread').hover();
-    for (let i = 0; i < 12; i++) { await page.mouse.wheel(0, -30); await page.waitForTimeout(16); }
+    // Less than the post is tall, so it stays on screen: the channel shows about eight of its lines.
+    for (let i = 0; i < 4; i++) { await page.mouse.wheel(0, -30); await page.waitForTimeout(16); }
     await page.waitForTimeout(600);
     await post('n1', lines(12, 'The help page, part'));
     await post('n2', lines(12, 'The price page, part'));

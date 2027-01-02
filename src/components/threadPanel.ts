@@ -60,8 +60,9 @@ function close() {
   render();
   // Back to the line that opened it.
   const line = root && document.querySelector<HTMLElement>(`:is(.thread, .threads-list) [data-focus-key="${CSS.escape(`thread:${root}`)}"]`);
+  const more = root ? document.querySelector<HTMLElement>(`.thread [data-focus-key^="${CSS.escape(`more:${root}`)}"]`) : null;
   // A list of only unread threads no longer has the one just read, and a message with no reply has no line.
-  (line || root && document.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(`pin:${root}`)}"]`) || document.querySelector<HTMLElement>('.threads-picks [aria-pressed="true"]'))?.focus({ preventScroll: true });
+  (line || root && document.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(`pin:${root}`)}"]`) || document.querySelector<HTMLElement>('.threads-picks [aria-pressed="true"]') || more)?.focus({ preventScroll: true });
 }
 
 function make(project: string, root: string, beside: string): Drawn {
@@ -179,7 +180,8 @@ function goTo(d: Drawn, show?: string) {
   }
   const fold = el.closest<HTMLDetailsElement>(".chat-fold");
   if (fold) fold.open = true;
-  el.scrollIntoView({ block: "center" });
+  // One taller than the list shows from its start.
+  el.scrollIntoView({ block: el.offsetHeight > d.list.clientHeight ? "start" : "center" });
   el.classList.add("shown");
   setTimeout(() => el.classList.remove("shown"), SHOWN_MS);
 }

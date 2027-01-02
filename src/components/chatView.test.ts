@@ -62,7 +62,7 @@ it("shows an agent's answer without the STATUS: DONE line it ends with", async (
     { type: "sent", id: "m1", at: 1, text: "Show the total", to: "p", label: "Concierge" },
     { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: "The total shows.\n\nSTATUS: DONE" },
   ]);
-  expect(chatView(p as never).querySelector('[data-msg="m1#0"] > .reply-body')!.textContent).toBe("The total shows.");
+  expect(chatView(p as never).querySelector('[data-msg="m1#0"] > .reply-body .clamp-words')!.textContent).toBe("The total shows.");
 });
 
 describe("a message to an Owner's own agent", () => {
@@ -150,7 +150,7 @@ describe("an answer the host alone sees", () => {
     await new Promise((r) => setTimeout(r, 0));
     const notes = [...chatView(q as never).querySelectorAll(".host-only")];
     expect(notes.map((n) => n.textContent)).toEqual(["Only you can see this answer: an older Yoke didn't keep who its message was for."]);
-    expect(notes[0].previousElementSibling?.querySelector(".reply-body")?.textContent).toBe("Late");
+    expect(notes[0].previousElementSibling?.querySelector(".reply-body .clamp-words")?.textContent).toBe("Late");
   });
 });
 
@@ -437,7 +437,7 @@ describe("what stays out of the chat when a message may not have arrived", () =>
     expect(text(said, step("saved"))).not.toContain("Why now?");
     expect(text(said, step("saved"), step("refused"))).toContain("Not sent to Concierge.Ask again");
     // While it goes again, and when that may or may not have worked.
-    expect(text(said, step("saved"), step("refused"), step("sending", 2))).toContain("Why now?ReceivedSending to Concierge");
+    expect(text(said, step("saved"), step("refused"), step("sending", 2))).toContain("Why now?Read moreReceivedSending to Concierge");
     expect(text(said, step("saved"), step("refused"), step("unconfirmed", 2))).toContain("Why now?");
     const again = [step("queued", 2), { type: "asked_again", id: "m1", at: Date.now(), resent: true, ticket: "t2" }];
     expect(text(said, step("saved"), step("refused"), ...again)).toContain("Why now?");

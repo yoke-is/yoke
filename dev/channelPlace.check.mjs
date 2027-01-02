@@ -136,6 +136,10 @@ async function run(engine) {
     await page.evaluate(() => { const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight; });
     await page.locator('.thread [data-msg="newest#0"]').waitFor({ state: 'attached' });
     await settle();
+    // A question shows whole, so this leaves room to scroll the post above it to the top.
+    await record({ type: 'posted', id: 'room', at: Date.now() + 20, file: 'room.md', text: `Room below? ${long.repeat(8)}` });
+    await heard(HERE, 'room');
+    await settle();
     const newestAt = await readPost('newest#0');
     await record({ type: 'posted', id: 'after', at: Date.now() + 21, file: 'after.md', text: `After it. ${long}` });
     await heard(HERE, 'after');
