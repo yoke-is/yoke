@@ -102,6 +102,23 @@ describe("an hour's totals", () => {
     expect(await rows(stub)).toEqual({ hours: [], counts: [], rooms: [] });
   });
 
+  it("let a room's hash go as its hour ends, though a send failed just before", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const stub = fresh();
+    await withToken(stub);
+    answer = () => new Response("no", { status: 500 });
+    await stub.add({ "health:requests": 1 });
+    at("11:55:00");
+    await stub.room(nowHour(), hash("a"), 1);
+    await runDurableObjectAlarm(stub);
+    expect(sent).toHaveLength(1);
+    expect((await rows(stub)).rooms).toHaveLength(1);
+    expect(await runInDurableObject(stub, (_, s) => s.storage.getAlarm())).toBe(Date.parse("2037-12-26T12:00:00Z"));
+    at("12:00:00");
+    await runDurableObjectAlarm(stub);
+    expect((await rows(stub)).rooms).toEqual([]);
+  });
+
   it("take no name that isn't on the list, and no room but by its hash in its own hour", async () => {
     const stub = fresh();
     await withToken(stub);
@@ -195,8 +212,8 @@ describe("a request", () => {
   });
 
   it("groups by the start of its path only at a slash", () => {
-    expect(["/api/rooms", "/api/rooms/x", "/api/roomsx", "/s/a/b", "/support", "/preview-open/x", "/sign-in", "/auth-logo.svg", "/.well-known/apple-app-site-association", "/"].map(routeOf))
-      .toEqual(["rooms", "rooms", "other", "shared", "other", "previews", "sign_in", "sign_in", "sign_in", "other"]);
+    expect(["/api/rooms", "/api/rooms/x", "/api/roomsx", "/s/a/b", "/support", "/preview-open/x", "/api/preview-data/x/words", "/sign-in", "/auth-logo.svg", "/.well-known/apple-app-site-association", "/"].map(routeOf))
+      .toEqual(["rooms", "rooms", "other", "shared", "other", "previews", "previews", "sign_in", "sign_in", "sign_in", "other"]);
   });
 });
 
@@ -211,17 +228,19 @@ describe("a hosted page's answer", () => {
     ["a refusal by Yoke", html(403), undefined, "hosting:refusals"],
     ["a paused page", html(503), "paused", "hosting:refusals"],
     ["Yoke's own failure", html(503), undefined, "hosting:errors"],
+    ["a refused call for an app's data", Response.json({ error: "no_value" }, { status: 404 }), "data", null],
+    ["a failed call for an app's data", Response.json({ error: "unavailable" }, { status: 503 }), "data", "hosting:errors"],
     ["Yoke's sign-in redirect", new Response(null, { status: 303 }), undefined, null],
   ] as const)("%s", (_, response, by, is) => expect(outcome(get, response, by)).toBe(is));
 
   /** What the dispatcher itself adds for a visit, when the relay answers its access check with `access`. */
-  async function visit(access: () => Response) {
+  async function visit(access: () => Response, path = "/") {
     gatherAtOnce();
     const name = `ydp-${"a".repeat(20)}`;
     vi.mocked(globalThis.fetch).mockImplementation(async () => access());
     const add = vi.fn(async () => {});
     const ctx = createExecutionContext();
-    await dispatcher.fetch(new Request(`https://plan--${name}.users.example.test/`), {
+    await dispatcher.fetch(new Request(`https://plan--${name}.users.example.test${path}`, { headers: { "sec-fetch-site": "same-origin" } }), {
       CONTENT_DOMAIN: "users.example.test", LOGIN_ORIGIN: "https://relay.example.test", ACCESS_CHECK_KEY: "test-check-key-that-is-long-enough-for-it",
       DISPATCHER: { get: () => ({ fetch: async () => html() }) }, POSTHOG_HOURLY_TOKEN: TOKEN, COUNTS: { idFromName: () => "id", get: () => ({ add }) },
     } as unknown as HostingEnv, ctx);
@@ -233,6 +252,13 @@ describe("a hosted page's answer", () => {
     const name = `ydp-${"a".repeat(20)}`;
     expect(await visit(() => Response.json({ script: `${name}-v${"b".repeat(20)}`, tenant: "c".repeat(20) }))).toEqual([{ "hosting:pages": 1 }]);
     expect(await visit(() => new Response(null, { status: 402 }))).toEqual([{ "hosting:refusals": 1 }]);
+  });
+
+  it("isn't a visit when it is about the app's own data", async () => {
+    const asked = (status: number, error: string) => visit(() => Response.json({ error }, { status }), "/__yoke/data/words");
+    expect(await asked(404, "no_value")).toEqual([]);
+    expect(await asked(402, "paused")).toEqual([{ "hosting:refusals": 1 }]);
+    expect(await asked(500, "broken")).toEqual([{ "hosting:errors": 1 }]);
   });
 
   it("goes out as the hosting server's, not the relay's", async () => {

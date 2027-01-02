@@ -56,6 +56,7 @@ it("draws a reference alone in backticks as its pill, in prose, bold, lists, quo
   expect(el.querySelector("code, .code-copy"), text).toBeNull();
  }
  expect((await reply("**Filed (`task-7o4cy.23`) now**")).textContent).toMatch(/^Filed task-7o4cy\.23 ?P1 ?S now$/);
+ expect((await reply("~~Filed (`task-7o4cy.23`) now~~")).textContent).toMatch(/^Filed task-7o4cy\.23 ?P1 ?S now$/);
  expect(pillsIn(await reply("Under `yoke-7o4cy`"))).toEqual(["epic-7o4cy P1 S"]);
  expect(pillsIn((await reply("## Filed (`task-7o4cy.23`)")).querySelector("h4.md-heading")!)).toEqual([want]);
  const el = await reply("Filed (`task-7o4cy.23`), see (`npm test`).");
@@ -120,7 +121,8 @@ it("waits for a fresh bead read before showing not-filed for a new typed alias",
  noteBeads("p",[bead("yoke-old1")]);
  chat.threads.set("p",[{type:"sent",id:"new-task",at:1,text:"Make the board load faster on big projects",to:"p",label:"Concierge"},{type:"reply",id:"new-task",at:2,file:"new-task.md",seq:null,is_final:true,text:"Filed task-abcd."}] as never);
  let give!:(value:unknown)=>void;
- app.call.mockImplementation((()=>new Promise(resolve=>{give=resolve;})) as never);
+ // Drawing the chat can also ask for the project's links: answer that, and hold the rest.
+ app.call.mockImplementation(((command:string)=>command==="project_links"?Promise.resolve(null):new Promise(resolve=>{give=resolve;})) as never);
  const read=loadBeadIds("p",true);
  try {
   expect(chatView(project as never).querySelector(".not-filed")).toBeNull();

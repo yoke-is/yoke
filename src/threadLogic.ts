@@ -6,7 +6,7 @@ import { decodeReply, quoteText } from "./replyLogic";
 import { channelOf, type ChannelsView } from "./channelsLogic";
 import { isHelpTurn } from "./help";
 import { mentionsAny } from "./peopleMentionLogic";
-import { goneFrom, isMine, type Author, type ChatEvent, type Turn } from "./thread";
+import { goneFrom, isMine, onlyRoomMarker, type Author, type ChatEvent, type Turn } from "./thread";
 
 /** One message with every delivery of it. */
 export type TurnGroup = [Turn, ...Turn[]];
@@ -110,7 +110,7 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
     const [first] = group;
     if (group !== root && !first.posted) said.push({ at: first.at, key: `p|${first.author.role}|${first.author.id ?? first.author.name}`, by: { person: first.author }, own: mine(first), text: first.text });
     for (const t of group) for (const r of underRoot(t, root[0].id) ? t.replies : []) {
-      if (r.note) continue;
+      if (r.note || onlyRoomMarker(r.text)) continue;
       if (!r.isFinal) {
         sum.progress = true;
         continue;
@@ -133,14 +133,22 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
   return sum;
 }
 
-/** One thread the viewer is in, for the list of them all. `named`: when someone else last @-mentioned
+/** One thread the viewer is in or follows, for the list of them all. `named`: when someone else last @-mentioned
  *  them there, 0 for never. */
 export interface MyThread { root: Turn; turns: Turn[]; channel: string; sum: ThreadSummary; named: number }
 
-/** The threads with replies that `viewer` started, wrote in or was @-mentioned in (by one of the
- *  handles `me`), in every channel of `view`, the one with the newest reply first. `project` is the
- *  one they are in. */
-export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Author, me: readonly string[], project: string): MyThread[] {
+/** When someone else last @-mentioned `viewer`, by one of the handles `me`, in `turns`; 0 for never. */
+const lastNamed = (turns: readonly Turn[], viewer: Author, me: readonly string[]): number =>
+  Math.max(0, ...turns.flatMap((t) => [!isMine(t, viewer) && mentionsAny(t.text, me) ? t.at : 0, ...t.replies.map((r) => (r.isFinal && !r.note && mentionsAny(r.text, me) ? r.at : 0))]));
+
+/** Whether a thread made of `turns` is the viewer's without following it: they wrote in it or are named there. */
+export const takesPart = (turns: readonly Turn[], viewer: Author, me: readonly string[]): boolean =>
+  turns.some((t) => isMine(t, viewer)) || lastNamed(turns, viewer, me) > 0;
+
+/** The threads with replies that `viewer` started, wrote in, was @-mentioned in (by one of the
+ *  handles `me`) or follows (`followed`, by first message), in every channel of `view`, the one with
+ *  the newest reply first. `project` is the one they are in. */
+export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Author, me: readonly string[], project: string, followed: ReadonlySet<string> = new Set()): MyThread[] {
   const byChannel = new Map<string, Turn[]>();
   for (const t of turns) {
     const channel = channelOf(t, view);
@@ -149,7 +157,6 @@ export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Au
     else byChannel.set(channel, [t]);
   }
   const mine = (t: Turn) => isMine(t, viewer);
-  const namedAt = (t: Turn) => Math.max(!mine(t) && mentionsAny(t.text, me) ? t.at : 0, ...t.replies.map((r) => (r.isFinal && !r.note && mentionsAny(r.text, me) ? r.at : 0)));
   const out: MyThread[] = [];
   for (const [channel, there] of byChannel) {
     const { groups, firstId } = groupTurns(there);
@@ -160,8 +167,8 @@ export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Au
       const replies = under.get(root.id) ?? [];
       const sum = summarize(group, replies, mine, project);
       const turns = [group, ...replies].flat();
-      const named = Math.max(...turns.map(namedAt));
-      if (sum?.count && (named || turns.some(mine))) out.push({ root, turns, channel, sum, named });
+      const named = lastNamed(turns, viewer, me);
+      if (sum?.count && (named || turns.some(mine) || followed.has(root.id))) out.push({ root, turns, channel, sum, named });
     }
   }
   return out.sort((a, b) => b.sum.last - a.sum.last);
@@ -193,8 +200,30 @@ export function privateIds(events: readonly ChatEvent[]): ReadonlySet<string> {
   return ids;
 }
 
+const joined = new WeakMap<readonly ChatEvent[], (id: string) => string>();
+/** For any message of `events`, deleted ones too, one id that all those joined to it share: by what
+ *  each answers, and as deliveries of one message. As wide as the host's Mac reads a thread (`link`
+ *  in src-tauri/src/room/answer_names.rs), and never narrower than the one drawn. */
+function joinedIn(events: readonly ChatEvent[]): (id: string) => string {
+  const had = joined.get(events);
+  if (had) return had;
+  const above = new Map<string, string>();
+  const end = (id: string) => {
+    for (let next = above.get(id); next !== undefined; next = above.get(id)) id = next;
+    return id;
+  };
+  for (const e of events) {
+    for (const to of e.type === "sent" ? [e.group_id, decodeReply(e.context)?.id] : e.type === "posted" ? [e.answers, lineAbout(e)] : []) {
+      const [from, onto] = [end(e.id), end(to || e.id)];
+      if (from !== onto) above.set(from, onto);
+    }
+  }
+  joined.set(events, end);
+  return end;
+}
+
 /** The longest a thread's name is shown, and the most the host can type (`MAX_THREAD_NAME` in channels.rs). */
-export const THREAD_NAME_MAX = 60;
+export const THREAD_NAME_MAX = 140;
 const NAMED = /^[ \t]*<!-- yoke:thread-name (.+?) -->[ \t]*$/m;
 /** A block of code, where the mark is only an example. */
 const CODE = /^[ \t]*(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?^[ \t]*\1|[\s\S]*)/gm;
@@ -208,16 +237,25 @@ function short(text: string): string {
   return `${cut.replace(/\s+\S*$/, "") || cut}…`;
 }
 
-/** The name the thread under `root` got from its answers: the first one that gave it any, so a later
- *  answer never renames what someone is reading. An answer only the host may see gives none, since
- *  the name goes where the thread does, and neither does one that was deleted. */
-export function nameFromAnswers(events: readonly ChatEvent[], threads: Threads, root: string): string {
+/** On an answer whose name the host's Mac found everyone it went to may read (`AnswerNames` in
+ *  src-tauri/src/room/answer_names.rs). */
+const CHECKED = "<!-- yoke:thread-name-checked -->";
+
+/** The name the thread under `root` got from its answers: the newest one's that gave it any. An
+ *  answer sums up the whole thread, and its name goes where the thread does, so none counts that
+ *  only the host may see, or that came after something in the thread only they may see, even one
+ *  deleted since; nor does a deleted one. An invited person's window (`invited`) can't tell what it
+ *  was never sent, so there only a name the host's Mac checked replaces the first. */
+export function nameFromAnswers(events: readonly ChatEvent[], threads: Threads, root: string, invited: boolean): string {
+  let newest = "";
   for (const e of events) {
-    if (e.type !== "reply" || !e.is_final || !e.text.includes("<!-- yoke:thread-name ") || threads.top(e.id) !== root || privateIds(events).has(e.id) || goneFrom(events)(e)) continue;
+    if (privateIds(events).has(e.id) && joinedIn(events)(e.id) === joinedIn(events)(root)) break;
+    if (e.type !== "reply" || !e.is_final || !e.text.includes("<!-- yoke:thread-name ") || threads.top(e.id) !== root || goneFrom(events)(e)) continue;
+    if (newest && invited && !e.text.includes(CHECKED)) continue;
     const name = short(quoteText(NAMED.exec(e.text.replace(CODE, "code"))?.[1] ?? ""));
-    if (name) return name;
+    if (name) newest = name;
   }
-  return "";
+  return newest;
 }
 
 /** What a thread is called until it has a name: the first words of its first message. */

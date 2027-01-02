@@ -7,11 +7,11 @@
 // the project lead inside the card, kept out of the main chat until the person takes it there.
 import { sendKeyHint, sendsNow } from "../sendKey";
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
-import { firstLine } from "../attention";
+import { firstLine, NEEDS_ANSWER } from "../attention";
 import { used } from "../called";
-import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
+import { APPROVED, beadLabel, unblockPlan, type BeadDetail } from "../boardLogic";
 import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedLines, type CardChat, type CardLine } from "../cardChatLogic";
-import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
+import { chat, sendMessage, sendToLead, threadTurns } from "../chat";
 import { channelOfMessage, forChosenPeople, showChannel } from "./channelsPanel";
 import { GENERAL } from "../channelsLogic";
 import { callOwner, isGuestIn } from "../role";
@@ -19,9 +19,9 @@ import { sourceAt } from "../replySources";
 import { chiefLabel, deliveryDetail, turns } from "../thread";
 import { HOST_ONLY, hostOnlyIds, hostOnlyMark, sendingHostOnly } from "../imessageLogic";
 import { encodeReply } from "../replyLogic";
-import { button, h } from "../dom";
+import { button, focusAgain, h } from "../dom";
 import { withSettingsLinks } from "../settingsLink";
-import { askCard, approvalMessage, citedMessages, mergePrs, stepPlace, taskCard, type InboxCard } from "../inboxCardLogic";
+import { askCard, approvalMessage, citedMessages, mergeOnly, mergePrs, stepPlace, taskCard, type InboxCard } from "../inboxCardLogic";
 import { isUnconfirmed, kitchenLabel, peopleOnly, type Project, type UiError } from "../logic";
 import type { Child } from "../dom";
 import type { InboxItem } from "../inboxLogic";
@@ -29,10 +29,12 @@ import type { TaskNews } from "../taskNews";
 import { readingMarker } from "../readingLogic";
 import { chatTurns, showInChat } from "./chatView";
 import { closeX } from "./closeX";
+import { messagePictures } from "./heldWords";
 import { markdown } from "./markdownView";
 import { leaveInboxFor } from "./inboxArrival";
 import { messageReferences } from "./messageReference";
 import { prPill, prText } from "./prPill";
+import { approveTask } from "./taskApproval";
 
 /** `approved` runs once Approve has recorded the approval, even if the card was closed by then.
  *  `card` is set on a question asked inside another card's conversation: it opens that one. */
@@ -66,9 +68,6 @@ let drawn = "";
 let opener: HTMLElement | null = null;
 /** Each open counts up, so an answer for a card since closed is dropped. */
 let opening = 0;
-/** Asks approved on their task whose Concierge wasn't told, by project, task and Unblock note: Approve
- *  again only tells it. A task blocked anew has a new note, so its approval is posted again. */
-const untold = new Map<string, string>();
 
 const project = (id: string) => state.projects.find((p) => p.id === id);
 /** Whether project `id` has no agents, so no Concierge to tell or ask. */
@@ -91,7 +90,7 @@ export function cardKey(source: CardSource): string {
 function cardAbout(source: CardSource): string {
   if (source.kind === "ask" && source.card) return source.card.about;
   return source.kind === "ask"
-    ? `${source.item.who} asks: ${firstLine(source.item.text, 400)}`
+    ? `${source.item.who} asks: ${firstLine(source.item.text, 400) || NEEDS_ANSWER}`
     : `Blocked task ${beadLabel(source.news.id, false)}: ${source.news.title}`;
 }
 
@@ -196,7 +195,8 @@ function checkedPill(c: Extract<MergeCheck, { status: "confirmed" }>): HTMLEleme
 }
 
 /** What the card says of each pull request its approval names, and whether Approve may be offered:
- *  only once each is confirmed in this project, and, when it names just one, while that one is open.
+ *  only once each is confirmed in this project, and, when it asks for nothing but a merge, while one of
+ *  them is open. `only` is the one such an Approve would merge.
  *  `projectId` is null for a project no longer in Yoke, where nothing can be opened. */
 function mergeLines(checks: MergeCheck[] | "many" | null, card: InboxCard | null, projectId: string | null): { lines: HTMLElement[]; approvable: boolean; only: number | null } {
   if (!checks) return { lines: [], approvable: true, only: null };
@@ -205,15 +205,19 @@ function mergeLines(checks: MergeCheck[] | "many" | null, card: InboxCard | null
     return { lines: [part("Pull requests it names", ...all, `. More than ${MAX_CHECKED}, too many to check here. Look at each before approving.`)], approvable: false, only: null };
   }
   const one = checks.length === 1;
+  const merging = !card?.approve || mergeOnly(card);
+  const over = (c: MergeCheck) => c.status === "confirmed" && c.state !== "open";
+  const nothing = merging && checks.every(over);
   const said = checks.map((c): { text: Child[]; ok: boolean } => {
     const named = namedPr(c, projectId);
     switch (c.status) {
       case "checking":
         return { text: [named, " · checking on GitHub…"], ok: false };
       case "confirmed":
-        // A merged or closed one has nothing left to approve. Of several, the words don't say which
-        // is the one to merge, so each one's state is shown for the person to weigh.
-        return one && c.state !== "open" ? { text: [checkedPill(c), ", so there's nothing to merge"], ok: false } : { text: [checkedPill(c)], ok: true };
+        // Beside an Approve that may be for something else, only what was read is said. Of several,
+        // each one's state is shown for the person to weigh.
+        return merging ? { text: [checkedPill(c), ...(over(c) ? [", so there's nothing to merge"] : [])], ok: !nothing }
+          : { text: [...(over(c) ? [named, ` is already ${c.state}`] : [checkedPill(c)]), ". Yoke checked only that."], ok: true };
       // An invited person's Yoke can't read GitHub, so whether it is still open isn't known there either.
       case "unchecked":
         return { text: [named, ` · ${callOwner("only the owner's Mac reads GitHub, so it isn't checked here", projectId)}`], ok: true };
@@ -224,7 +228,7 @@ function mergeLines(checks: MergeCheck[] | "many" | null, card: InboxCard | null
     }
   });
   const approvable = said.every((x) => x.ok);
-  const only = one && checks[0].status === "confirmed" && approvable ? checks[0].number : null;
+  const only = merging && one && checks[0].status === "confirmed" && approvable ? checks[0].number : null;
   const lines = one
     ? [part("Pull request", ...said[0].text)]
     : [h("div", { class: "inbox-card-part" }, h("strong", {}, "Pull requests it names"), ...said.map((x) => h("p", {}, ...x.text)))];
@@ -247,7 +251,8 @@ export function closeInboxCard() {
   render();
   const focus = opener;
   opener = null;
-  queueMicrotask(() => focus?.isConnected && focus.focus({ preventScroll: true }));
+  // A redraw replaced the item it opened from.
+  queueMicrotask(() => focus && focusAgain(focus));
 }
 
 /** Where a send from the card goes: a question's own channel, since its words may be for the people
@@ -291,17 +296,7 @@ export async function approve(source: CardSource): Promise<boolean> {
       reached = ok = channel !== null && await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), quote, false, undefined, [], channel);
       if (!ok) note = "The approval wasn't sent. Try again, or answer in the chat.";
     } else if (bead) {
-      const comments = task && typeof task !== "string" ? task.detail.comments : [];
-      // The note unblockPlan reads, found the same way.
-      const unblock = [...comments].reverse().find((c) => UNBLOCK.test(c.text.replace(/\r\n?/g, "\n")));
-      const key = JSON.stringify([p.id, bead.id, unblock?.created_at ?? null, unblock?.text ?? null]);
-      const actor = untold.get(key) ?? (await call<string>("bead_write", { id: p.id, bead: bead.id, write: { kind: "comment", text: APPROVED } }));
-      ok = true;
-      untold.set(key, actor);
-      // With no agents in the project there is nobody else to tell.
-      reached = peopleOnly(p, state.status.get(p.id)) || await tellConcierge(p, commentTicket(bead, actor, APPROVED)).catch(() => false);
-      if (reached) untold.delete(key);
-      if (!reached) note = "Approved on the task, but the Concierge wasn't told. Open it on the Board and tell its agent.";
+      ({ ok, reached, note } = await approveTask(p, bead, task && typeof task !== "string" ? task.detail.comments : []));
     }
   } catch (e) {
     note = isUnconfirmed(e)
@@ -584,7 +579,7 @@ export function inboxCardOverlay(): HTMLElement | null {
     const leads = !approveButton && !done;
     // Held in the lead's place until it is known, as wide as what may follow, so no button turns
     // into Approve under a press.
-    const waited = card?.approve ? (Array.isArray(merge) && merge.length === 1 ? `Approve merge #${merge[0].number}` : "Approve") : lead.kind === "wait" && lead.number ? `Open PR #${lead.number}` : "";
+    const waited = card?.approve ? (Array.isArray(merge) && merge.length === 1 && mergeOnly(card) ? `Approve merge #${merge[0].number}` : "Approve") : lead.kind === "wait" && lead.number ? `Open PR #${lead.number}` : "";
     const step = !leads || inOtherCard(source) ? null
       : lead.kind === "wait" ? h("button", { type: "button", disabled: "", "data-holds": waited }, "Checking…")
       : lead.kind === "chat" ? button("Show in the chat", () => openChat(id, lead.key))
@@ -602,11 +597,13 @@ export function inboxCardOverlay(): HTMLElement | null {
       const same = [...shown.querySelectorAll<HTMLButtonElement>(".inbox-card-body button")].find((b) => !b.disabled && b.textContent === had);
       (same ?? place ?? talk?.box)?.focus({ preventScroll: true });
     });
+    // Inside another card, that card's conversation draws them.
+    const pictures = source.kind === "ask" && !inOtherCard(source) ? messagePictures(source.item.text, id, `card ${source.item.key}`) : null;
     const say = (text: string) => (known ? linked(text, id, !checked.lines.length) : [text]);
     shown.querySelector(".inbox-card-body")!.replaceChildren(
       h("h2", {}, title),
       h("p", { class: "muted" }, where),
-      ...(card ? [part("What it needs from you", ...say(card.needs)), ...checked.lines, part("Why it's waiting", ...say(card.why)), part("Recommended", ...say(card.recommend))] : []),
+      ...(card ? [part("What it needs from you", ...say(card.needs)), ...(pictures ? [pictures] : []), ...checked.lines, part("Why it's waiting", ...say(card.why)), part("Recommended", ...say(card.recommend))] : []),
       ...(note ? [h("p", { class: "muted" }, note)] : []),
       ...[done, problem].filter(Boolean).map((text) => h("p", { class: "notice", role: "status" }, text)),
       h("div", { class: "inbox-card-actions" }, ...[approveButton, step, place, discuss].filter((b): b is HTMLButtonElement => !!b)),

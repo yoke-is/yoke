@@ -9,7 +9,7 @@ vi.mock("./app", () => app);
 const room = vi.hoisted(() => ({ waitingToJoin: vi.fn((): { name: string }[] => []), askingToJoin: vi.fn((): string[] => []) }));
 vi.mock("./room", () => room);
 
-const { BEADS_EVERY, LIGHT_MS, lightBesidesInbox, lightOf, startLights } = await import("./statusLights");
+const { BEADS_EVERY, LIGHT_MS, PROMPT_MS, lightBesidesInbox, lightOf, startLights } = await import("./statusLights");
 const { prompts, waitingAgents } = await import("./agentPrompts");
 const { chat, loadBeadIds, noteBeads } = await import("./chat");
 
@@ -63,7 +63,7 @@ describe("status lights", () => {
 
   it("redraws after a background read only when what it shows changed", async () => {
     vi.useFakeTimers();
-    const at = (seconds: number) => ({ kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "busy", active: "t1", active_seconds: seconds }] });
+    const at = (seconds: number) => ({ kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "busy", active: "t1", active_seconds: seconds, limits: [{ name: "7d", used_percent: seconds, resets_at: 900 }] }] });
     app.state.status.set("p", at(10));
     const failed = { kind: "failed", message: "kitchen daemon is not running" };
     const reads: unknown[] = [at(25), failed, failed];
@@ -75,7 +75,7 @@ describe("status lights", () => {
     }) as never);
     app.render.mockClear();
     startLights();
-    // The ticket clock moves on every read; the live view keeps its own.
+    // The ticket clock and the limits used move on every read; the live view and Settings show them on their own.
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
     expect(app.render).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
@@ -351,4 +351,21 @@ describe("status lights", () => {
     // Same kitchen name on another Mac is another kitchen.
     expect(lightOf(other as never)?.why).toBe("1 agent is working");
   });
+});
+
+it("checks a prompt on screen here every 5 seconds, so one answered elsewhere leaves within two checks, and reads no other project for it", async () => {
+  vi.useFakeTimers();
+  const at = { kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "blocked", active: null, blocked: { reason: "needs approval" } }] };
+  app.state.status.set("p", at);
+  prompts.open.set("p", [{ id: "x", project: "p", agent: "a", question: "Go?", options: ["Yes"] }]);
+  app.call.mockClear();
+  app.call.mockImplementation((async (cmd: string) => (cmd === "agent_prompts" ? { prompts: [], unread: [] } : [])) as never);
+  startLights();
+  await vi.advanceTimersByTimeAsync(PROMPT_MS);
+  expect(prompts.open.get("p")?.length).toBe(1);
+  await vi.advanceTimersByTimeAsync(PROMPT_MS);
+  expect(prompts.open.has("p")).toBe(false);
+  await vi.advanceTimersByTimeAsync(PROMPT_MS - 1);
+  expect(app.call.mock.calls).toEqual([["agent_prompts", { id: "p", cooks: ["a"] }], ["agent_prompts", { id: "p", cooks: ["a"] }]]);
+  vi.useRealTimers();
 });

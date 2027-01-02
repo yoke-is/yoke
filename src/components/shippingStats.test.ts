@@ -131,7 +131,7 @@ it("says when nothing has shipped, and when the tasks couldn't be read", () => {
 
 it("reads the tasks, the host and who is Accountable, then draws them", async () => {
   vi.mocked(call).mockImplementation(async (cmd: string) => {
-    if (cmd === "beads_list") return [bead({ id: "a", close_reason: "Merged in #1" })];
+    if (cmd === "beads_list") return [bead({ id: "a", close_reason: "Merged in #1", closed_at: new Date().toISOString() })];
     if (cmd === "host_name") return "Me";
     if (cmd === "room_view") return { members: [{ name: "Sam", admitted: true }] };
     if (cmd === "accountable_list") return { a: "Sam" };
@@ -198,7 +198,7 @@ it("rings the host's own row on each day their agent sessions started, and only 
 });
 
 it("reads the agent sessions apart from the tasks, and again when Settings changes them", async () => {
-  const answers: Record<string, unknown> = { beads_list: [], host_name: "Me", room_view: null, accountable_list: null, agent_sessions: [[new Date(2026, 11, 14, 9).toISOString(), 2]] };
+  const answers: Record<string, unknown> = { beads_list: [], host_name: "Me", room_view: null, accountable_list: null, agent_sessions: [[new Date().toISOString(), 2]] };
   vi.mocked(call).mockImplementation(async (cmd: string) => answers[cmd]);
   const p = { id: "sess", name: "S" } as Project;
   shippingSection(p);

@@ -306,17 +306,18 @@ function personFrom(settings: ClerkEnv, data: ClerkUser | null, issuer: string |
     const address = e.verification?.status === "verified" && inviteAddress(e.email_address);
     if (address && !data.email_addresses.includes(e)) uncounted?.push(address);
   }
-  const name = personName([data.first_name, data.last_name].filter(Boolean).join(" ").trim()) || personName(data.username ?? "");
+  const name = nameOf(data);
   const listed = (list: typeof claimed) => list.flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
   return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(instanceFor(settings, issuer).CLERK_ISSUER), verified: listed(data.email_addresses), addresses: listed(claimed), domains: verifiedDomains(data.email_addresses) };
 }
 
 /** Every address Clerk verified for `user`, as Clerk writes it, so also one that can't be invited.
- * None for a user Clerk doesn't know, nor, when `active`, for one it banned or locked. Throws
- * ClerkUnavailable as `profile` does. */
+ * None for a user Clerk doesn't know. Throws ClerkUnavailable as `profile` does and, when `active`,
+ * for a user Clerk doesn't know, banned or locked, so then none means they have no verified address. */
 export async function verifiedAddresses(settings: ClerkEnv, user: string, issuer: string | undefined, active = false): Promise<string[]> {
   const data = await clerkUser(settings, user, issuer);
-  if (!data || (active && (data.banned || data.locked))) return [];
+  if (active && (!data || data.banned || data.locked)) throw new ClerkUnavailable("not an active user");
+  if (!data) return [];
   return (data.email_addresses ?? []).flatMap((e) => (e.verification?.status === "verified" && e.email_address) || []);
 }
 
@@ -349,6 +350,26 @@ async function clerkUser(settings: ClerkEnv, user: string, issuer: string | unde
   const data = await res.json<ClerkUser>().catch(() => { throw new ClerkUnavailable("unreadable answer"); });
   if (!data || data.id !== user) throw new ClerkUnavailable("wrong profile");
   return data;
+}
+
+const nameOf = (data: ClerkUser) => personName([data.first_name, data.last_name].filter(Boolean).join(" ").trim()) || personName(data.username ?? "");
+
+/** The names of `users`, by id, for a list the owner of a page reads: on one line, and without the marks
+ *  that turn the text beside a name around. Each instance is asked for all of them, 100 at a time, as an id is
+ *  one instance's own. Someone with no name there has an empty one; someone Clerk doesn't know, or can't be
+ *  asked about now, is left out. */
+export async function userNames(settings: ClerkEnv, users: string[]): Promise<Map<string, string>> {
+  const names = new Map<string, string>(), ids = [...new Set(users)];
+  const asks = instances(settings).flatMap((env) => Array.from({ length: Math.ceil(ids.length / 100) }, async (_, n) => {
+    const url = new URL("/v1/users", env.CLERK_API_URL ?? "https://api.clerk.com");
+    url.searchParams.set("limit", "100");
+    for (const id of ids.slice(n * 100, n * 100 + 100)) url.searchParams.append("user_id", id);
+    const res = await fetch(url, { headers: { authorization: `Bearer ${env.CLERK_SECRET_KEY}` }, signal: AbortSignal.timeout(5_000) });
+    if (!res.ok) throw new ClerkUnavailable(`status ${res.status}`);
+    for (const user of await res.json<ClerkUser[]>()) if (user.id) names.set(user.id, nameOf(user).replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]+/gu, " ").trim());
+  }));
+  for (const ask of await Promise.allSettled(asks)) if (ask.status === "rejected") console.error("names not read:", ask.reason instanceof ClerkUnavailable ? ask.reason.message : "unreachable");
+  return names;
 }
 
 /** Whether `user` can sign in with an address at exactly `domain` that Clerk verified by a mailbox
