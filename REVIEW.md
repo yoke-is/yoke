@@ -25,7 +25,7 @@ Yoke can't do it in-app.
   flow, the automatic unblocking review, which tickets the existing Concierge (`docs/automatic-unblocking.md`),
   Informed-agent notices, which ticket only the agents the host put on a task's Informed list, one line when it becomes blocked or done (`src-tauri/src/task_informed.rs`),
   refused-request notices, which ticket the agent whose request or thread post Yoke didn't send one line with the reason, once per request and at most 3 an hour, never while stopped (`refuse` in `src-tauri/src/chat/agent.rs`),
-  permission prompts, which ticket a project's lead what another agent's prompt asks, so the lead answers it or passes it to the person (`src-tauri/src/prompt_route.rs`),
+  permission prompts, which ticket a project's lead what another agent's prompt asks, so the lead answers it or passes it to the person, but may trust hooks (every one waiting in that Codex login, not only the project's) only at a YOLO the host picked (`src-tauri/src/prompt_route.rs`),
   Restart in the ⋯ menu of an agent the swarm holds for a turn it never saw end, which the host presses and which restarts that agent alone (`src-tauri/src/agent_restart.rs`),
   answers from another project, which ticket the agent that asked with the final answer, once (`send_answers` in `src-tauri/src/chat/agent.rs`),
   Unblock corrections, which ticket the author of a task's latest Unblock (else the Concierge) one line asking it to post the correction the task's review offered, once per review (`src-tauri/src/unblock_replacement.rs`),
@@ -286,3 +286,5 @@ FULL-SHA is the 40-character head it reviewed. The line is plain text (the backt
 Scripts read that line before a PR is queued. A FAIL blocks its head until the same NAME posts a PASS in that form at that head; a new head needs its own PASS. A stacked PASS clears nothing, and a PASS worded any other way never clears a FAIL.
 Each finding goes in that comment with its `file:line` and the case that fails, so whoever takes the fix over reads the finding itself, not a relay of it.
 When a finding from an earlier review still stands, say `Not addressed` and give its `file:line` as it is now; when it is fixed, say `Addressed` on the line that names it. `scripts/review_loop.py` reads both to tell when a PR is going round in circles and has to go to the lead.
+
+Post the same kind of comment, ending `: FAIL`, when you find outside a review that an open PR's head fails a test, by itself or once merged with main, and the PR has to change: name the failing test and the change. A note on its task alone stops nothing, and an older PASS still queues that head, as happened to #3719. A security or privacy problem goes to the PR's author in private instead.

@@ -312,6 +312,7 @@ fn a_message_reaches_an_owners_agent_and_its_answer_comes_back_under_its_name() 
     let mut t = Two::new();
     let node = FakeNode::new(true);
     let id = t.kim_asks("how is the build?", None).unwrap();
+    assert_eq!(t.h.asked_ids(), [id.as_str()]);
     t.step(&node);
     {
         let sent = node.messages.borrow();
@@ -352,6 +353,7 @@ fn a_message_reaches_an_owners_agent_and_its_answer_comes_back_under_its_name() 
         .filter_map(|e| crate::channels::message_of(e).map(str::to_string))
         .collect();
     assert_eq!(ids, [id.clone(), id.clone(), id]);
+    assert!(t.h.asked_ids().is_empty());
     // Heard: neither side keeps it, and it doesn't run again.
     assert!(t.waiting().is_empty());
     assert_eq!(

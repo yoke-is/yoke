@@ -217,6 +217,8 @@ pub mod worker_keys;
 pub mod yoke_account;
 pub mod yoked;
 
+mod merge_queue;
+
 use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
 use serde::Serialize;
@@ -329,6 +331,7 @@ const HOST_ONLY: &[&str] = &[
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
+    "thread_move",
     "thread_rename",
     "worker_authorize",
     "worker_contact",
@@ -653,6 +656,10 @@ const GUEST_SAFE: &[&str] = &[
     "jobs_status",
     "room_accountable",
     "room_memory",
+    // For a project someone else shares, these ask its own Mac, which checks the role.
+    "merge_queue",
+    "merge_queue_jump",
+    "merge_queue_undo",
     "room_pictures",
     "room_task_changes",
     // The global stop: a guest's Mac stops its own connection too.
@@ -841,6 +848,9 @@ fn sharing_error_kind(message: &str) -> &'static str {
         "auth"
     } else if [rooms::INVITE_NOT_EMAILED, rooms::REQUESTER_NOT_EMAILED].contains(&message) {
         "invite_not_emailed"
+    } else if [guest::TASKS_NOT_SENT, guest::TASKS_LEFT_OUT].contains(&message) {
+        // The Board says they are loading.
+        "not_ready"
     } else {
         "failed"
     }
@@ -2386,6 +2396,71 @@ async fn deploy_inspect(b: State<'_, Bridge>, id: String) -> R<deploy::Discovery
         Ok(deploy::inspect(b, &p))
     })
     .await
+}
+
+/// Read or change project `id`'s merge queue: here for this Mac's own project, else over the room.
+async fn queue_command(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    act: merge_queue::Act,
+) -> R<merge_queue::View> {
+    let theirs = g.mode_in(&id) != guest::Mode::Host;
+    let g = Arc::clone(g.inner());
+    let bridge = Arc::clone(b.inner());
+    blocking(&b, move |b| {
+        if !theirs {
+            let p = b.store().get_project(&id)?;
+            let by = merge_queue::Asker {
+                name: b.host_author().name,
+                member: None,
+            };
+            return from_room(deploy::merge_queue(&bridge, &p, act, &by));
+        }
+        use library_room::{Ask, Reply};
+        let ask = match act {
+            merge_queue::Act::Look => Ask::Queue {},
+            merge_queue::Act::Jump(number) => Ask::QueueJump { number },
+            merge_queue::Act::Undo(number) => Ask::QueueUndo { number },
+        };
+        from_room(match g.library(&id, &ask, &[]) {
+            Ok((Reply::Queue { view }, _)) => Ok(view),
+            Ok(_) => Err(library_room::OTHER_REPLY.into()),
+            Err(e) => Err(merge_queue::refusal(e)),
+        })
+    })
+    .await
+}
+
+/// The project's GitHub merge queue as last read; a look at an old read starts another.
+#[tauri::command]
+async fn merge_queue(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<merge_queue::View> {
+    queue_command(b, g, id, merge_queue::Act::Look).await
+}
+
+/// Move queued pull request `pr` to the front, after a wait in which `merge_queue_undo` stops it.
+#[tauri::command]
+async fn merge_queue_jump(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    pr: u64,
+) -> R<merge_queue::View> {
+    if let Some(err) = stopped_refusal(s.is_stopped(), "merge_queue_jump") {
+        return Err(err);
+    }
+    queue_command(b, g, id, merge_queue::Act::Jump(pr)).await
+}
+
+#[tauri::command]
+async fn merge_queue_undo(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    pr: u64,
+) -> R<merge_queue::View> {
+    queue_command(b, g, id, merge_queue::Act::Undo(pr)).await
 }
 
 #[tauri::command]
@@ -4247,6 +4322,36 @@ async fn thread_rename(
     .await
 }
 
+/// Move the thread under message `message` of project `id` to channel `channel`. Logged; its Undo is
+/// this again with the `before` it answers.
+#[tauri::command]
+async fn thread_move(
+    app: tauri::AppHandle,
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    r: State<'_, Arc<rooms::Rooms>>,
+    id: String,
+    message: String,
+    channel: String,
+) -> R<serde_json::Value> {
+    let (t, r) = (Arc::clone(t.inner()), Arc::clone(r.inner()));
+    change_channel(app, &b, id, move |_, id, server, by| {
+        if server.is_some() {
+            return Err(BridgeError::Invalid(channels::MOVES_NOT_ON_SERVER.into()));
+        }
+        let go = |asked: &[String]| t.move_thread(id, &message, &channel, by, asked);
+        // With the room held, so no message to an Owner's agent starts meanwhile.
+        let mut done = None;
+        let _ = r.with(id, |h, _, _| {
+            done = Some(go(&h.asked_ids()));
+            (Ok(()), Vec::new())
+        });
+        let (view, before) = done.unwrap_or_else(|| go(&[]))?;
+        Ok(serde_json::json!({ "view": view, "before": before }))
+    })
+    .await
+}
+
 /// Undo of `channel_add`: remove channel `channel` from project `id` while nothing was sent in it.
 /// The channels after it, with the one `removed` as it was.
 #[tauri::command]
@@ -4852,7 +4957,7 @@ async fn beads_list(
 ) -> R<serde_json::Value> {
     // A guest's list comes from the host's snapshot: always the whole list.
     if g.mode_in(&id) != guest::Mode::Host {
-        return from_room(g.with(&id, |r| r.beads()));
+        return from_room(g.with(&id, |r| r.sent_beads()).flatten());
     }
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
@@ -10378,8 +10483,9 @@ async fn guest_own_agents(
 ) -> R<Vec<serde_json::Value>> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| {
-        from_room(g.with(&id, |_| ()))?;
-        node_local::list_agents(&store::home(), &id).map_err(|e| BridgeError::Failed(e).into())
+        let projects = from_room(g.own_agent_projects(&id))?;
+        node_local::list_agents_in(&store::home(), &projects)
+            .map_err(|e| BridgeError::Failed(e).into())
     })
     .await
 }
@@ -10396,7 +10502,9 @@ async fn guest_own_agent_stop(
     let g = Arc::clone(g.inner());
     blocking(&b, move |b| {
         let me = from_room(g.with(&id, own_actor))?;
-        node_local::must_be_in(&store::home(), &id, &agent).map_err(BridgeError::Invalid)?;
+        let projects = from_room(g.own_agent_projects(&id))?;
+        node_local::must_be_in_projects(&store::home(), &projects, &agent)
+            .map_err(BridgeError::Invalid)?;
         stop_on_node(b, &id, &agent, me)
     })
     .await
@@ -11547,6 +11655,7 @@ pub fn run() {
     ));
     let started = Arc::clone(&rooms);
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
+    bridge.merge_queues.stopped_by(Arc::clone(&stop));
     storage::watch_stop(&stop);
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
     threads.make_links_with(Arc::new(AgentLinks {
@@ -12138,9 +12247,12 @@ pub fn run() {
             }
             let accounts_bridge = Arc::clone(app.state::<Bridge>().inner());
             let tokens = Arc::clone(&accounts_bridge);
-            // one-shot: kitchen's accounts from an older Yoke don't say whose token they hold
+            // one-shot: deletes tokens no account has, then says whose the others are
             std::thread::spawn(move || {
-                accounts::identify_tokens(tokens.store(), &account_launch::kitchen_root())
+                let root = account_launch::kitchen_root();
+                let delete = account_launch::delete_token;
+                account_signin::drop_leftover_tokens(tokens.store(), &root, delete);
+                accounts::identify_tokens(tokens.store(), &root)
             });
             if !stop.is_stopped() {
                 // one-shot: saved accounts trust the projects added since Yoke last looked
@@ -12308,6 +12420,9 @@ pub fn run() {
             self_dm_delete,
             self_dm_undelete,
             deploy_inspect,
+            merge_queue,
+            merge_queue_jump,
+            merge_queue_undo,
             deploy_note_read,
             deploy_note_save,
             deploy_merged_count,
@@ -12469,6 +12584,7 @@ pub fn run() {
             channel_agents,
             channel_people,
             channel_remove,
+            thread_move,
             thread_rename,
             jobs_start_over,
             jobs_status,
@@ -12840,6 +12956,19 @@ mod tests {
             ],
             ["not_running", "kitchen_closed", "failed"]
         );
+    }
+
+    #[test]
+    fn tasks_a_host_hasnt_sent_reach_the_window_as_not_ready() {
+        for why in [super::guest::TASKS_NOT_SENT, super::guest::TASKS_LEFT_OUT] {
+            let told = super::from_room::<()>(Err(why.into())).unwrap_err();
+            assert_eq!(
+                (told.kind.as_str(), told.message.as_str()),
+                ("not_ready", why)
+            );
+        }
+        let other = super::from_room::<()>(Err("not this project".into())).unwrap_err();
+        assert_eq!(other.kind, "failed");
     }
 
     #[test]
@@ -17003,6 +17132,7 @@ mod tests {
             "deploy_",
             "site_",
             "starter_ci",
+            "thread_",
             "env_",
             "op_",
             "knightwatch_",

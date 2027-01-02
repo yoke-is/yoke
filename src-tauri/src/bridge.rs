@@ -484,6 +484,8 @@ pub struct KitchenBridge {
     /// This Mac only joins a room as a guest: it runs no tools and never looks
     /// for them (spec D2).
     guest: AtomicBool,
+    /// Each project's GitHub merge queue, as last read, and its jump.
+    pub(crate) merge_queues: Arc<crate::merge_queue::Queues>,
     /// Held across every canvas write, so a scene and a picture never interleave
     /// in this app. It serializes all of them; each is one file copy with the
     /// call timeout.
@@ -579,6 +581,7 @@ impl KitchenBridge {
             last_lookup: Mutex::new(None),
             last_agents: Mutex::new(HashMap::new()),
             guest: AtomicBool::new(false),
+            merge_queues: Default::default(),
             canvas_lock: Mutex::new(()),
             recovery_locks: Mutex::new(HashMap::new()),
             pinned_names: Mutex::new(HashMap::new()),
@@ -3025,7 +3028,7 @@ impl KitchenBridge {
     /// Keeps message `id`, just sent as `ticket`, so that while it waits behind others the chat's
     /// poll puts a copy in `agent`'s waiting folder ([`Self::copy_waiting`]), which the tickets
     /// Yoke sends say to answer first.
-    fn wait_first(
+    pub(crate) fn wait_first(
         &self,
         project: &Project,
         agent: &str,
@@ -3205,7 +3208,9 @@ impl KitchenBridge {
         Ok(())
     }
 
-    /// Sends a kept message's ticket text again as a ticket of its own, returning its ticket.
+    /// Sends a kept message's ticket text again as a ticket of its own, returning its ticket. A Stop
+    /// holds it back until the ticket command runs, and one while it is on its way to another Mac
+    /// leaves it `Unconfirmed`.
     pub(crate) fn resend_waiting(
         &self,
         project: &Project,
@@ -3215,7 +3220,7 @@ impl KitchenBridge {
         let body = self.dress(&k, &e.agent, &e.body);
         crate::remote_recovery::running(self)
             .map_err(|err| BridgeError::NotDelivered(err.to_string()))?;
-        let sent = self.queue_message(&k, &e.agent, &e.id, &body, false)?;
+        let sent = self.queue_message(&k, &e.agent, &e.id, &body, true)?;
         let ticket = sent.ticket_id();
         if let Some(t) = &ticket {
             let _ = crate::waiting::set_last_ticket(self.store.dir(), &project.id, &e.agent, t);
@@ -3515,7 +3520,8 @@ impl KitchenBridge {
     /// Move reply files that were never shown into `~/.yoke/replies/late/`, each `(slot, file,
     /// message)` with a `<file>.msg` naming the message it came for and a `<file>.why` telling
     /// its writer why it wasn't shown and how to say more: in the channel of `thread` the message
-    /// was in, by its id, so that following the note can't put a private channel's in General.
+    /// was in, by its id, so that following the note can't put a private channel's in General. A
+    /// message that can be answered is named instead (`=`), as it can be moved to another channel.
     /// While the channels can't be read, nothing moves.
     pub(crate) fn set_aside_late_replies(
         &self,
@@ -3528,6 +3534,15 @@ impl KitchenBridge {
         }
         check_id(&project.id)?;
         let placed = crate::channels::view(self.store().dir(), thread)?.placed;
+        let events = crate::chat::Threads::new(self.store().dir()).load(thread)?;
+        let deleted = crate::chat::deleted_messages(&events);
+        let answerable = |id: &str| {
+            !deleted.contains(id)
+                && (events.iter()).any(|e| {
+                    matches!(e, crate::chat::Event::Sent { id: m, .. } if m == id)
+                        && !crate::chat::private_to_host(e)
+                })
+        };
         let mut args = vec![project.id.clone()];
         for (slot, file, message) in files {
             check_id(message)?;
@@ -3541,6 +3556,7 @@ impl KitchenBridge {
             if !(channel.chars()).all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
                 return Err(BridgeError::Invalid(format!("bad channel id: {channel:?}")));
             }
+            let channel = if answerable(message) { "=" } else { channel };
             args.push(format!("{file}:{message}:{channel}"));
         }
         let script = format!("set -- {}\n{LATE_SCRIPT}", sh_join(&args));
@@ -4483,7 +4499,10 @@ for pair; do
   printf 'msg-%s\n' "$id" > "$d/late/$n.msg" || exit 1
   {
     printf 'Yoke did not show this: msg-%s already had its final answer or was cancelled. ' "$id"
-    if [ -z "$c" ]; then
+    if [ "$c" = = ]; then
+      printf 'To say more in its thread, write a new file to ~/.yoke/outbox/%s/ with these two lines:\n' "$p"
+      printf '<!-- yoke:agent-chat -->\n{"from":"YOUR_ROSTER_NAME","answers":"msg-%s","text":"YOUR WORDS"}\n' "$id"
+    elif [ -z "$c" ]; then
       printf 'To say more, write a new file to ~/.yoke/outbox/%s/.\n' "$p"
     else
       printf 'To say more in its channel, write a new file to ~/.yoke/outbox/%s/ with these two lines:\n' "$p"
@@ -5910,6 +5929,18 @@ pub(crate) mod tests {
             format!("Yoke did not show this: msg-{private} already had its final answer or was cancelled. To say more in its channel, write a new file to {outbox} with these two lines:\n<!-- yoke:agent-chat -->\n{{\"from\":\"YOUR_ROSTER_NAME\",\"channel\":\"{channel}\",\"text\":\"YOUR WORDS\"}}\n")
         );
         assert!(!d.join("late").join(format!("{gone}.why")).exists());
+
+        // One in the thread is named, so what is said there lands wherever it has been moved.
+        crate::chat::Threads::new(dir)
+            .add_from_server(&project.id, &[crate::guest::tests::said(ID, "Hello")])
+            .unwrap();
+        fs::write(d.join(&gone), "More.").unwrap();
+        (rig.bridge)
+            .set_aside_late_replies(&project.id, &project, &late[1..2])
+            .unwrap();
+        let why = read(format!("{gone}.why"));
+        let names = format!("\"answers\":\"msg-{ID}\",\"text\":");
+        assert!(why.contains(&names), "{why}");
     }
 
     #[test]
@@ -7429,6 +7460,11 @@ exec /bin/sh -s
     }
 
     impl Rig {
+        /// While held, a call on this Mac whose tool has gone missing waits to look for it.
+        pub(crate) fn hold_tool_lookup(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
+            self.bridge.last_lookup.lock().unwrap()
+        }
+
         pub(crate) fn new() -> Rig {
             Rig::with_status(
                 r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","active":null}]}"#,

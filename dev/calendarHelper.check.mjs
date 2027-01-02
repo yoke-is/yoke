@@ -4,11 +4,10 @@
 // exist offers nothing to add.
 //   python3 scripts/check-ui.py -- node dev/calendarHelper.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { screenshotFolder } from './screenshotFolder.mjs';
 import { chromium, webkit } from 'playwright-core';
 
-const out = process.argv[2] ?? 'evidence/calendar-helper';
-await mkdir(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
 
 /** The events a calendar app would take from the files it was given. */
 const eventsIn = (files) => files.map((text) => {
