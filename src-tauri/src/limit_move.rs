@@ -17,7 +17,7 @@ use crate::store::{read_json, write_json, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 mod lead;
 mod remote;
@@ -2088,6 +2088,8 @@ fn limit_stopped<'v>(
 
 /// The steps of a move where kitchen can't move an agent in place.
 trait Hands {
+    /// Serializes ticket replay and replacement within this project.
+    fn resending(&self) -> Arc<Mutex<()>>;
     /// The names of the agents in the project now.
     fn names(&self) -> Result<Vec<String>>;
     /// The names in the swarm kept for one person, agents that left included; an error when that
@@ -2206,6 +2208,10 @@ fn rehire(
             if gone { "" } else { " Check the swarm for the new agent before moving it again" },
         )));
     }
+    // A reset or Ask again can replay work after the recount but before retirement. Keep
+    // that replay and the handover in one order, including the final busy check.
+    let resending = h.resending();
+    let _sending = resending.lock().unwrap_or_else(|e| e.into_inner());
     // An idle agent can take a ticket while the new one checks in. Retired now, it would be cut
     // off mid-turn and its work could be done twice, so below the line it keeps its turn. A
     // state that can't be read counts as busy.
@@ -3048,6 +3054,10 @@ struct LiveHands<'a> {
 }
 
 impl Hands for LiveHands<'_> {
+    fn resending(&self) -> Arc<Mutex<()>> {
+        resending(self.b.store(), &self.project.id)
+    }
+
     fn names(&self) -> Result<Vec<String>> {
         Ok(self
             .b
@@ -5827,8 +5837,262 @@ mod tests {
         assert!(pending_leads(&move_log(store).unwrap()).is_empty());
     }
 
+    /// An isolated swarm whose release and recount can be held at the delivery boundary.
+    /// Accepted tickets survive in state.json; sending to the retired agent is refused.
+    struct MovingSwarm {
+        rig: crate::bridge::tests::Rig,
+        project: crate::store::Project,
+        threads: crate::chat::Threads,
+    }
+
+    impl MovingSwarm {
+        fn new(mode: &str) -> Self {
+            let rig = crate::bridge::tests::Rig::new();
+            signed_in_claude(&rig);
+            let project = rig.project(crate::store::LOCAL, "chef", "/");
+            let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+            threads
+                .append(
+                    &project.id,
+                    &[crate::chat::Event::Sent {
+                        id: "m1".into(),
+                        at: crate::chat::now_ms() - 3_600_000,
+                        text: "Fix the login page".into(),
+                        to: project.id.clone(),
+                        label: "Engineer".into(),
+                        cook: Some("eng".into()),
+                        context: None,
+                        author: crate::chat::Author::default(),
+                        ticket: Some("t0".into()),
+                        group_id: None,
+                        unwatched: false,
+                    }],
+                )
+                .unwrap();
+            std::fs::write(rig.dir.path().join("mode"), mode).unwrap();
+            std::fs::write(
+                rig.dir.path().join("state.json"),
+                serde_json::json!({"new": false, "retired": false, "paused": true,
+                    "tickets": [{"id": "t0", "full_id": "t0", "cook": "eng",
+                        "status": "paused", "text": "Fix the login page", "queued_at": 1}],
+                    "reports": [{"ticket": "t0", "cook": "eng", "outcome": "paused",
+                        "text": "rate_limit: You've hit your 5-hour limit"}]})
+                .to_string(),
+            )
+            .unwrap();
+            std::fs::write(rig.dir.path().join("swarm.py"), r#"
+import fcntl, json, pathlib, sys, time
+p = pathlib.Path(__file__).parent
+args = sys.argv[1:]
+mode = (p / 'mode').read_text()
+def mark(name):
+    (p / name).touch()
+def wait(name):
+    until = time.monotonic() + 30
+    while not (p / name).exists():
+        if time.monotonic() > until:
+            raise RuntimeError('test did not release ' + name)
+        time.sleep(.01)
+with (p / 'state.lock').open('w') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    s = json.loads((p / 'state.json').read_text())
+    command = args[0]
+    if command == 'hire':
+        s['new'] = True
+    elif command == 'release':
+        s['paused'] = False
+        mark('released')
+    elif command == 'clock-out':
+        assert args[-1] == 'eng', args
+        s['retired'] = True
+        for t in s['tickets']:
+            if t['cook'] == 'eng' and t['status'] == 'queued':
+                t['status'] = 'interrupted'
+                s['reports'].append({'ticket': t['id'], 'cook': 'eng',
+                    'outcome': 'interrupted', 'text': 'cook clocked out'})
+        mark('retired')
+    elif command == 'ticket':
+        name, text = args[args.index('--') + 1:]
+        if name == 'eng' and s['retired']:
+            sys.exit('agent already retired')
+        tid = 't' + str(len(s['tickets']))
+        s['tickets'].append({'id': tid, 'full_id': tid, 'cook': name,
+            'status': 'queued', 'text': text, 'queued_at': len(s['tickets']) + 1})
+        if name == 'eng':
+            mark('old-delivery')
+        print(json.dumps({'status': 'queued', 'ticket': tid}))
+    elif command != 'status':
+        sys.exit(99)
+    (p / 'state.json').write_text(json.dumps(s))
+if command == 'status':
+    agents = []
+    for name in ['eng', 'eng-moved']:
+        if (name == 'eng' and s['retired']) or (name == 'eng-moved' and not s['new']):
+            continue
+        paused = 'rate_limit: You have hit your 5-hour limit' if name == 'eng' and s['paused'] else None
+        agent = {'name': name, 'role': 'eng', 'ready': True, 'busy': False,
+            'active': None, 'blocked': None, 'paused': paused}
+        if '--full' in args:
+            agents.append({'name': name, 'agent': agent, 'alive': True, 'paused': paused})
+        else:
+            agents.append(dict(agent, state='paused' if paused else 'idle', queued=0))
+    if '--full' in args and '--tickets' not in args and s['new'] and not s['retired']:
+        mark('recount')
+        if mode == 'ask':
+            wait('continue-move')
+    print(json.dumps({'kitchen_id': 'i1', 'agents': agents,
+        'tickets': s['tickets'], 'reports': s['reports']}))
+if command == 'release':
+    wait('continue-reset')
+"#).unwrap();
+            rig.kitchen_cases(
+                r#"status|release|clock-out|ticket) d=$(dirname "$0"); exec python3 "$d/swarm.py" "$@" ;;
+  hire) case " $* " in *" --help "*) exit 99 ;; esac
+    d=$(dirname "$0"); exec python3 "$d/swarm.py" "$@" ;;"#,
+            );
+            Self {
+                rig,
+                project,
+                threads,
+            }
+        }
+
+        fn marker(&self, name: &str) -> std::path::PathBuf {
+            self.rig.dir.path().join(name)
+        }
+
+        fn wait(&self, condition: impl Fn() -> bool) {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !condition() {
+                assert!(
+                    std::time::Instant::now() < until,
+                    "swarm did not reach boundary: {} {:?}",
+                    self.state(),
+                    self.rig.calls()
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+
+        fn move_agent(&self) -> Result<Option<String>> {
+            let kitchen = self.rig.bridge.kitchen_of(&self.project)?;
+            let stop = crate::stop::Stop::load(self.rig.bridge.store().dir());
+            let h = LiveHands {
+                b: &self.rig.bridge,
+                cook: "eng",
+                project: &self.project,
+                kitchen: &kitchen,
+                folder: "/".into(),
+                profile: crate::agents::Profile::default(),
+                to: "claude-default",
+                owner: None,
+                stop: &stop,
+            };
+            rehire(
+                &h,
+                &Move {
+                    project: self.project.id.clone(),
+                    ..eng_to_work()
+                },
+                &[],
+                &[],
+            )
+        }
+
+        fn state(&self) -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(self.marker("state.json")).unwrap()).unwrap()
+        }
+    }
+
+    #[test]
+    fn ask_again_during_a_move_delivers_the_message_to_only_the_replacement() {
+        let s = MovingSwarm::new("ask");
+        std::thread::scope(|scope| {
+            let moved = scope.spawn(|| s.move_agent());
+            s.wait(|| s.marker("recount").exists());
+            // On an unprotected move, force Ask again through the open boundary before
+            // retirement. On a protected move, it waits until the new route is recorded.
+            let lock = resending(s.rig.bridge.store(), &s.project.id);
+            let protected = match lock.try_lock() {
+                Ok(_) => false,
+                Err(std::sync::TryLockError::WouldBlock) => true,
+                Err(e) => panic!("{e}"),
+            };
+            let holders = Arc::strong_count(&lock);
+            let asked = scope.spawn(|| {
+                s.threads.ask_again(
+                    &s.rig.bridge,
+                    &s.project.id,
+                    "m1",
+                    "Fix the login page",
+                    None,
+                )
+            });
+            if protected {
+                s.wait(|| Arc::strong_count(&lock) > holders);
+            } else {
+                s.wait(|| s.marker("old-delivery").exists());
+            }
+            std::fs::write(s.marker("continue-move"), "").unwrap();
+            assert_eq!(moved.join().unwrap().unwrap().as_deref(), Some("eng-moved"));
+            asked.join().unwrap().unwrap();
+        });
+        let state = s.state();
+        let copies: Vec<_> = state["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| {
+                t["id"] != "t0" && t["text"].as_str().unwrap().contains("Fix the login page")
+            })
+            .filter(|t| !t["text"].as_str().unwrap().contains("Reminder:"))
+            .collect();
+        assert_eq!(copies.len(), 1, "{state}");
+        assert_eq!(copies[0]["cook"], "eng-moved", "{state}");
+        assert_eq!(
+            ticket_route(s.rig.bridge.store(), &s.project.id, "t0")
+                .unwrap()
+                .cook,
+            "eng-moved"
+        );
+    }
+
+    #[test]
+    fn a_reset_overlapping_a_move_keeps_one_copy_with_the_replacement() {
+        let s = MovingSwarm::new("reset");
+        let lock = resending(s.rig.bridge.store(), &s.project.id);
+        std::thread::scope(|scope| {
+            let reset = scope.spawn(|| release_for_test(&s.rig.bridge, &s.project.id, "eng"));
+            s.wait(|| s.marker("released").exists());
+            let holders = Arc::strong_count(&lock);
+            let moved = scope.spawn(|| s.move_agent());
+            // The move either waits for the reset's guard, or reaches the unsafe recount.
+            // Observe both boundaries without allowing a scheduling delay to pass the test.
+            s.wait(|| s.marker("recount").exists() || Arc::strong_count(&lock) > holders);
+            if s.marker("recount").exists() {
+                s.wait(|| s.marker("retired").exists());
+            }
+            std::fs::write(s.marker("continue-reset"), "").unwrap();
+            reset.join().unwrap().unwrap();
+            assert_eq!(moved.join().unwrap().unwrap().as_deref(), Some("eng-moved"));
+        });
+        let state = s.state();
+        let copies: Vec<_> = state["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["cook"] == "eng-moved" && t["status"] == "queued")
+            .filter(|t| t["text"].as_str().unwrap().contains("Fix the login page"))
+            .collect();
+        assert_eq!(copies.len(), 1, "{state}");
+        let route = ticket_route(s.rig.bridge.store(), &s.project.id, "t0").unwrap();
+        assert_eq!(route.cook, "eng-moved", "{state}");
+        assert_eq!(route.ticket, copies[0]["id"].as_str().unwrap());
+    }
+
     /// Records the fallback's steps in order; `hire` answers with `hire_says`.
     struct FakeHands {
+        resending: Arc<Mutex<()>>,
         names: Vec<String>,
         hire_says: std::result::Result<Option<String>, String>,
         /// The names kept for one person; `None`: they can't be read.
@@ -5855,6 +6119,9 @@ mod tests {
     }
 
     impl Hands for FakeHands {
+        fn resending(&self) -> Arc<Mutex<()>> {
+            self.resending.clone()
+        }
         fn names(&self) -> Result<Vec<String>> {
             let mut names = self.names.clone();
             if self.on_hire_lists && !self.steps.borrow().is_empty() {
@@ -6055,6 +6322,7 @@ mod tests {
 
     fn hands(hire_says: std::result::Result<Option<String>, String>) -> FakeHands {
         FakeHands {
+            resending: Arc::new(Mutex::new(())),
             names: vec!["eng".into(), "qa".into()],
             hire_says,
             kept: Some(Vec::new()),
