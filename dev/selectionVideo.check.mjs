@@ -57,7 +57,7 @@ try {
   };
   await page.goto(url.href);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
-  const target = page.getByRole("img", { name: "Yoke", exact: true });
+  const target = page.locator("nav.side .side-home img");
   await target.waitFor();
   const { x, y, width, height } = await target.boundingBox();
   await page.mouse.move(x + 2, y + 2);

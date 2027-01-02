@@ -182,6 +182,18 @@ describe("emoji in the message box", () => {
     expect(heard(off)).toEqual(heard(on));
   });
 
+  it("points the box at the chosen row, and lets go when the draft is sent with no input event", async () => {
+    const { box, type } = await load();
+    const row = () => document.getElementById(box.getAttribute("aria-activedescendant") ?? "");
+    await type(":hap");
+    expect(row()?.getAttribute("aria-selected")).toBe("true");
+    // Voice sends by itself, the box still focused.
+    box.value = "";
+    box.dispatchEvent(new Event("yoke:draft-replaced"));
+    expect(document.querySelector<HTMLElement>(".emoji-suggestions")!.hidden).toBe(true);
+    expect(["role", "aria-multiline", "aria-expanded", "aria-controls", "aria-activedescendant"].map((a) => box.getAttribute(a))).toEqual(["textbox", "true", null, null, null]);
+  });
+
   it("stays open for a press on its own edge", async () => {
     await load();
     open();

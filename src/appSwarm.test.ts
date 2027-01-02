@@ -214,6 +214,26 @@ it("counts no project as readable after a launch while everything is stopped, un
  expect([projectReadable("p"),told]).toEqual([true,["p"]]);
 });
 
+it("reads each project's chat once its own Mac is checked, and a joined project's at once",async()=>{
+ vi.resetModules();
+ const {state,loadProjects}=await import("./app"), {loadThreads}=await import("./chat");
+ const p=(id:string,host="local")=>({...projects[0],id,folder:`/${id}`,kitchen:{host,name:id}});
+ const here=p("here"), broken=p("broken"), far=p("far","imac"), own=[here,broken,far], rows=[...own,p("room","the owner's Mac")];
+ const finish:Record<string,()=>void>={};
+ invoke.mockImplementation(async(cmd:string,a?:{host:string})=>cmd==="list_projects"?rows:cmd!=="ensure_project_swarms"?{agents:[]}
+  :new Promise(resolve=>{finish[a!.host]=()=>resolve({projects:own,ready:a!.host==="imac"?[far]:[here],failed:[],blocked:a!.host==="imac"?[]:["broken"],message:null});}));
+ Object.assign(state,{role:"host",selected:"here",joined:[{room:"room",member:"m",name:"Ana"}]});
+ vi.mocked(loadThreads).mockClear();
+ const asked=()=>vi.mocked(loadThreads).mock.calls.map(([list,early])=>[list.map(x=>x.id).join(),!!early]);
+ const loading=loadProjects();
+ await vi.waitFor(()=>expect(Object.keys(finish)).toHaveLength(2));
+ expect(asked()).toEqual([["room",true]]);
+ finish.local!();
+ await vi.waitFor(()=>expect(asked()).toEqual([["room",true],["here",true]]));
+ finish.imac!(); await loading;
+ expect(asked()).toEqual([["room",true],["here",true],["far",true],["here,broken,far,room",false]]);
+});
+
 it("tells of a project again after a check that failed outright, since what came during it was left alone",async()=>{
  vi.resetModules();
  const {state,loadProjects,onProjectReadable}=await import("./app");
@@ -239,4 +259,20 @@ it("hands the window Kitchen's error as plain words, with Kitchen's own apart",a
  invoke.mockImplementation(async()=>{throw {kind:"failed",message:raw};});
  await expect((await import("./app")).call("rename_project",{id:"p"})).rejects.toEqual({kind:"failed",message:"This project's agents aren't running.",details:raw});
  expect(invoke).toHaveBeenCalledWith("log_ui",{line:`the window left out: failed: ${raw}`});
+});
+
+it("leaves a project without agents usable, and checks it again only once it has a swarm",async()=>{
+ // A copy made after a reset isn't the one this file loaded, so all of it comes from one import.
+ vi.resetModules();
+ const {state,loadProjects,call}=await import("./app");
+ const bare={...projects[0],id:"bare",kitchen:{host:"local",name:"no-swarm:bare"}}, led={...bare,kitchen:{host:"local",name:"p"}};
+ let rows=[bare];
+ invoke.mockImplementation(async(cmd:string)=>cmd==="list_projects"?rows:cmd==="ensure_project_swarms"?{projects:rows,ready:rows,failed:[],blocked:[],message:null}:cmd==="has_beads"?true:{kitchen_id:"",agents:[]});
+ state.role="host";state.selected="bare";await loadProjects();
+ expect(state.swarmFailures.has("bare")).toBe(false);expect(state.notice).toBeNull();
+ await expect(call("chat_send",{id:"bare"})).resolves.toBeTruthy();
+ const checks=()=>invoke.mock.calls.filter(([cmd])=>cmd==="ensure_project_swarms").length;
+ const before=checks();await loadProjects();expect(checks()).toBe(before);
+ rows=[led];await loadProjects();
+ expect(checks()).toBe(before+1);expect(state.projects[0].kitchen.name).toBe("p");
 });

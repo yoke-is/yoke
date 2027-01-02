@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), onProjectReadable: vi.fn(), projectReadable: vi.fn(() => true), state: { relayUp: false } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), onProjectReadable: vi.fn(), projectReadable: vi.fn(() => true), state: { relayUp: false, status: new Map<string, unknown>() } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
@@ -279,6 +279,22 @@ describe("member avatars in the project header", () => {
   });
 });
 
+it("tells the project's creator how someone with no name came in, beside that person alone", async () => {
+  app.call.mockReset();
+  const at = new Date(new Date().getFullYear(), 11, 3, 15).getTime();
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return { online: true, held: [], came: { b: { by: "address", at } }, members: [
+      { id: "a", name: "Sam Ortiz", admitted: true }, { id: "b", name: "Someone with no name", admitted: true },
+    ] };
+    return [];
+  });
+  app.state.relayUp = true;
+  const q = { id: "came", name: "Site" } as Parameters<typeof roomFacts>[0];
+  memberAvatars(q);
+  const rows = () => [...roomFacts(q).querySelectorAll(".share-person")].map((r) => [r.querySelector(".share-person-name")!.textContent, r.querySelector(".share-person-came")?.textContent ?? null]);
+  await vi.waitFor(() => expect(rows()).toEqual([["Sam Ortiz", null], ["Someone with no name", "Joined by email invite on Dec 3"]]));
+});
+
 it("a header read refused while the swarm is being prepared is tried again at the next redraw", async () => {
   vi.useFakeTimers();
   app.state.relayUp = true;
@@ -375,7 +391,11 @@ it("a Viewer's card says only the role: a Viewer has no messages to wait", async
   app.call.mockResolvedValue({ online: true, held: [], members: [{ id: "v", name: "Bo Chen", admitted: false, role: "viewer" }, { id: "c", name: "Ada", admitted: false, role: "collaborator" }] });
   app.state.relayUp = true;
   const cards = await vi.waitFor(() => { const c = waitingCards(p); if (!c.length) throw new Error("not read yet"); return c; });
-  expect(cards.map((c) => c.querySelector("p")?.textContent)).toEqual(["As Viewer.", "As Collaborator. Their messages wait until you admit them, then for your Approve."]);
+  expect(cards.map((c) => c.querySelector("p")?.textContent)).toEqual(["As Viewer.", "As Collaborator. Their messages wait until you admit them. Then those to agents wait for your Approve, and those only to people go in the chat."]);
+  // With no agents, nothing waits for Approve.
+  app.state.status.set(p.id, { kitchen_id: "", agents: [] });
+  const bare = waitingCards({ ...p, folder: "/s", kitchen: { host: "local", name: "no-swarm:s" } });
+  expect(bare[1].querySelector("p")?.textContent).toBe("As Collaborator. Their messages wait until you admit them.");
 });
 
 it("a guest sees no one else's request to join", async () => {

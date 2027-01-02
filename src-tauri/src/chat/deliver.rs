@@ -45,8 +45,9 @@ pub(super) fn handoff_of(events: &[Event], id: &str) -> Option<Handoff> {
 
 /// Whether message `id` went to its swarm, or may have.
 pub(super) fn went(events: &[Event], id: &str) -> bool {
-    handoff_of(events, id)
-        .is_none_or(|h| matches!(h.state, Delivered::Queued | Delivered::Unconfirmed))
+    !sent_with_id(events, id).is_some_and(given_to_no_agent)
+        && handoff_of(events, id)
+            .is_none_or(|h| matches!(h.state, Delivered::Queued | Delivered::Unconfirmed))
 }
 
 /// A message an agent that had left was meant for went to the lead: its `Sent` line, written
@@ -107,7 +108,7 @@ impl Drop for Turn<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fate {
     /// Sent, or saved and about to be. One to people is, once it is in the thread they read, and
-    /// counts against its sender's day as any other.
+    /// counts against its sender's day as any other when an agent is given it too.
     Sent,
     /// It couldn't be sent after a restart, and the thread says so.
     NotSent,
@@ -225,6 +226,43 @@ impl Threads {
         })
     }
 
+    /// Keep `text` in the thread for the project's people, asking no agent, now or later. As
+    /// `send_ticket` keeps a message in a project without agents, for a caller that must know no
+    /// agent can get it.
+    pub(crate) fn keep_for_people(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+        id: Option<String>,
+    ) -> Result<Event> {
+        let began = now_ms();
+        if text.trim().is_empty() {
+            return Err(BridgeError::Invalid("empty message".into()));
+        }
+        let e = Event::Sent {
+            id: id.unwrap_or_else(crate::store::new_id),
+            at: began,
+            text: text.to_string(),
+            to: thread.to_string(),
+            label: String::new(),
+            cook: None,
+            context: (context.map(str::trim).filter(|c| !c.is_empty())).map(str::to_string),
+            author: Author {
+                name: display_name(&author.name),
+                ..author.clone()
+            },
+            ticket: None,
+            group_id: None,
+            unwatched: true,
+        };
+        self.note(thread, std::slice::from_ref(&e))?;
+        self.time_sent(bridge, thread, &e, began, true);
+        Ok(e)
+    }
+
     /// Whether message `id` of `thread` went to its swarm, or may have; `None` while it is saved and
     /// nobody knows yet, or the thread can't be read.
     pub(crate) fn sent_yet(&self, thread: &str, id: &str) -> Option<bool> {
@@ -278,7 +316,24 @@ impl Threads {
         // the lead may have a researcher look into it. An invited person's message was admitted
         // by the lead's autonomy, so the lead isn't offered that for it.
         let may_hand_off = intake && desk.is_none() && cook.is_none() && author.role == Role::Host;
+        // With no agents in the project a person's message is for its people, who read it in the
+        // chat: nothing is handed over, and an agent that comes later isn't sent it. One meant for
+        // an agent (`intake` false names the lead) isn't theirs, so it is refused.
+        let agentless = desk.is_none() && to.without_agents();
+        let people_alone = agentless
+            && matches!(author.role, Role::Host | Role::Guest)
+            && intake
+            && !unwatched
+            && cook.is_none()
+            && thread == to.id;
+        if agentless && !people_alone {
+            return Err(BridgeError::Refused(match author.role {
+                Role::Guest => "This project has no agents yet.".into(),
+                _ => crate::bridge::NO_AGENTS_YET.into(),
+            }));
+        }
         let label = match (&desk, cook) {
+            _ if people_alone => String::new(),
             (Some(_), _) => desk_label(to),
             (None, Some(cook)) => {
                 crate::agents::check_cook(cook)?;
@@ -291,6 +346,7 @@ impl Threads {
         let named =
             cook.is_some_and(|c| people::says_name(text, c) || people::says_name(text, &label));
         let unwatched = unwatched
+            || people_alone
             || (intake
                 && !named
                 && group_id.is_none()
@@ -323,13 +379,17 @@ impl Threads {
         let Some(_turn) = turn else {
             return Err(BridgeError::Invalid(BEING_UPDATED.into()));
         };
-        self.note(
-            thread,
-            &[e.clone(), delivery(&id, 1, Delivered::Saved, None)],
-        )
-        .map_err(|e| unasked(e.into()))?;
+        let mut lines = vec![e.clone()];
+        // Only a message on its way to an agent has a delivery to finish after a restart.
+        if !people_alone {
+            lines.push(delivery(&id, 1, Delivered::Saved, None));
+        }
+        self.note(thread, &lines).map_err(|e| unasked(e.into()))?;
         step("saved");
-        let handed = self.hand_over(bridge, thread, to, &mut e, 1, desk.as_deref(), may_hand_off);
+        let handed = match people_alone {
+            true => Ok(true),
+            false => self.hand_over(bridge, thread, to, &mut e, 1, desk.as_deref(), may_hand_off),
+        };
         let confirmed = match handed {
             Ok(confirmed) => confirmed,
             Err(failed) => {
@@ -444,7 +504,9 @@ impl Threads {
                 ))));
             }
         }
-        let hand_off = may_hand_off && front_desk::has_researcher(bridge, to);
+        let to_people = people::to_people(e);
+        let words = people::words_for_agent(e, &text);
+        let hand_off = may_hand_off && !to_people && front_desk::has_researcher(bridge, to);
         self.note(thread, &[delivery(&id, attempt, Delivered::Sending, None)])
             .map_err(|e| before(e.into()))?;
         step("sending");
@@ -452,7 +514,7 @@ impl Threads {
             bridge.send_ticket_in_thread(
                 to,
                 agent,
-                &text,
+                &words,
                 context.as_deref(),
                 &author,
                 &id,
@@ -502,7 +564,6 @@ impl Threads {
             lead: lead.clone(),
         }];
         // The people it names read it in the chat, whether or not the lead got it too.
-        let to_people = people::to_people(e);
         if state == Delivered::Unconfirmed && !to_people {
             came.push(maybe_sent_note(&id, &label));
         }
@@ -1403,7 +1464,14 @@ mod tests {
 
     #[test]
     fn a_connection_lost_once_the_ticket_ran_may_have_sent_it_and_one_never_made_did_not() {
-        for author in [Author::default(), Author::guest("m1", "Sam")] {
+        let denied = "/etc/zprofile:3: Permission denied";
+        let unknown = "ssh: Could not resolve hostname box: not known";
+        for (author, printed) in [
+            (Author::default(), denied),
+            (Author::guest("m1", "Sam"), denied),
+            (Author::default(), "Host key verification failed."),
+            (Author::default(), unknown),
+        ] {
             let rig = Rig::new();
             let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
             let ssh = rig.dir.path().join("ssh");
@@ -1415,6 +1483,7 @@ mod tests {
             let lost = format!(
                 r#"/bin/sh -c "$1"; rc=$?
 if tr '\036' '\n' < '{}' | grep -aq '^ticket'; then
+  echo '{printed}' >&2
   echo 'Connection to box closed by remote host.' >&2; exit 255
 fi
 exit $rc"#,
@@ -1427,6 +1496,7 @@ exit $rc"#,
             let events = t.load(&p.id).unwrap();
             let (id, _) = only_sent(&events);
             assert_eq!(state(&events, &id), Some(Delivered::Unconfirmed));
+            assert_eq!(notes(&events, "send-unconfirmed-"), 1);
             assert_eq!(tickets(&rig), 1);
 
             let down = rig.project("down", "chef", "/work/chef");

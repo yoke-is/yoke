@@ -12,8 +12,8 @@ import { keepAttachedSketch } from "./keepInLibrary";
 import { call, render, state } from "../app";
 import { adding, withAttachments, type Attachment, type DraftAttachment, type RoomPicture } from "../attachLogic";
 import { blobToBase64, PNG_URL, toBase64 } from "../base64";
-import { button, h } from "../dom";
-import { dmPeople, sketchSender, sketchSent } from "../sketchDm";
+import { h } from "../dom";
+import { dmGroups, dmPeople, sketchSender, sketchSent } from "../sketchDm";
 import { sendBox } from "../sketchSend";
 import { toast } from "./toast";
 import { plainWords, type Project, type UiError } from "../logic";
@@ -23,6 +23,7 @@ import { UNPLACED, channelsOf, currentChannel, trackUnplaced, wroteIn } from "./
 import { keepSketchSnapshot } from "./keepInLibrary";
 import { isGuestIn, joinedIn } from "../role";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
+import { screenSettingsButton } from "../screenAccess";
 import { channelGone, channelName, showChannel, waitingWords } from "./channelsPanel";
 
 const files = new Map<string, DraftAttachment[]>();
@@ -40,14 +41,16 @@ const attached = (id: string) => files.get(id) ?? [];
  *  as, so a message sent before that paste still clears it. */
 const firstAttached = new WeakMap<DraftAttachment, DraftAttachment>();
 const first = (f: DraftAttachment) => firstAttached.get(f) ?? f;
-/** The channel an attached sketch was drawn in and the chat row it started from, while its message
- *  isn't sent. */
-const drawnFrom = new WeakMap<DraftAttachment, { channel: string; message?: string }>();
-/** Attached sketches whose channel nobody knows: an older kept draft, or one from the history. */
-const unplaced = new WeakSet<DraftAttachment>();
+/** The channel each attached sketch was drawn in, or the one chosen for it since; `UNPLACED` when
+ *  nobody knows: a draft or a past sketch kept before its channel was. */
+const sketchChannels = new WeakMap<DraftAttachment, string>();
+/** Whether `f` is a sketch nobody knows the channel of, written in none until the person chooses where it goes. */
+export const isUnplaced = (f: DraftAttachment) => sketchChannels.get(first(f)) === UNPLACED;
+/** The chat row each attached sketch started from, while its message isn't sent. */
+const sketchSources = new WeakMap<DraftAttachment, string>();
 const unplacedTracker = {
-  attached: (id: string) => attached(id).some((f) => unplaced.has(first(f))),
-  place: (id: string) => attached(id).forEach((f) => unplaced.delete(first(f))),
+  attached: (id: string) => attached(id).some(isUnplaced),
+  place: (id: string, channel: string) => attached(id).forEach((f) => sketchChannels.has(first(f)) && sketchChannels.set(first(f), channel)),
 };
 
 /** Whether project `id`'s message box, in its channel or any of its threads, holds the file `path`,
@@ -95,31 +98,33 @@ export function dropAttachments(keep: Set<string>) {
 }
 
 /** The channel on screen, and the thread the box writes in, when the person asked for something:
- *  attaching takes a while, and the chat can show another by then. */
+ *  attaching takes a while, and the chat can show another by then. A sketch whose channel nobody
+ *  knows has `UNPLACED` for one. */
 interface Spot { channel: string; thread: string }
 const here = (p: Project): Spot => ({ channel: currentChannel(p.id), thread: placeOf(p.id) });
 /** Where the box at `to` keeps what is attached, which is about to change. */
 function holding(p: Project, to: Spot): string {
   const id = heldAt(p.id, to.thread);
-  wroteIn(id, to.channel);
+  // One that nobody knows says nothing of where the message was written: Send asks about it.
+  if (to.channel !== UNPLACED) wroteIn(id, to.channel);
   return id;
 }
 
 /** Attach `path` to the project's next message from `to`; throws when it can't be. In a joined
  *  project the picture goes inside the message, as a pasted one does. */
-async function attach(p: Project, path: string, to: Spot, name?: string, onPasteChain = false, unknownChannel = false) {
+async function attach(p: Project, path: string, to: Spot, name?: string, onPasteChain = false) {
   const a = await call<Attachment>("chat_attach", { id: p.id, path });
-  if (isGuestIn(p.id)) return keepInRoom(p, a, name ?? a.name, to, onPasteChain, unknownChannel);
+  if (isGuestIn(p.id)) return keepInRoom(p, a, name ?? a.name, to, onPasteChain);
   keepAttachment(p, name ? { ...a, name } : a, to);
 }
 
 /** Attach `a`'s picture as it travels in a joined project's room: inside the message, fitted with
  *  the others to one room message, as a pasted one is. Nothing is attached once the project is
  *  gone or this window no longer joins it. */
-async function keepInRoom(p: Project, a: Pick<Attachment, "image">, name: string, to: Spot, onPasteChain = false, unknownChannel = false) {
+async function keepInRoom(p: Project, a: Pick<Attachment, "image">, name: string, to: Spot, onPasteChain = false) {
   if (!a.image) throw new Error("Only pictures can be attached in a project you joined.");
   const picture = { name, thumb: "", image: "", source: a.image };
-  if (unknownChannel) unplaced.add(picture);
+  if (to.channel === UNPLACED) sketchChannels.set(picture, UNPLACED);
   const still = () => state.projects.some(({ id }) => id === p.id) && isGuestIn(p.id);
   // Pictures from a paste and from here are fitted one batch at a time, on the paste chain; a call
   // already running on it fits now, as waiting on the chain would wait on itself.
@@ -148,18 +153,19 @@ async function add(p: Project, path: string, to: Spot) {
   }
 }
 
+export const isPng = (f: File) => f.type === "image/png" || /\.png$/i.test(f.name);
+const MAX_PNG = 20 * 1024 * 1024;
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 
 /** A host gives their agents a readable path. An invited member sends the image in the room.
  *  One paste at a time: an invited member's pictures are fitted again together on each. */
 let pasting = Promise.resolve();
-export function attachPngFiles(p: Project, picked: File[]): Promise<void> {
-  const to = here(p);
-  pasting = pasting.catch(() => {}).then(() => attachPngFilesNow(p, picked, to));
+export function attachPngFiles(p: Project, picked: File[], to = here(p), refused = (e: unknown) => attachError(p, e, to)): Promise<void> {
+  pasting = pasting.catch(() => {}).then(() => attachPngFilesNow(p, picked, to, refused));
   return pasting;
 }
 
-async function attachPngFilesNow(p: Project, picked: File[], to: Spot) {
+async function attachPngFilesNow(p: Project, picked: File[], to: Spot, refused: (e: unknown) => void) {
   const guest = isGuestIn(p.id);
   const stillInProject = () => state.projects.some(({ id }) => id === p.id) && isGuestIn(p.id) === guest;
   let failed: { error: unknown } | undefined;
@@ -168,7 +174,7 @@ async function attachPngFilesNow(p: Project, picked: File[], to: Spot) {
     if (!stillInProject()) return;
     try {
       // Match the native PNG save limit before copying bytes out of the browser.
-      if (file.size > 20 * 1024 * 1024) throw new Error("Screenshots can be up to 20 MB.");
+      if (file.size > MAX_PNG) throw new Error("Screenshots can be up to 20 MB.");
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (!PNG_SIGNATURE.every((byte, i) => bytes[i] === byte)) throw new Error("That screenshot isn't a readable PNG.");
       if (!stillInProject()) return;
@@ -192,7 +198,41 @@ async function attachPngFilesNow(p: Project, picked: File[], to: Spot) {
       failed ??= { error: e };
     }
   }
-  if (failed && stillInProject()) attachError(p, failed.error, to);
+  if (failed && stillInProject()) refused(failed.error);
+}
+
+/** Attach files dropped on the message box as Attach a file does, by the paths macOS gave for the drop.
+ *  A PNG goes as a pasted one: a screenshot dragged as it is taken is gone from its path soon after.
+ *  In a joined project any picture goes inside the message, so its path isn't asked for. */
+export async function attachDropped(p: Project, dropped: File[]) {
+  const to = here(p);
+  const pasted = (f: File) => isPng(f) && f.size <= MAX_PNG;
+  const others = dropped.filter((f) => !pasted(f));
+  const guest = isGuestIn(p.id);
+  // Asked at once: the paths are kept only for a moment.
+  const asked = others.length && !guest ? call<(string | null)[]>("dropped_paths", { id: p.id, names: others.map((f) => f.name) }).catch(() => []) : [];
+  notes.delete(heldAt(p.id, to.thread));
+  const failed: string[] = [];
+  const refuse = (f: File, e: unknown) => void failed.push(`Couldn't attach ${f.name}: ${why(e)}`);
+  // One at a time, so each that is refused is named.
+  for (const f of dropped.filter(pasted)) await attachPngFiles(p, [f], to, (e) => refuse(f, e));
+  const paths = await asked;
+  for (const [i, f] of others.entries()) {
+    const path = paths[i];
+    try {
+      if (guest) {
+        const picture = f.type.startsWith("image/");
+        if (picture && f.size > MAX_PNG) throw new Error("Pictures can be up to 20 MB.");
+        await keepInRoom(p, { image: picture ? `data:${f.type};base64,${await blobToBase64(f)}` : undefined }, f.name, to);
+      } else if (path) await attach(p, path, to);
+      else throw new Error("Yoke can't tell where it is on this Mac. Save it, then use Attach a file.");
+    } catch (e) {
+      refuse(f, e);
+    }
+  }
+  const text = failed.join(" ");
+  if (text) notes.set(heldAt(p.id, to.thread), { kind: "error", text });
+  render();
 }
 
 /** Every picture goes in the one room message, so all of an invited member's, kept and `added`,
@@ -345,7 +385,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
   const load = () => call<KeptDraft | null>("sketch_draft", { id: p.id, draft: null, clear: false });
   // A draft reopened from this Mac is for the channel it was drawn in, wherever the chat is now.
   const reopen = () => load().then((saved) => {
-      if (draftInProgress(saved)) drewIn(p.id, saved!.channel ?? UNPLACED, saved!.message);
+    if (draftInProgress(saved)) drewIn(p.id, saved!.channel ?? UNPLACED, saved!.message);
     return saved;
   });
   // A sketch already under way stays the channel's it was started in.
@@ -360,10 +400,11 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
     if (!kept) discardSketch(p.id);
     if (kept) notes.set(heldAt(p.id, to.thread), { kind: "error", text: `Send the sketch you started first, or clear it and its note, then ${from ? "edit this one" : "sketch on the image"}.` });
     else seed = { scene: start, note: from?.note ?? "" };
-    // A new version of a sketch whose channel nobody knows is one too.
-    const old = seed && from ? attached(heldAt(p.id, to.thread)).filter((f) => isSketch(f, from.sketch)).map(first) : [];
-    const origin = old.map((f) => drawnFrom.get(f)).find(Boolean);
-    if (seed) drewIn(p.id, old.some((f) => unplaced.has(f)) ? UNPLACED : (origin?.channel ?? to.channel), message ?? origin?.message);
+    // A new version of an attached sketch is for the same channel, wherever the chat is now, or for
+    // one nobody knows.
+    const old = seed && from && attached(heldAt(p.id, to.thread)).find((f) => isSketch(f, from.sketch));
+    const was = old ? sketchChannels.get(first(old)) : undefined;
+    if (seed) drewIn(p.id, was ?? to.channel, message ?? (old ? sketchSources.get(first(old)) : undefined));
   }
   /** The attached sketch the next Attach takes the place of: only the one this editor opened on. */
   let replaces = seed ? from?.sketch : undefined;
@@ -377,6 +418,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       const kept: KeptDraft | null = draft && { ...draft, ...(drawnIn && drawnIn !== UNPLACED ? { channel: drawnIn } : {}), ...(source ? { message: source } : {}) };
       return call("sketch_draft", { id: p.id, draft: kept, clear: draft === null });
     },
+    past: () => { void import("./libraryView").then(({ openSketchLibrary }) => openSketchLibrary(p.id)); },
     history: {
       list: () => call<SketchHistoryItem[]>("sketch_history", { id: p.id }),
       keep: async (keep, thumb) => call<{ id: string }>("sketch_history_keep", { id: p.id, keep, thumb: await blobToBase64(thumb) }),
@@ -385,10 +427,10 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       restore: entry => call("sketch_history_restore", { id: p.id, entry }),
       removed: () => call<RemovedSketch[]>("sketch_history_removed", { id: p.id }),
     },
-    reopened: () => {
+    channel: () => sketchedIn.get(p.id)?.channel || undefined,
+    reopened: (item) => {
       replaces = undefined;
-      // The history doesn't say which channel a past sketch was drawn in.
-      drewIn(p.id, UNPLACED);
+      drewIn(p.id, item.channel ?? UNPLACED);
     },
     snapshot: (draft, png) => {
       const { channel: drawnIn, message: source } = sketchedIn.get(p.id) ?? to;
@@ -410,6 +452,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
     },
     dm: {
       people: () => dmPeople(p),
+      groups: (people) => dmGroups(p, people),
       send: (draft, png, people) => sendDm(draft, sketchName(draft), png, people),
       sent: (people) => sketchSent(p, people),
     },
@@ -432,12 +475,8 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       if (!connectionsRunning()) throw new Error("stopped");
       // A joined project takes the picture alone, inside the message; the editable sketch stays on this Mac.
       const drawnIn = sketchedIn.get(p.id) ?? to;
-      const unknown = drawnIn.channel === UNPLACED;
-      // One whose channel nobody knows counts as written in the channel on screen as it is
-      // attached, and Send asks where it goes.
-      const writtenIn = () => (unknown ? { ...drawnIn, channel: currentChannel(p.id) } : drawnIn);
       if (isGuestIn(p.id)) {
-        await attach(p, frozen.path, writtenIn(), sketchName(draft), false, unknown);
+        await attach(p, frozen.path, drawnIn, sketchName(draft));
         used("sketch_attached");
         return;
       }
@@ -446,9 +485,10 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
       image.name = sketchName(draft);
       image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
-      if (unknown) [image, editable].forEach((f) => unplaced.add(f));
-      [image, editable].forEach((f) => drawnFrom.set(f, { channel: drawnIn.channel, message: drawnIn.message }));
-      const id = holding(p, { ...writtenIn(), thread: sketchPlace(p.id) });
+      [image, editable].forEach((f) => sketchChannels.set(f, drawnIn.channel));
+      const source = drawnIn.message;
+      if (source) [image, editable].forEach((f) => sketchSources.set(f, source));
+      const id = holding(p, { ...drawnIn, thread: sketchPlace(p.id) });
       const old = (f: DraftAttachment) => !!replaces && isSketch(f, replaces);
       const at = attached(id).findIndex(old);
       const kept = attached(id).filter((f) => !old(f));
@@ -502,7 +542,7 @@ export function attachmentNote(p: Project): HTMLElement | null {
       "div",
       { class: "attach-note permission", role: "status" },
       h("p", {}, note.text),
-      button("Open System Settings", () => void call("screenshot_open_settings").catch(() => {}), "btn primary"),
+      screenSettingsButton(call),
       iconButton(X, "Not now", () => (notes.delete(p.id), render()), "attach-x"),
     );
   }

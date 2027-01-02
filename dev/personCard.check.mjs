@@ -36,6 +36,12 @@ async function check(kind, name) {
     await page.waitForTimeout(1500);
 
     // From the name: the picture is larger than the one on the message, and the card says who and how to write.
+    // First with a cover over it that goes, as a dialog does: a pointer that lies still opens nothing.
+    await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<div id="cover" style="position:fixed;inset:0;z-index:9999"></div>'));
+    await pill.hover({ force: true, position: { x: 5, y: 5 } });
+    await page.evaluate(() => document.getElementById('cover').remove());
+    await page.waitForTimeout(1000);
+    assert.equal(await card.count(), 0, 'no card opens until the pointer moves');
     await pill.hover();
     await card.waitFor();
     await card.locator('.face').waitFor();
@@ -165,7 +171,8 @@ async function check(kind, name) {
     assert.ok(beside > 0, 'a card opened in the narrow chat');
     // The last one is above the tools, a little further from the name: the pointer still reaches it.
     const far = await card.boundingBox();
-    await page.mouse.move(far.x + 60, far.y + far.height - 20, { steps: 12 });
+    // In Chromium, with one stop between them: each step there can take 0.1 s, and the card waits 0.25 s in all.
+    await page.mouse.move(far.x + 60, far.y + far.height - 20, { steps: name === 'webkit' ? 12 : 2 });
     await page.waitForTimeout(700);
     assert.equal(await card.count(), 1, 'the card stays while the pointer goes to it past the tools');
 

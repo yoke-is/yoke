@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { founderOf, mergePage, unreadSupport, type SupportConversation } from "./supportDmLogic";
+import { blockedPeople, founderOf, mergePage, unreadSupport, type SupportConversation } from "./supportDmLogic";
 
 const msg = (id: number, from: "me" | "them", body = `m${id}`) => ({ id, from, body, created_at: `2026-12-21T10:00:0${id % 10}.000Z` });
 const conv = (id: number, messages: ReturnType<typeof msg>[], extra: Partial<SupportConversation> = {}): SupportConversation =>
@@ -40,10 +40,17 @@ describe("unreadSupport", () => {
   });
 });
 
+describe("blockedPeople", () => {
+  it("names each person as the open conversation does", () => {
+    const from = conv(1, [msg(1, "them", "hello")], { as: "member", blocked: true, with: { name: "drodio" } });
+    expect(blockedPeople([from, conv(2, [msg(2, "them")])])).toEqual([{ conversation: 1, who: "DROdio", text: "hello" }]);
+  });
+});
+
 describe("founderOf", () => {
   it("is the member named DROdio, else no one: the offer's words name DROdio", () => {
-    expect(founderOf([{ handle: "cs_a", name: "Mark Ku" }, { handle: "cs_b", name: " drodio " }])).toEqual({ handle: "cs_b", name: " drodio " });
-    expect(founderOf([{ handle: "cs_a", name: "Mark Ku" }, { handle: "cs_b", name: "Daniel" }])).toBeNull();
+    expect(founderOf([{ handle: "cs_a", name: "Noor Aziz" }, { handle: "cs_b", name: " drodio " }])).toEqual({ handle: "cs_b", name: " drodio " });
+    expect(founderOf([{ handle: "cs_a", name: "Noor Aziz" }, { handle: "cs_b", name: "Tamsin" }])).toBeNull();
     expect(founderOf([])).toBeNull();
   });
 });
