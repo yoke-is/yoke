@@ -481,7 +481,7 @@ enum Settled {
 fn count_taken(op: &str, usage: &usage::Usage, now: &Now) {
     match op {
         "stop" => usage.count(Feature::StopUsed, now),
-        "send" => usage.count(Feature::MessageSent, now),
+        "send" | "send_photo" => usage.count(Feature::MessageSent, now),
         _ => {}
     }
 }
@@ -821,12 +821,14 @@ mod tests {
     fn a_message_or_stop_the_mac_took_counts_and_other_commands_dont() {
         let (usage, now) = usage::tests::sharing("taken");
         let send = message("p1", "zqxv").unwrap();
-        for op in ["stop", send["op"].as_str().unwrap(), "zqxv"] {
+        let photo = message("p1", "![Photo](data:image/jpeg;base64,/9j/2Q==)").unwrap();
+        let sent = [&send, &photo].map(|m| m["op"].as_str().unwrap());
+        for op in ["stop", sent[0], sent[1], "zqxv"] {
             count_taken(op, &usage, &now);
         }
         assert_eq!(
             usage::tests::counted(&usage),
-            serde_json::json!({"stop_used": 1, "message_sent": 1})
+            serde_json::json!({"stop_used": 1, "message_sent": 2})
         );
     }
 
