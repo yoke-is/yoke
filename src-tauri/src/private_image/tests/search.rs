@@ -347,6 +347,7 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("rooms.rs", "room-join-requests.jsonl room-links.jsonl", NoWords("ids and names")),
     ("rooms.rs", ".json {project}.json", Words(&["data/rooms/p-1.json", "data/item-rooms/p-1.json"])),
     ("roundtrip.rs", "ask-ap.md ask-dragon.md kitchen.log {id}.json {id}.md ~/.yoke/replies/{id}.md", NoWords("a test's own folder")),
+    ("saved_last.rs", "{project}.json", Words(&["data/saved-memories/p-1.json"])),
     ("session_inbox.rs", "$d/agents.json", NoWords("ids and names")),
     ("session_inbox.rs", "$d/$1.json $d/$1/inbox/$2.json $d/$3.json $d/read/$3.json ~/.yoke/replies/{}.md", Words(&["yoke/sessions/p-1/ann/inbox/a.json", "yoke/replies/{M1}.1.md"])),
     ("session_members.rs", "session-members.json session-members.jsonl", NoWords("ids and names")),

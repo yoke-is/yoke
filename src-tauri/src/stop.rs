@@ -1902,6 +1902,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "log_link_delete",
     "log_links",
     "log_ui",
+    "memories_last",
     "memories_list",
     "memory_feedback",
     "memory_forget",
