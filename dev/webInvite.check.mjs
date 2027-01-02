@@ -159,8 +159,10 @@ await Promise.all([['Chromium', chromium], ['WebKit', webkit]].map(async ([name,
         console.log(`ok   ${name}: ${what}`);
       } catch (error) {
         const also = visit.seen.problems.filter(problem => !error.message.includes(problem));
-        console.log(`FAIL ${name}: ${what}\n     ${stripVTControlCharacters([error.message.trim(), ...also].join('\n')).replaceAll(visit.key, '[key]').replaceAll(visit.secret, '[secret]').replaceAll('\n', '\n     ')}`);
-        failed.push(`${name}: ${what}`);
+        const shown = text => stripVTControlCharacters(text).replaceAll(visit.key, '[key]').replaceAll(visit.secret, '[secret]');
+        console.log(`FAILED ${name}: ${what}\n     ${shown([error.message.trim(), ...also].join('\n')).replaceAll('\n', '\n     ')}`);
+        // Its stack alone: an assert's own fields would print the key and the secret.
+        failed.push(Object.assign(new Error(), { stack: shown(error.stack) }));
       } finally {
         await visit.context.close();
       }
@@ -169,4 +171,4 @@ await Promise.all([['Chromium', chromium], ['WebKit', webkit]].map(async ([name,
 }));
 const total = runs.length * 2;
 console.log(`${total - failed.length} of ${total} passed on ${live ? 'the live app.yoke.is' : 'the app built here'}.`);
-process.exitCode = failed.length ? 1 : 0;
+if (failed.length) throw failed[0];

@@ -9,6 +9,7 @@ mod output;
 use super::agents::{Agent, Life};
 use super::call::{self, Timing};
 use super::contract::{Message, PROTOCOL_MAX, PROTOCOL_MIN};
+use super::done::State;
 use super::kitchen::Kitchen;
 use super::server::{Server, Step, REPLACING, STOPPED};
 use super::{agents, Shared};
@@ -26,6 +27,7 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 mod caller;
 mod front;
+mod raise;
 mod wake;
 mod work;
 
@@ -48,12 +50,12 @@ impl Kitchen for StandInKitchen {
     fn status(&self, _: &str) -> Result<String, String> {
         Ok(r#"{"kitchen_id":"k1","agents":[{"name":"eng1","role":"eng","state":"busy"}]}"#.into())
     }
-    fn suspend(&self, id: &str) -> Result<(), String> {
+    fn stop(&self) -> (State, String) {
         while self.hold.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        self.suspended.lock().unwrap().push(id.into());
-        Ok(())
+        self.suspended.lock().unwrap().push("k1".into());
+        (State::Done, "Stopped 1 swarms.".into())
     }
     fn version(&self) -> Option<String> {
         Some("kitchen 0.0.0".into())
@@ -5032,6 +5034,8 @@ fn a_stop_while_the_runtime_is_checked_wins_even_once_resumed() {
         let mut c = Client::connected(&n);
         let params = json!({"name": "a1", "project": "p1", "folder": &work, "prompt": "work", "autonomy": "teammate"});
         c.send(&Message::request("a1", "agent.start", params));
+        let checking = home.path().join("checking");
+        wait_for("the runtime's check", &|| checking.exists());
         let (method, params) = stop;
         let r = c.ask("s1", method, params.clone());
         assert_eq!(body(&r)["ok"], true, "{method}: {r:?}");
@@ -6451,6 +6455,7 @@ fn an_agent(id: &str) -> Agent {
         unstopped: false,
         model: None,
         effort: None,
+        account: None,
         session: None,
         was: Vec::new(),
         at: 0,

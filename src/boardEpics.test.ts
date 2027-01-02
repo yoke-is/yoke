@@ -94,6 +94,29 @@ describe("the board's layout", () => {
     await vi.waitFor(() => expect(told()).toEqual([{ kind: "epic", id: "e-1", title: "Voice" }, { kind: "epic", id: "e-2", title: "Later" }]));
   });
 
+  it.each([false, true])("counts an epic's tasks on its card and in its panel, but not while tasks were left out: %s", async (leftOut) => {
+    const held = { ...beads[0], id: "e-1.4", parent: "e-1", labels: ["blocked"] };
+    const empty = { ...epic, id: "e-2" };
+    const links = { mentions: () => [], show: () => {}, tasksLeftOut: () => leftOut };
+    const el = boardView(room, vi.fn(async () => [epic, ...kids, held, empty]) as never, true, undefined, undefined, links as never);
+    await vi.waitFor(() => expect(el.querySelector(".epic-card")).not.toBeNull());
+    const lines = [...el.querySelectorAll(".epic-card")].map((c) => [c.getAttribute("data-epic"), c.querySelector(".line")!.textContent]).sort();
+    expect(lines).toEqual(leftOut
+      ? [["e-1", "Some tasks may not be shown"], ["e-2", "Some tasks may not be shown"]]
+      : [["e-1", "2 of 4 done, 1 blocked · 2/4"], ["e-2", "No tasks yet · 0/0"]]);
+    expect(el.querySelector<HTMLElement>('[data-epic="e-1"] .bead-pill')!.title).toContain(leftOut ? "Epic, some tasks may not be shown" : "Epic, 1 blocked");
+    await openBead("e-1");
+    const drawer = el.querySelector(".drawer")!;
+    expect([...drawer.querySelectorAll(".col-name")].map((c) => c.textContent)).toEqual(leftOut ? ["Backlog", "Blocked", "In progress", "Done"] : ["Backlog 0", "Blocked 1", "In progress 1", "Done 2"]);
+    expect(drawer.textContent!.includes("Some tasks may not be shown.")).toBe(leftOut);
+  });
+
+  it("tells an agent the epic of a task by its id when the epic wasn't sent", async () => {
+    const el = boardView(room, vi.fn(async () => [kids[2], beads[0]]) as never, true);
+    await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+    expect(["e-1.3", "demo-1"].map((id) => readContext(el.querySelector(`[data-bead-id="${id}"]`)!))).toMatchObject([{ epic: "e-1" }, { epic: null }]);
+  });
+
   it("puts a task card's pill first, then what it waits on, then its title", async () => {
     const blocked = { ...beads[0], id: "e-1.4", title: "Ship it", parent: "e-1", labels: ["blocked"] };
     const el = boardView(room, vi.fn(async () => [epic, blocked]) as never, true);

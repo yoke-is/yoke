@@ -13,6 +13,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Result, CALL_TIMEOUT};
+use crate::quote::sh_quote;
 use crate::store::Project;
 
 /// The swarm an agent of a Mac's own node is filed under; it has none, and a swarm's id is never
@@ -82,6 +83,39 @@ impl Reserved {
     }
 }
 
+/// Reserve `to` on `host` for whoever `from` is reserved for, in one step: there is never a file
+/// that names nobody. Fails when `from` isn't reserved any more or `to` is already.
+pub(crate) fn carry(
+    b: &KitchenBridge,
+    host: &str,
+    swarm: &str,
+    from: &str,
+    to: &str,
+) -> Result<()> {
+    let (from, to) = (file(swarm, from), file(swarm, to));
+    change(b, host, &format!("ln {from} {to}"))
+}
+
+/// Forget the reservation of `agent`, which is no longer in the swarm.
+pub(crate) fn forget(b: &KitchenBridge, host: &str, swarm: &str, agent: &str) -> Result<()> {
+    change(b, host, &format!("rm -f {}", file(swarm, agent)))
+}
+
+fn file(swarm: &str, agent: &str) -> String {
+    format!("~/.yoke/reserved/{}", sh_quote(&format!("{swarm}.{agent}")))
+}
+
+fn change(b: &KitchenBridge, host: &str, script: &str) -> Result<()> {
+    let out = b.run_script(host, script)?;
+    if out.success() {
+        return Ok(());
+    }
+    Err(BridgeError::Failed(format!(
+        "An agent's reservation can't be changed: {}",
+        out.stderr.trim()
+    )))
+}
+
 /// The project's swarm without its reserved agents: who shared work can go to.
 pub(crate) fn others(b: &KitchenBridge, project: &Project) -> Result<KitchenStatus> {
     let mut swarm = b.status(project)?;
@@ -90,4 +124,36 @@ pub(crate) fn others(b: &KitchenBridge, project: &Project) -> Result<KitchenStat
         .agents
         .retain(|a| !kept.has(&swarm.kitchen_id, &a.name));
     Ok(swarm)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::tests::Rig;
+    use crate::store::LOCAL;
+
+    #[test]
+    fn a_reservation_carries_to_another_agent_on_its_mac_and_is_forgotten() {
+        for host in [LOCAL, "box"] {
+            let rig = Rig::new();
+            let dir = rig.dir.path().join(".yoke/reserved");
+            let b = &rig.bridge;
+            // Nobody is reserved: there is nothing to carry.
+            carry(b, host, "i1", "eng", "eng-moved").unwrap_err();
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("i1.eng"), "m1").unwrap();
+            std::fs::write(dir.join("i1.qa"), "m2").unwrap();
+            carry(b, host, "i1", "eng", "eng-moved").unwrap();
+            let kept = Reserved::read(b, host).unwrap();
+            assert!(kept.has("i1", "eng") && kept.has("i1", "eng-moved"));
+            // Another person's agent keeps its person.
+            carry(b, host, "i1", "eng", "qa").unwrap_err();
+            forget(b, host, "i1", "eng").unwrap();
+            forget(b, host, "i1", "eng").unwrap();
+            assert!(!dir.join("i1.eng").exists());
+            let says = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+            assert_eq!(says("i1.eng-moved"), "m1");
+            assert_eq!(says("i1.qa"), "m2");
+        }
+    }
 }

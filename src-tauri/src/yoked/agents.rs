@@ -13,6 +13,7 @@ use super::contract::{self, Message};
 use super::log::now_secs;
 use super::tree;
 use crate::adapters::{self, Launch};
+use crate::instant::session::AccountId;
 use crate::risk::{Autonomy, Level};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -207,6 +208,10 @@ pub struct Agent {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Yoke's id of the saved account it runs on, for a message that wakes it too. None: this Mac's
+    /// own login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountId>,
     /// Its conversation, as its runtime names it, which a message that wakes it goes on with.
     /// One started before this was kept, or that never began its first turn, has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -285,6 +290,9 @@ pub struct Start {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    /// The saved account to run it on; none for this Mac's own login.
+    #[serde(default)]
+    pub account: Option<AccountId>,
     #[serde(default)]
     pub role: Role,
     #[serde(default)]
@@ -323,6 +331,7 @@ impl Wake {
             prompt: self.text,
             model: a.model.clone(),
             effort: a.effort.clone(),
+            account: a.account.clone(),
             role: a.role,
             autonomy: self.autonomy,
         }
@@ -743,6 +752,7 @@ impl Agents {
                 unstopped: false,
                 model: s.model.clone(),
                 effort: s.effort.clone(),
+                account: s.account.clone(),
                 session: from.and_then(|from| from.session.clone()),
                 was,
                 at: now_secs(),

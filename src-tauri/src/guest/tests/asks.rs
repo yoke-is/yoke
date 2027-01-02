@@ -312,6 +312,7 @@ fn a_message_reaches_an_owners_agent_and_its_answer_comes_back_under_its_name() 
     let mut t = Two::new();
     let node = FakeNode::new(true);
     let id = t.kim_asks("how is the build?", None).unwrap();
+    assert_eq!(t.h.asked_ids(), [id.as_str()]);
     t.step(&node);
     {
         let sent = node.messages.borrow();
@@ -352,6 +353,7 @@ fn a_message_reaches_an_owners_agent_and_its_answer_comes_back_under_its_name() 
         .filter_map(|e| crate::channels::message_of(e).map(str::to_string))
         .collect();
     assert_eq!(ids, [id.clone(), id.clone(), id]);
+    assert!(t.h.asked_ids().is_empty());
     // Heard: neither side keeps it, and it doesn't run again.
     assert!(t.waiting().is_empty());
     assert_eq!(
@@ -380,12 +382,20 @@ fn a_message_waits_for_the_agents_owner_who_approves_or_declines_it() {
         pair_of("note", "Waiting for Sam to approve this for scout.")
     );
     assert_eq!(t.waiting(), [("one".into(), true), ("two".into(), true)]);
+    // `messaged` in scripts/worktree-cleanup.py reads the file by these names.
+    let kept = |t: &Two, at: usize| {
+        let file = std::fs::read(t.d.path().join("guest/guest.json")).unwrap();
+        let ask = serde_json::from_slice::<serde_json::Value>(&file).unwrap()["asks"][at].take();
+        format!("{} {}", ask["node"], ask["step"]["step"])
+    };
+    assert_eq!(kept(&t, 0), r#""node-1" "waiting""#);
     t.step(&node);
     assert!(node.words().is_empty());
 
     let answer = |id: &str, yes| t.g.lock().unwrap().answer_held(id, yes);
     answer(&one, true).unwrap();
     answer(&two, false).unwrap();
+    assert_eq!(kept(&t, 1), r#""node-1" "ended""#);
     assert!(answer(&two, true).is_err(), "answered already");
     t.step(&node);
     assert_eq!(node.words(), ["one"]);

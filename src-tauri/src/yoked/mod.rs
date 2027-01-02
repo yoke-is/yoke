@@ -24,6 +24,7 @@ pub mod kitchen;
 pub mod log;
 pub mod pairing;
 pub mod quarantine;
+mod raise;
 pub mod server;
 pub mod tasks;
 pub mod tree;
@@ -33,6 +34,7 @@ pub mod wip;
 pub mod work;
 
 use crate::adapters::{self, Event, Live, Session};
+use crate::instant::session::{self, AccountId};
 use crate::risk::Autonomy;
 use agents::{Agent, Life, Outcome, Start};
 use contract::Message;
@@ -421,11 +423,7 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
         return Err(format!("{} isn't running.", a.name));
     }
     if Some(to) > a.autonomy {
-        shared.confirm.confirm(&format!(
-            "let {} act at {} in its project, with less asking you first",
-            a.name,
-            to.name()
-        ))?;
+        raise::ask(&*shared.confirm, shared.accounts.dir(), &a, to)?;
     }
     // The prompt can stay open a long time: read again what it asked about before changing it.
     let mut s = shared.lock();
@@ -717,6 +715,26 @@ fn approve_runtime(shared: &Shared, adapter: &dyn adapters::Adapter) -> Result<(
     Ok(())
 }
 
+/// What `adapter`'s agent runs on: the saved `account`, or None for this Mac's own login. An
+/// account that can't run it is an error, never another login.
+fn login_for(
+    shared: &Shared,
+    adapter: &dyn adapters::Adapter,
+    account: Option<&AccountId>,
+) -> Result<Option<adapters::Login>, String> {
+    let Some(account) = account else {
+        return adapter.check(&shared.path).map(|()| None);
+    };
+    // The runtime's own check is of this Mac's login, so only that it is installed is asked.
+    let on = |d: &str| Path::new(d).join(adapter.name()).is_file();
+    if !shared.path.split(':').any(on) {
+        return Err(format!("{} isn't installed on this Mac.", adapter.name()));
+    }
+    session::agent_login(&shared.accounts, account, adapter.name())
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
 /// `agent.start`: spawn the agent as its request `id`, with its per-agent connection served on a
 /// thread of its own and its exit recorded when it comes. `by` is the Concierge that asked for it,
 /// none when a person did.
@@ -762,19 +780,23 @@ fn run_agent(
     if let Err(e) = approve_runtime(shared, adapter) {
         return (State::Failed, e);
     }
-    if let Err(e) = adapter.check(&shared.path) {
-        return (State::Failed, e);
-    }
+    let login = match login_for(shared, adapter, start.account.as_ref()) {
+        Ok(l) => l,
+        Err(e) => return (State::Failed, e),
+    };
     let (output, tag) = match begin_start(shared, id, &start, &place, by, from.as_ref()) {
         Ok(begun) => begun,
         Err(why) => return (State::Failed, why),
     };
     let resume = from.as_ref().and_then(|from| from.session.as_deref());
-    let mut want = start.want(id, resume);
     let first = from.as_ref().map_or(id, tasks::first_id);
     // One that can't be read counts as reserved, and is refused at each call until it can.
     let kept = crate::reserved::kept_for(shared.lock().yoke(), first);
-    want.tools = agents::tools_for(start.role, !matches!(kept, Ok(None)));
+    let want = adapters::Want {
+        login: login.as_ref(),
+        tools: agents::tools_for(start.role, !matches!(kept, Ok(None))),
+        ..start.want(id, resume)
+    };
     let launch = match adapter.launch(output.parent().expect("in a folder"), &want) {
         Ok(l) => l,
         Err(e) => {

@@ -6,9 +6,11 @@ import { installBridge } from "./tauri";
 import { showCount } from "./attention";
 import { pictureFiles } from "./pictureFiles";
 import { startTheme } from "../theme";
+import { fitAboveKeyboard } from "./keyboard";
 import "./shell.css";
 
 startTheme();
+fitAboveKeyboard();
 
 const callbackPath = "/oauth/callback";
 const callback = location.pathname === callbackPath ? new URL(location.href) : null;

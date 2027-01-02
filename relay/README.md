@@ -292,7 +292,7 @@ reads no body; the error itself goes only to the Worker's log.
 |---|---|---|
 | `GET /api/health` | anyone, no token | 200 `{service: "yoke-relay", protocol: 2, commit}`; the app shows room controls only for a protocol it speaks. `commit` is the git commit the deploy scripts stamp with `--var BUILD_COMMIT`, so `curl …/api/health` says whether a PR's merge is live (null for a deploy run without the scripts; it ends in `-dirty` when the tree had uncommitted changes). 2 is this Clerk contract; 1 was the earlier host-token one, which Yoke 0.1.7 and older speak |
 | `GET /api/orgs/<org>` | any member of `org` (rate-limited per person) | 200 `{org, name}` from Clerk's membership answer (`name` null if the org has none). Clerk's token names an org only when two or more were granted, so the app asks here for the sign-in chip |
-| `POST /api/rooms` `{org, kind?}` | any member of `org` (rate-limited per IP, an IPv6 one by its /64) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind`. One account may own 50 project rooms across all its orgs (control rooms don't count); past that it is 403 `{error: "room_quota", message}`, where `message` is the copy the app shows |
+| `POST /api/rooms` `{org, kind?, guest_scope?}` | any member of `org` (rate-limited per IP, an IPv6 one by its /64) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind`. With `guest_scope: "project"`, which the answer repeats, whoever the host invites can join; without it only members of `org` can ([older rooms](#older-team-rooms)). One account may own 50 project rooms across all its orgs (control rooms don't count); past that it is 403 `{error: "room_quota", message}`, where `message` is the copy the app shows |
 | `GET /api/rooms` | signed in (rate-limited per person) | 200 `{rooms: [{room, org, kind, created}], quota: 50}`: the rooms the caller created and hasn't deleted, oldest first. A project room whose project is kept on the server also has `on_server: true` and its `name` (or `null`): its delete needs `?erase=project`. Rooms created before the quota existed aren't listed or counted |
 | `DELETE /api/rooms/<room>` | host | 204: the room is deleted for good (members, invites, devices, backlog), every socket closes with 4005, and its quota slot is free. The room's links stop working (404), and a websocket that connects later closes with 4005 at once. A room that holds a moved project is its only live copy, so it is 409 `tasks_on_server` unless the request says it means to erase it, with `?erase=project` |
 | `POST /api/rooms/<room>/invites` `{role?, reusable?, lasts?, until?}` | host | 201 `{id, secret, expires, role, reusable, created, email}`. `email` says whether this relay is set up to email the invite: it is single use and the Worker has a `RESEND_API_KEY` (a send can still be refused or fail). The app hands over an address only after a `true`. `role` is `owner`, `lead` (Team lead: here it writes as a Collaborator does), `collaborator` (the default) or `viewer`; anything else is 400 `bad_role`. Without `reusable` (or `false`) the invite is single use, for 7 days, and the member it lets in waits for Admit. With `reusable: true` it is a secret link that works for anyone who opens it, and adds each of them at once, admitted, with its role; anything but a boolean is 400 `bad_reusable`. `lasts` is how long the link works, in milliseconds from now: one of 60000 (a minute), 3600000 (an hour), 86400000 (a day), 604800000 (a week), 2592000000 (30 days) or 31536000000 (365 days); absent or `null` keeps it until the host revokes it (`expires` is `null`). Anything else, or any `lasts` on a single-use invite, is 400 `bad_lasts`. `until`, in place of `lasts`, is the exact time a secret link stops, in milliseconds since 1970, for one made again in place of another: the `expires` this relay gave that one. It is 409 `ended` once that time has passed, and 400 `bad_until` when it is more than 365 days off, comes with a valid `lasts` or on a single-use invite, or isn't a time. Once it runs out, opening it is 410 `invite_expired` |
@@ -314,10 +314,25 @@ reads no body; the error itself goes only to the Worker's log.
 
 A leave can reach the relay late, after the same person has joined again in another browser, on a Mac
 or by an emailed invite. So each join gets an id, `membership`: `/redeem` and a project's `/join` answer
-with it, also for someone already in, and a project's `GET /members` tells the caller their own. A leave
+with it, also for someone already in. A project's `GET /members` and the caller's project listing
+tell them their own id, so a waiting project can keep it after a reload without access to `/members`. A leave
 may name the one it is for, `{"membership":"<id>"}`. When they have joined again since, it changes nothing
-and answers 409 `joined_again`. A leave that names none ends whichever join there is. 400
-`bad_membership` for one that isn't text. The id lets no one in, and nobody else is told it.
+and answers 409 `joined_again`, with the caller's current `membership` (text, or `null` for a join
+from an older relay). An explicit empty string names only that older, id-less join. A leave that
+omits the field ends whichever join there is. 400 `bad_membership` for one that isn't text.
+The id lets no one in, and nobody else is told it. Older saved app records whose id was never
+captured omit the selector and keep the previous leave behavior; they cannot guard that older join
+until they have learned an id. An explicit empty string is reserved for a join the relay said has none.
+
+Apps save the join's id and capture it before waiting for sign-in to send a leave. A server project
+reads its own id from `/members`, rather than trusting a browser's saved copy. On `joined_again`
+they keep the project, explain why, and remember the returned id so another press can leave it.
+A browser still gives up waiting for an unavailable sign-in token after two seconds and forgets its
+local copy. Once the request is sent, it waits for the answer (up to a 15-second network timeout),
+so a slow refusal can keep the project. An offline network failure keeps the previous local-forget behavior.
+The refusal carries the id because someone still waiting for admission cannot read `/members`.
+Deploy this relay response before releasing the clients that use it; the original membership-aware
+relay can refresh an admitted person's id through `/members`, but cannot refresh a waiting person's.
 After a rollback to a relay from before these ids, a join made there has none, and a leave that names an
 earlier one still gets the 409. One case that relay leaves no trace of: someone already in who joins again
 through the project's domain keeps the id they had.
@@ -763,6 +778,12 @@ finishes (`src-tauri/src/project_tasks.rs`). Until then task and memory writes a
 deleted, so a try that fails can be run again. Finishing deletes the sealed `beads` frames and the room
 refuses new ones (`tasks_on_server`), so there is never a second copy here. It happens once, and nothing moves a
 project back. An empty import will do for a new project.
+
+<a id="older-team-rooms"></a>
+**Older teams' rooms.** A room made without `guest_scope` lets in only members of its creator's Clerk organization. The web
+app used to make projects that way, so the room gives itself `guest_scope` when such a project's import finishes, or
+the next time it wakes, unless a Mac has hosted it: its app has connected (`host_app`, `registry`), or a task has an id this log
+didn't make. Those stay their team's. It lets no one in by itself: they still need an invite, a link or an open domain.
 
 **Writes run once.** Each write's JSON body has an `id` (16 to 64 of `A-Za-z0-9_-`) the client makes up.
 Sent again by the same person it answers as it first did and does nothing; from anyone else it is 409
@@ -1420,7 +1441,9 @@ everyone in it, so the app warns first. `GET /api/account/projects` answers `{pr
 people}]}`: each project that would go and how many other people are let in. The deletion's body names
 the ones the person was shown, `{"erases": ["<project>", …]}`. If any is missing the answer is 409
 `projects_not_confirmed` and nothing is deleted, so an older app, or a project begun since, can't skip the
-warning. When a room can't answer, both routes give 503 `projects_unavailable` and nothing is deleted. A
+warning. While a deletion runs, and for up to an hour after one that failed part way, no project can be
+handed to the account (`beginDelete` and `claimOwned` in `src/mail.ts`; nothing hands one over yet).
+When a room can't answer, both routes give 503 `projects_unavailable` and nothing is deleted. A
 room made before rooms were listed in its creator's directory is listed there at the first write to its log.
 The domains such a project was [open to](#sharing-by-domain) stay stored with its room but let no one in, and every project route,
 theirs included, answers 404 `project_erased`.
@@ -1523,8 +1546,10 @@ and one that started without it gives them back.
 While Clerk can't be read, or the person has no verified address, routes that would
 start the ledger refuse the request and decide nothing. For no verified address every one of
 them (credits, read-aloud, Memory and deploys) answers 409 `verified_email_required`, and the
-app asks the person to verify one; a banned, locked or unknown user gets the route's ordinary
-failure instead. Those tries are limited per person (`credits-start:<user>` on `ROOMS_RL`),
+app asks the person to verify one at `/sign-in/verify-email#<user id>` on the same relay: Clerk
+emails a code to an address already on the account and marks it verified, and the page says so when
+the browser is logged in to another account than the app. A banned, locked or unknown user gets the
+route's ordinary failure instead. Those tries are limited per person (`credits-start:<user>` on `ROOMS_RL`),
 before Clerk is asked: past the limit `GET /api/credits` answers 429, and the other routes
 their ordinary failure. Without `SIGNUP_MAILBOX_KEY`
 they do the same, and the relay logs `sign-up grant refused: SIGNUP_MAILBOX_KEY is not

@@ -25,6 +25,7 @@ try {
   await level(4);
   await page.getByText('Agent instructions at YOLO').waitFor();
   assert.match(await text.inputValue(), /^- Autonomy is YOLO\. Act on everything below Very high risk/);
+  assert.match(await text.inputValue(), /Below that, ship the smallest version that works and is safe now/);
   assert.equal(await page.getByRole('button', { name: "Use Yoke's wording" }).isDisabled(), true, 'already on the default');
   await page.locator('section.autonomy').screenshot({ path: `${out}/1-yolo.png` });
   await level(2);
