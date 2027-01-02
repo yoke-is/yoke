@@ -36,10 +36,10 @@ jobs:
         run: git merge-base c74e2a4512ca2c5271ebfe1e36c2424ee87f0bef HEAD
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
       - run: npm ci
-      - run: git diff --exit-code 7023763568dd6c2581cf67f01e46f76567c28519 -- . ':(exclude).github/workflows/2da329b7-native.yml' ':(exclude).proof-native.py' ':(exclude).review-red.py'
+      - run: git diff --exit-code b62fad630322004928b919c95a0f6fe1ca7581f2 -- . ':(exclude).github/workflows/2da329b7-native.yml' ':(exclude).proof-native.py' ':(exclude).review-proof.py'
       - name: Install bd
         env:
           BD_VERSION: 1.4.0
@@ -56,9 +56,48 @@ jobs:
           tar -xzf "$dir/$asset" -C "$dir"
           echo "$dir" >> "$GITHUB_PATH"
           "$dir/bd" version
-      - name: Review regressions on the unfixed candidate
+      - name: List affected tests
+        run: npm run test:affected -- --base c74e2a4512ca2c5271ebfe1e36c2424ee87f0bef --list
+      - name: Review regressions are red before the correction
         timeout-minutes: 30
-        run: python3 .review-red.py
+        run: python3 .review-proof.py red 8f4d213980244810c912ddd5618150b4f0d31153
+      - name: Format the corrected source
+        working-directory: src-tauri
+        run: cargo fmt --check
+      - name: Clippy the corrected source
+        timeout-minutes: 25
+        working-directory: src-tauri
+        shell: bash
+        run: |
+          set -o pipefail
+          ../scripts/cargo-slot.sh clippy --locked --all-targets --features dev-tools,update-e2e -- -D warnings 2>&1 | tee ../.proof-results/clippy-final.log
+      - name: Focused native tests are green after the correction
+        timeout-minutes: 30
+        run: python3 .review-proof.py green
+      - name: Stress the corrected native tests twenty times
+        timeout-minutes: 10
+        run: python3 .review-proof.py stress
+      - name: Affected UI
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p .proof-results
+          npm run test:affected -- --base c74e2a4512ca2c5271ebfe1e36c2424ee87f0bef --ui 2>&1 | tee .proof-results/affected-ui.log
+      - name: Affected scripts
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p .proof-results
+          npm run test:affected -- --base c74e2a4512ca2c5271ebfe1e36c2424ee87f0bef --scripts 2>&1 | tee .proof-results/affected-scripts.log
+      - name: Affected Rust
+        timeout-minutes: 55
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p .proof-results
+          npm run test:affected -- --base c74e2a4512ca2c5271ebfe1e36c2424ee87f0bef --rust 2>&1 | tee .proof-results/affected-rust.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
