@@ -1,12 +1,13 @@
 // Headless check, in Chromium and WebKit, that New group or New channel and the terminal fit a small
 // window together: the message box keeps its whole height with Send in reach, the form scrolls to its
 // Add, and the chat is where the reader left it once the form closes. A long draft gives way too.
-//   python3 scripts/check-ui.py --timeout 300 -- node dev/channelFormRoom.check.mjs OUT_DIR
+//   python3 scripts/check-ui.py --timeout 300 -- node dev/channelFormRoom.check.mjs [OUT_DIR]
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { screenshotFolder } from './screenshotFolder.mjs';
 
-const out = process.argv[2] ?? '.';
+const out = await screenshotFolder(process.argv[2]);
 const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
 const failures = [];
 await Promise.all([chromium, webkit].map(async (engine) => {
