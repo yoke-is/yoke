@@ -379,8 +379,9 @@ function needsPerson(p: Project, a: AgentState, remote = false, panel: string | 
   return (exitedConcierge(a) && !isGuestIn(p.id)) || agentMark(p, a, rowTaskOf(p, a, remote, panel).task).color === "red";
 }
 
-/** A Front desk an earlier version saved still takes the project's chat first: say so, with the way back
- *  to the Concierge, since the panel no longer offers the choice. One no longer in the swarm takes none:
+/** A Front desk an earlier version saved still gets first the messages that name no agent and that
+ *  instant replies don't take: say so, with the way back to the Concierge, since the panel no longer
+ *  offers the choice. One no longer in the swarm takes none:
  *  the lead gets its messages. */
 function savedFrontDesk(p: Project, st: ReturnType<typeof state.status.get>): HTMLElement | null {
   const desk = agents.frontDesks[p.id];
@@ -388,7 +389,7 @@ function savedFrontDesk(p: Project, st: ReturnType<typeof state.status.get>): HT
   if (!st || typeof st !== "object" || !("agents" in st) || !st.agents.some((a) => a.name === desk && a.role !== "sous")) return null;
   const back = button("Send them to the Concierge", () => void clearFrontDesk(p.id), "front-desk-clear");
   if (agents.clearingFrontDesk.has(p.id)) back.setAttribute("disabled", "");
-  return h("p", { class: "note front-desk-saved" }, `Messages that name no agent go to ${agentName(p, { name: desk }, agents.aliases[p.id])} first. `, back);
+  return h("p", { class: "note front-desk-saved" }, `Some messages that name no agent still go to ${agentName(p, { name: desk }, agents.aliases[p.id])} first. `, back);
 }
 
 /** A row for an agent on another Mac, under that Mac: a local row, live screen and ⋯ actions included.

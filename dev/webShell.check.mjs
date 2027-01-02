@@ -207,7 +207,8 @@ async function checkMentionMenu(browser, name, dir, viewport) {
     await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
     await page.locator('.app-bar').waitFor();
     await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=collaborator&relay=${relay}`);
-    await page.locator('main.chat').getByText('Welcome to the project, Sam.', { exact: true }).waitFor();
+    // The newer of the two posts: the welcome before it folds under one line.
+    await page.locator('main.chat').getByText(/^Start from/).waitFor();
     assert.deepEqual(await page.locator('.discuss-views button').allTextContents(), ['Chat'], 'Discuss has no Sketch in a browser, which has nowhere to keep one');
     const text = page.locator('.vc-box .vc-text');
     await text.click();
@@ -308,7 +309,8 @@ async function checkChannels(browser, name, dir, viewport) {
     await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     const thread = page.locator('main.chat .thread'), list = page.getByRole('navigation', { name: 'Channels' });
     const shot = view => page.screenshot({ path: `${dir}/${viewport.width}x${viewport.height}-channels-${view}.png` });
-    await thread.getByText('Welcome to the project, Sam.', { exact: true }).waitFor();
+    // The newer of the two posts, as above.
+    await thread.getByText(/^Start from/).waitFor();
     await list.locator('[data-channel="c-plans"]').waitFor();
     assert.deepEqual(await list.locator('.channel-name').allTextContents(), ['plans', 'General', 'launch']);
     assert.equal(await list.locator('.group-list [data-channel="c-plans"]').count(), 1, 'a channel for chosen people is a group');

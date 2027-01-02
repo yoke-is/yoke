@@ -19,8 +19,9 @@ mod live_line;
 mod saved_handoff;
 pub(crate) use activity::OBSERVED_NOTE;
 pub(crate) use front_desk::{pick_researcher, HANDOFF, RESEARCHER};
+pub use instant_replies::{HostMessage, InstantReplies, FRONT_LINE_OFF};
 pub use live_line::{FrontText, HandoffLine};
-pub(crate) use people::NOT_FOR_YOU;
+pub(crate) use people::{not_for_model, NOT_FOR_YOU};
 pub use saved_handoff::NewMessage;
 pub(crate) mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
@@ -40,6 +41,7 @@ mod deliver;
 pub(crate) use deliver::shown;
 pub use deliver::Fate;
 mod front_desk;
+mod instant_replies;
 mod outbox_index;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
@@ -3008,8 +3010,10 @@ impl Threads {
                         let brief = crate::storage::brief(bridge.store(), project)
                             .map_err(|e| memory::Unsaved::NoAnswer(e.to_string()))?;
                         let server = memory::server_of(bridge.store().dir(), &project.id, &brief)?;
-                        crate::project_tasks::remember(&server, id, Some(agent), key, text)
-                            .map_err(memory::unsaved)
+                        crate::saved_last::change(bridge.store(), &project.id, || {
+                            crate::project_tasks::remember(&server, id, Some(agent), key, text)
+                        })
+                        .map_err(memory::unsaved)
                     };
                     match self.agent_memory(thread, &project.id, &post, &known, &save) {
                         Ok(()) => files.push(post.file),
