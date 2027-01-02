@@ -9,7 +9,7 @@ import { agents, keepAgent } from "../agents";
 import { linearForm } from "./linearDialog";
 import { stopBoard } from "../board";
 import { loadBots, resetTracker } from "../chat";
-import { button, focusAgain, h } from "../dom";
+import { button, focusAgain, focusKeyed, h, keepingFocus, onLeave } from "../dom";
 import { holdForPress } from "../pressHold";
 import { composing } from "../sendKey";
 import { noAgentsYet } from "./noAgents";
@@ -925,6 +925,8 @@ function botsForm(): HTMLElement {
   let listed: Listed = null;
   let showManual = false;
   let renaming = "";
+  /** The field for `renaming`, the same one through every redraw so it keeps what is typed. */
+  let field: HTMLElement | null = null;
   let saving = false;
   let note = "";
   /** The "Other chats" section is open, and the chat with people awaiting a yes. */
@@ -933,7 +935,7 @@ function botsForm(): HTMLElement {
 
   const chatOf = (uid: string) => (listed?.state === "ready" ? listed.chats.find((c) => c.uid === uid) : undefined);
   const addedRow = ([alias, uid]: [string, string]) => {
-    const label = renaming === alias ? renameField(alias) : button(`@${alias}`, () => ((renaming = alias), draw()), "alias");
+    const label = renaming === alias ? (field ??= renameField(alias)) : button(`@${alias}`, () => ((renaming = alias), (field = null), draw()), "alias");
     if (renaming !== alias) label.title = "Rename";
     const c = chatOf(uid);
     const reach = c?.kind === "people" ? h("span", { class: "reaches" }, `Reaches ${andList(c.people)}`) : "";
@@ -969,7 +971,7 @@ function botsForm(): HTMLElement {
       }
     });
     // A field taken away with the dialog saves nothing.
-    input.addEventListener("blur", () => input.isConnected && commit());
+    onLeave(focusKeyed(input, `rename-agent:${alias}`), () => input.isConnected && commit());
     queueMicrotask(() => input.isConnected && (input.focus(), input.select()));
     return input;
   };
@@ -1032,7 +1034,7 @@ function botsForm(): HTMLElement {
     const byChat = new Map(added.map(([a, c]) => [c, a]));
     const problem = listed && listProblem(listed);
     const ready = listed?.state === "ready" ? listed.chats : [];
-    box.replaceChildren(
+    keepingFocus(() => box.replaceChildren(
       h("p", { class: "help" }, "Pick a Plow chat that has an agent in it. You can then talk to it in any chat by typing @name."),
       !listed
         ? h("p", { class: "muted" }, "Looking for your Plow chats…")
@@ -1057,7 +1059,7 @@ function botsForm(): HTMLElement {
             manual,
           )
         : button("Enter a chat ID manually", () => ((showManual = true), draw()), "link"),
-    );
+    ));
   };
   const load = async () => {
     try {

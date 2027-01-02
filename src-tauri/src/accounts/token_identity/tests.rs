@@ -394,3 +394,122 @@ fn no_order_of_steps_gives_two_logins_tokens_one_identity() {
         }
     }
 }
+
+#[test]
+fn a_renewal_that_cant_be_recorded_stops_before_the_keychain() {
+    use std::os::unix::fs::symlink;
+    let stops = |why: &str, r: &Rig, old: &str| {
+        let who = json!({"emailAddress": "kim@zqxv.com"});
+        let end = r.renew_with(who, || panic!("saved though {why}"));
+        assert!(end.is_err(), "{why}");
+        assert_eq!(r.identity(), old, "{why}");
+    };
+
+    let r = Rig::new();
+    let old = r.identity();
+    r.lock_kitchen(true);
+    stops("kitchen.json can't be written", &r, &old);
+    r.lock_kitchen(false);
+
+    let log = r.s.dir().join(TOKEN_LOG);
+    let _ = std::fs::remove_file(&log);
+    std::fs::create_dir(&log).unwrap();
+    stops("the log can't be written", &r, &old);
+
+    // It takes every line, and can't be forced to disk.
+    std::fs::remove_dir(&log).unwrap();
+    symlink("/dev/null", &log).unwrap();
+    std::fs::write(&log, "a line").unwrap();
+    stops("the log can't be forced to disk", &r, &old);
+
+    std::fs::remove_file(&log).unwrap();
+    assert_ne!(r.renew(json!({"emailAddress": "kim@zqxv.com"})), old);
+}
+
+#[test]
+fn only_a_launcher_on_this_accounts_own_token_gets_its_identity() {
+    use crate::account_launch::SERVICE;
+    let r = Rig::new();
+    for launcher in [
+        json!(["/me/run", "work"]),
+        json!(["/me/run", SERVICE, "other", "work"]),
+        json!(["/me/run", "work", SERVICE]),
+        json!(["/me/run", SERVICE, "work-2"]),
+    ] {
+        let mut v = r.file();
+        v["accounts"]["work"] = json!({"launcher": launcher, "identity": "me"});
+        write_json(&r.root.join("kitchen.json"), &v).unwrap();
+        identify_tokens(&r.s, &r.root);
+        assert_eq!(r.file(), v);
+    }
+}
+
+#[test]
+fn a_hire_on_an_account_removed_meanwhile_saves_nothing_about_its_login() {
+    let r = Rig::new();
+    let acc = find(&r.s, "work").unwrap();
+    r.change_saved(|a| {
+        a.accounts.retain(|x| x.id != "work");
+        a.sign_ins.clear();
+    });
+    set_kitchen_account(&r.s, &r.root, &acc, &launcher_of(&r.s, &acc)).unwrap();
+    let left = std::fs::read_to_string(r.s.dir().join(FILE)).unwrap();
+    assert!(!left.contains("sign_ins") && !left.contains("sam@zqxv.com"));
+}
+
+#[test]
+fn a_folder_that_took_a_token_later_doesnt_say_whose_the_token_is() {
+    let r = Rig::new();
+    r.change_saved(|a| {
+        a.accounts.last_mut().unwrap().keeps_folder = true;
+        a.sign_ins.clear();
+    });
+    identify_tokens(&r.s, &r.root);
+    let first = r.identity();
+    assert_ne!(r.renew(json!({"emailAddress": "sam@zqxv.com"})), first);
+}
+
+#[test]
+fn each_write_leaves_accounts_json_to_its_owner_only_even_under_a_wide_umask() {
+    // The umask is the whole process's, so this test runs again in one of its own.
+    const NAME: &str = "accounts::token_identity::tests::each_write_leaves_accounts_json_to_its_owner_only_even_under_a_wide_umask";
+    if std::env::var_os("YOKE_TEST_WIDE_UMASK").is_none() {
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", "umask 000; exec \"$0\" --exact \"$1\" --nocapture"])
+            .arg(std::env::current_exe().unwrap())
+            .arg(NAME)
+            .env("YOKE_TEST_WIDE_UMASK", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && said.contains("1 passed"),
+            "{said}{why}"
+        );
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let r = Rig::new();
+    let path = r.s.dir().join(FILE);
+    assert_eq!(mode(&path), 0o600, "a new file");
+    let sam = || json!({"emailAddress": "sam@zqxv.com"});
+    let writes: [(&str, &dyn Fn()); 3] = [
+        ("rename", &|| {
+            rename(&r.s, "work", "New name").map(drop).unwrap()
+        }),
+        ("renewal", &|| drop(r.renew(sam()))),
+        ("identity", &|| identify_tokens(&r.s, &r.root)),
+    ];
+    for (what, write) in writes {
+        // As an older Yoke wrote it, which also kept no record of the sign-in.
+        let mut v: Value = read_json(&path).unwrap().unwrap();
+        v.as_object_mut().unwrap().remove("sign_ins");
+        std::fs::remove_file(&path).unwrap();
+        crate::store::write_json(&path, &v).unwrap();
+        assert_eq!(mode(&path), 0o666);
+        write();
+        assert_eq!(mode(&path), 0o600, "{what}");
+    }
+}

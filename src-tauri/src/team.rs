@@ -184,6 +184,7 @@ pub fn prepare_host_swarms(
     let mut ready = Vec::new();
     let mut failed = Vec::new();
     let mut failures = Vec::new();
+    let mut refused = Vec::new();
     let mut unreachable = Vec::new();
     let mut hosts = std::collections::BTreeMap::new();
     for seed in initial {
@@ -350,7 +351,12 @@ pub fn prepare_host_swarms(
                             eprintln!("yoke: preparing swarm for {}: {error}", project.name);
                             b.swarm_failed(&id, true);
                             failed.push(id.clone());
-                            failures.push(project.name);
+                            match error {
+                                BridgeError::Refused(why) => {
+                                    refused.push(format!("{}: {why}", project.name))
+                                }
+                                _ => failures.push(project.name),
+                            }
                             return Ok(());
                         }
                     }
@@ -386,7 +392,7 @@ pub fn prepare_host_swarms(
             }
         }
     }
-    let mut notes = Vec::new();
+    let mut notes = refused;
     if !unreachable.is_empty() {
         notes.push(format!(
             "Could not reach the Mac for {}. Check that it's awake and connected.",

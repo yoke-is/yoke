@@ -157,6 +157,10 @@ function accountPortal(issuer) {
   return host.startsWith('clerk.') ? `https://accounts.${host.slice('clerk.'.length)}` : null;
 }
 
+/** Where the iPhone app's sign-in ends: its own URL scheme, or the yoke.is address only it can claim
+ *  (iOS 17.4 and newer). */
+const IPHONE_CALLBACKS = ['is.yoke.ios://oauth/callback', 'https://yoke.is/signed-in/iphone'];
+
 /** A hosted login may resume only this client's authorization, back to an approved native or web
  *  callback, at one of the places Clerk sends it from: the issuer's
  *  authorize endpoints, or the consent page on the issuer's account portal. `mac` is the Mac app's
@@ -176,8 +180,7 @@ export function resumeUrl(value, issuer, client, mac, web) {
   // The desktop app's loopback listener (RFC 8252), on whichever port it was given.
   const loopback = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/callback$/.exec(one('redirect_uri') ?? '');
   const returnsToMac = !!loopback && Number(loopback[1]) <= 65535;
-  // The iPhone app's own URL scheme, or the yoke.is address only it can claim (iOS 17.4 and newer).
-  const returnsToApp = returnsToMac || ['is.yoke.ios://oauth/callback', 'https://yoke.is/signed-in/iphone'].includes(one('redirect_uri'));
+  const returnsToApp = returnsToMac || IPHONE_CALLBACKS.includes(one('redirect_uri'));
   const forMac = !!mac && mac !== client && one('client_id') === mac;
   const forWeb = !!web && web !== client && web !== mac && one('client_id') === web;
   if (!allowed || url.protocol !== 'https:' || url.username || url.password ||
@@ -323,8 +326,19 @@ function goToGithub(verification) {
 /** Show the page itself again after "Signing you in…" (see sign-in.html). */
 export function settle(root = document) { root.documentElement.classList.remove('resuming'); }
 
+/** Under the heading, why someone signing in on the iPhone is asked, and for which account. */
+function sayWhy(next, root) {
+  const back = next && new URL(next).searchParams.get('redirect_uri');
+  if (!IPHONE_CALLBACKS.includes(back) || root.querySelector('.why')) return;
+  const why = root.createElement('p'); why.className = 'why';
+  why.style.cssText = 'font-size:14px;line-height:1.45;margin:-16px 0 20px';
+  why.textContent = 'To connect your iPhone to your Mac, use the same Yoke account here as on the Mac.';
+  root.querySelector('h1').after(why);
+}
+
 export function mountExistingSession(clerk, config, root = document) {
   const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac, config.web);
+  sayWhy(next, root);
   const previous = root.querySelector('form'), form = previous.cloneNode(false);
   previous.replaceWith(form);
   const button = root.createElement('button'); button.type = 'submit'; button.textContent = 'Continue'; form.append(button);
@@ -383,6 +397,7 @@ export function mountEmailPage(clerk, config, root = document) {
     history.replaceState(history.state, '', location.pathname + location.search + (rest && `#${rest}`));
   }
   const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac, config.web);
+  sayWhy(next, root);
   const button = () => form.querySelector('button[type="submit"]');
   const field = (text, name, attrs = {}) => {
     const label = root.createElement('label'); label.textContent = text;

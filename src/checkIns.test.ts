@@ -12,6 +12,8 @@ vi.mock("./attention", () => ({ inFront: () => front.on }));
 const platform = vi.hoisted(() => ({ browserGuest: false }));
 vi.mock("./platform", () => platform);
 vi.mock("./chat", () => ({ chat: {} }));
+const room = vi.hoisted(() => ({ shared: true }));
+vi.mock("./room", () => ({ mayBeShared: () => room.shared }));
 
 const T = 1_800_000_000_000;
 const joined = (more: object = {}) => [{ room: "q", member: "me", access: "viewer", connected: true, host_online: true, admitted: true, removed: false, ...more }];
@@ -28,6 +30,7 @@ beforeEach(async () => {
   app.call.mockReset().mockResolvedValue(null);
   Object.assign(app.state, { role: "host", joined: [], selected: "p", mode: { kind: "view" } });
   front.on = true;
+  room.shared = true;
 });
 afterEach(async () => {
   (await import("./components/previewPoll")).stopPoll("check-ins");
@@ -80,6 +83,17 @@ it("says nothing from a window that isn't in front, isn't on the project, is sto
   stop.observeStop(true);
   await quiet("stopped");
   stop.observeStop(false);
+  // One of the person's own that they share with nobody, which doesn't use up its minute.
+  app.state.selected = "p";
+  room.shared = false;
+  await quiet("not shared");
+  room.shared = true;
+  await use();
+  expect(calls("check_in")).toEqual([{ id: "p" }]);
+  app.call.mockClear();
+  // Someone else's project is shared, whatever this Mac knows of its room.
+  app.state.selected = "q";
+  room.shared = false;
   await use();
   expect(calls("check_in")).toEqual([{ id: "q" }]);
 });

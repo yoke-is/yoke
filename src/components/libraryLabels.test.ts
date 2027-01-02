@@ -315,6 +315,22 @@ it("keeps a filter chosen while a rename is being saved, and starts no second ch
   call.mockImplementation(answer);
 });
 
+
+it("opens past sketches with only Sketch chosen, clearing a stale text search", async () => {
+  shelf.push(file("d", "Layout sketch", { labels: ["Sketch"], mime: "image/png", file: "d.png" }));
+  view.keptInLibrary("p", shelf.at(-1)!);
+  draw();
+  await vi.waitFor(() => expect(titles()).toHaveLength(4));
+  $('[data-item="a"] .lib-label').click();
+  const search = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+  search.value = "Plan";
+  search.dispatchEvent(new Event("input"));
+  view.openSketchLibrary("p");
+  draw();
+  expect(app.setView).toHaveBeenCalledWith("library");
+  expect(titles()).toEqual(["Layout sketch"]);
+});
+
 /** Presses Return on `field`, then Escape, as an input method's word takes them; then Return alone. */
 const typeWord = (field: HTMLInputElement, word: string) => {
   const press = (key: string, keyCode = 0) => field.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode, bubbles: true }));

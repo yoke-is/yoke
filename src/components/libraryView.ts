@@ -938,6 +938,15 @@ export function libraryItem(project: string, item: string): LibraryItem | null |
   return got.kind === "found" ? got.item : got.kind === "removed" ? null : got.kind;
 }
 
+/** Open the project's sketches without carrying a search or item focus from a previous visit. */
+export function openSketchLibrary(project: string) {
+  focused = null;
+  const f = fields.get(project);
+  if (f) f.search.value = "";
+  shelf(project).labels.chosen = ["Sketch"];
+  setView("library");
+}
+
 /** Shows the item in its project's Library, scrolled to and highlighted. */
 export function openLibraryItem(project: string, item: string) {
   focused = { project, item, scrolled: false };
@@ -1314,6 +1323,12 @@ export function libraryItemsIn(p: Project, fresh = false): LibraryItem[] | "load
     else if (s.items === "loading") loadOnce(p);
   } else if (s.items === "loading") return "unread";
   return Array.isArray(s.items) || s.items === "loading" ? s.items : s.items.message;
+}
+
+/** Read the list once, so what was just added elsewhere shows. For an invited person too, whose
+ *  host `libraryItemsIn` never asks. */
+export function readLibrary(p: Project): void {
+  void load(p, true);
 }
 
 /** An item as a small tile outside the Library: the picture the Library draws unasked on this Mac,
