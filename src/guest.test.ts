@@ -87,6 +87,16 @@ describe("the web app's window once signed in", () => {
     expect(laterView(onMac as never).textContent).toContain("This project is still on Dana's Mac. It opens fully here once it moves to Yoke's server.");
   });
 
+  it("takes someone who joined that project in another browser to the invite link's box", async () => {
+    const { landInBrowser, laterView } = await import("./guest");
+    app.state.projects = [onMac];
+    app.setMode.mockImplementation((mode: typeof app.state.mode) => { app.state.mode = mode; });
+    landInBrowser();
+    const open = [...laterView(onMac as never).querySelectorAll("button")].find((b) => b.textContent === "Open with an invite link")!;
+    open.click();
+    expect(welcome(() => {}).querySelector(".web-start-join")).not.toBeNull();
+  });
+
   it("offers the list instead when one on the server could be opened, and the first step with none", async () => {
     const { landInBrowser, webStartShown } = await import("./guest");
     app.state.projects = [onMac, onServer];

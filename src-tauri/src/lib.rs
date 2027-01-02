@@ -195,6 +195,7 @@ pub mod store;
 mod streams;
 pub mod support_api;
 pub mod support_dm;
+mod task_budget;
 pub mod task_changes;
 mod task_informed;
 pub mod team;
@@ -450,7 +451,9 @@ const HOST_ONLY: &[&str] = &[
     "item_share_get",
     "item_share_members_apart",
     "item_share_revoke",
+    "item_share_update",
     "item_share_visibility",
+    "item_shares_followed",
     "item_shares_made_before",
     "jobs_accept",
     "jobs_start_over",
@@ -9248,14 +9251,18 @@ struct ItemShareWords {
 }
 
 /// The snapshot a link to `target` is sealed from: a message from the words the window shows, a
-/// task or an epic read again from the tracker.
+/// task or an epic read again from the tracker. A message's hides everyone this Mac knows of.
 fn item_share_snapshot(
     bridge: &KitchenBridge,
+    rooms: &rooms::Rooms,
     id: &str,
     target: &item_shares::Target,
     words: ItemShareWords,
 ) -> Result<item_shares::Snapshot, String> {
-    let names = words.people.unwrap_or_default();
+    let mut names = words.people.unwrap_or_default();
+    if target.kind == item_shares::Kind::Message {
+        names = item_share_snapshots::people_known(bridge.store().dir(), id, names, rooms)?;
+    }
     let text = words.text.clone();
     let mut snapshot = match target.kind {
         item_shares::Kind::Message => {
@@ -9326,7 +9333,7 @@ async fn item_share_create(
         if !may_send() {
             return Err("Resume Yoke on the owner's Mac to share this item.".into());
         }
-        let snapshot = item_share_snapshot(&bridge, &id, &target, words)?;
+        let snapshot = item_share_snapshot(&bridge, r, &id, &target, words)?;
         let (room, api) = r
             .item_share_room(&id, true, &may_send)?
             .ok_or("This project’s sharing is unavailable.")?;
@@ -9340,6 +9347,75 @@ async fn item_share_create(
         shares.create(
             &id, &target, &snapshot, visibility, hide, &room, &api, &may_send,
         )
+    })
+    .await
+}
+
+/// The threads whose link takes in what is written in them later, each with its project, for the
+/// window to send as they are now. Reads only this Mac's saved links.
+#[tauri::command]
+async fn item_shares_followed(
+    r: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
+) -> R<Vec<(String, item_shares::Target)>> {
+    let shares = Arc::clone(shares.inner());
+    on_rooms(r, move |_| shares.followed_threads()).await
+}
+
+/// Bring a thread's link up to date with the thread as the window shows it now. Its address, who
+/// can open it and what it hides stay.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn item_share_update(
+    r: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    id: String,
+    target: item_shares::Target,
+    title: String,
+    text: String,
+    who: Vec<item_shares::Mention>,
+    people: Vec<String>,
+) -> R<item_shares::ThreadLink> {
+    let (shares, bridge) = (Arc::clone(shares.inner()), Arc::clone(b.inner()));
+    let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
+    use item_shares::ThreadLink;
+    on_rooms(r, move |r| {
+        let may_send = || !stop.is_stopped() && guest.hosts(&id);
+        if !may_send() {
+            return Ok(ThreadLink::Later);
+        }
+        let words = ItemShareWords {
+            title,
+            text,
+            who: Some(who),
+            author: None,
+            people: Some(people),
+        };
+        let snapshot = item_share_snapshot(&bridge, r, &id, &target, words)?;
+        // Read after the window's words, so a line of theirs written in private is always seen.
+        if !item_share_snapshots::thread_open(bridge.store().dir(), &id, &target)? {
+            return Ok(ThreadLink::Private);
+        }
+        let rooms = (r.item_share_room(&id, false, &may_send)?.into_iter())
+            .chain(r.earlier_item_share_room(&id));
+        for (room, api) in rooms {
+            let stands = shares.follow(
+                &id,
+                &target,
+                &snapshot,
+                &snapshot.names,
+                &room,
+                &api,
+                &may_send,
+            )?;
+            if stands != ThreadLink::Current {
+                return Ok(stands);
+            }
+        }
+        Ok(ThreadLink::Current)
     })
     .await
 }
@@ -9429,7 +9505,7 @@ impl AgentLinks {
                 hide = link.hide;
             }
         }
-        let snapshot = item_share_snapshot(&self.bridge, id, target, self.words(ask))?;
+        let snapshot = item_share_snapshot(&self.bridge, &self.rooms, id, target, self.words(ask))?;
         let (room, api) = (self.rooms.item_share_room(id, true, &may_send)?)
             .ok_or("this project’s sharing is unavailable")?;
         let link = self.shares.create(
@@ -9541,7 +9617,7 @@ async fn item_share_visibility(
             if words.text.is_empty() {
                 return Err(MESSAGE_GONE.into());
             }
-            let snapshot = item_share_snapshot(&bridge, &id, &target, words)?;
+            let snapshot = item_share_snapshot(&bridge, r, &id, &target, words)?;
             return shares.replace(
                 &id, &target, &snapshot, visibility, hide, &room, &api, &may_send,
             );
@@ -9553,7 +9629,7 @@ async fn item_share_visibility(
         // Read from the tracker only when the link is sealed again for its new readers.
         let snapshot = || match target.kind {
             item_shares::Kind::Message => Err(MESSAGE_GONE.to_string()),
-            _ => item_share_snapshot(&bridge, &id, &target, words.clone()),
+            _ => item_share_snapshot(&bridge, r, &id, &target, words.clone()),
         };
         shares.set_visibility(
             &id, &target, visibility, hide, &snapshot, &room, &api, &may_send,
@@ -12779,6 +12855,8 @@ pub fn run() {
             item_share_visibility,
             item_share_revoke,
             item_shares_made_before,
+            item_shares_followed,
+            item_share_update,
             room_owned,
             room_delete,
             room_invite,

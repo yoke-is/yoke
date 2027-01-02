@@ -5,7 +5,7 @@ import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright-core';
 
-const sources = ['src', 'public', 'web.html', 'vite.web.config.ts', 'vite.config.ts', 'scripts/web-bundle-origin.ts', 'tsconfig.json', 'package.json', 'package-lock.json', 'src-tauri/agent-names.txt'];
+const sources = ['src', 'public', 'web.html', 'web/manifest.webmanifest', 'src-tauri-ios/icons/ios', 'vite.web.config.ts', 'vite.config.ts', 'scripts/web-bundle-origin.ts', 'tsconfig.json', 'package.json', 'package-lock.json', 'src-tauri/agent-names.txt'];
 
 // The files and folders under a path: deleting or renaming a file changes only its folder's time.
 function paths(path) {
