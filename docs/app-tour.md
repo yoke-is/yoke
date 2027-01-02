@@ -22,6 +22,8 @@ Choose the bent arrow beside an item's tag to write a follow-up to it: how you s
 
 Normal and Expanded Library cards show images and the first page of PDFs. Yoke draws the thumbnails on the Mac where the files are kept. Images show on their own whoever added them. For a PDF added through a shared room or with no recorded origin, or an image too large to draw on its own (over 64 megapixels), choose **Preview** on that Mac to show it.
 
+On the Mac where the files are kept, click a picture’s name to open it in Yoke, a sketch ready to edit while its drawing is there; **Open** on the item opens it in its Mac app.
+
 ## Memory
 
 With Memory enabled for the project and AI Enabled on, the host can choose **Find memories** on a Library note or supported file. Yoke can read pasted text, UTF-8 `.txt` and `.md` files, and selectable text in PDFs. It reads PDFs on the Mac and sends the extracted text to Sparkle after hiding passwords, API keys and invite links it recognizes. Each read accepts up to 8,000 characters. Sparkle keeps the text it receives. Finding memories costs 3 Yoke credits per minute of measured text use. A memory's source pill opens the original item in the Library.
