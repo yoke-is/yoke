@@ -14,7 +14,7 @@ describe("owner line", () => {
   });
 
   it("says in the tooltip where the name came from", () => {
-    expect(ownerTitle({ name: "DROdio", this_mac: false })).toBe("Owner: DROdio, signed in to Yoke");
+    expect(ownerTitle({ name: "DROdio", this_mac: false })).toBe("DROdio's agent, named from their Yoke sign-in");
     expect(ownerTitle({ name: "Dan Rodio", this_mac: true })).toMatch(/this Mac's account/);
   });
 });
@@ -22,6 +22,8 @@ describe("owner line", () => {
 describe("row owner line", () => {
   it("keeps a Mac-account owner visible when a signed-in viewer's identity cannot be matched", () => {
     expect(rowOwnerLine({ name: "Dan Rodio", this_mac: true }, "local", { user_id: "user_signed_in", name: "Dan Rodio" })).toBe("Dan Rodio's agent · this Mac");
+    // Once they said it is theirs, their row needs no owner line.
+    expect(rowOwnerLine({ name: "Dan Rodio", this_mac: true, same_as: "user_signed_in" }, "local", { user_id: "user_signed_in", name: "Dan Rodio" })).toBeNull();
   });
 });
 
@@ -86,21 +88,21 @@ describe("agents grouped by person", () => {
   });
 
   it("keeps the viewer one person on their own Mac after they sign in to another account", () => {
-    const before = { name: "drodio", user_id: "user_old", this_mac: false };
+    const before = { name: "drodio@example.com", user_id: "user_old", this_mac: false, same_as: "user_new" };
     const now = { name: "drodio@example.com", user_id: "user_new", this_mac: false };
     const list = [a("sous", now, "sous"), a("app", before), a("m1", mark)];
     const groups = ownerGroups(list, me("user_new", "DROdio"));
     expect(groups.map((g) => [g.you, g.agents.map((x) => x.name)])).toEqual([[true, ["sous", "app"]], [false, ["m1"]]]);
     // An open row names no owner for their own agent.
     expect(rowOwnerLine(before, "local", me("user_new", "DROdio"))).toBeNull();
-    // An email is one person's: another one isn't theirs, though it starts the same.
-    const emailed = { user_id: "user_new", name: "drodio", email: "drodio@example.com" };
-    const old = { ...now, user_id: "user_old" }, other = { name: "drodio@example.org", user_id: "user_x", this_mac: false };
-    expect(ownerGroups([a("x", old), a("y", other)], emailed).map((g) => g.you)).toEqual([true, false]);
-    // In someone else's project two people can share a name.
+    // Neither the viewer's shown name nor their email makes another account theirs.
+    const emailed = { user_id: "user_new", name: "DROdio", email: "drodio@example.com" };
+    const unproven = { ...before, same_as: undefined }, named = { name: "DROdio", user_id: "user_x", this_mac: false };
+    expect(ownerGroups([a("sous", now, "sous"), a("x", unproven), a("y", named)], emailed).map((g) => g.you)).toEqual([true, false, false]);
+    // Proven for whoever was signed in then, not for the next person to sign in.
+    expect(ownerGroups(list, me("user_next", "DROdio")).some((g) => g.you)).toBe(false);
+    // In someone else's project only the account says.
     expect(ownerGroups(list, me("user_new", "DROdio"), true)).toHaveLength(3);
-    // No name to go by says nothing.
-    expect(ownerGroups(list, me("user_new", " "))).toHaveLength(3);
   });
 
   it("makes the viewer's sign-in and this Mac's account one person, named by the sign-in", () => {
@@ -112,6 +114,21 @@ describe("agents grouped by person", () => {
     expect(groups.map((g) => g.you)).toEqual([true, false]);
     // A guest can't tell the host's Mac account from a person, so there they stay apart.
     expect(ownerGroups(list, me("user_dro", "DROdio"), true)).toHaveLength(3);
+  });
+
+  it("takes agents added while nobody was signed in out of the viewer's group once an answer says they aren't theirs", () => {
+    const mac = { name: "DROdio", this_mac: true };
+    const split = (owner: AgentOwner, viewer: ReturnType<typeof me> | null) =>
+      ownerGroups([a("sous", dro, "sous"), a("fern", owner)], viewer).map((g) => [g.you, g.agents.map((x) => x.name)]);
+    const together = [[true, ["sous", "fern"]]];
+    // Until they answer, and after a yes, they stay with the viewer's own.
+    expect(split({ ...mac, ask: "user_dro", ask_as: "this-mac:5-5" }, me("user_dro", "DROdio"))).toEqual(together);
+    expect(split({ ...mac, same_as: "user_dro" }, me("user_dro", "DROdio"))).toEqual(together);
+    const refused = { ...mac, not_mine: "user_dro" };
+    expect(split(refused, me("user_dro", "DROdio"))).toEqual([[true, ["sous"]], [false, ["fern"]]]);
+    // The answer is about that person only, not the next one to sign in, nor nobody.
+    expect(split(refused, me("user_next", "Next"))).toEqual([[true, ["fern"]], [false, ["sous"]]]);
+    expect(split(refused, null)).toEqual([[true, ["fern"]], [false, ["sous"]]]);
   });
 
   it("keeps two people who share a name apart by their sign-in", () => {

@@ -3,7 +3,8 @@
 //! The owner records a short sample once (Settings > Your voice). Its speaker embedding (CAM++,
 //! trained on VoxCeleb, from 3D-Speaker via sherpa-onnx's release, Apache-2.0) is kept in
 //! `voiceprint.json` in Yoke's data folder. Each closed speech segment is embedded the same way and
-//! scored by cosine similarity; the UI holds segments that score below [`MATCH_THRESHOLD`].
+//! scored by cosine similarity; the UI holds segments that score below their
+//! [`match_threshold`].
 //!
 //! Nothing runs until a voiceprint exists: the model is downloaded at enrollment, and loaded the
 //! first time a segment needs scoring.
@@ -18,10 +19,10 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const RELEASE: &str =
-    "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models";
+/// The address names a commit, so what it serves can't change.
+pub(crate) const MODEL_URL: &str = "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/7829dca2f727a909e19d85983779c16db91a8f98";
 
-/// Published 2024-01 in sherpa-onnx's speaker-recognition release (checked 2026-12-12).
+/// Published 2024-01 by sherpa-onnx's author (checked 2026-12-28).
 pub const MODEL: Pinned = Pinned {
     name: "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
     size: 29_596_979,
@@ -30,10 +31,20 @@ pub const MODEL: Pinned = Pinned {
 
 pub const FILE: &str = "voiceprint.json";
 
-/// Cosine similarity at or above which a segment counts as the owner's. On sherpa-onnx's
-/// speaker-recognition samples (5 speakers, 12 clips of 2-8 s) the same speaker scored 0.53-0.80
-/// and different speakers -0.10-0.41; this sits in that gap.
+/// Cosine similarity at or above which a segment of 2 s or more counts as the owner's. On
+/// LibriSpeech dev-clean-2 (26 speakers) with simulated room echo and noise, it refused 2.5% of
+/// the speaker's own 2 s clips and none of their 6 s ones, and passed 0.5-1% of other speakers'.
+/// Over two weeks of one owner's laptop mic, segments of 5 or more words scored 32 or less, or
+/// 45 or more (x100), with nothing between.
 pub const MATCH_THRESHOLD: f32 = 0.45;
+
+/// The same for a segment under [`SHORT_SAMPLES`]. The less speech there is, the lower everyone
+/// scores: at 0.45 the simulated room refused 14% of the speaker's own 1 s clips. This refuses 8%
+/// and passes 0.5-1.3% of other speakers' clips, about what [`MATCH_THRESHOLD`] passes at 6 s.
+pub const SHORT_MATCH_THRESHOLD: f32 = 0.40;
+
+/// Segments shorter than this are held to [`SHORT_MATCH_THRESHOLD`].
+const SHORT_SAMPLES: usize = SAMPLE_RATE as usize * 2;
 
 /// Shorter segments embed too noisily to judge ("yes", "mm-hmm"); they pass unjudged, and the
 /// UI's short-draft rules decide them.
@@ -137,33 +148,19 @@ pub fn model_path(root: &Path) -> PathBuf {
     root.join(MODEL.name)
 }
 
-/// Download the model into `root` unless it is already there at its pinned size and digest.
+/// Download the model into `root` unless it is already there at its pinned size and digest. An error
+/// is worded for the person.
 pub fn ensure_model(root: &Path) -> Result<PathBuf, String> {
-    ensure_model_from(root, RELEASE)
-}
-
-pub(crate) fn ensure_model_from(root: &Path, base: &str) -> Result<PathBuf, String> {
     let path = model_path(root);
     if pinned::check_pinned(&path, MODEL).is_ok() {
         return Ok(path);
     }
-    std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
-    let tmp = root.join(format!(".incomplete-speaker-{}", std::process::id()));
-    let got = model::with_retry("voice model download", || {
-        pinned::download(
-            &format!("{base}/{}", MODEL.name),
-            &tmp,
-            MODEL,
-            model::SERVER,
-            &|_, _| {},
-        )
-    });
-    if let Err(e) = got {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    std::fs::rename(&tmp, &path).map_err(|e| format!("failed to install the voice model: {e}"))?;
-    Ok(path)
+    let staging = root.join(format!(".incomplete-speaker-{}", std::process::id()));
+    std::fs::create_dir_all(&staging).map_err(model::cant_save)?;
+    let got = model::fetch(MODEL_URL, &[MODEL], &staging, &|_| {})
+        .and_then(|()| std::fs::rename(staging.join(MODEL.name), &path).map_err(model::cant_save));
+    let _ = std::fs::remove_dir_all(&staging);
+    got.map(|()| path)
 }
 
 pub struct Extractor {
@@ -235,10 +232,20 @@ pub fn judged_part(segment: &[f32]) -> Option<&[f32]> {
     Some(&segment[segment.len().saturating_sub(MAX_JUDGE_SAMPLES)..])
 }
 
-pub fn verdict(score: f32) -> VoiceMatch {
+/// The score a segment of `samples` samples needs to count as the owner's.
+fn match_threshold(samples: usize) -> f32 {
+    if samples < SHORT_SAMPLES {
+        SHORT_MATCH_THRESHOLD
+    } else {
+        MATCH_THRESHOLD
+    }
+}
+
+/// How a segment of `samples` samples that scored `score` is judged.
+pub fn verdict(score: f32, samples: usize) -> VoiceMatch {
     VoiceMatch {
         score,
-        matched: score >= MATCH_THRESHOLD,
+        matched: score >= match_threshold(samples),
         unchecked: None,
     }
 }
@@ -352,6 +359,15 @@ pub fn check(dir: &Path, models: &Path, segment: &[f32]) -> Option<VoiceMatch> {
     check_against(current(dir).as_deref(), models, segment)
 }
 
+/// `part` scored against `vp`, or None when `embed` measures nothing.
+fn judge(
+    vp: &Voiceprint,
+    part: &[f32],
+    embed: impl Fn(&[f32]) -> Option<Vec<f32>>,
+) -> Option<VoiceMatch> {
+    embed(part).map(|e| verdict(cosine(&e, &vp.embedding), part.len()))
+}
+
 fn check_against(vp: Option<&Voiceprint>, models: &Path, segment: &[f32]) -> Option<VoiceMatch> {
     let vp = vp?;
     let part = judged_part(segment)?;
@@ -367,8 +383,8 @@ fn check_against(vp: Option<&Voiceprint>, models: &Path, segment: &[f32]) -> Opt
         Ok(ex) => ex,
         Err(e) => return unchecked(Unchecked::Model, &e),
     };
-    match ex.embed(part) {
-        Some(e) => Some(verdict(cosine(&e, &vp.embedding))),
+    match judge(vp, part, |p| ex.embed(p)) {
+        Some(v) => Some(v),
         None => unchecked(
             Unchecked::Measure,
             "the model measured nothing for this segment",
@@ -390,8 +406,31 @@ mod tests {
 
     #[test]
     fn the_threshold_splits_matched_from_not() {
-        assert!(verdict(MATCH_THRESHOLD).matched);
-        assert!(!verdict(MATCH_THRESHOLD - 0.01).matched);
+        assert!(verdict(MATCH_THRESHOLD, MAX_JUDGE_SAMPLES).matched);
+        assert!(!verdict(MATCH_THRESHOLD - 0.01, MAX_JUDGE_SAMPLES).matched);
+    }
+
+    #[test]
+    fn a_segment_under_two_seconds_passes_at_a_lower_score() {
+        let two_seconds = SAMPLE_RATE as usize * 2;
+        for samples in [MIN_JUDGE_SAMPLES, two_seconds - 1] {
+            assert!(verdict(0.41, samples).matched);
+            assert!(!verdict(0.39, samples).matched);
+        }
+        assert!(!verdict(0.41, two_seconds).matched);
+        // The check judges a segment by its own length.
+        let vp = Voiceprint {
+            model: MODEL.name.into(),
+            enrolled_at: 0,
+            embedding: vec![1.0, 0.0],
+        };
+        let matched = |samples: usize| {
+            judge(&vp, &vec![0.1; samples], |_| Some(at(0.42)))
+                .unwrap()
+                .matched
+        };
+        assert!(matched(two_seconds - 1));
+        assert!(!matched(two_seconds));
     }
 
     #[test]
@@ -542,7 +581,7 @@ mod tests {
     fn a_match_names_why_it_was_unchecked_only_when_it_was() {
         let json = |m: &VoiceMatch| serde_json::to_value(m).unwrap();
         assert_eq!(
-            json(&verdict(0.5)),
+            json(&verdict(0.5, MAX_JUDGE_SAMPLES)),
             serde_json::json!({ "score": 0.5, "matched": true })
         );
         let failed = VoiceMatch {
@@ -640,8 +679,8 @@ mod tests {
 
     /// Calibration on recorded speakers: `YOKE_SPEAKER_WAVS` is a folder of 16 kHz WAVs named
     /// `<speaker>_*.wav`, and the model is in `YOKE_MODEL_DIR` (or the app's model folder).
-    /// Prints every pair's score; fails if any same-speaker pair scores below the threshold or
-    /// any cross-speaker pair at or above it.
+    /// Prints every pair's score; fails if any same-speaker pair scores below the threshold for
+    /// the shorter clip or any cross-speaker pair at or above it.
     #[test]
     #[ignore = "needs the speaker model and sample WAVs"]
     fn threshold_separates_recorded_speakers() {
@@ -681,7 +720,8 @@ mod tests {
                     a.1,
                     b.1
                 );
-                if same != verdict(s).matched {
+                let judged = a.3.len().min(b.3.len()).min(MAX_JUDGE_SAMPLES);
+                if same != verdict(s, judged).matched {
                     bad.push(format!("{} ~ {} = {s:.3}", a.1, b.1));
                 }
             }

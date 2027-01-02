@@ -3,7 +3,9 @@
 // one waiting for the host's Approve and one in the project, each with Withdraw, and one the host
 // removed, with Offer again. Withdraw waits for the host's Yoke before it says the agent is out (and keeps
 // waiting while that Yoke is away), and Offer again, its undo, puts it back without asking anyone;
-// only the one the host removed waits for the host's Approve.
+// only the one the host removed waits for the host's Approve. Each press says on the agent's own row
+// that it is under way and how it ended, a refusal's reason included, in sight of someone reading the
+// newest messages.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -24,12 +26,12 @@ const shot = async (locator, name) => {
   }
 };
 
-const urlWith = (myagents) => {
+const urlWith = (myagents, more = {}) => {
   const u = new URL(process.env.YOKE_MOCK_URL);
-  u.search = new URLSearchParams({ mode: 'guest', access: 'owner', myagents, relay: 'up', silent: '1', update: 'none' });
+  u.search = new URLSearchParams({ mode: 'guest', access: 'owner', myagents, relay: 'up', silent: '1', update: 'none', ...more });
   return u.href;
 };
-const WITHDRAWING = "Withdrawing it: waiting for the host's Yoke to take it out";
+const WITHDRAWING = "Withdrawing it: waiting for Marlow's Yoke to take it out";
 const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2, colorScheme: 'light' });
@@ -50,8 +52,8 @@ try {
   console.log(`Rows: ${JSON.stringify(shown)}`);
   assert.deepEqual(shown, [
     "probe Withdraw In this project. Yoke can't see what it's doing yet.",
-    "scout Withdraw Waiting for the host's Approve",
-    'ranger Offer again The host removed it from this project',
+    "scout Withdraw Waiting for Marlow's Approve",
+    'ranger Offer again Marlow removed it from this project',
   ]);
   await shot(group, 'owner-offers');
   await shot(rows().filter({ hasText: 'scout' }), 'owner-offer-waiting');
@@ -66,13 +68,13 @@ try {
   await shot(group, 'owner-offers-withdrawing');
   await rows().filter({ hasText: 'You withdrew it from this project' }).waitFor();
   assert.deepEqual(await text(), [
-    "scout Withdraw Waiting for the host's Approve",
+    "scout Withdraw Waiting for Marlow's Approve",
     'probe Offer again You withdrew it from this project',
-    'ranger Offer again The host removed it from this project',
+    'ranger Offer again Marlow removed it from this project',
   ]);
   await shot(group, 'owner-offers-withdrawn');
   // Offer again, Withdraw's undo, puts it back at once; one the host removed waits for them.
-  for (const [name, then] of [['probe', 'In this project.'], ['ranger', "Waiting for the host's Approve"]]) {
+  for (const [name, then] of [['probe', 'In this project.'], ['ranger', "Waiting for Marlow's Approve"]]) {
     await rows().filter({ hasText: name }).locator('.owner-offer-again').click();
     await rows().filter({ hasText: name }).filter({ hasText: then }).waitFor();
   }
@@ -86,6 +88,38 @@ try {
   await page.waitForTimeout(2500);
   assert.deepEqual(await rows().filter({ hasText: 'scout' }).allInnerTexts().then((t) => t.map((r) => r.replace(/\s+/g, ' ').trim())), [`scout ${WITHDRAWING}`]);
   await shot(rows().filter({ hasText: 'scout' }), 'owner-offer-withdrawing-away');
+
+  // One the host's list has that this Mac hasn't added: Add says so while it goes, then that it's done.
+  const open = async (more) => {
+    await page.goto(urlWith('1', { unclaimed: '1', ...more }));
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    group = page.locator('.owner-agents-group');
+    return rows().filter({ hasText: 'kestrel' });
+  };
+  let kestrel = await open({});
+  await shot(kestrel, 'owner-offer-unclaimed');
+  await kestrel.getByRole('button', { name: 'Add', exact: true }).click();
+  await kestrel.getByRole('button', { name: 'Adding…' }).waitFor();
+  await kestrel.getByText('Added. It can take messages now.').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Withdraw', 'Tab goes on from the row');
+  await shot(kestrel, 'owner-offer-added');
+
+  // A refusal is on the row, which stays in view, and Tab goes on from the button that was pressed.
+  const why = 'Everything is stopped. Resume, then try again.';
+  for (const verb of ['Add', 'Withdraw']) {
+    kestrel = await open({ offersfail: why });
+    await kestrel.getByRole('button', { name: verb, exact: true }).click();
+    const said = kestrel.getByText(`Couldn't ${verb.toLowerCase()} kestrel: ${why}`);
+    await said.waitFor();
+    const seen = await said.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const at = document.elementFromPoint(r.left + 4, r.top + 4);
+      return { onTop: el === at || el.contains(at), fits: el.scrollWidth <= el.clientWidth + 1 || getComputedStyle(el).display === 'inline', focus: document.activeElement?.textContent };
+    });
+    assert.deepEqual(seen, { onTop: true, fits: true, focus: verb });
+    await shot(kestrel, `owner-offer-${verb.toLowerCase()}-refused`);
+    await page.screenshot({ path: join(output, `window-${verb.toLowerCase()}-refused-${tag}.png`), animations: 'disabled' });
+  }
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {

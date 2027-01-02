@@ -22,6 +22,9 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 #   the web app uses it once web/wrangler.toml's CLERK_CLIENT_ID names it). Register it as public,
 #   with PKCE required and the web app's /oauth/callback its only redirect. Set it here first.
 # CLERK_SECRET_KEY is a Worker secret only: `wrangler secret put CLERK_SECRET_KEY`.
+# SIGNUP_MAILBOX_KEY is a Worker secret too (any long random string, kept for good): it keys the hash
+#   that names each mailbox's sign-up grant record. Without it no new account gets the grant, and a
+#   deleted account's mailboxes get no mark. Changing it forgets which mailboxes had a grant.
 # While apps move to another Clerk instance, a relay can take that instance's sign-ins too:
 #   CLERK_ALT_ISSUER, CLERK_ALT_AUDIENCE (and optionally CLERK_ALT_JWT_KEY, CLERK_ALT_MAC_AUDIENCE, CLERK_ALT_WEB_AUDIENCE), with its secret key in
 #   CLERK_ALT_SECRET_KEY (a Worker secret). Each person is looked up in the instance they signed in with.
@@ -35,7 +38,7 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # APNS_TOPIC also name the app in /.well-known/apple-app-site-association, a 404 until both are set.
 # Invite email: RESEND_API_KEY is a Worker secret only (`wrangler secret put RESEND_API_KEY`), a
 # Resend key with sending access to yoke.is. INVITE_FROM (optional var) is the sender. Without the
-# key, email invites go through the host's own mail app.
+# key, the app says an invite couldn't be emailed and offers its host a link to send.
 # An invite to an address in a project on the server also needs CLERK_DOMAIN_ISSUERS: until it is
 # set, no one can use one.
 # Google Neural2 speech is off unless SPEECH_ENABLED=true, SPEECH_MONTHLY_CHARS and
@@ -45,7 +48,8 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # PROJECT_ID_DAYS (default 14) how long an id is remembered. Ids are kept as long
 # as a request can last, waiting then taken: one set under twice the wait becomes twice the wait.
 # LEASE_MINUTES (default 10) is how long a task a Mac took stays its own without being renewed.
-# Keep it well over NODE_PING_SECONDS, since only pings renew it.
+# Keep it well over NODE_PING_SECONDS, since only pings renew it. One under 3 becomes 3, so a Mac
+# has time to end its agent before another Mac may take the task.
 # A person's Macs (optional vars): NODE_PING_SECONDS (default 15) is how often a node pings,
 # NODE_OFFLINE_SECONDS (default 45) the silence after which it is offline. One shorter than two pings
 # becomes three.
@@ -62,6 +66,11 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 #   bucket_name = "..."
 # A deploy naming a bucket that doesn't exist fails, so make it first. Unbound, the relay answers
 # every video route but a revoke with 503 videos_unavailable.
+# Hourly totals (src/hourCounts.ts): POSTHOG_HOURLY_TOKEN is a Worker secret only, the token of the PostHog
+# project they go to. Until it is set, nothing is counted or sent.
+# Video calls (relay/README.md, "Calls") are off unless LIVEKIT_URL (a var, the call server's wss:// address),
+# LIVEKIT_API_KEY and LIVEKIT_API_SECRET (Worker secrets: `wrangler secret put ...`) are all set. That server
+# mustn't make a room for whoever joins one: the relay checks, and keeps calls off if it does.
 # The join page embeds joinPage's source; esbuild's name-keeping helper doesn't exist in the browser.
 keep_names = false
 
@@ -107,6 +116,10 @@ class_name = "NodeHub"
 name = "NODE_DATA"
 class_name = "NodeData"
 
+[[durable_objects.bindings]]
+name = "COUNTS"
+class_name = "HourCounts"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Room"]
@@ -131,6 +144,10 @@ new_sqlite_classes = ["NodeHub"]
 tag = "v6-node-data"
 new_sqlite_classes = ["NodeData"]
 
+[[migrations]]
+tag = "v7-hour-counts"
+new_sqlite_classes = ["HourCounts"]
+
 # Requests per person, or per client address (an IPv6 one by its /64) (per Cloudflare location, best effort).
 [[ratelimits]]
 name = "ROOMS_RL"
@@ -141,6 +158,11 @@ simple = { limit = 10, period = 60 }
 name = "SPEECH_RL"
 namespace_id = "1004"
 simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "LINK_RL"
+namespace_id = "1006"
+simple = { limit = 600, period = 60 }
 
 [env.production]
 name = "yoke-relay"
@@ -186,8 +208,10 @@ durable_objects.bindings = [
   { name = "DEPLOY_METERS", class_name = "DeployMeter" },
   { name = "NODES", class_name = "NodeHub" },
   { name = "NODE_DATA", class_name = "NodeData" },
+  { name = "COUNTS", class_name = "HourCounts" },
 ]
 ratelimits = [
   { name = "ROOMS_RL", namespace_id = "1003", simple = { limit = 10, period = 60 } },
   { name = "SPEECH_RL", namespace_id = "1005", simple = { limit = 30, period = 60 } },
+  { name = "LINK_RL", namespace_id = "1007", simple = { limit = 600, period = 60 } },
 ]

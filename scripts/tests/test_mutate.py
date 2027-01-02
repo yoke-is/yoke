@@ -48,6 +48,25 @@ Error: Transform failed with 1 error:
       Tests  no tests
 """
 
+# What scripts/tests/*.test.sh print: "FAIL <what>", most with what they expected and got.
+SHELL_RED = """ok   an empty list is allowed
+FAIL a stopped agent is refused: expected [2], got [0]
+FAIL the reason is printed
+2 failed
+"""
+
+# What `claude plugin test` prints, with what the tests logged and an error's own text among it.
+PLUGIN_RED = """delivery.test.ts:
+(fail) a stand-in's log line
+(fail) another, timed [3ms]
+(fail) suite > takes a ticket [1202.30ms]
+  Error: boom
+  (fail) in an error [1.00ms]
+(pass) passes [0.23ms]
+(fail) waits [5ms] [0.21ms]
+"""
+PLUGIN_UNLOADED = "broken.test.ts:\n(fail) the file did not load\n  Unexpected end of file (line 1, column 62)\n"
+
 UNITTEST_UNLOADED = "ERROR: test_mutate (unittest.loader._FailedTest)\nImportError: Failed to import test module\n"
 
 
@@ -151,12 +170,19 @@ class MutateTest(unittest.TestCase):
         self.assertIn("mutate: CAUGHT by:\n  heldSince > says how long ago it was held\n", out.stdout)
 
     def test_a_test_file_that_fails_to_load_is_not_a_caught_mutation(self):
-        for output in (VITEST_UNLOADED, UNITTEST_UNLOADED):
+        for output in (VITEST_UNLOADED, UNITTEST_UNLOADED, PLUGIN_UNLOADED):
             out = self.run_helper("!stopped()", "true(", f"cat <<'X'\n{output}X\nexit 1")
             self.assertEqual(out.returncode, 1)
             self.assertNotIn("CAUGHT", out.stdout)
             self.assertIn("named no failing test: a build error is not a caught mutation", out.stdout)
             self.assert_restored()
+
+    def test_it_warns_about_a_roborev_review_before_the_command_runs(self):
+        out = subprocess.run([sys.executable, str(SCRIPT), str(self.file), "!stopped()", "true", "--", "echo", "the command ran"],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=self.env, timeout=30).stdout
+        warning = "run this before you commit or once that commit's roborev job is done"
+        self.assertIn(warning, out)
+        self.assertLess(out.index(warning), out.index("the command ran"))
 
     def test_python_unittest_failures_are_named(self):
         report = "FAIL: test_refuses (test_mutate.MutateTest)\nERROR: test_waits (test_mutate.MutateTest)\n"
@@ -164,6 +190,47 @@ class MutateTest(unittest.TestCase):
         self.assertIn("mutate: CAUGHT by:\n  test_mutate.MutateTest.test_refuses\n"
                       "  test_mutate.MutateTest.test_waits\n", out.stdout)
         self.assert_restored()
+
+    def test_plugin_test_failures_are_named_without_their_time(self):
+        red = f"cat <<'X'\n{PLUGIN_RED}X\nexit 1"
+        out = self.run_helper("!stopped()", "true", red)
+        self.assertTrue(out.stdout.endswith("mutate: CAUGHT by:\n  suite > takes a ticket\n  waits [5ms]\n"), out.stdout)
+        # Red without the mutation too, in another time.
+        out = self.run_helper("!stopped()", "true", red, unmutated="echo '(fail) waits [5ms] [0.34ms]'; exit 1")
+        self.assertIn("mutate: CAUGHT by:\n  suite > takes a ticket\nmutate: NOT PROVEN", out.stdout)
+        self.assertTrue(out.stdout.endswith("say nothing about it:\n  waits [5ms]\n"), out.stdout)
+        self.assert_restored()
+
+    def test_shell_test_failures_are_named(self):
+        out = self.run_helper("!stopped()", "true", f"cat <<'X'\n{SHELL_RED}X\nexit 1")
+        self.assertEqual(out.returncode, 1)
+        self.assertTrue(out.stdout.endswith(
+            "mutate: CAUGHT by:\n  a stopped agent is refused: expected [2], got [0]\n  the reason is printed\n"), out.stdout)
+        self.assert_restored()
+
+    def test_a_shell_check_red_without_the_mutation_is_no_catch_whatever_it_got(self):
+        for line in ("held: expected [2], got [{}]", "want 2, got {}: held", "held is {}, want 2", "unreadable input: exit {}"):
+            out = self.run_helper("!stopped()", "true", f"echo 'FAIL {line.format(0)}'; exit 1", unmutated=f"echo 'FAIL {line.format(1)}'; exit 1")
+            self.assertEqual(out.returncode, 4, line)
+            self.assertNotIn("CAUGHT", out.stdout)
+            self.assertIn(f"\n  {line.format(1)}\n", out.stdout)
+
+    def test_a_fail_line_printed_by_a_passing_shell_test_hides_no_catch(self):
+        for printed in ("a stand-in, in /tmp/x1", "held"):
+            out = self.run_helper("!stopped()", "true", "echo 'FAIL held'; exit 1", unmutated=f"echo 'FAIL {printed}'; exit 0")
+            self.assertEqual(out.returncode, 1, printed)
+            self.assertIn("mutate: CAUGHT by:\n  held\n", out.stdout)
+
+    def test_a_shell_check_that_only_the_mutation_breaks_is_caught_beside_one_red_already(self):
+        out = self.run_helper("!stopped()", "true", "echo 'FAIL old'; echo 'FAIL new: got 1'; exit 1", unmutated="echo 'FAIL old'; exit 1")
+        self.assertEqual(out.returncode, 1)
+        self.assertTrue(out.stdout.endswith(
+            "mutate: CAUGHT by:\n  new: got 1\nmutate: NOT PROVEN: these fail without the mutation too, so they say nothing about it:\n  old\n"), out.stdout)
+
+    def test_a_shell_test_that_cannot_read_its_subject_is_not_a_caught_mutation(self):
+        out = self.run_helper("!stopped()", "true", "echo \"FAIL can't read the run block in ci.yml\"; exit 1")
+        self.assertNotIn("CAUGHT", out.stdout)
+        self.assertIn("named no failing test", out.stdout)
 
     def test_a_same_length_mutation_of_an_imported_python_module_is_caught(self):
         module = self.dir / "subject.py"

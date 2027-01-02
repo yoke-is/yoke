@@ -2,6 +2,7 @@
 // Run with scripts/check-ui.py (SHOT_DIR for the shots).
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
+import { redrawn } from './redrawn.mjs';
 
 const out = process.env.SHOT_DIR ?? '.';
 const browser = await chromium.launch();
@@ -18,8 +19,8 @@ try {
   const share = await held.evaluateAll((rs) => rs.map((r) => r.querySelector('.room-held-since')?.textContent ?? null));
   console.log('share:', JSON.stringify(share));
   assert.deepEqual([...share].sort(), ['held 12 min ago', 'held 2 h ago']);
-  await held.first().scrollIntoViewIfNeeded();
-  await held.first().locator('xpath=..').screenshot({ path: `${out}/held-since-share.png` });
+  await redrawn(() => held.first().scrollIntoViewIfNeeded());
+  await redrawn(() => held.first().locator('xpath=..').screenshot({ path: `${out}/held-since-share.png` }));
   await page.keyboard.press('Escape');
 
   await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));

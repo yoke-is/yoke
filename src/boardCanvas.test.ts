@@ -35,7 +35,7 @@ vi.mock("./components/dialogs", () => dialogs);
 /** Where the backend's save panel says to export; null is Cancel. */
 const picked = vi.hoisted(() => ({ next: [] as (string | null)[] }));
 
-import { boardView, landOn, openBead, stopBoard } from "./board";
+import { boardView, landOn, openBead, stopBoard, type ChatLinks } from "./board";
 import { hostProject as proj } from "./boardTestFixtures";
 
 const bead = (id: string, issue_type: string) => ({
@@ -117,8 +117,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function openCard(id: string, room = false) {
-  const el = boardView(room ? { ...proj, id: "r1", folder: "" } : proj, call as never, room, tell);
+async function openCard(id: string, room = false, links?: ChatLinks) {
+  const el = boardView(room ? { ...proj, id: "r1", folder: "" } : proj, call as never, room, tell, undefined, links);
   await vi.waitFor(() => expect(el.querySelector(".lanes")).not.toBeNull());
   await openBead(id);
   await vi.waitFor(() => expect(el.querySelector(".drawer h2, .drawer .title-edit")).not.toBeNull());
@@ -356,7 +356,7 @@ describe("a card's Canvas button", () => {
 });
 
 describe("a card's added canvases", () => {
-  it("show as pictures under its discussion, one per canvas, and none on a card without any", async () => {
+  it("show as pictures above its chat, one per canvas, and none on a card without any", async () => {
     added("t-1", "c1", "scene one");
     added("t-1", "c2", "scene two");
     const el = await openCard("t-1");
@@ -366,7 +366,7 @@ describe("a card's added canvases", () => {
     const canvases = el.querySelector(".drawer .canvases")!;
     const discussion = el.querySelector('.drawer [data-task-section="discussion"]')!;
     expect(discussion).not.toBeNull();
-    expect(discussion.compareDocumentPosition(canvases) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(canvases.compareDocumentPosition(discussion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     stopBoard();
     const plain = await openCard("e-1");
     expect(plain.querySelector(".drawer .canvases")).toBeNull();
@@ -647,6 +647,26 @@ describe("Send to agents", () => {
     );
   });
 
+  it("isn't offered in a project without agents, even one found to have none only after the canvas opened", async () => {
+    added("t-1", "c1", drawing);
+    let none = true;
+    const links = { mentions: () => [], noAgents: () => none } as unknown as ChatLinks;
+    let el = await openCard("t-1", false, links);
+    await openAdded(el, "c1");
+    expect(sendButton(el).hidden).toBe(true);
+    stopBoard();
+    none = false;
+    el = await openCard("t-1", false, links);
+    await openAdded(el, "c1");
+    expect(sendButton(el).hidden).toBe(false);
+    none = true;
+    sendButton(el).click();
+    expect(sendButton(el).hidden).toBe(true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sends()).toHaveLength(0);
+    expect(el.querySelector(".canvas-status")?.textContent).not.toContain("Concierge");
+  });
+
   it("sends a drawing opened and not changed, and says when the Concierge wasn't told", async () => {
     added("t-1", "c1", drawing);
     const el = await openCard("t-1");
@@ -893,6 +913,20 @@ describe("Share and Export on a canvas", () => {
     // Escape with nothing focused in the panel.
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(menu().hidden).toBe(true);
+  });
+
+  it("the Export menu takes focus as it opens, and Escape gives it back to the button", async () => {
+    added("t-1", "c1");
+    const el = await openCard("t-1");
+    await openAdded(el, "c1");
+    if (!el.isConnected) document.body.append(el);
+    const opens = el.querySelector<HTMLButtonElement>(".export-canvas")!;
+    opens.click();
+    expect(opens.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement?.textContent).toBe("Picture (.png)");
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(document.activeElement).toBe(opens);
+    expect(opens.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("a guest invited from a card's second canvas lands on that canvas; one the host doesn't list opens the first", async () => {

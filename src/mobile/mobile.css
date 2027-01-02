@@ -28,6 +28,8 @@ button { font: inherit; color: inherit; border: 0; background: none; padding: 0;
 .empty { margin-top: 18vh; text-align: center; }
 .empty h2 { margin: 0 0 8px; font-size: 20px; }
 .empty p { margin: 0 auto; max-width: 300px; color: var(--muted); }
+.empty .error { margin-top: 12px; color: var(--danger); }
+.empty .action { margin-top: 20px; }
 .settings h2 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
 .settings p { margin: 0 0 12px; }
 .settings .version { color: var(--muted); font-size: 13px; }
@@ -53,3 +55,66 @@ html.scanning, html.scanning body { background: transparent; }
 .stop-bar.danger p { color: var(--danger); }
 .stop-bar .stop-button { background: var(--danger); }
 .stop-cancel { min-height: 36px; padding: 0 14px; font-weight: 600; font-size: 15px; }
+/* Asking for a name: near the top, so the keyboard doesn't cover it. */
+.name-ask { margin: calc(env(safe-area-inset-top) + 72px) auto auto; padding: 20px; width: calc(100vw - 40px); max-width: 420px; border: 1px solid var(--rule); border-radius: 12px; color: var(--ink); background: var(--white); }
+/* Before iOS 17.4 a backdrop doesn't see the page's tokens, so it has a value of its own. */
+.name-ask::backdrop { background: rgb(var(--shade, 21 20 15) / 0.45); }
+.name-ask h2 { margin: 0 0 8px; font-size: 20px; }
+.name-ask p { margin: 0 0 14px; color: var(--muted); font-size: 15px; }
+.name-ask p.error { color: var(--danger); }
+.name-ask label { display: grid; gap: 6px; margin-bottom: 14px; font-size: 15px; }
+.name-ask input { min-height: 44px; padding: 0 12px; border: 1px solid var(--muted); border-radius: 6px; font: inherit; font-size: 17px; color: var(--ink); background: var(--white); }
+.name-actions { display: flex; justify-content: flex-end; gap: 12px; }
+.name-later { min-height: 44px; padding: 0 16px; font-weight: 600; }
+.name-ask .action:disabled { opacity: 0.6; }
+/* A project opens its chat. */
+.rows .row-open { display: flex; flex-direction: column; gap: 2px; width: 100%; min-height: 44px; text-align: left; }
+.chat-head .head-row { justify-content: flex-start; }
+.chat-head h1 { flex: 1; min-width: 0; font-size: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-back { min-height: 44px; font-size: 15px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.chat-page { padding: 12px 16px; }
+/* A tapped message link: where it is, and the message it opened. */
+.opening { margin: 10px 0 0; font-size: 15px; }
+.chat-note { margin: 0; padding: 10px 20px; border-bottom: 1px solid var(--rule); background: var(--side); font-size: 15px; }
+.chat-note[hidden] { display: none; }
+.line.linked .bubble { margin-top: 6px; outline: 2px solid var(--amber); outline-offset: 4px; border-radius: 6px; }
+.chat-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
+.chat-none { padding-top: 18vh; text-align: center; color: var(--muted); }
+.line { display: flex; flex-direction: column; align-items: flex-start; }
+.line.mine { align-items: flex-end; }
+.line-who { display: flex; gap: 8px; align-items: baseline; margin-bottom: 3px; font-size: 13px; color: var(--muted); }
+.line-who .who { font-weight: 600; color: var(--ink); }
+.bubble { max-width: 100%; overflow-wrap: anywhere; }
+.line.mine .bubble { max-width: 86%; padding: 8px 12px; border-radius: 6px; background: var(--side); }
+.line.pending .bubble { opacity: 0.65; }
+.line-state { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0 14px; margin-top: 3px; font-size: 13px; color: var(--muted); }
+.line-state.received { gap: 4px; }
+.line.failed .line-state { color: var(--danger); }
+.line-state button { min-height: 44px; font-weight: 600; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.md > * { margin: 0 0 8px; }
+.md > :last-child { margin-bottom: 0; }
+.md ul, .md ol { padding-left: 22px; }
+.md ul { list-style: disc; }
+.md code { font: 14px/1.4 ui-monospace, Menlo, monospace; }
+.md pre, .md-table { overflow-x: auto; }
+.md pre { padding: 8px 10px; border: 1px solid var(--rule); border-radius: 6px; }
+.md blockquote { margin-left: 0; padding: 6px 10px; border-radius: 6px; background: var(--side); color: var(--muted); }
+.md table { border-collapse: collapse; font-size: 14px; }
+.md th, .md td { padding: 4px 8px; border: 1px solid var(--rule); text-align: left; }
+.md-href, .md-image { color: var(--muted); }
+.chat-composer { display: flex; flex-direction: column; gap: 8px; padding: 8px 12px calc(env(safe-area-inset-bottom) + 8px); border-top: 1px solid var(--rule); background: var(--white); }
+.chat-box { width: 100%; max-height: 132px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); color: inherit; font: inherit; resize: none; }
+.chat-buttons { display: flex; gap: 8px; }
+.chat-buttons button { flex: 1; min-height: 44px; padding: 0 8px; border-radius: 6px; font-weight: 600; white-space: nowrap; }
+.chat-send { background: var(--ink); color: var(--white); }
+.chat-send:disabled { background: var(--rule); color: var(--muted); }
+/* Held or on: the mic or the voice is in use. A press on Push to Talk must not select its label. */
+.chat-talk { border: 1px solid var(--rule); background: var(--white); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.chat-talk.on { border-color: var(--amber); background: var(--amber); }
+.chat-talk:disabled { color: var(--muted); background: var(--side); }
+.chat-heard { max-height: 96px; overflow-y: auto; font-size: 15px; }
+.chat-heard:empty { display: none; }
+.chat-heard.problem { color: var(--danger); }
+/* The keyboard covers the page rather than shrinking it: main.ts says how much is left to see. */
+.phone.chat { height: var(--seen, 100%); }
+html.keyboard .chat-composer { padding-bottom: 8px; }

@@ -6,10 +6,11 @@ const REFUSALS: [string, string][] = [
   ["say something after @agent", "Write something after the names."],
   ["unknown @agent", "Yoke doesn't know one of those names. Use an agent in this project or a project's Concierge."],
   ["ambiguous @agent", "Two projects' Concierges share that name. Use the project's name instead."],
+  ["two agents here were given that name", "Two agents share that name. Use the agent's own name instead."],
   ["at most five participants", "A post can name at most five agents."],
   ["paused by Stop", "Everything is stopped. Resume to post."],
   ["unanswered thread posts", "Too many posts are waiting for answers. Wait for one before posting again."],
-  ["Only the host can post", "Only the host can post to the agents' thread."],
+  ["Only the owner can post", "Only the owner can post to the agents' thread."],
 ];
 
 /** How the core starts its refusal of a post that reached only some of the agents it names. */

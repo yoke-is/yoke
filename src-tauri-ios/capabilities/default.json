@@ -10,6 +10,11 @@
     "barcode-scanner:allow-scan",
     "barcode-scanner:allow-cancel",
     "barcode-scanner:allow-check-permissions",
-    "barcode-scanner:allow-request-permissions"
+    "barcode-scanner:allow-request-permissions",
+    "yoke-voice:allow-start",
+    "yoke-voice:allow-stop",
+    "yoke-voice:allow-cancel",
+    "yoke-voice:allow-speak",
+    "yoke-voice:allow-hush"
   ]
 }
