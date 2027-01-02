@@ -495,13 +495,19 @@ fn names_to_mention_by(bridge: &KitchenBridge, project: &Project, owner: String)
 /// app might write it another way: one that isn't in Latin letters and has a space or a mix of scripts.
 fn as_written(name: &str) -> Option<String> {
     static LATIN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\p{Latin}\p{N}_-]+$").unwrap());
-    let words = name.split(|c: char| !(c.is_alphanumeric() || c == '_' || is_combining_mark(c)));
+    // Zero-width joiners belong inside some Persian and Indic names.
+    const JOINERS: [char; 2] = ['\u{200C}', '\u{200D}'];
+    let part =
+        |c: char| c.is_alphanumeric() || c == '_' || is_combining_mark(c) || JOINERS.contains(&c);
+    let words = name.split(|c: char| !part(c));
     let whole = words
+        .map(|w| w.trim_matches(JOINERS))
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
         .join("-");
     let whole: String = whole.nfc().collect();
-    (LATIN.is_match(&whole) || super::agent::one_script(&whole)).then_some(whole)
+    (LATIN.is_match(&whole) || super::agent::one_script(&whole.replace(JOINERS, "")))
+        .then_some(whole)
 }
 
 impl Threads {
@@ -668,8 +674,8 @@ mod tests {
             ),
             (vec!["李雷", "李 雷", "Иван"], vec!["Pat", "李雷", "Иван"]),
             (
-                vec!["ليلى", "प्रिया", "マーク", "あい子"],
-                vec!["Pat", "ليلى", "प्रिया", "マーク"],
+                vec!["ليلى", "علی\u{200C}رضا", "प्रिया", "マーク", "あい子"],
+                vec!["Pat", "ليلى", "علی\u{200C}رضا", "प्रिया", "マーク"],
             ),
             (vec![], vec![]),
         ] {
