@@ -9,7 +9,9 @@
 //! `claude setup-token` token that Yoke files in the Keychain itself ([`crate::account_launch`]);
 //! only the launcher reads it back, to start that account's agents.
 
-use crate::store::{home, new_id, read_json, write_json, Store};
+// `accounts.json` says who signed in, so what this module writes is for its owner only.
+use crate::account_launch::write_private as write_json;
+use crate::store::{home, new_id, read_json, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -27,6 +29,14 @@ const TRUST_LOG: &str = "account-trust.jsonl";
 /// Each time an account takes, renews or stops using a one-year token, one JSON line each. Never
 /// the token.
 const TOKEN_LOG: &str = "account-tokens.jsonl";
+/// [`TOKEN_LOG`]'s actions for a first token about to be saved, one whose account is saved, an
+/// account about to be removed, a removal that couldn't be saved, and a token no account had, now
+/// surely gone.
+const SAVE_STARTED: &str = "save token started";
+const IN_USE: &str = "token in use";
+const REMOVE: &str = "remove token";
+const REMOVE_FAILED: &str = "remove token failed";
+const DELETED: &str = "token deleted";
 /// A login still pending after this long was abandoned (or finished where Yoke can't see it).
 const PENDING_SECS: i64 = 15 * 60;
 
@@ -404,7 +414,12 @@ pub(crate) fn claude_identity(a: &Account) -> Option<(String, String)> {
 /// can't be asked or takes too long.
 pub(crate) fn claude_version() -> Option<String> {
     let path = std::env::var("PATH").unwrap_or_default();
-    let exe = crate::account_signin::resolve("claude", &path)?;
+    claude_version_of(&crate::account_signin::resolve("claude", &path)?)
+}
+
+/// The version of the `claude` at `exe`, as [`claude_version`] reads it.
+pub(crate) fn claude_version_of(exe: &Path) -> Option<String> {
+    let path = std::env::var("PATH").unwrap_or_default();
     let mut ask = std::process::Command::new(exe);
     ask.arg("--version").env_clear();
     ask.envs(crate::account_signin::signin_env(
@@ -555,7 +570,7 @@ fn refresh_tap(dir: &Path) {
     };
     if s["statusLine"]["command"].as_str() == Some(first_tap_command(dir).as_str()) {
         s["statusLine"]["command"] = Value::from(tap_command(dir));
-        if let Err(e) = write_json(&path, &s) {
+        if let Err(e) = crate::store::write_json(&path, &s) {
             eprintln!(
                 "yoke: can't update the usage tap in {}: {e}",
                 path.display()
@@ -584,7 +599,7 @@ pub fn meter_on(store: &Store, id: &str) -> io::Result<()> {
         ));
     }
     s["statusLine"] = serde_json::json!({ "type": "command", "command": tap_command(&dir) });
-    write_json(&path, &s)
+    crate::store::write_json(&path, &s)
 }
 
 /// Whether a Claude account's own folder login still works, as `claude auth status --json`
@@ -1349,7 +1364,9 @@ pub fn stop_token(store: &Store, id: &str) -> io::Result<Account> {
         id,
         &crate::account_launch::kitchen_root(),
         crate::account_signin::cancel_for,
-        crate::account_launch::delete_token,
+        |id| {
+            crate::account_launch::delete_token(id);
+        },
     )
 }
 
@@ -1450,11 +1467,22 @@ pub fn note_token_filed(store: &Store, id: &str) -> io::Result<()> {
 }
 
 fn log_token(store: &Store, id: &str, label: &str, action: &str) {
-    if let Err(e) = write_token_log(store, id, label, action) {
+    if let Err(e) = log_unless_removed(store, id, label, action) {
         eprintln!("accounts: logging token change for {id}: {e}");
     }
 }
 
+/// Log `action` for account `id`, refused once it was removed. Holds the lock its removal is logged
+/// under, so that line stays its last.
+fn log_unless_removed(store: &Store, id: &str, label: &str, action: &str) -> io::Result<()> {
+    let _g = store.lock();
+    if !load(store)?.accounts.iter().any(|x| x.id == id) {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    write_token_log(store, id, label, action)
+}
+
+/// Add a line to the token log in one write, so two at once can't mix.
 fn write_token_log(store: &Store, id: &str, label: &str, action: &str) -> io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -1464,12 +1492,87 @@ fn write_token_log(store: &Store, id: &str, label: &str, action: &str) -> io::Re
         "label": label,
         "action": action,
     });
+    let line = format!("{line}\n");
     std::fs::OpenOptions::new()
         .append(true)
         .create(true)
         .mode(0o600)
         .open(store.dir().join(TOKEN_LOG))
-        .and_then(|mut f| writeln!(f, "{line}"))
+        .and_then(|mut f| f.write_all(line.as_bytes()).and_then(|()| f.sync_all()))
+}
+
+/// Save a new account's token with `save` and then the account with `add`; `delete` takes the
+/// token back when either fails. Logged first, so [`drop_leftover_tokens`] finds one cut off.
+pub(crate) fn add_with_token(
+    store: &Store,
+    id: &str,
+    label: &str,
+    save: impl FnOnce() -> io::Result<()>,
+    add: impl FnOnce() -> io::Result<Account>,
+    delete: impl FnOnce(&str),
+) -> io::Result<Account> {
+    write_token_log(store, id, label, SAVE_STARTED)?;
+    let added = save().and_then(|()| add());
+    match added {
+        Ok(_) => log_token(store, id, label, IN_USE),
+        Err(_) => delete(id),
+    }
+    added
+}
+
+/// Whether account `id`'s token is an account's, or an agent is set to start on it. Yes when that
+/// can't be read.
+pub(crate) fn token_used(store: &Store, kitchen_root: &Path, id: &str) -> bool {
+    saved(store).map_or(true, |a| a.iter().any(|x| x.id == id && x.keychain))
+        || crate::account_launch::token_routed(store, kitchen_root, id)
+}
+
+/// Finish what a quit or a crash cut off: a token that nothing uses is deleted when the log says
+/// its account was removed or its first save never finished, and before it a removed account's
+/// agent routes. An account only missing from the accounts file, which can be lost or an older
+/// copy, keeps its token. `delete` says whether the token is gone; if not, the next start tries
+/// again. No sign-in may be saving a token meanwhile: [`crate::account_signin::drop_leftover_tokens`].
+pub(crate) fn drop_leftover_tokens(
+    store: &Store,
+    kitchen_root: &Path,
+    delete: impl Fn(&str) -> bool,
+) -> io::Result<()> {
+    use crate::account_launch as launch;
+    let log = match std::fs::read_to_string(store.dir().join(TOKEN_LOG)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        log => log?,
+    };
+    let mut cut_off = std::collections::BTreeMap::new();
+    for line in log.lines() {
+        let v: Value = serde_json::from_str(line).unwrap_or_default();
+        if let (Some(id), Some(action)) = (v["account"].as_str(), v["action"].as_str()) {
+            let label = v["label"].as_str().unwrap_or_default().to_string();
+            match action {
+                SAVE_STARTED => cut_off.insert(id.to_string(), (false, label)),
+                REMOVE => cut_off.insert(id.to_string(), (true, label)),
+                _ => cut_off.remove(id),
+            };
+        }
+    }
+    let accounts = saved(store)?;
+    for (id, (removed, label)) in cut_off {
+        let account = accounts.iter().find(|x| x.id == id);
+        if account.is_some_and(|x| x.keychain) {
+            // Cut off between the log and the accounts file: said now, in case that file is lost.
+            log_token(store, &id, &label, IN_USE);
+            continue;
+        }
+        if removed && account.is_none() {
+            launch::forget_launcher(store, |argv| launch::on_token(argv, &id))
+                .and_then(|()| launch::remove_kitchen_account(kitchen_root, &id))
+                .unwrap_or_else(|e| eprintln!("accounts: removing {id}'s agent routes: {e}"));
+        }
+        if !token_used(store, kitchen_root, &id) && delete(&id) {
+            write_token_log(store, &id, &label, DELETED)
+                .unwrap_or_else(|e| eprintln!("accounts: logging {id}'s deleted token: {e}"));
+        }
+    }
+    Ok(())
 }
 
 /// Move the agents hired on `before` onto `after`'s launcher: kitchen's account entry, when it
@@ -1653,16 +1756,13 @@ fn untrust(acc: &mut Account) -> io::Result<Vec<String>> {
 /// Forget an added account. Its folder (and the CLI's login for it) is left alone; a token Yoke
 /// put in the Keychain is deleted, and so is the account's entry in kitchen's `kitchen.json`.
 pub fn remove(store: &Store, id: &str) -> io::Result<()> {
-    remove_in(
-        store,
-        id,
-        &crate::account_launch::kitchen_root(),
-        crate::account_launch::delete_token,
-    )
+    remove_in(store, id, &crate::account_launch::kitchen_root(), |id| {
+        crate::account_launch::delete_token(id);
+    })
 }
 
-/// [`remove`] with kitchen's root folder passed in.
-fn remove_in(
+/// [`remove`] with kitchen's root folder and the Keychain delete passed in.
+pub(crate) fn remove_in(
     store: &Store,
     id: &str,
     kitchen_root: &Path,
@@ -1677,19 +1777,32 @@ fn remove_in(
         ));
     }
     let gone = a.accounts.iter().find(|x| x.id == id).cloned();
+    if let Some(acc) = gone.as_ref().filter(|x| x.keychain) {
+        // Before the record goes, so the next start finishes a removal cut off after that.
+        write_token_log(store, id, &acc.label, REMOVE)
+            .unwrap_or_else(|e| eprintln!("accounts: logging {id}'s removal: {e}"));
+    }
     a.sign_ins.remove(id);
     a.accounts.retain(|x| x.id != id);
     if a.pending.as_deref() == Some(id) {
         a.clear_pending();
     }
-    write_json(&store.dir().join(FILE), &a)?;
+    if let Err(e) = write_json(&store.dir().join(FILE), &a) {
+        if let Some(acc) = gone.filter(|x| x.keychain) {
+            let _ = write_token_log(store, id, &acc.label, REMOVE_FAILED);
+        }
+        return Err(e);
+    }
     drop(_g);
+    // With the record gone no sign-in can begin to save a token for it. This waits for one that
+    // already has, so what it saved is there to delete below.
+    crate::account_signin::cancel_for(id);
     // The record is gone first, so a failed cleanup below can't leave an account that can't be
     // removed; what's left of it is only ever read for an account that exists.
     if let Some(acc) = gone {
         if acc.provider == "claude" {
             let launch = crate::account_launch::launcher_of(store, &acc);
-            if let Err(e) = crate::account_launch::forget_launcher(store, &launch) {
+            if let Err(e) = crate::account_launch::forget_launcher(store, |argv| argv == launch) {
                 eprintln!("accounts: removing {id}'s agent routes: {e}");
             }
         }
@@ -1698,7 +1811,6 @@ fn remove_in(
         }
         if acc.keychain {
             delete_token(id);
-            log_token(store, id, &acc.label, "remove token");
         }
     }
     Ok(())
@@ -3310,6 +3422,8 @@ mod tests {
         })
         .unwrap();
         assert_eq!(deleted, ["01tok"]);
+        // A sign-in that ends only now can't take the removal back.
+        log_token(&s, "01tok", "Tok", IN_USE);
         assert_eq!(token_log(&s), ["remove token"]);
     }
 
@@ -3326,6 +3440,15 @@ mod tests {
                 v["action"].as_str().unwrap().to_string()
             })
             .collect()
+    }
+
+    #[test]
+    fn token_log_lines_written_at_once_stay_whole() {
+        let (_d, s) = store();
+        let write = || (0..50).for_each(|_| write_token_log(&s, "a", "a", REMOVE).unwrap());
+        // one-shot: each thread ends after its 50 lines
+        std::thread::scope(|t| (0..4).for_each(|_| drop(t.spawn(write))));
+        assert_eq!(token_log(&s), [REMOVE; 200]);
     }
 
     #[test]

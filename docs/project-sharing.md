@@ -8,6 +8,16 @@ Invite people continues directly into the Share dialog after authorization. Pick
 
 New invite links include the project and offered role in the address, as in `/join/arcanist/editor/<room>` for a Collaborator invite. The join server receives that path. The invite secret stays in the fragment after `#`. The fragment names a relay only when it differs from the link's host. The relay grants the role stored for the invite secret, and existing links still open.
 
+People shows the owner and Admins when each other person last used Yoke with the project open, on a Mac or the web (not yet on an iPhone): Checked in 2 min ago, say. It is kept for an hour, in the owner's app only while that runs, and is forgotten when the person leaves or the connection drops; People then says No recent check-in known. It doesn't say someone read a message, where in the project they are, or that they are free. A project on an older Yoke, or an invited person's older Yoke, says nothing, so it reads as not known.
+
+## Shared-page comments: relay foundation
+
+The relay offers a separate comment inbox for shared pages. Page controls and the Mac's intake are not connected yet. Comments are off by default and only the project's creator can open them for a page. A signed-in Viewer can comment on a page they may read, and a signed-in person outside the project can comment on a page shared with anyone. This does not grant project membership or let a Viewer send a chat reply. Authors see only their own comments; blocking an author stops new submissions but preserves their own deletion control, as do closing comments and removing membership.
+
+The API uses `POST /api/rooms/<room>/shares/<share>/comments` with `{id,sealed}`. `GET` on that path returns only the caller's kept or taken comments, and `DELETE .../comments/<id>` removes only their own. The creator uses `PUT .../comments/open` with `{open}`, `GET .../comments/blocked`, and `PUT` or `DELETE .../comments/blocked/<account>`. A shared-page read advertises `comments: true` only while open. The creator polls `GET /api/rooms/<room>/comments`, saves the returned sealed comments, then confirms with `POST .../comments/taken` and `{ids,deleted}`. Polling returns up to 200 comments and 200 deletion tombstones per batch; confirming a batch exposes the next. A late confirmation never swallows a deletion made after the read.
+
+Ciphertext and names expire after 30 days or leave sooner on confirmation or author deletion. Account deletion also erases account ids and times. Deleting a link clears its comment records and switches, but cannot delete a copy already saved by a host. Comment ids stay reserved room-wide. Per person and page, the relay permits 10 new comments per rolling hour and 30 per rolling day, counting those deleted or taken; up to 1,000 sealed comments may await collection on one page. These comments never become agent input automatically. Named audiences, the page's comment form and the host's local collection are separate later steps.
+
 ## Project details
 
 When a project is shared, Yoke sends the people invited to it, and its agents' tickets, the project's ID, the GitHub repositories listed for it and which storage it uses ([project storage](project-storage.md)). The repository list is empty unless one was saved in an earlier version, so sharing a folder never publishes its Git remotes. JSONL stays on the host Mac even when chat is also archived.
@@ -44,7 +54,7 @@ The other route is a dev build beside the installed app, in the same user (see [
 
 - A dev build keeps its own folder (`is.yoke.app.dev`) and its own Keychain sign-in. `YOKE_DATA_DIR` alone on the installed app moves only the folder: that copy still shares the host's Keychain sign-in, so it signs in as the host, and signing out in one signs out the other.
 - A dev build has no Clerk settings built in by default, so it can't sign in or join until `YOKE_CLERK_ISSUER` and `YOKE_CLERK_CLIENT_ID` are set when it starts (or written to `clerk.json`, as the README says).
-- Paste the original invite link into the dev build's Join with a link field. Don't click it in the browser: `yoke://` links open the installed app, which is signed in as the host and can't join its own project.
+- Paste the original invite link into the dev build's invite link field. Don't click it in the browser: `yoke://` links open the installed app, which is signed in as the host and can't join its own project.
 - The browser still holds the host's Clerk session. On the sign-in page pick Use a different account, or sign in from a Private window.
 - Each instance has its own Stop and its own `stopped.json`: the invited person's Stop halts only their own connection. Press ⌘. in the window you mean, since the two compete for ⌃⌥⌘.
 

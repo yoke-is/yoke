@@ -7,7 +7,7 @@ import { call, loadProjects, render, setMode, setView } from "../app";
 import { SOON } from "../renderSoon";
 import type { Bead } from "../boardLogic";
 import { button, focusKeyed, h } from "../dom";
-import type { Project, UiError } from "../logic";
+import { isUnconfirmed, type Project, type UiError } from "../logic";
 import { callOwner, isGuestIn } from "../role";
 import { categoryOf, chatKey, creatorsIn, creditLine, headline, keptKey, kindLabel, kindsIn, memoryItems, passes, passesKind, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type MomentFeedback, type SavedMemory } from "../memoryLogic";
 import { mapGraph, visit, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
@@ -56,9 +56,9 @@ interface Loaded {
   stale?: string;
   /** Which read `saved` came from, by when it started (see listReads). */
   listRead?: number;
-  /** Saves that failed after the person moved on, by key, with what they typed; cleared when that key saves. */
+  /** Saves that failed, or may have, after the person moved on, by key, with what they typed; cleared when that key saves. */
   failed?: Map<string, string>;
-  /** The memory deleted last, as it was, so Undo can put it back; with why a delete or undo failed. */
+  /** The memory deleted last, as it was, so Undo can put it back; with what to say when an undo failed or may have. */
   deleted?: { memory: SavedMemory; error?: string };
   deleteError?: string;
 }
@@ -356,9 +356,10 @@ function changeProvider(p: Project, apply: () => Promise<void>) {
   });
 }
 
-/** Read the saved list again after a write; a failed read leaves the old list and says so. `waiting`
- *  is whoever's own read the write made useless: this one is all they get. */
-async function reloadSaved(p: Project, what: string, reads: Reads, waiting = reads) {
+/** Read the saved list again after a write, and return it; a failed read leaves the old list and
+ *  says so. `what` was done, or null when nobody can tell. `waiting` is whoever's own read the write
+ *  made useless: this one is all they get. */
+async function reloadSaved(p: Project, what: string | null, reads: Reads, waiting = reads): Promise<SavedMemory[] | undefined> {
   const turn = ++listReads;
   readAfterWrite.set(p.id, turn);
   const overtaken = (got: Loaded) => turn < (got.listRead ?? 0);
@@ -375,16 +376,29 @@ async function reloadSaved(p: Project, what: string, reads: Reads, waiting = rea
         delete got.stale;
       }
     }
+    return saved;
   } catch (e) {
     // For someone whose later read already shows the write, there is nothing to say.
     const got = reads.loaded.get(p.id);
-    if (got && !overtaken(got)) got.stale = `${what}, but couldn't reload the list: ${(e as UiError).message}`;
+    if (got && !overtaken(got)) got.stale = `${what === null ? "Couldn't" : `${what}, but couldn't`} reload the list: ${(e as UiError).message}`;
     const other = waiting === reads ? undefined : waiting.loaded.get(p.id);
     if (!other || overtaken(other)) return;
     if (Array.isArray(other.saved)) other.stale ??= couldntRefresh(e as UiError);
     else other.saved = e as UiError;
   }
 }
+
+/** After write error `e`: whether the write was made all the same. One the server may have made
+ *  is looked for in the list, read again, where `shows` finds it. */
+async function madeAnyway(p: Project, e: unknown, reads: Reads, shows: (saved: SavedMemory[]) => boolean): Promise<boolean> {
+  if (!isUnconfirmed(e)) return false;
+  const saved = await reloadSaved(p, null, reads);
+  return saved !== undefined && shows(saved);
+}
+
+/** Whether `saved` has memory `key` with these words and this priority. */
+const holds = (saved: SavedMemory[], key: string, text: string, priority: number | null) =>
+  saved.some((m) => m.key === key && m.text === text.trim() && (m.priority ?? null) === priority);
 
 /** Saved memories being deleted, by project and key, so a second click doesn't delete twice. */
 const deleting = new Set<string>();
@@ -402,13 +416,20 @@ function forget(p: Project, key: string): Promise<void> {
     const current = () => reads.loaded.get(p.id);
     const before = current();
     if (before) delete before.deleteError;
+    // As the list has it, for Undo when the answer that carries it can't be read.
+    const listed = Array.isArray(before?.saved) ? before.saved.find((m) => m.key === key) : undefined;
     let memory: SavedMemory;
+    let reread = false;
     try {
       memory = await call<SavedMemory>("memory_forget", { id: p.id, provider: provider(p), key });
     } catch (e) {
-      const got = current();
-      if (got) got.deleteError = `Couldn't delete mem:${key}: ${(e as UiError).message}`;
-      return;
+      reread = await madeAnyway(p, e, reads, (saved) => !saved.some((m) => m.key === key));
+      if (!reread || !listed) {
+        const got = current();
+        if (got) got.deleteError = isUnconfirmed(e) ? `Yoke can't tell whether mem:${key} was deleted.` : `Couldn't delete mem:${key}: ${(e as UiError).message}`;
+        return;
+      }
+      memory = listed;
     } finally {
       deleting.delete(id);
       render();
@@ -421,7 +442,7 @@ function forget(p: Project, key: string): Promise<void> {
       got.deleted = { memory };
       got.failed?.delete(key);
     }
-    await reloadSaved(p, "Deleted", reads);
+    if (!reread) await reloadSaved(p, "Deleted", reads);
     render();
   });
 }
@@ -440,20 +461,25 @@ function undoForget(p: Project): Promise<void> {
   // The queue skips the work after a storage switch, so release the mark whatever runs.
   return queue(p, async () => {
     const current = () => reads.loaded.get(p.id);
+    let reread = false;
     try {
       await call("memory_restore", { id: p.id, provider: provider(p), memory });
     } catch (e) {
-      const got = current();
-      // A later delete's Undo stays on screen; this one's failure still shows.
-      if (got && got.deleted && got.deleted.memory.key !== memory.key) got.deleteError = `Couldn't restore mem:${memory.key} ("${memory.text}"): ${(e as UiError).message}`;
-      else if (got) got.deleted = { memory, error: (e as UiError).message };
-      render();
-      return;
+      reread = await madeAnyway(p, e, reads, (saved) => holds(saved, memory.key, memory.text, memory.priority ?? null));
+      if (!reread) {
+        const got = current();
+        const unsure = isUnconfirmed(e);
+        // A later delete's Undo stays on screen; this one's failure still shows.
+        if (got && got.deleted && got.deleted.memory.key !== memory.key) got.deleteError = unsure ? `Yoke can't tell whether mem:${memory.key} ("${memory.text}") was restored.` : `Couldn't restore mem:${memory.key} ("${memory.text}"): ${(e as UiError).message}`;
+        else if (got) got.deleted = { memory, error: unsure ? `Yoke can't tell whether mem:${memory.key} was restored.` : `Couldn't undo: ${(e as UiError).message}` };
+        render();
+        return;
+      }
     }
     const got = current();
     // Another delete may have finished since the click: its Undo stays.
     if (got?.deleted?.memory.key === memory.key) delete got.deleted;
-    await reloadSaved(p, "Restored", reads);
+    if (!reread) await reloadSaved(p, "Restored", reads);
     render();
   }).finally(() => restoring.delete(id));
 }
@@ -480,7 +506,7 @@ function keep(p: Project, it: Item): Promise<void> {
       memory = await call<SavedMemory>("memory_keep", { id: p.id, provider: provider(p), moment: it.id, key, text: it.text });
     } catch (e) {
       const got = reads.loaded.get(p.id);
-      if (got) (got.failed ??= new Map()).set(key, `Couldn't keep "${it.text}": ${(e as UiError).message}`);
+      if (got) (got.failed ??= new Map()).set(key, isUnconfirmed(e) ? `Yoke can't tell whether "${it.text}" was kept.` : `Couldn't keep "${it.text}": ${(e as UiError).message}`);
       render();
       // It may be saved all the same: kept before, or by a save whose answer was lost.
       const there = await call<SavedMemory[]>("memories_list", { id: p.id }).then((list) => list.find((m) => m.key === key), () => undefined);
@@ -531,18 +557,27 @@ function save(p: Project, key: string, text: string, priority: number | null): P
 }
 
 async function write(p: Project, key: string, text: string, priority: number | null, mine: number, reads: Reads) {
+  let reread = false;
   try {
     await call("memory_save", { id: p.id, provider: provider(p), key, text, priority });
   } catch (e) {
-    // The editor that saved shows its own failure; if the person has moved on, or signed out, their
-    // list says it, with what they typed.
-    if (session === mine) saveError = (e as UiError).message;
-    else {
-      const got = reads.loaded.get(p.id);
-      if (got) (got.failed ??= new Map()).set(key, `Couldn't save mem:${key} ("${text}"): ${(e as UiError).message}`);
+    reread = await madeAnyway(p, e, reads, (saved) => holds(saved, key, text, priority));
+    if (!reread) {
+      const unsure = isUnconfirmed(e);
+      // The editor that saved shows its own failure; if the person has moved on, or signed out, their
+      // list says it, with what they typed.
+      if (session === mine) {
+        saveError = unsure ? "Yoke can't tell whether this was saved." : (e as UiError).message;
+        // Saved without a change, it has no draft yet; the list may no longer have its words.
+        const id = draftKey(p.id, key);
+        if (!drafts.has(id)) drafts.set(id, { text, priority });
+      } else {
+        const got = reads.loaded.get(p.id);
+        if (got) (got.failed ??= new Map()).set(key, unsure ? `Yoke can't tell whether mem:${key} ("${text}") was saved.` : `Couldn't save mem:${key} ("${text}"): ${(e as UiError).message}`);
+      }
+      render();
+      return;
     }
-    render();
-    return;
   }
   const id = draftKey(p.id, key);
   const current = drafts.get(id);
@@ -554,7 +589,7 @@ async function write(p: Project, key: string, text: string, priority: number | n
   if (aside && aside.text === text && aside.priority === priority) parked!.drafts.delete(id);
   if (session === mine && unchanged) edit(null);
   reads.loaded.get(p.id)?.failed?.delete(key);
-  await reloadSaved(p, "Saved", reads);
+  if (!reread) await reloadSaved(p, "Saved", reads);
   render();
 }
 
@@ -773,6 +808,14 @@ async function allowAgents(p: Project) {
 const PRIORITIES: (number | null)[] = [null, 0, 1, 2, 3, 4];
 const pLabel = (n: number | null | undefined) => (n === null || n === undefined ? "No priority" : `P${n}`);
 
+/** The project's unsaved edits to memories that `saved` doesn't have, so no row opens them. */
+function unlistedDrafts(project: string, saved: SavedMemory[]): SavedMemory[] {
+  return [...drafts]
+    .map(([id, d]) => ({ id: JSON.parse(id) as [string, string], d }))
+    .filter(({ id }) => id[0] === project && !saved.some((m) => m.key === id[1]))
+    .map(({ id, d }) => ({ key: id[1], ...d, said: null }));
+}
+
 /** What to know about the saved memories. `shown`: some memories show, so "none" would contradict it. */
 function savedNotes(p: Project, got: Loaded, items: Item[], shown: boolean): HTMLElement {
   const raw = got.saved;
@@ -782,14 +825,16 @@ function savedNotes(p: Project, got: Loaded, items: Item[], shown: boolean): HTM
   else if (!items.length && !shown) list.append(h("p", { class: "mem-empty" }, "None yet. Ask in the chat to remember something, and it's saved here."));
   if (got.deleted) {
     const { memory, error } = got.deleted;
-    list.append(h("p", { class: "mem-empty mem-deleted", role: "status" }, `Deleted mem:${memory.key}. `, focusKeyed(button("Undo", () => void undoForget(p), "mem-undo"), "mem-undo"), error ? h("span", { class: "mem-error" }, ` Couldn't undo: ${error}`) : null));
+    list.append(h("p", { class: "mem-empty mem-deleted", role: "status" }, `Deleted mem:${memory.key}. `, focusKeyed(button("Undo", () => void undoForget(p), "mem-undo"), "mem-undo"), error ? h("span", { class: "mem-error" }, ` ${error}`) : null));
   }
   if (got.deleteError) list.append(h("p", { class: "mem-empty mem-error", role: "alert" }, got.deleteError));
   if (got.old && got.refreshing) list.append(h("p", { class: "mem-empty", role: "status" }, "These are from the last time Yoke read them. You can edit them once it has read them again."));
   if (got.stale) list.append(h("p", { class: "mem-empty" }, got.stale));
   for (const why of got.failed?.values() ?? []) list.append(h("p", { class: "mem-empty mem-error" }, why));
   // An old copy can't say what isn't saved.
-  if (focusKey && !got.old && !got.refreshing && got.memory !== "loading" && Array.isArray(raw) && !raw.some((m) => m.key === focusKey) && !(got.memory.state === "ready" && got.memory.moments.some((m) => m.id === focusKey))) list.append(h("p", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
+  const unlisted = Array.isArray(raw) && !got.old ? unlistedDrafts(p.id, raw) : [];
+  for (const it of savedItems(unlisted, new Set())) list.append(h("p", { class: "mem-empty" }, `mem:${it.key} isn't in the saved list now. What you typed is still here.`), editor(p, it, false));
+  if (focusKey && !got.old && !got.refreshing && got.memory !== "loading" && Array.isArray(raw) && ![...raw, ...unlisted].some((m) => m.key === focusKey) && !(got.memory.state === "ready" && got.memory.moments.some((m) => m.id === focusKey))) list.append(h("p", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
   return list;
 }
 
@@ -836,12 +881,13 @@ function savedRow(p: Project, it: Item): HTMLElement {
   return h("li", { class: "mem-row saved", "data-id": it.id }, h("div", { class: "mem-saved-line" }, edit_, actions), libs, memoryPill(it.key!, open, { project: p.id, text: it.text }), credit(it, true));
 }
 
-function editor(p: Project, it: Item): HTMLElement {
+/** `listed`: `it` is what the saved list has; otherwise it is only an unsaved edit, which stays until saved or cancelled. */
+function editor(p: Project, it: Item, listed = true): HTMLElement {
   const id = draftKey(p.id, it.key!);
   const d = drafts.get(id) ?? { text: it.text, priority: it.priority ?? null };
   const remember = () => {
     // The original value can be new unsaved work while a different value is being saved.
-    if (!pendingDrafts.has(id) && d.text === it.text && d.priority === (it.priority ?? null)) drafts.delete(id);
+    if (listed && !pendingDrafts.has(id) && d.text === it.text && d.priority === (it.priority ?? null)) drafts.delete(id);
     else drafts.set(id, d);
   };
   if (drafts.has(id)) remember();
@@ -854,7 +900,7 @@ function editor(p: Project, it: Item): HTMLElement {
   return h(
     "div",
     { class: "mem-edit on", "data-id": it.id },
-    h("div", { class: "mem-edit-head" }, memoryPill(it.key!, undefined, { project: p.id, text: it.text }), credit(it, true)),
+    h("div", { class: "mem-edit-head" }, memoryPill(it.key!, undefined, { project: p.id, text: it.text }), listed ? credit(it, true) : null),
     text,
     h(
       "div",
@@ -864,14 +910,16 @@ function editor(p: Project, it: Item): HTMLElement {
         d.text = text.value;
         d.priority = pri.value === "" ? null : Number(pri.value);
         remember();
+        // So its failure shows here, not in another editor that is open.
+        if (editing !== it.key) edit(it.key!);
         void save(p, it.key!, d.text, d.priority);
       }, "primary"), `mem-save-${it.key}`),
       focusKeyed(button("Cancel", () => {
         drafts.delete(id);
-        edit(null);
+        if (editing === it.key) edit(null);
         render();
       }), `mem-cancel-${it.key}`),
-      saveError ? h("span", { class: "mem-error" }, saveError) : null,
+      saveError && editing === it.key ? h("span", { class: "mem-error" }, saveError) : null,
     ),
   );
 }

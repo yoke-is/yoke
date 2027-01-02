@@ -1128,3 +1128,17 @@ it("a task held for one reading names a Concierge only where there is one", asyn
     delete kitchen.name;
   }
 });
+
+it("draws a question's pictures on its card, but not on one whose conversation draws them", async () => {
+  const { openInboxCard, closeInboxCard } = await import("./inboxCard");
+  const item = { project: "p", projectName: "Yoke", key: "q8", at: 1, who: "vale", text: "<!-- yoke:needs-answer -->\n<!-- yoke:resolved msg-01MA7K4A30SQ542A3WYBX82W3A -->\n![Main chat](data:image/png;base64,iVBORw0KGgo=)\nWhich one?" };
+  openInboxCard({ kind: "ask", item, discuss: vi.fn() });
+  const body = (await shown()).querySelector(".inbox-card-body")!;
+  expect(body.textContent).toContain("Which one? It has a picture, shown below.");
+  expect(body.textContent).not.toMatch(/yoke:|data:image/);
+  expect(body.querySelector("img")!.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+  closeInboxCard();
+  openInboxCard({ kind: "ask", item, card: { card: "ask:p:q7", about: "x" }, discuss: vi.fn() });
+  expect((await shown()).querySelector(".inbox-card-body img")).toBeNull();
+  closeInboxCard();
+});

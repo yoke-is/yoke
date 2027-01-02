@@ -1799,7 +1799,7 @@ fn remember_with(
     moved: &Moved,
 ) -> Result<()> {
     let server = memory_server(b, project, moved.servers)?;
-    remember_on(
+    let done = remember_on(
         b,
         project,
         server.as_deref(),
@@ -1808,11 +1808,11 @@ fn remember_with(
         priority,
         host,
         now,
-    )?;
-    if server.is_some() {
-        (moved.catch_up)(project);
+    );
+    if server.is_none() {
+        return done;
     }
-    Ok(())
+    moved.settled(project, done)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1829,8 +1829,7 @@ fn remember_on(
     let said = credit(&saved(b, project, server)?, key, host, now);
     let args = remember_args(key, text, priority, Some(&said), host)?;
     if let Some(server) = server {
-        return project_tasks::board::remember(server, key, Some(&args[6]))
-            .map_err(BridgeError::Refused);
+        return project_tasks::board::remember(server, key, Some(&args[6]));
     }
     if storage::save_memory(b.store(), &project.id, key, &args[6], false)? {
         return Ok(());
@@ -1856,11 +1855,11 @@ fn forget_with(
     moved: &Moved,
 ) -> Result<SavedMemory> {
     let server = memory_server(b, project, moved.servers)?;
-    let was = forget_on(b, project, server.as_deref(), key, host)?;
-    if server.is_some() {
-        (moved.catch_up)(project);
+    let was = forget_on(b, project, server.as_deref(), key, host);
+    if server.is_none() {
+        return was;
     }
-    Ok(was)
+    moved.settled(project, was)
 }
 
 fn forget_on(
@@ -1873,9 +1872,7 @@ fn forget_on(
     let was = find(&saved(b, project, server)?, key)?;
     let args = forget_args(key, host)?;
     if let Some(server) = server {
-        return project_tasks::board::remember(server, key, None)
-            .map(|_| was)
-            .map_err(BridgeError::Refused);
+        return project_tasks::board::remember(server, key, None).map(|_| was);
     }
     if storage::delete_memory(b.store(), &project.id, key)? {
         return Ok(was);
@@ -1897,11 +1894,11 @@ fn restore_with(
     moved: &Moved,
 ) -> Result<()> {
     let server = memory_server(b, project, moved.servers)?;
-    restore_on(b, project, server.as_deref(), m, host)?;
-    if server.is_some() {
-        (moved.catch_up)(project);
+    let done = restore_on(b, project, server.as_deref(), m, host);
+    if server.is_none() {
+        return done;
     }
-    Ok(())
+    moved.settled(project, done)
 }
 
 fn restore_on(
@@ -1932,8 +1929,7 @@ fn add_on(
     }
     let args = remember_args(&m.key, &m.text, m.priority, m.said.as_ref(), host)?;
     if let Some(server) = server {
-        return project_tasks::board::remember(server, &m.key, Some(&args[6]))
-            .map_err(BridgeError::Refused);
+        return project_tasks::board::remember(server, &m.key, Some(&args[6]));
     }
     if storage::save_memory(b.store(), &project.id, &m.key, &args[6], true)? {
         return Ok(());
@@ -1961,11 +1957,11 @@ fn keep_with(
 ) -> Result<()> {
     let server = memory_server(b, project, moved.servers)?;
     let taken = format!("it is already saved as mem:{}", m.key);
-    add_on(b, project, server.as_deref(), m, host, taken)?;
-    if server.is_some() {
-        (moved.catch_up)(project);
+    let done = add_on(b, project, server.as_deref(), m, host, taken);
+    if server.is_none() {
+        return done;
     }
-    Ok(())
+    moved.settled(project, done)
 }
 
 /// The project's memories, read from its server when it has moved there, since bd's copy of them
@@ -5148,6 +5144,33 @@ mod tests {
         let added = create_with(&rig.bridge, &p, NewKind::Task, "Water", "Pat", &moved);
         unsure(added.map(|_| ()));
         assert_eq!(caught.get(), 5);
+        unsure(remember_with(
+            &rig.bridge,
+            &p,
+            "k",
+            "Fridays",
+            None,
+            "Pat",
+            1_797_124_800_000,
+            &moved,
+        ));
+        let kept = "Fridays (said by Pat, 2026-12-13 01:20 UTC)";
+        assert_eq!(server.memories()["k"], kept);
+        assert_eq!(caught.get(), 6);
+        let was = find(&saved(&rig.bridge, &p, Some(&*server)).unwrap(), "k").unwrap();
+        unsure(forget_with(&rig.bridge, &p, "k", "Pat", &moved).map(drop));
+        assert!(server.memories().is_empty());
+        assert_eq!(caught.get(), 7);
+        unsure(restore_with(&rig.bridge, &p, &was, "Pat", &moved));
+        assert_eq!(server.memories()["k"], kept);
+        assert_eq!(caught.get(), 8);
+        let found = SavedMemory {
+            key: "find-mom-a".into(),
+            ..was
+        };
+        unsure(keep_with(&rig.bridge, &p, &found, "Pat", &moved));
+        assert_eq!(server.memories()["find-mom-a"], kept);
+        assert_eq!(caught.get(), 9);
     }
 
     #[test]
