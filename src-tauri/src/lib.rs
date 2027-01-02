@@ -514,6 +514,7 @@ const HOST_ONLY: &[&str] = &[
     "set_tool_path",
     "setup_install",
     "setup_open",
+    "setup_sign_in_state",
     "setup_status",
     "start_plow_chat",
     "sync_project_tasks",
@@ -3601,6 +3602,19 @@ async fn has_beads(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<boo
 #[tauri::command]
 async fn setup_status(b: State<'_, Bridge>) -> R<Vec<setup::Step>> {
     blocking(&b, move |b| Ok(setup::status(b))).await
+}
+
+/// How the Claude sign-in opened in Terminal is going. Once it is done, Yoke comes to the front.
+#[tauri::command]
+async fn setup_sign_in_state(app: tauri::AppHandle, b: State<'_, Bridge>) -> R<setup::SignInState> {
+    use tauri::Manager;
+    let state = blocking(&b, move |_| Ok(setup::sign_in_state())).await?;
+    if state == setup::SignInState::SignedIn {
+        if let Some(window) = app.get_webview_window("main") {
+            bring_forward(&window);
+        }
+    }
+    Ok(state)
 }
 
 /// Install one host setup step (or start Claude's sign-in).
@@ -12798,6 +12812,7 @@ pub fn run() {
             app_mode,
             choose_host,
             setup_status,
+            setup_sign_in_state,
             setup_install,
             setup_open,
             guest_join,

@@ -1,9 +1,9 @@
 // Headless check of a new Mac's setup when something goes wrong: what it says in plain words, the
-// reason only under Details, a sign-in that can't be checked, and the storage choices folded away
+// reason only under Details, a sign-in that is closed or can't be checked, and the storage choices folded away
 // here and on Add project. Takes a picture of each state.
 //   python3 scripts/check-ui.py -- node dev/firstSetup.check.mjs OUT_DIR [chromium|webkit]
-// Mock: ?mode=fresh is a Mac with nothing installed; ?setup-fail stops the first install of Claude Code
-// and ?setup-unchecked leaves its sign-in unknown.
+// Mock: ?mode=fresh is a Mac with nothing installed; ?setup-fail stops the first install of Claude Code,
+// ?setup-unchecked leaves its sign-in unknown, and ?setup-sign-in-closed closes the first one before it finishes.
 import { mkdir } from 'node:fs/promises';
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -43,7 +43,10 @@ try {
     await reason.waitFor();
     await look('2-failed-details', problem);
     await setup.getByRole('button', { name: "Install what's missing" }).and(page.locator(':enabled')).click();
+    const waits = setup.getByText('Yoke carries on by itself');
     await setup.getByRole('button', { name: 'Sign in…' }).click();
+    await waits.waitFor();
+    // Nothing is pressed: the finished sign-in brings the next step.
     const choose = setup.getByRole('button', { name: /^Choose a folder/ });
     await choose.waitFor();
     assert.equal(await problem.count(), 0, 'the failure is gone once it worked');
@@ -53,6 +56,20 @@ try {
     await setup.getByLabel('Saved memories').waitFor();
     await look('4-ready-technical', setup.getByLabel('Saved memories'));
 
+    await begin('setup-sign-in-closed');
+    await setup.getByRole('button', { name: 'Sign in…' }).waitFor();
+    await look('5-sign-in', setup.getByText('on your own Claude plan'));
+    await setup.getByRole('button', { name: 'Sign in…' }).click();
+    await waits.waitFor();
+    await look('5b-signing-in', waits);
+    const closed = setup.getByText("the sign-in was closed or didn't finish");
+    await closed.waitFor();
+    await look('5c-sign-in-closed', closed);
+    await setup.getByRole('button', { name: 'Try again' }).click();
+    await waits.waitFor();
+    assert.equal(await closed.count(), 0, 'trying again drops what went wrong');
+    await choose.waitFor();
+
     await begin('setup-unchecked');
     const unknown = setup.locator('li .error', { hasText: "couldn't check whether you're signed in" });
     await unknown.waitFor();
@@ -60,13 +77,13 @@ try {
     await setup.getByRole('button', { name: 'Sign in…' }).waitFor();
     await choose.and(page.locator(':enabled')).waitFor();
     assert.doesNotMatch(await setup.innerText(), /timed out/, 'the reason stays in the log');
-    await look('5-sign-in-unchecked', unknown);
+    await look('6-sign-in-unchecked', unknown);
 
     await setup.getByRole('button', { name: 'Make a project without agents' }).click();
     const form = page.locator('form.add-form');
     await form.waitFor();
     assert.equal(await form.locator('select:visible').count(), 0, 'Add project shows no choices');
-    await look('6-add-project', form);
+    await look('7-add-project', form);
     await form.getByText("I'm technical, let me decide").click();
     await form.getByLabel('Saved memories').waitFor();
     assert.deepEqual(errors, []);

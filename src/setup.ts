@@ -21,7 +21,7 @@ const PARTS: Record<string, Part> = {
   kitchen: { name: "The engine", tool: "Swarm engine", why: "Starts your agents, and lets many of them work at once.", act: "Install" },
   bd: { name: "The task list", tool: "bd (beads)", why: "One list your agents share, so each knows what to do next.", act: "Install" },
   tmux: { name: "A place to work", tool: "tmux", why: "Keeps each agent running in the background, out of your way.", act: "Use Yoke's" },
-  sign_in: { name: "Your Claude account", tool: "Sign in to Claude", why: "Lets your agents work, under your own Claude account.", act: "Sign in…" },
+  sign_in: { name: "Your Claude account", tool: "Sign in to Claude", why: "Your agents run on your own Claude plan. Signing in opens a Terminal window, then Claude's sign-in page in your browser.", act: "Sign in…" },
 };
 const SHOWN = Object.keys(PARTS);
 
@@ -49,7 +49,14 @@ let openError: Problem | null = null;
 let details = false;
 /** Why the steps couldn't be checked, if they couldn't. */
 let checkError: Problem | null = null;
-let signingIn = false;
+/** The wait for the sign-in opened in Terminal, while there is one: a new one takes its place. */
+let signingIn: object | null = null;
+/** Whether the last sign-in ended without one. It isn't `error`, which stops the installs: someone
+ *  can sign in while the other parts are added. */
+let unfinished = false;
+const SIGN_IN_POLL_MS = 2_000;
+/** A sign-in left alone this long is given up on, so Yoke doesn't ask Claude for good. */
+const SIGN_IN_WAIT_MS = 15 * 60_000;
 let storage: ReturnType<typeof projectStorage> | undefined;
 
 /** Set while a host that chose to host hasn't finished or skipped setup: a later launch resumes it. */
@@ -63,6 +70,8 @@ export async function startSetup() {
   steps = [];
   error = openError = checkError = null;
   details = false;
+  signingIn = null;
+  unfinished = false;
   state.setup = true;
   render();
   await refreshSetup();
@@ -81,6 +90,7 @@ export async function refreshSetup(): Promise<boolean> {
     checkError = null;
     // Done since, perhaps outside Yoke.
     if (steps.some((s) => s.done && s.id === error?.step)) error = null;
+    if (steps.some((s) => s.id === "sign_in" && (s.done || s.unchecked))) unfinished = false;
     // The screen says it in plain words; the reason goes in the log, once for each new one.
     const why = steps.filter((s) => s.unchecked).map((s) => `${s.id}: ${s.detail}`).join("; ");
     if (why && why !== logged) void call("log_ui", { line: `setup ${why}` }).catch(() => {});
@@ -95,6 +105,7 @@ export async function refreshSetup(): Promise<boolean> {
 }
 
 function leave() {
+  signingIn = null;
   storage = undefined;
   localStorage.removeItem(PENDING);
   state.setup = false;
@@ -136,16 +147,41 @@ async function startAgents(p: Project) {
   }
 }
 
+/** Asks how the sign-in in Terminal is going until it ends, then shows it done, or says it didn't finish. */
+async function waitForSignIn(mine: object) {
+  const until = Date.now() + SIGN_IN_WAIT_MS;
+  let how = "waiting";
+  while (how === "waiting" && Date.now() < until) {
+    await new Promise((r) => setTimeout(r, SIGN_IN_POLL_MS));
+    if (signingIn !== mine) return;
+    // A check that fails tells nothing: the next one may work.
+    how = await call<string>("setup_sign_in_state").catch(() => "waiting");
+    if (signingIn !== mine) return;
+  }
+  const checked = await refreshSetup();
+  if (signingIn !== mine) return;
+  signingIn = null;
+  unfinished = checked && steps.some((s) => s.id === "sign_in" && !s.done && !s.unchecked);
+  render();
+}
+
 async function run(id: string) {
   if (working) return;
   const pressed = (document.activeElement as HTMLElement | null)?.dataset.focusKey === `setup-${id}`;
   working = id;
   error = null;
+  // Taken before Terminal opens, so Skip meanwhile ends this one too.
+  const mine = {};
+  if (id === "sign_in") {
+    signingIn = mine;
+    unfinished = false;
+  }
   render();
   try {
     await call("setup_install", { step: id });
-    if (id === "sign_in") signingIn = true;
+    if (signingIn === mine) void waitForSignIn(mine);
   } catch (e) {
+    if (signingIn === mine) signingIn = null;
     error = trouble(id === "sign_in" ? "Yoke couldn't open the sign-in to Claude" : `Yoke couldn't add ${PARTS[id]?.tool ?? id}`, e);
     error.step = id;
   } finally {
@@ -245,25 +281,30 @@ function problem({ say, why }: Problem, ...act: HTMLElement[]): HTMLElement {
 function partRow(s: Step, busy: boolean): HTMLElement {
   const { name, tool, why, act } = PARTS[s.id] ?? { name: s.id, tool: "", why: "", act: "Do it" };
   const now = working === s.id;
+  const signIn = s.id === "sign_in";
+  const waits = signIn && !now && !s.done && signingIn !== null;
+  const closed = signIn && unfinished;
   const add = () => {
-    const b = focusKeyed(button(act, () => void run(s.id), "link"), `setup-${s.id}`);
+    const b = focusKeyed(button(waits ? "Open the sign-in again" : closed ? "Try again" : act, () => void run(s.id), "link"), `setup-${s.id}`);
     // Two buttons say Install: a screen reader hears of what.
-    if (s.id !== "sign_in") b.setAttribute("aria-label", `${act} ${tool}`);
+    if (!signIn) b.setAttribute("aria-label", `${act} ${tool}`);
     return b;
   };
   return h(
     "li",
     { class: s.done ? "done" : "" },
     h("span", { class: "first-run-mark", "aria-hidden": "true" }, s.done ? icon(Check, 14) : now ? "…" : null),
-    h("div", {}, h("h3", {}, name), h("span", { class: "note" }, tool), h("p", {}, why),
-      s.unchecked ? h("p", { class: "error" }, "Yoke couldn't check whether you're signed in. If you are, you can go on. If not, sign in. ", checkAgain("setup-check")) : null),
+    h("div", {}, h("h3", {}, name), h("span", { class: "note" }, tool),
+      waits ? h("p", { role: "status" }, "Finish signing in to Claude in your browser. Yoke carries on by itself when you're done.") : h("p", {}, why),
+      closed ? h("p", { class: "error" }, "You aren't signed in to Claude yet: the sign-in was closed or didn't finish. Try again when you're ready.") : null,
+      s.unchecked && !waits ? h("p", { class: "error" }, "Yoke couldn't check whether you're signed in. If you are, you can go on. If not, sign in. ", checkAgain("setup-check")) : null),
     s.done ? h("span", { class: "note", title: s.detail }, "Ready") : now ? h("span", { class: "note" }, "Working…") : busy ? null : add(),
   );
 }
 
 export function setupView(): HTMLElement {
-  // A sign-in Yoke couldn't check doesn't hold up someone who is signed in.
-  const ready = steps.length > 0 && steps.every((s) => s.done || s.unchecked);
+  // A sign-in Yoke couldn't check doesn't hold up someone who is signed in, unless they are signing in now.
+  const ready = steps.length > 0 && steps.every((s) => s.done || (s.unchecked && !signingIn));
   const busy = working !== null || all;
   const mine = ownProject();
   const making = ready && !mine;
@@ -288,9 +329,6 @@ export function setupView(): HTMLElement {
       h("li", {}, h("b", {}, "Grok"), " can't be added yet: for now it works in its own app.")),
     steps.length ? h("p", { class: "first-run-tally" }, tally()) : checkError ? null : h("p", { class: "first-run-tally", role: "status" }, "Checking this Mac…"),
     steps.length ? h("ul", { class: "first-run-parts" }, ...shown.map((s) => partRow(s, busy))) : null,
-    signingIn && !steps.some((s) => s.id === "sign_in" && (s.done || s.unchecked))
-      ? h("p", { class: "note" }, "Sign in in the Terminal window, then come back. ", checkAgain("setup-check"))
-      : null,
     checkError ? problem(checkError, checkAgain("setup-recheck")) : null,
     making ? h("div", { class: "add-form" }, storage?.fold) : null,
     // Why a folder didn't open is moot once there is a project.

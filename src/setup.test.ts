@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), loadProjects: vi.fn(), select: vi.fn(), setMode: vi.fn(), makingProject: vi.fn(), state: { setup: true as boolean, loaded: true, projects: [] as unknown[], joined: [], selected: null, status: new Map<string, unknown>() } }));
 vi.mock("./app", () => app);
@@ -103,7 +103,7 @@ describe("host setup", () => {
       ["The engine", "Starts your agents, and lets many of them work at once.", "Ready"],
       ["The task list", "One list your agents share, so each knows what to do next.", "Ready"],
       ["A place to work", "Keeps each agent running in the background, out of your way.", "Use Yoke's tmux"],
-      ["Your Claude account", "Lets your agents work, under your own Claude account.", "Sign in…"],
+      ["Your Claude account", "Your agents run on your own Claude plan. Signing in opens a Terminal window, then Claude's sign-in page in your browser.", "Sign in…"],
     ]);
   });
 
@@ -203,10 +203,7 @@ describe("host setup", () => {
     expect(setupView().querySelector(".first-run-tally")!.textContent).toBe("Five parts, each with one job. Four are already on this Mac.");
     expect(setupView().textContent).toContain("Choose a folder and open its lead agent…");
     expect(setupView().textContent).not.toContain("Install what's missing");
-    press("Sign in…");
-    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("setup_install", { step: "sign_in" }));
-    await vi.waitFor(() => expect(setupView().querySelector<HTMLButtonElement>("[data-focus-key=setup-next]")!.disabled).toBe(false));
-    expect([...setupView().querySelectorAll("button")].filter((b) => b.textContent === "Check again")).toHaveLength(1);
+    expect([...setupView().querySelectorAll("button")].map((b) => b.textContent)).toContain("Sign in…");
     app.call.mockResolvedValue(ready());
     press("Check again");
     await vi.waitFor(() => expect(setupView().textContent).not.toContain("couldn't check"));
@@ -217,6 +214,144 @@ describe("host setup", () => {
     app.call.mockReset().mockResolvedValue(steps(tools));
     await startSetup();
     expect(setupView().textContent).not.toContain("Choose a folder and open its lead agent");
+  });
+
+  describe("the Claude sign-in", () => {
+    let answers: (string | Error)[] = [], signedIn = false;
+    const asked = () => app.call.mock.calls.filter(([c]) => c === "setup_sign_in_state").length;
+    const row = () => setupView().querySelector(".first-run-parts li:last-child")!;
+    const buttons = () => [...row().querySelectorAll("button")].map((b) => b.textContent);
+    const later = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+    const WAITS = "Finish signing in to Claude in your browser. Yoke carries on by itself when you're done.";
+    const CLOSED = "You aren't signed in to Claude yet: the sign-in was closed or didn't finish.";
+    /** Setup with the parts in `have`; `install` is what adding one, or opening Terminal, does. */
+    const begin = async (have: Record<string, boolean> = tools, install: (step: string) => unknown = () => null) => {
+      app.call.mockReset().mockImplementation(async (cmd: string, args?: { step: string }) => {
+        if (cmd === "setup_status") return steps({ ...have, sign_in: signedIn });
+        if (cmd === "setup_install") return install(args!.step);
+        if (cmd !== "setup_sign_in_state") return null;
+        const answer = answers.shift() ?? "waiting";
+        if (answer instanceof Error) throw answer;
+        signedIn = answer === "signed_in";
+        return answer;
+      });
+      app.state.setup = true;
+      await startSetup();
+      press("Sign in…");
+      await later(0);
+    };
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      answers = [];
+      signedIn = false;
+      await begin();
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it("is noticed once finished, and the next step shows with nothing pressed", async () => {
+      expect(row().textContent).toContain(WAITS);
+      expect(setupView().textContent).not.toContain("Check again");
+      answers = ["waiting", new Error("busy"), "signed_in"];
+      await later(4_000);
+      expect(row().textContent).toContain(WAITS);
+      await later(2_000);
+      expect(row().textContent).not.toContain(WAITS);
+      expect(setupView().textContent).toContain("All of them are ready.");
+      expect(setupView().textContent).toContain("Choose a folder and open its lead agent…");
+      await later(60_000);
+      expect(asked()).toBe(3);
+    });
+
+    it("says it didn't finish when it was closed, and can be tried again", async () => {
+      answers = ["ended"];
+      await later(2_000);
+      expect(row().textContent).toContain(CLOSED);
+      expect(buttons()).toEqual(["Try again"]);
+      press("Try again");
+      answers = ["signed_in"];
+      await later(0);
+      expect(row().textContent).not.toContain(CLOSED);
+      await later(2_000);
+      expect(setupView().textContent).toContain("All of them are ready.");
+    });
+
+    it("is waited for, not passed over, when whether Claude is signed in couldn't be checked", async () => {
+      app.call.mockImplementation(async (cmd: string) => (cmd === "setup_status" ? signInUnknown() : cmd === "setup_sign_in_state" ? "ended" : null));
+      await startSetup();
+      press("Sign in…");
+      await later(0);
+      expect(row().textContent).toContain(WAITS);
+      expect(row().textContent).not.toContain("couldn't check");
+      expect(setupView().textContent).not.toContain("Choose a folder and open its lead agent…");
+      await later(2_000);
+      expect(row().textContent).toContain("Yoke couldn't check whether you're signed in.");
+      expect(row().textContent).not.toContain(CLOSED);
+      expect(setupView().textContent).toContain("Choose a folder and open its lead agent…");
+    });
+
+    it("no longer says it didn't finish once it is finished late, or a later check can't tell", async () => {
+      for (const then of [() => steps({ ...tools, sign_in: true }), signInUnknown]) {
+        signedIn = false;
+        answers = ["ended"];
+        await begin();
+        await later(2_000);
+        expect(row().textContent).toContain(CLOSED);
+        app.call.mockResolvedValue(then());
+        await refreshSetup();
+        expect(row().textContent).not.toContain(CLOSED);
+      }
+    });
+
+    it("is waited for once, however often it is opened", async () => {
+      press("Open the sign-in again");
+      await later(2_000);
+      expect(asked()).toBe(1);
+    });
+
+    it("isn't asked about after setup is skipped, or for good when it's left alone", async () => {
+      press("Skip");
+      await later(60_000);
+      expect(asked()).toBe(0);
+      await begin();
+      await later(16 * 60_000);
+      expect(row().textContent).toContain(CLOSED);
+      const before = asked();
+      await later(60_000);
+      expect(asked()).toBe(before);
+    });
+
+    it("isn't asked about when setup was skipped while Terminal was still opening", async () => {
+      let opened!: (v: unknown) => void;
+      await begin(tools, () => new Promise((r) => (opened = r)));
+      press("Skip");
+      opened(null);
+      await later(60_000);
+      expect(asked()).toBe(0);
+    });
+
+    it("isn't waited for when Terminal didn't open", async () => {
+      await begin(tools, () => Promise.reject({ kind: "failed", message: "macOS couldn't open Terminal" }));
+      expect(plain()).toContain("Yoke couldn't open the sign-in to Claude");
+      expect(buttons()).toEqual(["Sign in…"]);
+      await later(60_000);
+      expect(asked()).toBe(0);
+    });
+
+    it("doesn't stop the other parts being added when it is closed meanwhile", async () => {
+      const added: string[] = [], have: Record<string, boolean> = { claude: true };
+      answers = ["ended"];
+      await begin(have, async (step) => {
+        if (step === "sign_in") return;
+        await new Promise((r) => setTimeout(r, 3_000));
+        have[step] = true;
+        added.push(step);
+      });
+      const all = installAll();
+      await later(10_000);
+      await all;
+      expect(added).toEqual(["kitchen", "bd", "tmux"]);
+      expect(row().textContent).toContain(CLOSED);
+    });
   });
 
   it("says plainly that a folder didn't open, and keeps Details open as it was", async () => {

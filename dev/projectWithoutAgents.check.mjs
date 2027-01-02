@@ -86,6 +86,7 @@ try {
   await shot('9-bring-agents');
   await setup.getByRole('button', { name: "Install what's missing", exact: true }).click();
   await setup.getByRole('button', { name: 'Sign in…', exact: true }).click();
+  await setup.getByText('All of them are ready.').waitFor();
   // The tools alone start nothing: not on leaving setup, nor on the load after.
   await setup.getByRole('button', { name: 'Skip', exact: true }).click();
   await page.waitForTimeout(1500);
