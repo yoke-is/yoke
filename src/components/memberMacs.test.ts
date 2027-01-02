@@ -132,3 +132,26 @@ it("adds nothing to a project whose Yoke shares no Macs", async () => {
   app.state.status = new Map([["p", { kitchen_id: "k", agents: [agent] }]]);
   expect(await tree()).toEqual([]);
 });
+
+it("says above everyone's Macs that an invited person's project has no agents", async () => {
+  guest();
+  const { agentsPanel } = await import("./agentsPanel");
+  const note = () => [...agentsPanel(project as never).querySelectorAll(".no-agents, .mac-head")].map((r) => r.querySelector(".name")?.textContent ?? r.textContent);
+  const status = (macs: unknown[]) => { app.state.status = new Map([["p", { kitchen_id: "", agents: [], without_agents: true, macs }]]); };
+  status([...hosts, ...others]);
+  expect(note()).toEqual(["No agents here yet.", "Sam's Mac", "Studio", "Bravo", "Mini"]);
+  // With nobody else's Macs to list, the host's and their own stay.
+  status([hosts[1], others[0]]);
+  expect(note()).toEqual(["No agents here yet.", "Sam's Mac", "Bravo"]);
+});
+
+it("counts a person's agents beside their name once an Admin's own agents are in the total too", async () => {
+  const room = { online: true, held: [], members: [], owner_agents: [{ member: "m1", owner: "Sam", name: "finch", runtime: "codex" }] };
+  app.call.mockImplementation(async (cmd: unknown) => cmd === "room_view" ? room : null);
+  const mine = { ...agent, owner: { name: "Hana", this_mac: true } };
+  app.state.status = new Map([["p", { kitchen_id: "k", agents: [mine], macs: hosts }]]);
+  expect((await tree())[0]).toBe("# You 0 working, 1 idle");
+  room.owner_agents = [];
+  vi.resetModules();
+  expect((await tree())[0]).toBe("# You");
+});

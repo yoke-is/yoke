@@ -2,7 +2,7 @@
 //! commands. An opted-in natural-voice request uses the signed-in relay.
 //!
 //! Local speech emits `tts_word` {id, start, len} with UTF-16 offsets into the spoken text,
-//! `tts_level` {id, level} with pre-mute PCM RMS, `tts_done` {id}, and `tts_error` {id, message}. One
+//! `tts_level` {id, level} with pre-gain PCM RMS, `tts_done` {id}, and `tts_error` {id, message}. One
 //! utterance plays at a time: a new speak stops the old one, and a stopped or replaced
 //! utterance sends no further events.
 
@@ -18,6 +18,8 @@ mod output;
 
 #[cfg(any(target_os = "macos", test))]
 mod natural;
+#[cfg(target_os = "macos")]
+mod natural_default;
 
 pub const WORD_EVENT: &str = "tts_word";
 pub const LEVEL_EVENT: &str = "tts_level";
@@ -125,6 +127,7 @@ pub struct Utterance {
     /// None, or an id the Mac doesn't have, means the system default voice.
     pub voice: Option<String>,
     pub av_rate: f32,
+    /// 1.0 for everything a person hears; the opt-in hardware test plays at 0.0.
     pub volume: f32,
 }
 
@@ -181,7 +184,6 @@ pub struct SpeakRequest {
     /// The reply's final paragraph: when it ends, so does the playback, and playing the reply
     /// again needs a new charge.
     pub last: bool,
-    pub muted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,6 +254,8 @@ pub struct Speech {
     /// Held across "make this the current utterance" and the synth calls that follow, so two
     /// speaks reach the synth in the order they became current. Sinks never take it.
     order: Mutex<()>,
+    #[cfg(target_os = "macos")]
+    natural_default: natural_default::NaturalDefault,
 }
 
 impl Speech {
@@ -260,11 +264,37 @@ impl Speech {
             synth,
             inner: Arc::default(),
             order: Mutex::new(()),
+            #[cfg(target_os = "macos")]
+            natural_default: Default::default(),
         }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether the Google voice is on: as the person chose, else as the relay last said for the
+    /// account signed in.
+    #[cfg(target_os = "macos")]
+    fn natural_on(&self, chosen: Option<bool>, user: Option<&str>) -> bool {
+        chosen.unwrap_or_else(|| user.is_some_and(|u| self.natural_default.known(u)))
+    }
+
+    /// `natural_on`, asking the relay with `read` when the person never chose. While `quiet` (AI is
+    /// off, or everything is stopped) it asks no one, not even who is signed in.
+    #[cfg(target_os = "macos")]
+    fn natural_preference(
+        &self,
+        chosen: Option<bool>,
+        quiet: bool,
+        known: Option<&str>,
+        signed_in: impl FnOnce() -> Option<String>,
+        read: impl FnOnce() -> Option<bool>,
+    ) -> bool {
+        if chosen.is_some() || quiet {
+            return self.natural_on(chosen, known);
+        }
+        signed_in().is_some_and(|user| self.natural_default.ask(&user, read))
     }
 
     #[cfg(target_os = "macos")]
@@ -348,7 +378,7 @@ impl Speech {
                 text: req.text,
                 voice: req.voice,
                 av_rate: av_rate(req.rate),
-                volume: if req.muted { 0.0 } else { 1.0 },
+                volume: 1.0,
             },
         );
         Ok(())
@@ -528,7 +558,7 @@ pub fn state() -> Arc<Speech> {
 
 #[cfg(target_os = "macos")]
 mod commands {
-    use super::{natural, Charge, Emit, Refusal, SpeakRequest, Speech, Voice};
+    use super::{natural, natural_default, Charge, Emit, Refusal, SpeakRequest, Speech, Voice};
     use crate::bridge::KitchenBridge;
     use crate::UiError;
     use std::sync::Arc;
@@ -560,7 +590,6 @@ mod commands {
         rate: f64,
         reply_key: String,
         last: bool,
-        muted: Option<bool>,
     ) -> Result<(), UiError> {
         let ai_enabled = !bridge.config().no_ai_enabled;
         let emit: Emit = Arc::new(move |ev| {
@@ -573,7 +602,6 @@ mod commands {
             rate,
             reply_key,
             last,
-            muted: muted.unwrap_or(false),
         };
         speech.speak(req, ai_enabled, emit).map_err(|r| UiError {
             kind: r.kind().into(),
@@ -610,6 +638,7 @@ mod commands {
     #[tauri::command]
     pub async fn tts_natural_preference(
         bridge: State<'_, Arc<KitchenBridge>>,
+        stop: State<'_, Arc<crate::stop::Stop>>,
         speech: State<'_, Arc<Speech>>,
         on: Option<bool>,
     ) -> Result<bool, UiError> {
@@ -621,7 +650,27 @@ mod commands {
                 }
                 Ok(on)
             }
-            None => Ok(bridge.config().natural_speech),
+            None => {
+                let config = bridge.config();
+                let stopped = stop.is_stopped();
+                let speech = Arc::clone(&speech);
+                crate::blocking(&bridge, move |_| {
+                    let known = crate::auth::last_known_person().map(|p| p.user_id);
+                    Ok(speech.natural_preference(
+                        config.natural_speech,
+                        config.no_ai_enabled || stopped,
+                        known.as_deref(),
+                        || Some(crate::auth::person().ok()??.user_id),
+                        || {
+                            natural_default::read(
+                                &crate::relay::base(),
+                                &crate::relay::clerk_token(),
+                            )
+                        },
+                    ))
+                })
+                .await
+            }
         }
     }
 
@@ -649,7 +698,9 @@ mod commands {
                     message: Refusal::AiOff.message().into(),
                 });
             }
-            Ok(config.natural_speech && generation == live.natural_generation())
+            let user = crate::auth::last_known_person().map(|p| p.user_id);
+            Ok(live.natural_on(config.natural_speech, user.as_deref())
+                && generation == live.natural_generation())
         };
         if !check()? {
             return Ok(natural::Reply::Unavailable);
@@ -737,7 +788,6 @@ mod tests {
         calls: Mutex<Vec<String>>,
         sinks: Mutex<Vec<Sink>>,
         rates: Mutex<Vec<f32>>,
-        volumes: Mutex<Vec<f32>>,
         voices: Mutex<Vec<Option<String>>>,
     }
 
@@ -751,7 +801,6 @@ mod tests {
                 .unwrap()
                 .push(format!("speak {}", u.text));
             self.0.rates.lock().unwrap().push(u.av_rate);
-            self.0.volumes.lock().unwrap().push(u.volume);
             self.0.voices.lock().unwrap().push(u.voice);
             self.0.sinks.lock().unwrap().push(sink);
         }
@@ -776,6 +825,34 @@ mod tests {
         let s = Arc::clone(&seen);
         let emit: Emit = Arc::new(move |e| s.lock().unwrap().push(e));
         (speech, stub, seen, emit)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_google_voice_is_on_by_choice_or_for_an_account_the_relay_names() {
+        let (speech, ..) = setup();
+        assert!(!speech.natural_on(None, Some("one")));
+        speech.natural_default.ask("one", || Some(true));
+        assert!(speech.natural_on(None, Some("one")));
+        assert!(!speech.natural_on(Some(false), Some("one")));
+        assert!(!speech.natural_on(None, Some("two")));
+        assert!(!speech.natural_on(None, None));
+        assert!(speech.natural_on(Some(true), None));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_relay_is_asked_only_when_no_one_chose_and_nothing_is_stopped() {
+        let (speech, ..) = setup();
+        let no_one = || -> Option<String> { panic!("read the sign-in") };
+        let no_ask = || -> Option<bool> { panic!("asked the relay") };
+        assert!(speech.natural_preference(Some(true), false, None, no_one, no_ask));
+        assert!(!speech.natural_preference(Some(false), false, None, no_one, no_ask));
+        assert!(!speech.natural_preference(None, true, Some("one"), no_one, no_ask));
+        assert!(!speech.natural_preference(None, false, None, || None, no_ask));
+        let one = || Some("one".to_string());
+        assert!(speech.natural_preference(None, false, None, one, || Some(true)));
+        assert!(speech.natural_preference(None, true, Some("one"), no_one, no_ask));
     }
 
     #[cfg(target_os = "macos")]
@@ -868,7 +945,6 @@ mod tests {
             rate: 1.0,
             reply_key: reply.into(),
             last: false,
-            muted: false,
         }
     }
 
@@ -882,18 +958,6 @@ mod tests {
 
     fn done(id: &str) -> TtsEvent {
         TtsEvent::Done { id: id.into() }
-    }
-
-    #[test]
-    fn muted_replies_keep_word_progress_without_audible_volume() {
-        let (speech, stub, seen, emit) = setup();
-        speech.record_charge("r1");
-        let mut request = req("u1", "Hello world", "r1");
-        request.muted = true;
-        speech.speak(request, true, emit).unwrap();
-        assert_eq!(*stub.volumes.lock().unwrap(), vec![0.0]);
-        stub.sink(0)(SynthEvent::Word { start: 0, len: 5 });
-        assert_eq!(*seen.lock().unwrap(), vec![word("u1", 0, 5)]);
     }
 
     #[test]

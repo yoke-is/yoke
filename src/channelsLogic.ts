@@ -23,6 +23,12 @@ export interface ChannelsView {
   placed: Record<string, string>;
   /** The project moved to its server, where a private channel can't be opened to everyone again. */
   moved?: boolean;
+  /** Message id → since when what comes for it is the host's alone (ms): who it was for isn't known. */
+  host_only?: Record<string, number>;
+  /** The names the host gave threads, by the message each hangs from. */
+  threads?: Record<string, string>;
+  /** The channels with earlier messages Yoke can't tell the people of, on the host's Mac. */
+  unsure?: string[];
 }
 
 /** A project before its channels are read: General alone. */
@@ -42,8 +48,16 @@ export function readChannels(x: unknown): ChannelsView | null {
       ...(Array.isArray(joined) ? { joined: joined.filter((a): a is string => typeof a === "string") } : {}),
     }));
   if (!channels.some((c) => c.id === GENERAL)) return null;
-  const placed = Object.fromEntries(Object.entries(v.placed).filter((e): e is [string, string] => typeof e[1] === "string"));
-  return { channels, placed, ...(v.moved === true ? { moved: true } : {}) };
+  const words = (map: object) => Object.fromEntries(Object.entries(map).filter((e): e is [string, string] => typeof e[1] === "string"));
+  const threads = words(typeof v.threads === "object" && v.threads ? v.threads : {});
+  const hosts = Object.entries(v.host_only ?? {}).filter((e): e is [string, number] => typeof e[1] === "number");
+  return { channels, placed: words(v.placed), ...(v.moved === true ? { moved: true } : {}), ...(hosts.length ? { host_only: Object.fromEntries(hosts) } : {}), ...(Object.keys(threads).length ? { threads } : {}), ...(Array.isArray(v.unsure) ? { unsure: v.unsure } : {}) };
+}
+
+/** Why the host alone sees an answer to `message` that came at `at`; null when others may see it too. */
+export function hostOnlyLine(view: ChannelsView, message: string, at: number): string | null {
+  const since = view.host_only?.[message];
+  return since !== undefined && at >= since ? "Only you can see this answer: an older Yoke didn't keep who its message was for." : null;
 }
 
 /** The channel a message is in: the one it was sent or posted in, or General when the file doesn't
@@ -142,13 +156,13 @@ export function guestChannels(
   const placed = { ...view.placed };
   for (const m of v.outbox) if (m.channel) placed[m.id] = m.channel;
   const people = Object.entries(v.channels?.names ?? {}).map(([id, name]) => ({ id, label: spelled(name) }));
-  return { view: { channels, placed }, people: [{ id: HOST_HERE, label: spelled(v.host?.name ?? "") || "the owner" }, ...people] };
+  return { view: { ...view, channels, placed }, people: [{ id: HOST_HERE, label: spelled(v.host?.name ?? "") || "the owner" }, ...people] };
 }
 /** The host among a channel's people, whom its own list leaves out. */
-const HOST_HERE = "host";
+export const HOST_HERE = "host";
 
 /** Who of a private channel's people can't read it, as a sentence; null when all can. */
-export function channelOldLine(c: Channel, people: readonly { id: string; label: string; old?: boolean }[]): string | null {
+export function channelOldLine(c: Partial<Channel>, people: readonly { id: string; label: string; old?: boolean }[]): string | null {
   const names = people.filter((p) => p.old && c.people?.includes(p.id)).map((p) => p.label);
   if (!names.length) return null;
   const who = names.length < 2 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;

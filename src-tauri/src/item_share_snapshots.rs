@@ -20,13 +20,30 @@ pub(crate) fn shared_text(text: &str) -> String {
         Regex::new(r"(?m)(?:\A|\r?\n\r?\n)Attached:\r?\n(?:- /[^\r\n]+\s*)+(?:!\[[^\r\n]*\]\((?:data:image/|yoke-image:)[^\r\n]*\)\s*)*\z").unwrap()
     });
     let media = MEDIA.get_or_init(|| {
-        Regex::new(r"(?i)!\[[^\]\r\n]*\]\((?:yoke-image:|data:)[^()\s]+\)|\b(?:yoke-image:|data:[^,\s]*;base64,)[^\s)]+")
-            .unwrap()
+        // The address up to its closing bracket, past spaces, escaped characters, a quoted title
+        // and bracket pairs in it; one that never closes goes to the end of its line.
+        let rest = r#"[^()"\\\r\n]*(?:(?:\\[^\r\n]|"[^"\\\r\n]*(?:\\[^\r\n][^"\\\r\n]*)*"|\([^()\\\r\n]*(?:\\[^\r\n][^()\\\r\n]*)*\))[^()"\\\r\n]*)*\)"#;
+        let is = "(?:yoke-image:|data:)";
+        let address = format!(r"\(\s*(?:<\s*{is}[^<>\\\r\n]*(?:\\[^\r\n][^<>\\\r\n]*)*>{rest}|{is}{rest}|<?\s*{is}[^\r\n]*)");
+        Regex::new(&format!(
+            r"(?i)(?P<alt>!\[[^\]\r\n]*)?\]{address}|\b(?:yoke-image:|data:[^,\s]*;base64,)[^\s)]+"
+        ))
+        .unwrap()
     });
     let text = without_markers(text);
     let text = attachments.replace(&text, "\n\n[Attachment omitted]");
-    let text = crate::chat::text_with_image_notice(&text, "[Image omitted]");
-    media.replace_all(&text, "[Image omitted]").trim().into()
+    let text = crate::chat::page_references(&text);
+    media
+        .replace_all(&text, |c: &regex::Captures| {
+            // Alt text with a line break or a bracket in it stays; only the address goes.
+            if c.name("alt").is_none() && c[0].starts_with(']') {
+                "] [Image omitted]"
+            } else {
+                "[Image omitted]"
+            }
+        })
+        .trim()
+        .into()
 }
 
 /// `text` as it was written, but for Yoke's own markers.
@@ -377,6 +394,80 @@ pub fn shared_message(
     }
 }
 
+/// The people a line of the chat names itself: the guest whose line it is, and the person whose
+/// own agent it is from or about.
+fn names_in(e: &crate::chat::Event) -> Vec<String> {
+    use crate::chat::Event;
+    let author = match e {
+        Event::Sent { author, .. }
+        | Event::Bot { author, .. }
+        | Event::Steered { author, .. }
+        | Event::Interrupted { author, .. }
+        | Event::Reaction { author, .. }
+        | Event::AskedAgain { author, .. } => Some(author),
+        _ => None,
+    };
+    let guest = author
+        .filter(|a| a.role == crate::chat::Role::Guest)
+        .map(|a| a.name.as_str());
+    let agents = match e {
+        Event::Bot { alias, from, .. } => crate::room::person_in(from, alias),
+        _ => None,
+    };
+    guest.into_iter().chain(agents).map(Into::into).collect()
+}
+
+/// Everyone in the project whose name a thread may hold, for Hide sensitive data to hide: those the
+/// `window` names, who may not be read yet, those the room lists, and those who wrote in the chat,
+/// who may have left since. An error when this Mac can't read who they are.
+pub fn people_known(
+    dir: &std::path::Path,
+    project: &str,
+    window: Vec<String>,
+    rooms: &Rooms,
+) -> Result<Vec<String>, String> {
+    let unread = |e: String| {
+        eprintln!("yoke: couldn't read who is in the project to bring a link up to date ({e})");
+        MESSAGE_UNREAD.to_string()
+    };
+    let events = crate::chat::Threads::new(dir)
+        .load(project)
+        .map_err(|e| unread(e.to_string()))?;
+    let wrote = events.iter().flat_map(names_in);
+    let listed = rooms.listed(project).map_err(unread)?;
+    let mut people = window;
+    for name in listed.into_iter().map(|m| m.name).chain(wrote) {
+        if !name.trim().is_empty() && !people.contains(&name) {
+            people.push(name);
+        }
+    }
+    Ok(people)
+}
+
+/// Whether a thread's link may take in what the thread holds now: not once any of it was written
+/// in a private channel, whose people never chose to share it, or in one that may have been private
+/// with no record of when, nor once it was named while in a private one. Nothing it can't read
+/// counts as open.
+pub fn thread_open(dir: &std::path::Path, project: &str, target: &Target) -> Result<bool, String> {
+    let read = || -> crate::bridge::Result<bool> {
+        let events = crate::chat::Threads::new(dir).load(project)?;
+        // Read after the thread: a message is in its channel before it is in the thread.
+        let view = crate::channels::view(dir, project)?;
+        // Without the room's keys, a lost record can't tell what was private.
+        crate::room::keyed(dir, project)?;
+        let written = crate::channels::written(dir, project)?.through(&view, &events);
+        let message = crate::chat::shared_id(&target.id);
+        Ok(!crate::channels::named_in_private(&written.1, message)
+            && crate::room::answer_names::all_open(&events, &view, &written, message, |channel| {
+                crate::channels::may_have_been_private(dir, project, channel)
+            }))
+    };
+    read().map_err(|e| {
+        eprintln!("yoke: couldn't read the thread to bring its link up to date ({e})");
+        MESSAGE_UNREAD.into()
+    })
+}
+
 fn snapshot_from_beads(beads: &[Bead], target: &Target) -> Option<Snapshot> {
     let bead = beads.iter().find(|bead| {
         bead.id == target.id
@@ -623,6 +714,94 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_thread_with_anything_written_in_private_is_never_open_to_its_link() {
+        use crate::channels;
+        let d = tempfile::tempdir().unwrap();
+        let (c, _) = channels::add(d.path(), "P", "Plans", None, None, "Ana").unwrap();
+        let people = |to: Option<Vec<String>>| {
+            channels::set_people(d.path(), "P", &c.id, to, "Ana").unwrap()
+        };
+        let line = |e: serde_json::Value| {
+            let e = [serde_json::from_value(e).unwrap()];
+            (crate::chat::Threads::new(d.path()).add_from_server("P", &e)).unwrap();
+        };
+        let ask = |id: &str, at: u64, to: Option<&str>| {
+            channels::place(d.path(), "P", id, &c.id).unwrap();
+            let quote = |to| {
+                format!("[Quoted Yoke message]\n{{\"source\":\"reply\",\"id\":\"{to}\",\"created_at\":1,\"text\":\"\"}}")
+            };
+            line(
+                serde_json::json!({"type": "sent", "id": id, "at": at, "text": "?", "to": "P", "label": "C", "context": to.map(quote)}),
+            );
+        };
+        let answer = |id: &str, at: u64| {
+            line(
+                serde_json::json!({"type": "reply", "id": id, "at": at, "file": format!("{id}-{at}.md"), "seq": null, "is_final": true, "text": "Done."}),
+            );
+        };
+        let open = |root: &str| {
+            let target = Target {
+                kind: Kind::Message,
+                id: format!("thread-{root}"),
+            };
+            thread_open(d.path(), "P", &target)
+        };
+        ask("A", 1, None);
+        answer("A", 2);
+        ask("X", 3, None);
+        assert_eq!((open("A"), open("X")), (Ok(true), Ok(true)));
+        assert_eq!(open("gone"), Ok(false));
+
+        people(Some(vec!["m1".into()]));
+        assert_eq!(open("A"), Ok(false), "its channel is private now");
+        ask("B", 4, Some("A"));
+        people(None);
+        assert_eq!(open("A"), Ok(false), "a reply was written in private");
+        assert_eq!(
+            open("X"),
+            Ok(true),
+            "another thread there is as open as before"
+        );
+        answer("B", 5);
+        assert_eq!(open("A"), Ok(false));
+
+        let name = |root: &str, to: &str| {
+            channels::name_thread(d.path(), "P", root, to, "Ana", false).unwrap();
+        };
+        ask("Y", 6, None);
+        name("X", "Launch");
+        name("Y", "Pricing");
+        assert_eq!(
+            (open("X"), open("Y")),
+            (Ok(true), Ok(true)),
+            "named in the open"
+        );
+        people(Some(vec!["m1".into()]));
+        name("Y", "Pricing slips");
+        people(None);
+        assert_eq!(open("Y"), Ok(false), "named in private");
+        name("Y", "Pricing day");
+        assert_eq!(open("Y"), Ok(false), "whatever it is named since");
+        assert_eq!(open("X"), Ok(true), "another thread's name");
+
+        let log = d.path().join("channels/P.jsonl");
+        let kept = std::fs::read(&log).unwrap();
+        std::fs::remove_file(&log).unwrap();
+        assert_eq!(
+            open("X"),
+            Ok(false),
+            "nothing says it was never private before"
+        );
+        std::fs::write(&log, kept).unwrap();
+        assert_eq!(open("X"), Ok(true));
+
+        let thread = d.path().join("threads/P.jsonl");
+        std::fs::remove_file(&thread).unwrap();
+        std::fs::create_dir(&thread).unwrap();
+        assert!(open("X").is_err(), "unread is never open");
+    }
+
+    #[test]
     fn a_message_that_stays_with_the_host_is_never_shared_by_link() {
         let rig = crate::bridge::tests::Rig::with_status(
             r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"}]}"#,
@@ -639,6 +818,7 @@ mod tests {
             serde_json::json!({"type": "agent_chat", "id": id, "at": 3, "from": peer("Yoke"),
                 "to": peer("you"), "text": "It waits.", "reply_to": about})
         };
+        let post = |id: &str, file: &str| serde_json::json!({"type": "posted", "id": id, "at": 4, "file": file, "text": "Posted."});
         let from = crate::chat::FromImessage {
             chat: "c1".into(),
             message: "m1".into(),
@@ -651,9 +831,13 @@ mod tests {
             sent("quoting", &quoting),
             reply("quoting"),
             note("about-own", "own"),
+            post("unsure-own", "send-unconfirmed-own.md"),
+            post("unsure-quoting", "send-unconfirmed-quoting.md"),
             sent("plain", "Ship it"),
             reply("plain"),
             note("about-plain", "plain"),
+            post("unsure-plain", "send-unconfirmed-plain.md"),
+            post("update", "own.md"),
         ]
         .map(|e| format!("{e}\n"));
         let file = dir.join("threads").join(format!("{}.jsonl", p.id));
@@ -681,12 +865,22 @@ mod tests {
             "quoting",
             "quoting#0",
             "about-own",
+            "unsure-own",
+            "unsure-quoting",
             "thread-own",
             "thread-quoting",
+            "thread-unsure-own",
         ] {
             assert_eq!(share(id).err().as_deref(), Some(MESSAGE_PRIVATE), "{id}");
         }
-        for id in ["plain", "plain#0", "about-plain", "thread-plain"] {
+        for id in [
+            "plain",
+            "plain#0",
+            "about-plain",
+            "unsure-plain",
+            "update",
+            "thread-plain",
+        ] {
             assert_eq!(share(id).unwrap().text, "Thanks", "{id}");
         }
         // A thread that can't be read may hold a private one.
@@ -953,7 +1147,10 @@ mod tests {
             author: Some("Dragon".into()),
             people: None,
         };
-        crate::item_share_snapshot(&rig.bridge, project, &target, words).unwrap()
+        let store = crate::store::Store::new(rig.bridge.store().dir().to_path_buf());
+        let own = Arc::new(KitchenBridge::open_unresolved(store));
+        let rooms = Rooms::at(rig.bridge.store().dir(), own, "http://127.0.0.1:9");
+        crate::item_share_snapshot(&rig.bridge, &rooms, project, &target, words).unwrap()
     }
 
     #[test]
@@ -991,6 +1188,70 @@ mod tests {
         // Someone else's write, which may have added a task of a new prefix.
         std::fs::write(&manifest, "root-2").unwrap();
         assert_eq!(preview(), (true, "See task-•••.".into()));
+    }
+
+    #[test]
+    fn an_inline_pictures_address_goes_however_it_is_written() {
+        for (text, want) in [
+            (
+                "a ![two\nlines](data:text/plain,SECRET) b",
+                "a ![two\nlines] [Image omitted] b",
+            ),
+            (
+                "a ![x [y]](yoke-image:SECRET) b",
+                "a ![x [y]] [Image omitted] b",
+            ),
+            (
+                "a ![x](data:text/plain,one SECRET) b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](data:text/plain,y \"SECRET (1) :)\") b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](<data:text/plain,one SECRET>) b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](< DATA:text/plain,SECRET> 'SECRET') b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](data:image/svg+xml,<svg a=\"b\" c=\"rotate(4)\">SECRET</svg>) b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](data:text/plain,f(1) SECRET) b (c)",
+                "a [Image omitted] b (c)",
+            ),
+            (
+                r"a ![x](data:text/plain,Case\)SECRET) b",
+                "a [Image omitted] b",
+            ),
+            (
+                r"a ![x](data:image/png,Case\)SECRET) b",
+                "a [Image omitted] b",
+            ),
+            (
+                r#"a ![x](data:text/plain,y "S\")SECRET" (\)SECRET)) b"#,
+                "a [Image omitted] b",
+            ),
+            (
+                r"a ![x](<data:text/plain,y\>\)SECRET>) b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](data:text/plain,((1)) SECRET\nb",
+                "a [Image omitted]\nb",
+            ),
+            (
+                "a [x](https://example.com/data:1) b",
+                "a [x](https://example.com/data:1) b",
+            ),
+        ] {
+            assert_eq!(shared_text(text), want, "{text}");
+        }
     }
 
     #[test]

@@ -7,6 +7,7 @@
 use crate::bridge::{AgentState, KitchenBridge, KitchenStatus};
 use crate::store::LOCAL;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -19,14 +20,14 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 /// How `BridgeError::MissingTool` begins.
 const NO_TOOL: &str = "tool not found: ";
 
-/// How many of a Mac's agents are in each state, in the words and colours the agents panel
-/// uses (`agentTone` in `src/agentLogic.ts`), so the counts match what the window shows.
+/// How many of a Mac's agents are in each runtime state, as `agentTone` in `src/agentLogic.ts`
+/// colours them. The panel's task and prompt overlays aren't part of this read.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counts {
     pub working: usize,
     pub idle: usize,
     pub blocked: usize,
-    /// Anything else kitchen reports: paused, starting, exited, not taking tickets.
+    /// Other states: paused, starting, exited, not taking tickets, waiting to restart.
     pub other: usize,
 }
 
@@ -82,15 +83,49 @@ pub trait Reach: Sync {
 
 /// The tone the agents panel gives an agent, as `agentTone` decides it.
 fn tally(c: &mut Counts, a: &AgentState) {
-    if a.blocked.is_some() {
-        c.blocked += 1;
+    let blocked = a.blocked.as_ref().filter(|b| match b {
+        Value::Null | Value::Bool(false) => false,
+        Value::String(s) => !s.is_empty(),
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        _ => true,
+    });
+    if a.state == "stopped" {
+        c.idle += 1;
+    } else if let Some(blocked) = blocked {
+        if waiting_hold(&a.state, blocked) {
+            c.other += 1;
+        } else {
+            c.blocked += 1;
+        }
     } else if a.state == "busy" {
         c.working += 1;
-    } else if matches!(a.state.as_str(), "idle" | "stopped") {
+    } else if a.state == "idle" {
         c.idle += 1;
     } else {
         c.other += 1;
     }
+}
+
+/// Runtime recovery waits, as the panel's `notTakingTickets` and `restartsItself` decide them.
+fn waiting_hold(state: &str, blocked: &Value) -> bool {
+    let kind = blocked.get("kind").and_then(Value::as_str).filter(|k| {
+        matches!(
+            *k,
+            "approval" | "startup" | "stopped" | "unclaimed" | "unconfirmed"
+        )
+    });
+    let reason = blocked
+        .as_str()
+        .or_else(|| blocked.get("reason").and_then(Value::as_str))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    kind == Some("unclaimed")
+        || (kind.is_none() && reason.contains("stopped picking up tickets"))
+        || (state != "exited"
+            && (kind.is_none() || kind == Some("startup"))
+            && reason
+                .split_once("kitchen restarts it ")
+                .is_some_and(|(_, after)| after.contains("when the turn ends")))
 }
 
 /// Whether an agent takes one of the Mac's places: all do but one whose process has exited,
@@ -346,6 +381,122 @@ mod tests {
         .unwrap()
     }
 
+    fn counted(state: &str, blocked: serde_json::Value) -> Counts {
+        let mut a = agent("ember", state, 0, false);
+        a.blocked = Some(blocked);
+        let mut counts = Counts::default();
+        tally(&mut counts, &a);
+        counts
+    }
+
+    #[test]
+    fn agents_not_taking_tickets_wait_instead_of_counting_as_blocked() {
+        for blocked in [
+            serde_json::json!("Claude stopped picking up tickets; ticket requeued."),
+            serde_json::json!({"reason": "Claude STOPPED PICKING UP TICKETS"}),
+            serde_json::json!({"kind": "unclaimed", "reason": "New runtime wording"}),
+            serde_json::json!({"kind": "future", "reason": "Claude stopped picking up tickets"}),
+        ] {
+            assert_eq!(
+                counted("busy", blocked.clone()),
+                Counts {
+                    other: 1,
+                    ..Counts::default()
+                },
+                "{blocked}"
+            );
+        }
+    }
+
+    #[test]
+    fn agents_that_restart_after_their_turn_wait_instead_of_counting_as_blocked() {
+        for blocked in [
+            serde_json::json!("Kitchen restarts it automatically when the turn ends."),
+            serde_json::json!({"kind": "startup", "reason": "Kitchen restarts it when the turn ends."}),
+            serde_json::json!({"kind": "future", "reason": "KITCHEN RESTARTS IT automatically\nWHEN THE TURN ENDS"}),
+        ] {
+            assert_eq!(
+                counted("blocked", blocked.clone()),
+                Counts {
+                    other: 1,
+                    ..Counts::default()
+                },
+                "{blocked}"
+            );
+        }
+    }
+
+    #[test]
+    fn exited_agents_waiting_for_their_turn_need_a_restart() {
+        for blocked in [
+            serde_json::json!("Kitchen restarts it automatically when the turn ends."),
+            serde_json::json!({"kind": "startup", "reason": "Kitchen restarts it when the turn ends."}),
+        ] {
+            assert_eq!(
+                counted("exited", blocked.clone()),
+                Counts {
+                    blocked: 1,
+                    ..Counts::default()
+                },
+                "{blocked}"
+            );
+        }
+    }
+
+    #[test]
+    fn stopped_agents_are_idle_even_when_kitchen_holds_them() {
+        for kind in ["approval", "unclaimed", "startup"] {
+            assert_eq!(
+                counted("stopped", serde_json::json!({"kind": kind})),
+                Counts {
+                    idle: 1,
+                    ..Counts::default()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_hold_needing_an_answer_still_counts_as_blocked() {
+        for blocked in [
+            serde_json::json!({"kind": "approval", "reason": "Stopped picking up tickets; Kitchen restarts it when the turn ends"}),
+            serde_json::json!({"kind": "startup", "reason": "Stopped picking up tickets"}),
+            serde_json::json!({"kind": "startup", "reason": "Its interrupted turn was never seen to end"}),
+            serde_json::json!({"kind": "startup", "reason": "Needs a restart when the turn ends"}),
+            serde_json::json!({"kind": "unconfirmed", "reason": "Kitchen restarts it when the turn ends"}),
+            serde_json::json!({"kind": "stopped", "reason": "Stopped picking up tickets"}),
+            serde_json::json!(true),
+            serde_json::json!({}),
+        ] {
+            assert_eq!(
+                counted("busy", blocked.clone()),
+                Counts {
+                    blocked: 1,
+                    ..Counts::default()
+                },
+                "{blocked}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_hold_values_leave_the_agent_working_as_in_the_panel() {
+        for blocked in [
+            serde_json::json!(null),
+            serde_json::json!(false),
+            serde_json::json!(0),
+            serde_json::json!(""),
+        ] {
+            assert_eq!(
+                counted("busy", blocked),
+                Counts {
+                    working: 1,
+                    ..Counts::default()
+                }
+            );
+        }
+    }
+
     struct MockMac {
         load: Option<String>,
         rosters: Result<Vec<Vec<AgentState>>, String>,
@@ -368,6 +519,7 @@ mod tests {
             self.0[host].rosters.clone().map(|ks| {
                 ks.into_iter()
                     .map(|agents| KitchenStatus {
+                        awaiting_release: None,
                         kitchen_id: "k".into(),
                         agents,
                     })
@@ -498,6 +650,42 @@ mod tests {
                 blocked: 0,
                 other: 2
             }
+        );
+    }
+
+    #[test]
+    fn the_fleet_read_and_text_keep_waiting_agents_out_of_the_blocked_count() {
+        let mut f = fleet();
+        let mut unclaimed = agent("ember", "busy", 2, false);
+        unclaimed.blocked = Some(serde_json::json!({"kind": "unclaimed"}));
+        let mut restarting = agent("birch", "blocked", 1, false);
+        restarting.blocked = Some(serde_json::json!({
+            "kind": "startup", "reason": "Kitchen restarts it when the turn ends."
+        }));
+        f.0.get_mut(LOCAL).unwrap().rosters = Ok(vec![
+            vec![agent("sous", "busy", 0, false), unclaimed],
+            vec![
+                restarting,
+                agent("vale", "stopped", 1, true),
+                agent("hazel", "idle", 0, true),
+            ],
+        ]);
+        let macs = read(&f).unwrap();
+        assert_eq!(
+            macs[0].agents,
+            Some(Counts {
+                working: 1,
+                idle: 1,
+                blocked: 1,
+                other: 2
+            })
+        );
+        let shown = text(&macs);
+        assert!(
+            shown.contains(
+                "  agents: 1 working, 1 idle, 1 blocked, 2 paused or other; 4 tickets queued\n"
+            ),
+            "{shown}"
         );
     }
 

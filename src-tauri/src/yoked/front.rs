@@ -192,9 +192,9 @@ impl Front {
         ids.map(String::from).collect()
     }
 
-    fn list(&self) -> Value {
-        let sessions: Vec<Value> = self
-            .roster
+    /// What each session is and does.
+    pub(super) fn listed(&self) -> Vec<Value> {
+        self.roster
             .saved()
             .map(|a| {
                 let Some(t) = self.talks.get(&a.id) else {
@@ -213,8 +213,11 @@ impl Front {
                 v["idle_secs"] = t.used.elapsed().as_secs().into();
                 v
             })
-            .collect();
-        json!({"sessions": sessions, "most": MOST})
+            .collect()
+    }
+
+    fn list(&self) -> Value {
+        json!({"sessions": self.listed(), "most": MOST})
     }
 }
 
@@ -345,6 +348,7 @@ fn start(shared: &Arc<Shared>, owner: u64, id: &str, start: Start) -> Result<Ses
             prompt: String::new(),
             model: Some(start.model.clone()),
             effort: start.effort.clone(),
+            account: None,
             role: agents::Role::Agent,
             autonomy: None,
         };

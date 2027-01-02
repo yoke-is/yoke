@@ -11,14 +11,16 @@ import { modal } from "./modal";
 const ASK = "Please find out why and help me fix it. Before you change or restart anything, tell me what it will do: starting these agents again can replace a saved one with a new one.";
 
 /** The words for agents that never started again (`failed`) or are down. They are read on the Mac the
- *  agents are on, so with `otherMac` it is Yoke, and its diagnostics, that are somewhere else. */
-export const troubleshootText = (o: { failed: boolean; otherMac: boolean }, diagnostics: string): string => {
+ *  agents are on, so with `otherMac` it is Yoke, and its diagnostics, that are somewhere else. `tried`
+ *  is there when Yoke has Start agents: what the last press said, or null before one. */
+type Trouble = { failed: boolean; otherMac: boolean; tried?: string | null };
+export const troubleshootText = (o: Trouble, diagnostics: string): string => {
   const whose = o.otherMac ? "my project's agents on this Mac" : "my project's agents";
   const wrong = o.failed ? `Yoke couldn't start ${whose} again` : `${whose[0].toUpperCase()}${whose.slice(1)} aren't running`;
-  return `I use Yoke, a Mac app that runs a team of coding agents for each project. ${wrong}, and this version of Yoke can't restart them safely yet.\n\n${ASK}\n\nDiagnostics from Yoke${o.otherMac ? ", which I run on another Mac" : " on this Mac"}:\n${diagnostics}`;
+  return `I use Yoke, a Mac app that runs a team of coding agents for each project. ${wrong}${o.tried === undefined ? ", and their Mac can't restart them safely from Yoke yet." : o.tried === null ? "." : `. I pressed Start agents, and Yoke said: "${o.tried}"`}\n\n${ASK}\n\nDiagnostics from Yoke${o.otherMac ? ", which I run on another Mac" : " on this Mac"}:\n${diagnostics}`;
 };
 
-export function openTroubleshoot(o: { failed: boolean; otherMac: boolean }) {
+export function openTroubleshoot(o: Trouble) {
   const from = controlInUse();
   const copy = copyButton(() => text.textContent!, "Copy", 16);
   copy.disabled = true;

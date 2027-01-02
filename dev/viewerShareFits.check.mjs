@@ -52,9 +52,9 @@ async function check(kind, name) {
       const picture = await onScreen(viewer.locator(":scope > img"), "the picture");
       assert.ok(Math.abs(picture.width / picture.height - width / height) < 0.05, `${at}: the picture keeps its shape, ${picture.width}x${picture.height}`);
       await page.screenshot({ path: `${out}/viewer-share-${name}-${width}x${height}${tag}.png` });
-      const last = options.getByRole("button", { name: "Copy image", exact: true });
+      const last = options.getByRole("button", { name: "Copy caption", exact: true });
       await last.scrollIntoViewIfNeeded();
-      await onScreen(last, "Copy image");
+      await onScreen(last, "Copy caption");
       // This one keeps the options open and adds a line under them.
       await options.getByRole("textbox", { name: "Caption" }).fill("A caption");
       await options.getByRole("button", { name: "Copy caption", exact: true }).click();

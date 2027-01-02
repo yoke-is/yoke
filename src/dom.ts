@@ -1,3 +1,4 @@
+import { appModals } from "./components/modal";
 // Tiny DOM helpers: the UI is plain functions that return elements.
 
 export type Child = Node | string | null | false | undefined;
@@ -13,10 +14,17 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
-export function button(label: Child | Child[], onClick: () => void, cls = ""): HTMLButtonElement {
+export function button(label: Child | Child[], onClick: (e: MouseEvent) => void, cls = ""): HTMLButtonElement {
   const b = h("button", { type: "button", class: cls }, ...(Array.isArray(label) ? label : [label]));
   b.addEventListener("click", onClick);
   return b;
+}
+
+/** A mouse press on `el` moves no focus. For a control in a pop-up that closes when focus leaves it:
+ *  WebKit focuses the nearest parent that takes focus (a thread's list, a dialog) instead of the pressed
+ *  button, so the pop-up would close before the click lands. */
+export function pressKeepsFocus(el: HTMLElement) {
+  el.addEventListener("mousedown", (e) => e.preventDefault());
 }
 
 /** Make `nodes` the children of `parent`, in order, leaving each one already in its place where it
@@ -46,8 +54,9 @@ export function mount(parent: Element, nodes: Child[]) {
  * keyed by its `data-focus-fallback`. When neither takes it because the keyed one is disabled,
  * as a button is while its own press runs, that one gets focus in the first redraw that finds
  * it enabled, unless something else took focus or a press landed anywhere meanwhile, a modal
- * opened over it, a redraw came without it, or the window went to show something else: `moved` says
- * this redraw does that.
+ * opened over it, or the window went to show something else: `moved` says this redraw does that.
+ * When a redraw comes without it, the first of its fallbacks on the page takes its place; with none
+ * there, the wait ends.
  */
 export function keepingFocus(f: () => void, moved = false) {
   const el = document.activeElement;
@@ -69,6 +78,8 @@ export function keepingFocus(f: () => void, moved = false) {
 
 /** The key of the disabled control that gets focus once a redraw finds it enabled. */
 let awaited: string | null = null;
+/** The keys to try when a redraw has taken that control away instead. */
+let instead: string[] = [];
 const stopWaiting = () => {
   awaited = null;
 };
@@ -77,6 +88,7 @@ function awaitEnabled(key: string | undefined) {
   const to = keyed(key);
   if (!key || !to?.matches(":disabled") || behindModal(to)) return;
   awaited = key;
+  instead = to.dataset.focusFallback?.split("\n") ?? [];
   document.addEventListener("focusin", stopWaiting, { once: true });
   // Clicking plain text, or a button in WebKit, moves no focus.
   document.addEventListener("pointerdown", stopWaiting, { once: true, capture: true });
@@ -84,7 +96,7 @@ function awaitEnabled(key: string | undefined) {
 
 function focusAwaited() {
   if (!awaited) return;
-  const to = keyed(awaited);
+  const to = [awaited, ...instead].map(keyed).find((el) => el);
   // A modal can open without taking focus. It ends the wait even while the control is disabled,
   // so closing it before then doesn't bring focus back.
   const behind = !!to && behindModal(to);
@@ -95,7 +107,7 @@ function focusAwaited() {
 
 /** Whether a modal is open that `el` isn't in. */
 const behindModal = (el: HTMLElement) =>
-  [...document.querySelectorAll('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')].some((m) => !m.contains(el));
+  appModals('[aria-modal="true"], dialog[open]:not([aria-modal="false"])').some((m) => !m.contains(el));
 
 /** Focus `el`, or, once a redraw replaced it, the element keyed as it was (see focusKeyed).
  *  The element that took focus, if one did. */
@@ -103,7 +115,9 @@ export function focusAgain(el: HTMLElement): HTMLElement | null {
   const tries = el.isConnected ? [el] : [el.dataset.focusKey, ...(el.dataset.focusFallback?.split("\n") ?? [])].map(keyed);
   for (const to of tries) {
     if (!to) continue;
-    // It had focus where it is now: don't scroll to it.
+    // It had focus where it is now: don't scroll to it. WebKit forgets preventScroll for a field not yet
+    // laid out where the redraw put it, and scrolls to it in the next frame, so lay it out first.
+    to.getBoundingClientRect();
     to.focus({ preventScroll: true });
     if (document.activeElement === to) return to;
   }
@@ -119,10 +133,25 @@ export function focusKeyed<T extends HTMLElement>(el: T, key: string, ...fallbac
   return el;
 }
 
+/** Run `left` when the person leaves `field`, which has a key of its own (focusKeyed). Chromium also blurs a
+ *  field that a redraw takes off the page. By the end of the redraw the field being typed in has the focus
+ *  again, itself or the one drawn in its place: only a real leave counts. */
+export function onLeave(field: HTMLElement, left: () => void) {
+  field.addEventListener("blur", () => queueMicrotask(() => {
+    const at = document.activeElement;
+    if (!document.hasFocus() || !(at instanceof HTMLElement) || at.dataset.focusKey !== field.dataset.focusKey) left();
+  }));
+}
+
 /** The element on the page now carrying `data-focus-key` `key`. */
 function keyed(key: string | undefined): HTMLElement | null {
   if (!key) return null;
   return [...document.querySelectorAll<HTMLElement>("[data-focus-key]")].find((x) => x.dataset.focusKey === key) ?? null;
+}
+
+/** Whether `el` is on the page, or a redraw put another element with its key there (see focusKeyed). */
+export function stillShown(el: HTMLElement): boolean {
+  return el.isConnected || keyed(el.dataset.focusKey) !== null;
 }
 
 export function img(src: string, cls: string, alt = ""): HTMLImageElement {

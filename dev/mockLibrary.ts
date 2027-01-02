@@ -72,7 +72,10 @@ async function imagePreview(mime: string, data: string): Promise<string | null> 
   return canvas.toDataURL("image/png");
 }
 
-type Opts = { demo: boolean; picture: () => string; pdfPage: () => string; guest: { name: string; access: string } | null; priya?: boolean };
+type Opts = { /** Whether a message the host sent, and didn't delete, lists a file whose path ends so. */ carried: (file: string) => boolean; demo: boolean; draft: boolean; picture: () => string; pdfPage: () => string; guest: { name: string; access: string } | null; priya?: boolean };
+
+/** `?library=draft`: the demo items and a sketch kept as a draft, which nothing in the app makes yet. */
+const draftItem = (picture: string): Stored => ({ item: { id: demoId(6), kind: "file", title: "Empty state idea", mime: "image/png", size: 18_400, excerpt: "", file: `${demoId(6)}.png`, sketch: true, draft: true, added_by: "AD", added_at: Date.UTC(2026, 11, 14, 17), host_added: true }, data: picture.split(",")[1] });
 
 /** `?personpanel`: two things Priya added from her Mac over the room, so this Mac doesn't decode them
  *  unasked, and a picture the host added on this Mac, under the name host_name gives. */
@@ -91,9 +94,11 @@ const OPENS = new Set(["pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "tif"
 const opens = (file?: string) => !!file && OPENS.has(/\.([^./]+)$/.exec(file)?.[1].toLowerCase() ?? "");
 
 /** An item as the core gives it to the window, with whether Open works on it. */
-const shown = (i: LibraryItem, guest: Opts["guest"]): LibraryItem => ({
+const shown = (i: LibraryItem, { guest, carried }: Opts): LibraryItem => ({
   ...i,
   opens: !guest && opens(i.file),
+  // As `mark_attached`; an invited person is told neither.
+  ...(guest ? { draft: undefined, copied_from: undefined } : i.copied_from && carried(i.copied_from.split("/").pop()!) ? { attached: true } : {}),
   ...(guest?.access === "lead" && adders.get(i.id) === "member" && { lead_edit: true }),
 });
 
@@ -101,13 +106,13 @@ const shown = (i: LibraryItem, guest: Opts["guest"]): LibraryItem => ({
 export function libraryMock(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
   const out = answer(cmd, a, opts);
   if (!["library_list", "library_add", "library_add_attachment", "library_add_sketch", "library_edit", "library_remove", "library_restore"].includes(cmd)) return out;
-  return Array.isArray(out) ? out.map((i: LibraryItem) => shown(i, opts.guest)) : shown(out as LibraryItem, opts.guest);
+  return Array.isArray(out) ? out.map((i: LibraryItem) => shown(i, opts)) : shown(out as LibraryItem, opts);
 }
 
 function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
   const id = String(a.id);
   if (!shelves.has(id)) {
-    shelves.set(id, [...(opts.demo ? demo(opts.picture()) : []), ...(opts.priya ? personPanelItems(opts.picture()) : [])]);
+    shelves.set(id, [...(opts.demo ? demo(opts.picture()) : []), ...(opts.draft ? [draftItem(opts.picture())] : []), ...(opts.priya ? personPanelItems(opts.picture()) : [])]);
     // Priya, a Collaborator, added her two over the room.
     if (opts.priya) [demoId(20), demoId(21)].forEach((i) => adders.set(i, "member"));
   }
@@ -119,15 +124,14 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
     if (adders.get(String(a.item)) !== "member") throw { kind: "invalid", message: "A Team lead can't change or remove what an Admin or the owner added" };
   }
   if (g?.access === "viewer" && cmd === "library_add") throw { kind: "invalid", message: "Viewers can only look." };
-  // The room's add carries no card: an invited person's that names one is refused, as add_ask does.
-  if (g && cmd === "library_add" && (a.item as { card?: string }).card) throw { kind: "invalid", message: "Files go on a card from the project owner's Mac only." };
   switch (cmd) {
     case "library_list":
       return shelf.map((s) => s.item).sort((x, y) => y.added_at - x.added_at);
     case "library_add": {
-      const n = a.item as { kind: LibraryItem["kind"]; title?: string; mime?: string; data?: string; text?: string; url?: string; card?: string };
+      const n = a.item as { kind: LibraryItem["kind"]; title?: string; mime?: string; data?: string; text?: string; url?: string; card?: string; follows?: string };
+      if (n.follows !== undefined && !shelf.some((s) => s.item.id === n.follows)) throw { kind: "invalid", message: "The item this follows up isn't in the Library any more. Add it without the link." };
       const itemId = demoId(100 + ++seq);
-      const base = { id: itemId, kind: n.kind, added_by: g?.name ?? "AD", added_at: Date.now(), host_added: !g, ...(n.card ? { card: n.card } : {}) };
+      const base = { id: itemId, kind: n.kind, added_by: g?.name ?? "AD", added_at: Date.now(), host_added: !g, ...(n.card ? { card: n.card } : {}), ...(n.follows ? { follows: n.follows } : {}) };
       let s: Stored;
       if (n.kind === "url") {
         if (!/^https?:\/\/[^/\s]/.test(n.url ?? "")) throw { kind: "invalid", message: "Add a web address that starts with http:// or https://." };
@@ -150,7 +154,7 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
     case "library_add_sketch": {
       const name = cmd === "library_add_sketch" ? String(a.title) : String(a.path).split("/").pop() || "file";
       const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
-      const s: Stored = { item: { id: demoId(100 + ++seq), kind: "file", title: name, mime: cmd === "library_add_sketch" || /\.png$/i.test(name) ? "image/png" : "application/octet-stream", size: 68, excerpt: "", file: name, ...(cmd === "library_add_sketch" ? { sketch: true } : {}), added_by: "AD", added_at: Date.now(), host_added: true }, data };
+      const s: Stored = { item: { id: demoId(100 + ++seq), kind: "file", title: name, mime: cmd === "library_add_sketch" || /\.png$/i.test(name) ? "image/png" : "application/octet-stream", size: 68, excerpt: "", file: name, ...(cmd === "library_add_sketch" ? { sketch: true, copied_from: `/tmp/yoke-shots/Sketch-${a.sketch}.png` } : { copied_from: String(a.path) }), added_by: "AD", added_at: Date.now(), host_added: true }, data };
       shelf.push(s);
       return s.item;
     }

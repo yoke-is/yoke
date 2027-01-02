@@ -418,16 +418,55 @@ pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), RoomErro
     .map_err(RoomError::answered)
 }
 
+#[derive(Debug, PartialEq)]
+pub enum LeaveRoom {
+    Left,
+    JoinedAgain(Option<String>),
+}
+
 /// Tell a room the signed-in guest left it, so a host who hadn't admitted them yet stops
 /// waiting on them. A member already admitted stays until the host removes them, unless the
 /// project is on the server: there it takes them out.
-pub fn leave_room(base: &str, token: &Token, room: &str) -> Result<(), String> {
-    agent()
+pub fn leave_room(
+    base: &str,
+    token: &Token,
+    room: &str,
+    membership: Option<&str>,
+) -> Result<LeaveRoom, String> {
+    let bearer = bearer(token, base)?;
+    let sent = agent()
         .post(&format!("{base}/api/rooms/{room}/leave"))
-        .set("Authorization", &bearer(token, base)?)
-        .call()
-        .map(drop)
-        .map_err(why)
+        .set("Authorization", &bearer)
+        .send_json(membership.map_or_else(
+            || serde_json::json!({}),
+            |id| serde_json::json!({"membership": id}),
+        ));
+    match sent {
+        Ok(_) => Ok(LeaveRoom::Left),
+        Err(ureq::Error::Status(409, response)) => {
+            let said: serde_json::Value = response
+                .into_json()
+                .map_err(|_| SHARING_FAILED.to_string())?;
+            if said["error"] != "joined_again" {
+                return Err(SHARING_FAILED.into());
+            }
+            let current = match said.get("membership") {
+                Some(serde_json::Value::String(id)) => Some(id.clone()),
+                Some(serde_json::Value::Null) => None,
+                // The first membership-aware relay returned only the refusal. An admitted
+                // member can recover its own current id from the project API on that relay.
+                _ => agent()
+                    .get(&format!("{base}/api/projects/{room}/members"))
+                    .set("Authorization", &bearer)
+                    .call()
+                    .ok()
+                    .and_then(|r| r.into_json::<serde_json::Value>().ok())
+                    .and_then(|v| v["membership"].as_str().map(str::to_owned)),
+            };
+            Ok(LeaveRoom::JoinedAgain(current))
+        }
+        Err(error) => Err(why(error)),
+    }
 }
 
 /// Tell a room the signed-in person just changed their name or photo, so it asks Clerk at once
@@ -601,7 +640,7 @@ fn item_share_error(error: ureq::Error) -> String {
             "This shared item is unavailable. Make a new link if the sharing service supports it."
                 .into()
         }
-        ureq::Error::Status(413, _) => "This item is too large to share as a link.".into(),
+        ureq::Error::Status(413, _) => crate::item_shares::TOO_LARGE.into(),
         error => identity(error),
     }
 }
@@ -1593,12 +1632,24 @@ impl Read<'_> {
 
 /// One look at the project for the room, without the room locked.
 fn look(room: &Mutex<HostRoom>, sous: &dyn Sous, snapshots: bool, stop: &AtomicBool) -> Gathered {
+    look_for(room, sous, snapshots, stop, SHRINK_FOR)
+}
+
+/// `look`, with `shrink_for` to make pictures smaller in.
+pub(crate) fn look_for(
+    room: &Mutex<HostRoom>,
+    sous: &dyn Sous,
+    snapshots: bool,
+    stop: &AtomicBool,
+    shrink_for: Duration,
+) -> Gathered {
     let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
     let mut found = crate::room::gather(sous, snapshots, &|beads| lock().due(beads));
-    let deadline = Instant::now() + SHRINK_FOR;
-    // Its own statement: a guard taken in `shrink`'s arguments would be held throughout.
+    let deadline = Instant::now() + shrink_for;
+    // Their own statements: a guard taken in `shrink`'s arguments would be held throughout.
     let from = lock().shown();
-    found.shrink(from, &|| {
+    let again = (found.events()).map_or_else(Default::default, |e| lock().going_again(e));
+    found.shrink(from, &again, &|| {
         stop.load(Ordering::Relaxed) || Instant::now() >= deadline
     });
     found
@@ -1919,6 +1970,8 @@ fn session(
         Ok(t) => t,
         Err(e) => return (false, Err(format!("not signed in: {e}"))),
     };
+    // When the last thing the relay is asked to answer was sent, counting sleep.
+    let mut asked = crate::yoked::work::clock();
     let mut ws = match connect(url) {
         Ok(ws) => ws,
         Err(e) => return (false, Err(e)),
@@ -2010,6 +2063,7 @@ fn session(
         }
         if pinged.elapsed() >= PING_EVERY && out.ping() {
             pinged = Instant::now();
+            asked = crate::yoked::work::clock();
             if let Err(e) = ws.send(Message::Ping(Vec::new())) {
                 return end(greeted, Err(e.to_string()));
             }
@@ -2035,7 +2089,11 @@ fn session(
                             thread.next(false);
                             tasks.next(false);
                             // Its seq marks where the backlog of what came while away ends.
-                            lock().on_frame(f, sous, members);
+                            {
+                                let mut h = lock();
+                                h.on_frame(f, sous, members);
+                                h.confirm(asked);
+                            }
                             // Announce at once, before the member list is read.
                             beat.sent(Instant::now());
                             if let Err(e) = ws.send(presence()) {
@@ -2085,7 +2143,10 @@ fn session(
                         }
                         Err(e) => eprintln!("yoke: an unreadable relay frame: {e}"),
                     },
-                    Message::Pong(_) => out.pong(),
+                    Message::Pong(_) => {
+                        out.pong();
+                        lock().confirm(asked);
+                    }
                     Message::Close(c) => {
                         if c.as_ref()
                             .is_some_and(|c| u16::from(c.code) == CLOSE_DELETED)
@@ -2186,7 +2247,7 @@ mod tests {
             ),
             (
                 "leave_room",
-                Box::new(|| leave_room(&base, &token, "r1").is_err()),
+                Box::new(|| leave_room(&base, &token, "r1", None).is_err()),
             ),
             (
                 "profile_changed",
@@ -2322,6 +2383,37 @@ mod tests {
         assert!(api
             .set_join_request("not a user", JoinStatus::Open)
             .is_err());
+    }
+
+    #[test]
+    fn a_countersigned_addition_is_put_to_the_rooms_chain() {
+        use crate::device::{DeviceKey, HostChains};
+        use crate::room::KeyRelay;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        // one-shot: a test's stand-in relay, for one request
+        std::thread::spawn(move || {
+            let (mut tcp, _) = l.accept().unwrap();
+            let _ = tx.send(read_whole(&mut tcp));
+            let reply = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n";
+            let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
+        });
+        let (host, ann) = (DeviceKey::random(), DeviceKey::random());
+        let added = HostChains::new("r1")
+            .admit_device(&host, "user_ann", ann.public(), "Ann's MacBook", 1)
+            .unwrap();
+        (Api::at(&base, "r1", tokens()))
+            .put_chain(std::slice::from_ref(&added))
+            .unwrap();
+        let asked = rx.recv_timeout(Duration::from_secs(5)).expect("a request");
+        let (head, body) = asked.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("PUT /api/rooms/r1/chain HTTP"), "{head}");
+        assert!(head.contains("Bearer host-1"), "{head}");
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body.as_object().unwrap().len(), 1);
+        assert_eq!(body["rows"], serde_json::json!([added.wire().unwrap()]));
+        assert_eq!(body["rows"][0]["device"], ann.id());
     }
 
     /// A stand-in relay that keeps each connection open and answers every request with an empty
@@ -3982,6 +4074,83 @@ mod tests {
         assert_eq!(to.as_deref(), Some("m1"));
     }
 
+    #[test]
+    fn the_window_reads_the_room_again_after_a_check_in_ask_only_when_who_is_in_changed() {
+        use crate::library_room::Ask;
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        let mut owner = sam();
+        owner.0[0].role = crate::room::RoomRole::Owner;
+        h.admit("m1", &FakeSous::default(), &owner).1.unwrap();
+        let asks = [
+            Ask::List {},
+            Ask::CheckIn {},
+            Ask::CheckIns {},
+            Ask::CheckIns {},
+            Ask::List {},
+        ]
+        .map(|a| library_ask(&h, "m1", &a));
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let told = std::sync::atomic::AtomicUsize::new(0);
+        let sous = FakeSous::default();
+        // How often the window had been told by the time each ask was answered.
+        let counts = std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                let (tcp, _) = l.accept().unwrap();
+                let mut ws = tungstenite::accept(tcp).unwrap();
+                ws.read().unwrap();
+                let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 99, "libraryUnicast": true});
+                ws.send(Message::text(hello.to_string())).unwrap();
+                ws.get_ref()
+                    .set_read_timeout(Some(Duration::from_secs(60)))
+                    .unwrap();
+                let mut sent = 0;
+                let counts = asks.each_ref().map(|ask| {
+                    sent += 1;
+                    if sent == 3 {
+                        // An old name, until the relay's list is read to check their role.
+                        room.lock().unwrap().room.members[0].name = "Samuel".into();
+                    }
+                    ws.send(Message::text(serde_json::to_string(ask).unwrap()))
+                        .unwrap();
+                    while let Ok(Message::Text(t)) = ws.read() {
+                        let f: Frame = serde_json::from_str(&t).unwrap();
+                        if f.kind == crate::library_room::REPLY_KIND {
+                            return Some(told.load(Ordering::Relaxed));
+                        }
+                    }
+                    None
+                });
+                stop.store(true, Ordering::Relaxed);
+                counts
+            });
+            run(
+                &room,
+                &sous,
+                None,
+                &owner,
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {
+                    told.fetch_add(1, Ordering::Relaxed);
+                },
+            );
+            relay.join().unwrap()
+        });
+        let counts = counts.map(|c| c.expect("no answer"));
+        let told: Vec<usize> = counts.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!(told, [0, 1, 0, 1], "check-in, new name, no news, Library");
+    }
+
     /// A project whose tasks are read once `go` says what they are.
     struct TasksFrom(Mutex<Receiver<&'static str>>, mpsc::Sender<()>);
 
@@ -4683,6 +4852,67 @@ mod tests {
             );
             relay.join().unwrap()
         })
+    }
+
+    #[test]
+    fn an_invited_owner_counts_from_the_relays_greeting_and_again_from_each_ping_it_answers() {
+        use crate::room::{is_admitted_owner, tests::FakeMembers, RoomRole};
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        let mut members: FakeMembers = sam();
+        members.0[0].role = RoomRole::Owner;
+        h.room.members = members.0.clone();
+        let id = h.room.members[0].id.clone();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut at = h.room.clone();
+        at.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&at);
+        let project = h.room.project.clone();
+        let owner = || is_admitted_owner(d.path(), &project, &id);
+        h.confirm(0);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let within = |secs| {
+            let until = Instant::now() + Duration::from_secs(secs);
+            while !owner() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            owner()
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let (tcp, _) = l.accept().unwrap();
+                let mut ws = tungstenite::accept(tcp).unwrap();
+                ws.read().unwrap();
+                let hello = r#"{"v":1,"type":"hello","member":"host","role":"host","admitted":true,"seq":0}"#;
+                ws.send(Message::text(hello)).unwrap();
+                // Reading answers the host's pings.
+                while ws.read().is_ok() {}
+            });
+            let asked = s.spawn(|| {
+                let greeted = within(10);
+                room.lock().unwrap().confirm(0);
+                let old = owner();
+                let answered = within(PING_EVERY.as_secs() + 10);
+                stop.store(true, Ordering::Relaxed);
+                (greeted, old, answered)
+            });
+            run(
+                &room,
+                &sous,
+                None,
+                &members,
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+            assert_eq!(asked.join().unwrap(), (true, false, true));
+        });
     }
 
     #[test]

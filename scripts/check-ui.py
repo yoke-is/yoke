@@ -8,8 +8,10 @@ import contextlib
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import socket
+import shlex
 import subprocess
 import sys
 import time
@@ -33,18 +35,19 @@ def wait_for(child, timeout):
 
 def stop(child):
     # An unreaped live child pins its PID/group identity. Never find a process by port or name.
+    # macOS answers killpg with PermissionError when that child has exited since the poll.
     if child is None or child.poll() is not None:
         return
     try:
         os.killpg(child.pid, signal.SIGTERM)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
     try:
         wait_for(child, 3)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
         wait_for(child, 3)
 
@@ -81,6 +84,40 @@ def server_log(log, limit=8192):
         return
     if text:
         print(f"Dev server output{' (its end)' if size > limit else ''}:\n{text}", file=sys.stderr, flush=True)
+
+
+# check-ui's exit status for a check that didn't pass while files changed under it (EX_TEMPFAIL: try again).
+INVALID = 75
+
+
+def source_changes(log, repo):
+    """The files Vite named when it updated or reloaded pages, or itself, after a source file changed."""
+    try:
+        text = os.pread(log.fileno(), os.fstat(log.fileno()).st_size, 0).decode(errors="replace")
+    except OSError:
+        return []
+    text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+    named = re.findall(r"\[vite\] (?:\(client\) )?(?:"
+                       r"(?:page reload|hmr update) (.+?)(?: \(x\d+\))?$"
+                       r"|(.+) changed, restarting server"
+                       r"|changed tsconfig file detected: (.+) - Clearing cache)", text, re.M)
+    return list(dict.fromkeys(file.split("?")[0].removeprefix(f"{repo}/").lstrip("/") for found in named for file in "".join(found).split(", ")))
+
+
+def judged(result, log, repo):
+    """The run's exit status, once it is known whether the page's sources changed under it."""
+    changed = source_changes(log, repo)
+    if not changed:
+        return result
+    files = ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else "")
+    if result == 0:
+        print(f"Source files changed while this check ran, and Vite updated its page ({files}). It passed, but not on one "
+              "version of the code: run it again before you count on it.", file=sys.stderr, flush=True)
+        return 0
+    print(f"INVALID RUN: source files changed while this check ran, and Vite updated or reloaded its page ({files}). "
+          f"Don't read its result ({result}) as a bug in the app: run it again while nothing edits this checkout, "
+          "or from a worktree of its own.", file=sys.stderr, flush=True)
+    return INVALID
 
 
 def chromium_path(repo):
@@ -195,6 +232,23 @@ def node_too_old(repo):
     return None
 
 
+def zero_explained(repo, command, base, timeout=120, startup_timeout=30, **_options):
+    """Whether the command shows what its exit status 0 on `base` means; says so when it may mean nothing."""
+    if "SHOT_TAG=after" in command:
+        return True  # Its own tag wins, so nothing was skipped.
+    scripts = [arg for arg in command if Path(arg).suffix in (".mjs", ".js", ".cjs", ".ts", ".mts", ".py", ".sh") and (repo / arg).is_file()]
+    for script in scripts:
+        text = (repo / script).read_text(errors="replace")
+        if "SHOT_TAG" in text and re.search(r"""(?:[!=]==?|startsWith\(|includes\()\s*["'`]-?(?:before|after)["'`]""", text):
+            limits = "".join(f" {flag} {value:g}" for flag, value, default in (
+                ("--timeout", timeout, 120), ("--startup-timeout", startup_timeout, 30)) if value != default)
+            print(f"That 0 on {base} may mean nothing: {script} does something else when SHOT_TAG=before, so it may have skipped its asserts there. "
+                  f"To run them on {base}: python3 scripts/check-ui.py{limits} --base {base} -- env SHOT_TAG=after {shlex.join(command)} "
+                  "(give it another output folder: both sides save under the after names)", flush=True)
+            return True
+    return bool(scripts)
+
+
 def check(repo, command, timeout=120, startup_timeout=30, port=None, server_command=None, site=None, env=None,
           log_dir=None, name="check"):
     return run_check(repo, command, timeout, startup_timeout, port, server_command, site, env, log_dir, name)[0]
@@ -246,11 +300,11 @@ def run_check(repo, command, timeout=120, startup_timeout=30, port=None, server_
         result = wait_for(checker, timeout)
         if result != 0:
             server_log(log)
-        return (result if result >= 0 else 128 - result), True
+        return judged(result if result >= 0 else 128 - result, log, repo), True
     except subprocess.TimeoutExpired:
         print("UI check timed out; stopping its owned children", file=sys.stderr)
         server_log(log)
-        return 124, True
+        return judged(124, log, repo), True
     except NotStarted as error:
         print(str(error), file=sys.stderr)
         server_log(log)
@@ -268,11 +322,19 @@ def run_check(repo, command, timeout=120, startup_timeout=30, port=None, server_
             log.close()
         if kept:
             kept.close()
-            print(f"Full output of this run: {kept.name} (dev server: {log.name})", flush=True)
+            # The reader may be gone, as when a terminal closes; that mustn't make a stopped run a failed one.
+            with contextlib.suppress(OSError, ValueError):
+                print(f"Full output of this run: {kept.name} (dev server: {log.name})", flush=True)
 
 
 def compare(repo, command, base, **options):
-    """Run the check on this checkout (SHOT_TAG=after), then on `base`'s files (SHOT_TAG=before).
+    return compare_both(repo, command, base, **options)[0]
+
+
+def compare_both(repo, command, base, **options):
+    """compare(), and whether either run failed: (exit status, failed).
+
+    Run the check on this checkout (SHOT_TAG=after), then on `base`'s files (SHOT_TAG=before).
 
     The check script still runs from this checkout; only the page Vite serves comes from `base`,
     exported to a temporary folder that shares this checkout's node_modules. The after run's
@@ -281,7 +343,7 @@ def compare(repo, command, base, **options):
                            capture_output=True, text=True)
     if found.returncode != 0:
         print(f"--base {base}: not a commit in {repo}", file=sys.stderr)
-        return 1
+        return 1, True
     if "SHOT_TAG" in os.environ:
         print(f"SHOT_TAG={os.environ['SHOT_TAG']} from your shell is ignored: --base names the runs after and before.",
               file=sys.stderr, flush=True)
@@ -295,13 +357,16 @@ def compare(repo, command, base, **options):
               "a case that needs this checkout's mock can't go red there. Mutation-check it instead (undo the fix, keep the mock), "
               "and make the check fail when its premise didn't hold.", flush=True)
     after, after_started = run_check(repo, command, env={"SHOT_TAG": "after"}, name="after", **options)
+    if after == INVALID:
+        print(f"The run on this checkout doesn't count, so {base} wasn't tried", flush=True)
+        return after, True
     with tempfile.TemporaryDirectory(prefix="check-ui-base-") as folder:
         archive = subprocess.Popen(["git", "-C", str(repo), "archive", found.stdout.strip()], stdout=subprocess.PIPE)
         untar = subprocess.run(["tar", "-x", "-C", folder], stdin=archive.stdout)
         archive.stdout.close()
         if archive.wait() != 0 or untar.returncode != 0:
             print(f"--base {base}: couldn't export its files", file=sys.stderr)
-            return 1
+            return 1, True
         if (repo / "node_modules").exists():
             os.symlink(repo / "node_modules", Path(folder) / "node_modules")
         print(f"Before ({base}):", flush=True)
@@ -311,13 +376,13 @@ def compare(repo, command, base, **options):
     missing = [side for side, started in (("this checkout", after_started), (base, before_started)) if not started]
     if missing:
         print(f"Vite didn't start on {' or '.join(missing)}, so nothing was compared", flush=True)
-        return after or 1
+        return after or 1, True
     print(f"Check exited {after} on this checkout and {before} on {base}", flush=True)
-    if before == 0:
+    if before == 0 and not zero_explained(repo, command, base, **options):
         # One that skips its asserts under SHOT_TAG=before exits 0 whatever the base does.
         print("A check that skips its asserts when SHOT_TAG=before also exits 0 there, "
               "so read its before shots rather than that status.", flush=True)
-    return after
+    return after, after != 0 or before != 0
 
 
 def main():
@@ -328,7 +393,8 @@ def main():
     parser.add_argument("--base", metavar="REF",
                         help="also run the check against REF's files (e.g. origin/main), for before shots")
     parser.add_argument("--log-dir", type=Path, metavar="DIR",
-                        help="keep each run's full output here (default: a new folder under the temp dir); "
+                        help="keep each run's full output here (default: a new folder under the temp dir, "
+                             "removed unless the check fails); "
                              "the check's stdout and stderr go to one file, in order, and show on stdout")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="-- followed by a headless check command")
     args = parser.parse_args()
@@ -347,19 +413,38 @@ def main():
         raise SystemExit(128 + signum)
     previous = {item: signal.signal(item, interrupted) for item in signals
                 if signal.getsignal(item) != signal.SIG_IGN}
-    log_dir = args.log_dir or Path(tempfile.mkdtemp(prefix="check-ui-logs-"))
-    log_dir.mkdir(parents=True, exist_ok=True)
-    hint = browser_hint(chromium_path(args.repo.resolve()), os.environ)
-    if hint:
-        print(hint, file=sys.stderr, flush=True)
+    own_logs = failed = None
     try:
+        log_dir = args.log_dir or Path(tempfile.mkdtemp(prefix="check-ui-logs-"))
+        own_logs = None if args.log_dir else log_dir
+        log_dir.mkdir(parents=True, exist_ok=True)
+        hint = browser_hint(chromium_path(args.repo.resolve()), os.environ)
+        if hint:
+            print(hint, file=sys.stderr, flush=True)
         # Taken before any deadline starts, so waiting for a slot can't time a check out.
         with slot(f"check-ui {args.repo.resolve()}"):
             if args.base:
-                return compare(args.repo.resolve(), command, args.base, timeout=args.timeout,
-                               startup_timeout=args.startup_timeout, log_dir=log_dir)
-            return check(args.repo.resolve(), command, args.timeout, args.startup_timeout, log_dir=log_dir)
+                result, failed = compare_both(args.repo.resolve(), command, args.base, timeout=args.timeout,
+                                              startup_timeout=args.startup_timeout, log_dir=log_dir)
+            else:
+                result = check(args.repo.resolve(), command, args.timeout, args.startup_timeout, log_dir=log_dir)
+                failed = result != 0
+        return result
+    except Exception:
+        failed = True
+        raise
     finally:
+        # The logs are there to read a failure after it scrolled by, so only a failed run's stay. With
+        # --base, one that fails on the base counts too: which assert went red there is the point.
+        for signum in previous:
+            signal.signal(signum, signal.SIG_IGN)
+        wrote = own_logs is not None and own_logs.is_dir() and any(own_logs.iterdir())
+        if own_logs and not (failed and wrote):
+            shutil.rmtree(own_logs, ignore_errors=True)
+            if wrote:
+                why = "it was stopped" if failed is None else "the check passed"
+                with contextlib.suppress(OSError, ValueError):
+                    print(f"Removed this run's logs, as {why}; --log-dir DIR keeps them.", flush=True)
         for signum, handler in previous.items():
             signal.signal(signum, handler)
 

@@ -186,7 +186,7 @@ mod tests {
         };
         said(d.path(), "p", NOW, "a", as_role(Role::Agent));
         said(d.path(), "p", NOW, "b", as_role(Role::Notice));
-        said(d.path(), "p", NOW, "c", Author::guest("m-megan", "Megan"));
+        said(d.path(), "p", NOW, "c", Author::guest("m-tamsin", "Tamsin"));
         let peer = |name: &str, person| AgentPeer {
             name: name.into(),
             project: "p".into(),
@@ -286,6 +286,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let quiet = |now| read(d.path(), "p", now).unwrap().quiet;
         assert!(!quiet(NOW), "no log says nothing about the week");
+        let old = Fact::new(NOW / 1000, "start_agents", "x".into(), Actor::agent("a"));
+        audit::record(d.path(), "p", &[old]).unwrap();
+        assert!(!quiet(NOW), "a time in seconds isn't 1970");
         said(
             d.path(),
             "p",
