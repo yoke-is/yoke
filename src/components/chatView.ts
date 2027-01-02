@@ -10,7 +10,7 @@ import { agentChatLog, agentChatMac, agentChatMacs, agentPreview, interleaveByTi
 import { AGENT_LINE } from "../epicDiscussionLogic";
 import { openAgentChatLog } from "./agentChatLogPanel";
 import { chatPreferencePerson } from "../agentChatPreference";
-import { agentPill, agentReferences, pillWords, repaintAgentPills } from "./agentReference";
+import { agentPill, agentReferences, pillWords, repaintAgentPills, spacedAgentAt } from "./agentReference";
 import { mentionedAgent, seenAgents, type MentionWorld } from "../agentMentionLogic";
 import { agents } from "../agents";
 import { readsSame, setClocks } from "../arrivalRedraw";
@@ -2122,7 +2122,7 @@ export function sentWords(p: Project, body: string, roster: Mentionable[], scope
   const marked = (source ? spacedNameRuns(source, people()) : [body]).map((run) => {
     const text = body.slice(at, (at += (typeof run === "string" ? run : run.text).length));
     if (typeof run !== "string") return mark(text, run.mention);
-    return splitMentions(text, roster).map((r) => (r.mention ? mark(r.text) : r.text)).join("");
+    return handleRuns(p, text, roster).map((r) => (r.mention ? mark(r.text) : r.text)).join("");
   }).join("");
   const markedMention = new RegExp(`${marker}(\\d+)${marker}`, "g");
   const literal = (run: string) => run.replace(markedMention, (_, index) => handles[Number(index)].text);
@@ -2783,19 +2783,38 @@ function channelRuns(p: Project, text: string): (Node | string)[] {
   });
 }
 
+/** The names `text` writes with an @ of agents `p` has had: an agent's own and the one it was given, which
+ *  are kept after it goes. Only those written, or an agent new to the project would have every message
+ *  with an @ made again. */
+const namesHad = (p: Project, text: string) => {
+  const written = text.toLowerCase();
+  return read(() => [...seenAgents(p.id, chat.threads.get(p.id) ?? [])].flatMap((name) => [...new Set([name, displayName(name, agents.aliases[p.id])])]).filter((name) => written.includes(`@${name.toLowerCase()}`)));
+};
+
+/** `text` split around the @handles in it. One that is only the first word of an agent's whole name
+ *  ("@Fern Helper", with a Fern here too) stays text, for `agentRuns` to draw by that name. */
+function handleRuns(p: Project, text: string, known: Mentionable[]): { text: string; mention: boolean }[] {
+  const runs = splitMentions(text, known);
+  if (!runs.some((run) => run.mention)) return runs;
+  const spaced = spacedAgentAt(p, text, rosterOf(p), agents.aliases[p.id], namesHad(p, text));
+  const out: typeof runs = [];
+  let at = 0;
+  for (const run of runs) {
+    const mention = run.mention && !spaced(at);
+    at += run.text.length;
+    const last = out[out.length - 1];
+    if (mention || !last || last.mention) out.push({ text: run.text, mention });
+    else last.text += run.text;
+  }
+  return out;
+}
+
 /** Decorate only prose left over after task, memory and message references. An agent that has left
- *  is named by its own name or the one it was given, which are kept after it goes. The whole names
- *  of `people` stay text. */
+ *  is named by any name in `namesHad`. The whole names of `people` stay text. */
 function agentRuns(p: Project, runs: (Node | string)[], people = wholeNamesOnce(p)): (Node | string)[] {
-  const status = state.status.get(p.id);
-  const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
-  // Only those named here, or an agent new to the project would have every message with an @ made again.
-  const had = (run: string) => {
-    const written = run.toLowerCase();
-    return read(() => [...seenAgents(p.id, chat.threads.get(p.id) ?? [])].flatMap((name) => [...new Set([name, displayName(name, agents.aliases[p.id])])]).filter((name) => written.includes(`@${name.toLowerCase()}`)));
-  };
+  const roster = rosterOf(p);
   const isPerson = (name: string) => people().some((m) => [m.handle, m.label].some((n) => handleKey(n) === handleKey(name)));
-  const named = (run: string) => agentReferences(p, run, roster, agents.aliases[p.id], openAgentPanel, run.includes("@") ? had(run) : [], isPerson);
+  const named = (run: string) => agentReferences(p, run, roster, agents.aliases[p.id], openAgentPanel, run.includes("@") ? namesHad(p, run) : [], isPerson);
   return runs.flatMap((run) => (typeof run === "string" ? channelRuns(p, run) : [run]))
     .flatMap((run) => typeof run === "string" ? spacedNameRuns(run, people(), true).flatMap((r) => (typeof r === "string" ? named(r) : [r.text])) : [run]);
 }
@@ -2809,7 +2828,7 @@ function mentionRuns(p: Project, runs: (Node | string)[], known: () => Mentionab
     const people = shownPeople(whole(), known());
     return spacedNameRuns(run, whole()).flatMap((spaced) => {
       if (typeof spaced !== "string") return [personMentionPill(p, spaced.mention, spaced.text)];
-      return splitMentions(spaced, known()).map(({ text, mention }) => {
+      return handleRuns(p, spaced, known()).map(({ text, mention }) => {
         if (!mention) return text;
         const handle = text.slice(1);
         const person = people.find((k) => handleKey(k.handle) === handleKey(handle));
