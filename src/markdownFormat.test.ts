@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatSpans, parseMarkdown, previewWords, type Block, type Inline, withoutStrikes } from "./markdown";
+import { formatSpans, parseMarkdown, previewWords, type Block, type Inline } from "./markdown";
 
 /** Each span as its kind, its opening marker, its words and its closing marker. */
 const show = (s: string) => formatSpans(s).map((f) => [f.kind, s.slice(f.start, f.start + f.open), s.slice(f.start + f.open, f.end - f.close), s.slice(f.end - f.close, f.end)]);
@@ -41,6 +41,13 @@ describe("formatSpans: where a draft will show formatted once sent", () => {
     expect(show("| *a | b* |\n|---|---|\n| **c** | d |\nafter")).toEqual([["table", "", "| *a | b* |\n|---|---|\n| **c** | d |\nafter", ""], ["strong", "**", "c", "**"]]);
   });
 
+  it.each([
+    "~~a\n![diagram](data:image/png;base64,iVBORw0KGgo=)\nb~~",
+    "~~a\r\n- item\r\nb~~",
+  ])("ends a paragraph before an image or CRLF list: %s", (source) => {
+    expect(formatSpans(source).filter((s) => s.kind === "del")).toEqual([]);
+  });
+
   it("finds as many of each as the message draws, whatever is typed", () => {
     const bits = ["**", "*", "_", "~~", "~", "`", "a", "b c", " ", "\n", "\n\n", "- ", "1. ", "# ", "> ", "```", "|", "|---|---|", "[x](https://a.is)", "\\", "  "];
     let seed = 7;
@@ -73,9 +80,9 @@ describe("formatSpans: where a draft will show formatted once sent", () => {
 });
 
 it("gives a preview the words a message strikes out, without their marks", () => {
-  const preview = (text: string) => previewWords(withoutStrikes(text));
+  const preview = (text: string) => previewWords(text);
   expect(preview("~~old~~ **new**, ~/a and ~/b, a ~~ b ~~ c")).toBe("old new, ~/a and ~/b, a ~~ b ~~ c");
   expect(preview("~~move ~/a to ~/b~~ and ~~~c~~~")).toBe("move ~/a to ~/b and ~~~c~~~");
-  expect(preview("> - **~~old~~** and ~~two *words*~~")).toBe("- old and two words");
-  expect(withoutStrikes("Run `a ~~b~~ c`, then ~~stop~~")).toBe("Run `a ~~b~~ c`, then stop");
+  expect(preview("> - **~~old~~** and ~~two *words*~~")).toBe("old and two words");
+  expect(preview("Run `a ~~b~~ c`, then ~~stop~~")).toBe("Run a ~~b~~ c, then stop");
 });

@@ -155,7 +155,7 @@ function testsIn(f: Filters, { events, messages, v }: Searched) {
   };
   const tests: ((m: MessageHit) => boolean)[] = [(m) => isReply(m.key) || !byId.get(turnOf(m.key))?.copy];
   if (f.on.has("mine")) tests.push(mine);
-  if (f.on.has("link")) tests.push((m) => /https?:\/\/[^\s/?#]/i.test(m.text));
+  if (f.on.has("link")) tests.push((m) => [m.text, ...(m.links ?? [])].some(text => /https?:\/\/[^\s/?#]/i.test(text)));
   if (f.on.has("thread")) tests.push((m) => rootOf(m) !== null);
   if (f.on.has("inbox")) {
     const listed = listedKeys(v.inbox, events, byId);

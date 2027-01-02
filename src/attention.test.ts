@@ -130,6 +130,15 @@ describe("firstLine", () => {
     expect(firstLine("re: epic-ep1 what next?\nmore")).toBe("re: epic-ep1 what next?");
     expect(firstLine("re: pricing\nmore")).toBe("re: pricing");
   });
+  it.each([
+    ["~~# hi~~", "# hi"],
+    ["~~`a`~~`b`", "ab"],
+    ["`~~x~~`", "~~x~~"],
+    ["https://x.is/*a*", "https://x.is/*a*"],
+    ["~~a\nb~~", "a"],
+  ])("keeps the rendered first line of %s", (text, words) => {
+    expect(firstLine(text)).toBe(words);
+  });
 });
 
 it("a task's news is said in the window while Yoke is in front, and in a banner otherwise", () => {
@@ -714,4 +723,11 @@ it("urgent warnings override quiet without pretending to require a reply", async
   expect(isQuiet(text)).toBe(false); expect(isUrgent(text)).toBe(true); expect(needsAnswer(text)).toBe(false);
   expect(itemsIn([sent("warning"), reply("warning", text)], HOST)).toHaveLength(1);
   expect(itemsIn([{ type: "sent", id: "guest", at: 1, to: "Y", label: "AD", author: sam, text: "<!-- yoke:quiet -->\nA person's message." }], HOST)).toHaveLength(1);
+});
+
+it("a picture beside multiline formatted words keeps the parsed banner words", () => {
+  expect(firstLine("<!-- yoke:needs-answer -->\n![Totals](data:image/png;base64,iVBORw0KGgo=)\n**Ship the fix\nbefore Friday?**")).toBe("Ship the fix");
+});
+it("a picture boundary does not join formatting across paragraphs", () => {
+  expect(firstLine("**Ship the fix\n![Totals](data:image/png;base64,iVBORw0KGgo=)\nbefore Friday?**")).toBe("**Ship the fix");
 });

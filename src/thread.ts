@@ -14,7 +14,7 @@ import { quotesImessage, withoutImessageMark } from "./imessageLogic";
 import { beadIdsIn } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
-import { closesCodeFence, codeFenceMarker, parseMarkdown, type Block, type Inline } from "./markdown";
+import { inlineText, closesCodeFence, codeFenceMarker, parseMarkdown, type Block, type Inline } from "./markdown";
 
 /** Who sent a message. Lines recorded before authors existed are the host's. */
 export interface Author {
@@ -1650,10 +1650,7 @@ function asRead(text: string): string {
   return parseMarkdown(text).flatMap(blockRuns).map(inlineText).join(" ");
 }
 
-/** The text `xs` reads as. */
-export function inlineText(xs: Inline[]): string {
-  return xs.map((x) => (x.kind === "text" || x.kind === "code" ? x.text : inlineText(x.children))).join("");
-}
+export { inlineText } from "./markdown";
 
 /** Whether `text`'s words name `id` as a whole bead id. One only in a link's address doesn't count. */
 export function namesBead(text: string, id: string): boolean {

@@ -5,9 +5,9 @@ import { listen } from "@tauri-apps/api/event";
 import { call, inboxShown, select, setMode, setView, showNotice, state } from "./app";
 import { speaksToAgent, type AgentNames } from "./addressedLogic";
 import { conciergeName } from "./agentLogic";
+import { previewWords, readImageLine } from "./markdown";
 import { GENERAL } from "./channelsLogic";
 import { toast } from "./components/toast";
-import { readImageLine } from "./markdown";
 import { mentionsAny } from "./peopleMentionLogic";
 import type { Project } from "./logic";
 import { drawnPlaces } from "./thread";
@@ -119,16 +119,19 @@ const unprefixed = (line: string) => line.replace(/^\s*(?:(?:#+|[-*>]|\d+[.)])\s
 /** Whether a line of a message is a picture's code, which is never words to read. */
 export const isPictureLine = (line: string) => readImageLine(unprefixed(line)) !== null;
 
+/** A message's nonempty plain lines, parsed together so formatting can span line breaks. */
+export function previewLines(text: string, max = 140): string[] {
+  const words = stripMarkers(text).replace(REF_LINE, "").split("\n").map(l => isPictureLine(l) ? "" : l).join("\n");
+  return previewWords(words)
+    .split("\n").map(l => l.trim()).filter(l => l && !l.startsWith("<!--"))
+    .map(l => l.length > max ? `${l.slice(0, max - 1).trimEnd()}…` : l);
+}
+
 /** A message's first line or heading, as plain text short enough for a banner. One that is only
  *  pictures is named by its first. */
 export function firstLine(text: string, max = 140): string {
-  const lines = stripMarkers(text).replace(REF_LINE, "").split("\n").map(unprefixed);
-  const picture = lines.map(readImageLine).find((p) => p);
-  const line =
-    lines
-      .filter((l) => !readImageLine(l))
-      .map((l) => l.replace(/[*_`]/g, "").trim())
-      .find((l) => l && !l.startsWith("<!--")) ?? (picture ? ("alt" in picture && picture.alt ? `Picture: ${picture.alt}` : "Picture") : "");
+  const picture = stripMarkers(text).replace(REF_LINE, "").split("\n").map(unprefixed).map(readImageLine).find(p => p);
+  const line = previewLines(text, max)[0] ?? (picture ? ("alt" in picture && picture.alt ? `Picture: ${picture.alt}` : "Picture") : "");
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
 }
 

@@ -592,6 +592,16 @@ it("doesn't open a question with your own name: the Inbox is yours", async () =>
   expect(rows.some((r: string | null) => r?.includes("DROdio"))).toBe(false);
 });
 
+it.each([
+  ["**Ship the fix\nbefore Friday?**", "Ship the fix"],
+  ["~~Ship the fix\nbefore Friday?~~", "Ship the fix"],
+  ["`~~Moss~~\nkeep it`", "~~Moss~~"],
+  ["[A] @Ana,\n**Ship the fix\nbefore Friday?**", "[A] Ship the fix"],
+])("reads the whole message before choosing an Inbox line: %s", async (text, expected) => {
+  const { inboxLine } = await import("./inboxView");
+  expect(inboxLine(text, ["Ana"])).toBe(expected);
+});
+
 it("skips a row's line that is only a greeting of you, and keeps the words' own case", async () => {
   const { inboxLine } = await import("./inboxView");
   expect(inboxLine("<!-- yoke:needs-answer -->\n@DROdio\n\nnpm test fails on main: retry?", ["DROdio"])).toBe("npm test fails on main: retry?");
@@ -1284,4 +1294,9 @@ it("a Needs you row hides markers and shows its picture under its words", async 
   expect(rows.map((r) => r.querySelector("img")?.getAttribute("src"))).toEqual(["data:image/png;base64,iVBORw0KGgo=", "data:image/png;base64,iVBORw0KGgo=", undefined]);
   // The picture is a button of its own, which a button can't hold.
   expect(rows[0].querySelector(".inbox-item .message-image")).toBeNull();
+});
+
+it("a picture and greeting before multiline bold keep the Inbox question plain", async () => {
+  const { inboxLine } = await import("./inboxView");
+  expect(inboxLine("<!-- yoke:needs-answer -->\n![Totals](data:image/png;base64,iVBORw0KGgo=)\n@Dan\n**Ship the fix\nbefore Friday?**", ["Dan"])).toBe("Ship the fix");
 });

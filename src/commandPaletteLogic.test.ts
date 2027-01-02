@@ -91,3 +91,18 @@ it("finds a message by the marks inside its code, and shows them", () => {
   const hits = messageMatches([{ id: "p" }], new Map([["p", events]]), "*.ts");
   expect(hits.map((m) => m.text)).toEqual(['Run find -name "*.ts" -o -name "*.rs"']);
 });
+
+it.each([
+  ["~~# hi~~", "hi", "# hi"],
+  ["~~`a`~~`b`", "ab", "ab"],
+  ["`~~x~~`", "~~x~~", "~~x~~"],
+  ["https://x.is/~~a~~", "x.is", "https://x.is/~~a~~"],
+])("searches and previews the rendered words of %s", (text, query, words) => {
+  const events: ChatEvent[] = [{ type: "sent", id: "preview", at: 1, text, to: "p", label: "AP" }];
+  expect(messageMatches([{ id: "p" }], new Map([["p", events]]), query).map((m) => m.text)).toEqual([words]);
+});
+
+it("finds a Markdown link by its destination while previewing its label", () => {
+  const events: ChatEvent[] = [{ type: "sent", id: "linked", at: 1, text: "Opened [PR 12](https://github.com/example/project/pull/12)", to: "p", label: "AP" }];
+  expect(messageMatches([{ id: "p" }], new Map([["p", events]]), "github.com pull/12").map(m => m.text)).toEqual(["Opened PR 12"]);
+});
