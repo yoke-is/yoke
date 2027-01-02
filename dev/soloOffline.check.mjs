@@ -58,6 +58,7 @@ const SERVER = {
 // Mac's own projects. check_in is left out on purpose: it tells the people in a shared project that the
 // person is there, so a project nobody shares never calls it.
 const LOCAL = new Set(`
+  node_backup
   accounts_list add_project agent_aliases agent_brief agent_hire agent_last_move agent_models
   agent_prompts app_mode app_version auth_available autoscale_kept autoscale_state bd_mirror_now
   bead_activity bead_blocked_comments beads_list build_cleanup_state channels_list chat_history chat_outbox chat_poll

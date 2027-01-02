@@ -11,6 +11,7 @@
 //! sessions that only talk, for a person's first reply ([`front`]), which global `stop` ends too.
 
 pub mod agents;
+pub mod backup;
 pub mod budget;
 pub mod call;
 pub mod caller;
@@ -193,6 +194,10 @@ pub fn run(
             stop_agent(shared, agent)
         }
         "agent.autonomy" => match agent_autonomy(shared, params) {
+            Ok(text) => (State::Done, text),
+            Err(e) => (State::Failed, e),
+        },
+        "work.public" => match backup::answer(shared, params) {
             Ok(text) => (State::Done, text),
             Err(e) => (State::Failed, e),
         },
@@ -1011,10 +1016,22 @@ impl agents::Tools for NodeTools {
     }
 
     fn take(&self, by: &Agent, task: &str) -> Result<(), String> {
-        work::take(&self.0, by, task)
+        self.0.lock().backup.telling(&by.id);
+        let took = work::take(&self.0, by, task);
+        if took.is_err() {
+            self.0.lock().backup.told(&by.id);
+        }
+        took
+    }
+
+    fn earlier(&self, by: &Agent, task: &str) -> Value {
+        let earlier = work::earlier(&self.0, by, task);
+        self.0.lock().backup.told(&by.id);
+        earlier
     }
 
     fn finish(&self, by: &Agent, task: &str) -> Result<(), String> {
+        backup::last(&self.0, by, task);
         work::finish(&self.0, by, task)
     }
 

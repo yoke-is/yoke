@@ -946,6 +946,51 @@ fn end_started(dir: &Path, id: &str) -> String {
     }
 }
 
+/// How far `project`'s agents' work is saved to its git remote, as `work.backup` gives it. Null
+/// on a Mac with no node, or from one too old to save any: while everything is stopped, that one
+/// refuses this for the Stop, which a node that knows it never does. A node that died left what it
+/// saved unknown.
+pub fn backup(home: &Path, project: &str) -> Result<Value, String> {
+    let asked = json!({"project": project});
+    match ask(&contract::dir(home), "work.backup", asked) {
+        Ok(body) => Ok(Value::Object(body)),
+        Err(e) if e == NOT_RUNNING && !died(home) => Ok(Value::Null),
+        Err(e) if doesnt_know(&e, "work.backup") => Ok(Value::Null),
+        Err(e) if e.strip_prefix(REFUSED) == Some(crate::yoked::server::STOPPED) => Ok(Value::Null),
+        Err(e) => Err(e),
+    }
+}
+
+/// The audit log's line of the owner's answer to where agents' work may go.
+pub fn backup_answer(owner: &str, remote: &str, allow: bool) -> crate::audit::Fact {
+    let (kind, said) = if allow {
+        let said = "Let agents' commits be saved to";
+        (
+            "share",
+            format!("{said} {remote}, where anyone may be able to read them"),
+        )
+    } else {
+        (
+            "stop",
+            format!("Chose not to save agents' commits to {remote}"),
+        )
+    };
+    let actor = crate::audit::Actor {
+        name: owner.into(),
+        kind: "person".into(),
+        id: None,
+    };
+    crate::audit::Fact::now(kind, said, actor)
+}
+
+/// Tell the node whether `project`'s agents' work may go to `remote`.
+pub fn backup_public(home: &Path, project: &str, remote: &str, allow: bool) -> Result<(), String> {
+    let answer = json!({"project": project, "remote": remote, "allow": allow});
+    ask(&contract::dir(home), "work.public", answer)
+        .map(|_| ())
+        .map_err(|e| e.strip_prefix(REFUSED).map_or(e.clone(), str::to_string))
+}
+
 /// Whether `folder` is `project` or inside it, by their real paths: an agent started for a
 /// project works there, never elsewhere.
 pub fn inside(folder: &Path, project: &Path) -> bool {
@@ -2861,7 +2906,7 @@ mod tests {
     fn the_update_still_runs_while_a_stop_waits_to_go_again() {
         let d = tempfile::tempdir().unwrap();
         // A node that crashed: its socket is left, and nothing listens on it.
-        drop(UnixListener::bind(d.path().join(contract::CALL_SOCKET)).unwrap());
+        a_dead_socket(d.path());
         let (tx, calls) = std::sync::mpsc::channel();
         // Retries far apart, so the Stop is waiting to go again for the whole test.
         let retry = (Duration::from_secs(30), Duration::from_secs(60));
@@ -3641,7 +3686,7 @@ mod tests {
     fn a_stop_names_a_node_that_crashed_logs_once_and_reaches_it_when_it_is_back() {
         let d = tempfile::tempdir().unwrap();
         // A node that crashed: its socket is left, and nothing listens on it.
-        drop(UnixListener::bind(d.path().join(contract::CALL_SOCKET)).unwrap());
+        a_dead_socket(d.path());
         let home = tempfile::tempdir().unwrap();
         let stop = std::sync::Arc::new(crate::stop::Stop::load(home.path()));
         let logged: Seen = Default::default();
@@ -3685,7 +3730,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         // A node that crashed: its socket is left, and nothing listens on it. It keeps a Stop it
         // took in its folder, so it comes back stopped.
-        drop(UnixListener::bind(d.path().join(contract::CALL_SOCKET)).unwrap());
+        a_dead_socket(d.path());
         let f = quick_logging(d.path(), |_| {}, |_| {});
         f.set(false);
         std::thread::sleep(Duration::from_millis(200));
@@ -3725,6 +3770,58 @@ mod tests {
         assert!(told.iter().all(|missed| missed == "false"), "{told:?}");
         assert!(!stop.state().node_unconfirmed);
         assert!(logged.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_node_too_old_to_save_work_says_nothing_of_it_and_any_other_refusal_is_an_error() {
+        for (why, says) in [
+            ("This Mac's Yoke node doesn't take \"work.backup\".", Ok(())),
+            // It refuses what it doesn't know as it does the rest, while everything is stopped.
+            (crate::yoked::server::STOPPED, Ok(())),
+            ("busy", Err(())),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let dir = contract::dir(d.path());
+            std::fs::create_dir_all(&dir).unwrap();
+            let l = UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
+            // one-shot: a test's stand-in node, which ends with the test process.
+            std::thread::spawn(move || {
+                for c in l.incoming().flatten() {
+                    let mut out = c.try_clone().unwrap();
+                    for line in BufReader::new(c).lines().map_while(Result::ok) {
+                        let Ok(Message::Request { id, method, .. }) = Message::parse(&line) else {
+                            continue;
+                        };
+                        let m = if method == "connect" {
+                            Message::ok(&id, json!({"version": 1}))
+                        } else {
+                            Message::error(&id, why)
+                        };
+                        writeln!(out, "{}", m.to_line()).unwrap();
+                    }
+                }
+            });
+            let got = backup(d.path(), "p");
+            assert_eq!(got.as_ref().map(|_| ()).map_err(|_| ()), says, "{got:?}");
+            if let Ok(v) = got {
+                assert_eq!(v, Value::Null);
+            }
+        }
+    }
+
+    #[test]
+    fn the_audit_log_names_the_owner_the_remote_and_the_answer() {
+        let remote = "https://example.com/x.git";
+        let said = |allow| {
+            let f = backup_answer("Ada", remote, allow);
+            assert_eq!((&*f.actor.name, &*f.actor.kind), ("Ada", "person"));
+            assert!(f.at > 1_700_000_000_000, "not in milliseconds: {}", f.at);
+            (f.kind, f.action)
+        };
+        let yes = "Let agents' commits be saved to https://example.com/x.git, where anyone may be able to read them";
+        assert_eq!(said(true), ("share".into(), yes.into()));
+        let no = "Chose not to save agents' commits to https://example.com/x.git";
+        assert_eq!(said(false), ("stop".into(), no.into()));
     }
 
     #[test]
@@ -3845,7 +3942,7 @@ mod tests {
     fn a_stop_reaches_a_node_that_is_back_without_waiting_out_its_backoff() {
         let d = tempfile::tempdir().unwrap();
         // A node that crashed: its socket is left, and nothing listens on it.
-        drop(UnixListener::bind(d.path().join(contract::CALL_SOCKET)).unwrap());
+        a_dead_socket(d.path());
         let tries: std::sync::Arc<std::sync::atomic::AtomicUsize> = Default::default();
         let t = tries.clone();
         let retry = (Duration::from_millis(20), Duration::from_secs(60));
@@ -3951,6 +4048,21 @@ mod tests {
         assert_eq!(ids, ["unsure", "old-run", "e6", "e5", "e4", "e3", "e2"]);
     }
 
+    /// Leave in `dir` the socket of a node that crashed: nothing listens on it.
+    fn a_dead_socket(dir: &Path) {
+        let socket = dir.join(contract::CALL_SOCKET);
+        drop(UnixListener::bind(&socket).unwrap());
+        // A process another test is starting can hold the listener open for a moment more.
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+            assert!(
+                std::time::Instant::now() < until,
+                "the socket still answers"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// What a node installed in `h` leaves when it dies: its launchd agent, and its socket with
     /// nothing listening on it.
     fn a_node_died(h: &Path) {
@@ -3958,7 +4070,18 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(plist_of(h).parent().unwrap()).unwrap();
         std::fs::write(plist_of(h), "plist").unwrap();
-        drop(std::os::unix::net::UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap());
+        a_dead_socket(&dir);
+    }
+
+    #[test]
+    fn a_node_that_died_is_a_failed_read_of_what_it_saved_until_it_is_uninstalled() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        assert_eq!(backup(h, "p1"), Ok(Value::Null), "no node ever ran");
+        a_node_died(h);
+        assert_eq!(backup(h, "p1"), Err(NOT_RUNNING.to_string()));
+        std::fs::remove_file(plist_of(h)).unwrap();
+        assert_eq!(backup(h, "p1"), Ok(Value::Null), "uninstalled");
     }
 
     #[test]

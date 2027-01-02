@@ -189,6 +189,7 @@ fn settings(ends: &Ends, host: &str, owner: String) -> Result<String, String> {
         owner,
         projects,
         stop_grace_secs: None,
+        push_every_secs: None,
     })
     .map_err(|e| e.to_string())
 }

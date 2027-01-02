@@ -177,6 +177,10 @@
 //   nodeagents=running  this Mac's node runs two agents, Atlas and Birch
 //   nodeagents=unconfirmed  Agents: this Mac's node lists two agents that may not have started, one
 //                       saved before spawns had tags of their own (so it has no Stop)
+//   nodebackup=ask      Agents: this Mac's node asks whether agents' commits may go to a remote anyone
+//                       may read, and one task's last commit isn't backed up
+//   nodebackup=fail     Agents: whether agents' commits are saved can't be read
+//   nodebackup=saved    Agents: agents' commits are saved to a private remote, with no question asked
 //   nokey               Memory has no saved global Sparkle key
 //   noname              the person never set a name
 //   noscreen            Screen Recording isn't granted until the person grants it
@@ -689,6 +693,14 @@ const mockNodeAgents: { id: string; name: string; project: string; life: string;
     : params.get("nodeagents") === "running"
       ? [{ id: "mock-Atlas", name: "Atlas", project: "01SEEDLOCAL", life: "running", runtime: "claude", at: Date.now() }, { id: "mock-Birch", name: "Birch", project: "01SEEDLOCAL", life: "running", runtime: "codex", at: Date.now() - 1 }]
       : [];
+/** Whether the node's agents have their work saved (`?nodebackup=`), as node_backup says it. */
+const mockBackup: { ask?: unknown; refused?: unknown; public?: unknown; saved?: unknown; not_saved: { task: string; name: string; why: string }[] } =
+  params.get("nodebackup") === "ask"
+    ? {
+        ask: "https://github.com/example/garden.git",
+        not_saved: [{ task: "yoke-7k2.4", name: "Atlas", why: "The project's git remote may be public, or not the one you set, and you haven't said yet whether agents' work may go there." }],
+      }
+    : { saved: params.get("nodebackup") === "saved" ? "git@github.com:example/garden.git" : null, not_saved: [] };
 const mockModels = new Map<string, { model?: string; effort?: string }>();
 const mockConcierges = new Map<string, string>();
 /** The first project's bd copy of its project server (`bdcopy`), or none: it hasn't moved. */
@@ -4393,6 +4405,13 @@ mockIPC(async (cmd, args) => {
         stand_in: 0,
         raced: 0,
       };
+    case "node_backup":
+      if (params.get("nodeagents") === "failed") throw { kind: "failed", message: "This Mac's Yoke node isn't running." };
+      if (params.get("nodebackup") === "fail") throw new Error("This Mac's Yoke node didn't answer.");
+      return a.id === "01SEEDLOCAL" ? { ...mockBackup } : null;
+    case "node_backup_public":
+      Object.assign(mockBackup, { ask: null, saved: null, refused: a.allow ? null : a.remote, public: a.allow ? a.remote : null, not_saved: [] });
+      return null;
     case "guest_own_agents":
     case "node_agents":
       if (params.get("nodeagents") === "failed") throw { kind: "failed", message: "This Mac's Yoke node isn't running." };
