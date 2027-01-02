@@ -874,6 +874,19 @@ echo $$ > root.pid
 wait
 "#;
 
+/// Whether a [`FAKE_CLAUDE`] ran in `work`, by the file it writes first. One spawned just now takes
+/// a moment to write it, so this waits before it says none did.
+fn ran_in(work: &Path) -> bool {
+    let until = Instant::now() + Duration::from_secs(1);
+    while !work.join("args.txt").exists() {
+        if Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
 /// Ends every agent the node started when a test ends, passed or not.
 struct EndAgents(Arc<Shared>);
 
@@ -5046,7 +5059,7 @@ fn a_stop_while_the_runtime_is_checked_wins_even_once_resumed() {
         let r = c.next(&|m| matches!(m, Message::Response { id, .. } if id == "a1"));
         assert_eq!(body(&r)["error"], why, "{method}: {r:?}");
         assert!(agent_ids(&n).is_empty(), "{:?}", agent_ids(&n));
-        assert!(!work.join("root.pid").exists(), "{method}: it started");
+        assert!(!ran_in(&work), "{method}: it started");
     }
 }
 
