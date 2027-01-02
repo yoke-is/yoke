@@ -9947,11 +9947,21 @@ async fn agent_restart(
 }
 
 /// Retire a cook (`kitchen clock-out`). `warned`: the human was told what it
-/// loses. The sous is never retired.
+/// loses. `run`: they were asked about that run's released turn only. The sous is never retired.
 #[tauri::command]
-async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bool) -> R<()> {
+async fn agent_retire(
+    b: State<'_, Bridge>,
+    id: String,
+    cook: String,
+    warned: bool,
+    run: Option<String>,
+) -> R<()> {
     blocking(&b, move |b| {
-        agents::clock_out(b, &b.store().get_project(&id)?, &cook, warned)?;
+        let project = b.store().get_project(&id)?;
+        match run {
+            Some(run) => agents::clock_out_anyway(b, &project, &cook, &run)?,
+            None => agents::clock_out(b, &project, &cook, warned)?,
+        }
         forget_retired(b, &id, &cook);
         Ok(())
     })

@@ -935,8 +935,9 @@ describe("agents panel", () => {
   });
 
   describe("an idle agent Kitchen won't retire while a turn it was released from still runs", () => {
-    let released: string[], refusal: { kind: string; message: string };
-    const asks = () => call.mock.calls.filter((c) => c[0] === "agent_retire").map((c) => (c[1] as { warned: boolean }).warned);
+    let released: string[], runs: Record<string, string>, refusal: { kind: string; message: string }, refusesAnyway: boolean;
+    /** Each retire sent: the run the person said yes to, or null for a plain one. */
+    const asks = () => call.mock.calls.filter((c) => c[0] === "agent_retire").map((c) => (c[1] as { run?: string }).run ?? null);
     const question = async () => row(await panel(), "rev")?.querySelector<HTMLElement>(".ask-del") ?? null;
     const press = async (label: string) => click([...(await question())!.querySelectorAll("button")].find((b) => b.textContent === label)!);
     const retire = async () => {
@@ -946,10 +947,11 @@ describe("agents panel", () => {
     beforeEach(() => {
       vi.useFakeTimers();
       vi.mocked(app.showNotice).mockClear();
-      [released, refusal] = [["rev"], { kind: "invalid", message: "rev just got work." }];
+      [released, runs, refusal, refusesAnyway] = [["rev"], { rev: "run-1", app: "run-a" }, { kind: "invalid", message: "rev just got work." }, false];
       call.mockImplementation(async (cmd: unknown, args: unknown) => {
-        if (cmd === "agent_retire" && !(args as { warned: boolean }).warned) throw refusal;
-        return cmd === "agent_brief" ? { tickets: {}, last_reports: {}, released } : null;
+        const { run, warned } = args as { run?: string; warned: boolean };
+        if (cmd === "agent_retire" && !warned && (!run || refusesAnyway)) throw refusal;
+        return cmd === "agent_brief" ? { tickets: {}, last_reports: {}, released, runs } : null;
       });
     });
     afterEach(() => {
@@ -963,10 +965,62 @@ describe("agents panel", () => {
       expect((await question())!.querySelector("span")!.textContent).toBe("Retire rev anyway? A turn it was released from is still running, so work it is doing may be cut off.");
       expect(app.showNotice).not.toHaveBeenCalled();
       await press("Cancel");
-      expect([await question(), asks()]).toEqual([null, [false]]);
+      expect([await question(), asks()]).toEqual([null, [null]]);
       await retire();
       await press("Retire anyway");
-      expect([await question(), asks()]).toEqual([null, [false, false, true]]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect([await question(), asks()]).toEqual([null, [null, null, "run-1"]]);
+      expect(app.showNotice).not.toHaveBeenCalled();
+    });
+
+    it("warns of work it got since on a yes, and otherwise says why it wasn't retired", async () => {
+      refusesAnyway = true;
+      await retire();
+      refusal = { kind: "invalid", message: "rev has work now." };
+      const rev = app.state.status.get("p").agents[2];
+      app.refreshProject.mockImplementationOnce(async () => void Object.assign(rev, { state: "busy", active: "t7" }));
+      await press("Retire anyway");
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await question())!.querySelector("span")!.textContent).toBe("Retire rev before it's done? Its ticket in progress, “t7”, stops unfinished and its working context ends.");
+      expect(app.showNotice).not.toHaveBeenCalled();
+      await press("Cancel");
+      Object.assign(rev, { state: "idle", active: null });
+      for (const kind of ["unreachable", "invalid", "changed"]) {
+        refusal = { kind: "invalid", message: "rev just got work." };
+        await retire();
+        refusal = { kind, message: `zqxv ${kind}` };
+        await press("Retire anyway");
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await question()).toBeNull();
+        expect(app.showNotice).toHaveBeenLastCalledWith(`Couldn't retire rev: zqxv ${kind}`);
+      }
+    });
+
+    it("takes the question away when another agent has its name, though that one has such a turn too", async () => {
+      await retire();
+      runs = { rev: "run-2" };
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect([await question(), asks()]).toEqual([null, [null]]);
+    });
+
+    it("sends one request however often it is pressed, until the agents are read again", async () => {
+      await panel();
+      let read!: () => void;
+      app.refreshProject.mockImplementationOnce(() => new Promise<void>((r) => (read = r)));
+      await retire();
+      await retire();
+      expect(asks()).toEqual([null]);
+      read();
+      await vi.advanceTimersByTimeAsync(0);
+      await press("Cancel");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await question()).toBeNull();
+      await retire();
+      app.refreshProject.mockImplementationOnce(() => new Promise<void>((r) => (read = r)));
+      await press("Retire anyway");
+      await retire();
+      expect(asks()).toEqual([null, null, "run-1"]);
+      read();
     });
 
     it("only says why for any other refusal", async () => {
@@ -994,7 +1048,7 @@ describe("agents panel", () => {
       st.agents.push(rev);
       released = [];
       await vi.advanceTimersByTimeAsync(10_000);
-      expect([await question(), asks()]).toEqual([null, [false]]);
+      expect([await question(), asks()]).toEqual([null, [null]]);
     });
   });
 

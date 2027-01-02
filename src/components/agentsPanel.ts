@@ -57,7 +57,7 @@ import { keptPaused, setKeptPaused } from "./limitBanner";
 import { spelled } from "../spelledName";
 import { withHelpAsk } from "./helpAsk";
 import { needsRestart, restartSays } from "../agentLogic";
-import { isRestarting, releasedRuns, restartAgent } from "../agents";
+import { isRestarting, releasedRun, restartAgent } from "../agents";
 
 /** Kitchen's own words for why it holds an agent, in the row's ⋯ menu. */
 function detailsNote(details: string): HTMLElement {
@@ -649,37 +649,63 @@ function retireNow(p: Project, cook: string, shown: string): HTMLElement {
   return b;
 }
 
+const workingKey = (p: Project, cook: string) => `retire:${p.id}:${cook}`;
+
 function workingRetire(p: Project, a: AgentState, shown: string): HTMLElement {
   const question = retireQuestion(shown, a, agents.briefs.get(p.id)?.tickets);
-  return trashButton(`retire:${p.id}:${a.name}`, `Retire ${shown}`, question, "Retire", () => clockOut(p, a.name, shown, true), "Retire");
+  return trashButton(workingKey(p, a.name), `Retire ${shown}`, question, "Retire", () => clockOut(p, a.name, shown, true), "Retire");
 }
 
-async function clockOut(p: Project, cook: string, shown: string, warned: boolean) {
-  const err = await retireAgent(p.id, cook, warned);
-  if (!err) return;
-  // Refused as not idle (`invalid`) for a turn it was released from: the person may cut that off.
-  if (!warned && err.kind === "invalid" && (await releasedRuns(p.id, cook))) return askAnyway(p, cook);
-  showNotice(`Couldn't retire ${shown}: ${err.message}`);
+/** Agents a Retire is under way for. */
+const retiring = new Set<string>();
+
+async function clockOut(p: Project, cook: string, shown: string, warned: boolean, run?: string) {
+  const key = workingKey(p, cook);
+  // A second press would retire it twice, or ask again once the first question was answered.
+  if (retiring.has(key)) return;
+  retiring.add(key);
+  try {
+    const err = await retireAgent(p.id, cook, warned, run);
+    if (!err) return;
+    if (!warned && err.kind === "invalid") {
+      // Refused for work it got since: the usual question says what retiring it loses.
+      const st = state.status.get(p.id);
+      const now = st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.name === cook) : undefined;
+      if (run && now && hasWork(now)) return askOnRow(p, cook, key);
+      // Refused as not idle for a turn it was released from: the person may cut that off.
+      const released = run ? undefined : await releasedRun(p.id, cook);
+      if (released) return void askAnyway(p, cook, released);
+    }
+    showNotice(`Couldn't retire ${shown}: ${err.message}`);
+  } finally {
+    retiring.delete(key);
+  }
 }
 
+/** The run the open "Retire anyway?" is about: an agent of the same name hired since isn't it. */
+let askedRun = "";
 const anywayKey = (p: Project, cook: string) => `retire-anyway:${p.id}:${cook}`;
 
 function retireAnyway(p: Project, cook: string, shown: string): HTMLElement {
   const question = `Retire ${shown} anyway? A turn it was released from is still running, so work it is doing may be cut off.`;
-  return trashButton(anywayKey(p, cook), `Retire ${shown} anyway`, question, "Retire anyway", () => clockOut(p, cook, shown, true));
+  return trashButton(anywayKey(p, cook), `Retire ${shown} anyway`, question, "Retire anyway", () => clockOut(p, cook, shown, false, askedRun));
 }
 
-/** Asks on the row until answered, or until a look every 10 s no longer finds the turn running. */
-async function askAnyway(p: Project, cook: string) {
-  const key = anywayKey(p, cook);
-  const from = `row-menu:${p.id}:${cook}`;
-  // Focus still where Retire was pressed goes to Cancel.
-  const move = (document.activeElement as HTMLElement | null)?.dataset.focusKey === from;
+/** Asks `key`'s question on the row; focus still where Retire was pressed goes to Cancel. */
+function askOnRow(p: Project, cook: string, key: string) {
+  const move = (document.activeElement as HTMLElement | null)?.dataset.focusKey === `row-menu:${p.id}:${cook}`;
   ask(key);
   if (move) document.querySelector<HTMLElement>(`[data-focus-key="retire-ask:${p.id}:${cook}:1"]`)?.focus();
+}
+
+/** Asks until answered, or until a look every 10 s no longer finds that turn running. */
+async function askAnyway(p: Project, cook: string, run: string) {
+  const key = anywayKey(p, cook);
+  askedRun = run;
+  askOnRow(p, cook, key);
   while (isAsking(key)) {
     await new Promise((r) => setTimeout(r, 10_000));
-    if (isAsking(key) && !(await releasedRuns(p.id, cook)) && isAsking(key)) ask(null);
+    if (isAsking(key) && (await releasedRun(p.id, cook)) !== run && isAsking(key)) ask(null);
   }
 }
 
