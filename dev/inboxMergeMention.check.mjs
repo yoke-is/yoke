@@ -8,11 +8,15 @@ const tag = process.env.SHOT_TAG ?? 'after';
 // The mock answers by number: #78 is merged, #50 closed.
 const DEPLOY = 'Unblock:\nThe blocker: PR #78 had to merge before the new menu could go live, and now waits for a deploy.\nProposed fix: Deploy the bakery site from main; the last version can be put back in a minute.\nWhat you can do: Approve the deploy.';
 const BOTH = 'Unblock:\nThe blocker: The new menu is ready.\nProposed fix: Put it live today.\nWhat you can do: Approve merging PR #78 and deploying the bakery site.';
+const GETTING = BOTH.replace('merging PR #78 and deploying the bakery site', 'getting PR #78 merged and the bakery site deployed');
+const THEN = 'Unblock: approve merging PR #78; a revert undoes it. Then deploy the bakery site.';
 const CLOSED = BOTH.replace('#78', '#50');
 const MERGE = 'Unblock:\nThe blocker: The old menu needs your approval.\nProposed fix: Merge PR #50; a revert undoes it.\nWhat you can do: Approve merging PR #50.';
 const CASES = [
   ['deploy', DEPLOY, /#78 is already merged\. Yoke checked only that\./, 1],
   ['both', BOTH, /#78 is already merged\. Yoke checked only that\./, 1],
+  ['getting', GETTING, /#78 is already merged\. Yoke checked only that\./, 1],
+  ['then', THEN, /#78 is already merged\. Yoke checked only that\./, 1],
   ['closed', CLOSED, /#50 is already closed\. Yoke checked only that\./, 1],
   ['merge', MERGE, /#50\s*· closed, so there's nothing to merge/, 0],
 ];

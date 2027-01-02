@@ -147,9 +147,16 @@ export function approvalMessage(asker: string | undefined, card: Pick<InboxCard,
  *  a merge commit, a merge request and the like. */
 const MERGE_VERB = /\bmerg(?:e|es|ing)\b(?![\s-]+(?:queue|commits?|conflicts?|button|method|base|requests?|train|window|strategy|settings|rules)\b)/i;
 
+/** "merged" for a merge still to come: "getting # merged", "# to be merged" (each pull request a `#`). Not one
+ *  that is done ("once # is merged", "the merged PR"), nor main merged into a pull request. */
+const GET_MERGED =
+  /\b(?:get(?:s|ting)?|having)\s(?!merged\b)(?:(?!\b(?:main|once|when|after|before|until|if|since|as|because|is|are|was|were|has|already)\b|[.;:!?]\s).){1,80}(?<=\s)(?<!\b(?:the|an?|of|from|its|our)\s)merged\b|#\)? (?:to be|being|gets) merged\b/i;
+/** `text` with each pull request it names as a `#`. */
+const prsAsHash = (text: string) => prReferences(text, true).map((r) => (r.kind === "pr" ? "#" : r.text)).join("");
+
 /** The words of a card that can ask for a merge. */
 const askWords = (card: InboxCard) => [card.needs, card.recommend, card.why];
-export const asksMerge = (card: InboxCard): boolean => askWords(card).some((t) => MERGE_VERB.test(t));
+export const asksMerge = (card: InboxCard): boolean => askWords(card).some((t) => MERGE_VERB.test(t) || GET_MERGED.test(prsAsHash(t)));
 
 /** Every pull request a merge approval names, in what it needs from the person, the recommendation
  *  and why it waits, each once, when the card asks about merging; null when it doesn't, or names
@@ -169,14 +176,14 @@ export function mergePrs(card: InboxCard): { repo: string | null; number: number
 }
 
 /** A merge of the pull requests named (each a `#` here) and nothing else, which may say what it waits
- *  for and go on to say what it does. */
-const ONLY_MERGE = /^(?:(?:the )?merg(?:e|ing)(?: of)? )?(?:the )?(?:(?:PRs?|pull requests?) )?(?:it|this|#(?:(?:,? and|,) #)*)(?: (?:once|when|if) (?:(?!\b(?:and|then)\b)[^.,;:&+])*)?(?:[.;] (?:it|this|a revert)\b.*)?[.!]?$/is;
+ *  for and go on, in sentences about it or its revert, to say what it does. */
+const ONLY_MERGE = /^(?:(?:the )?merg(?:e|ing)(?: of)? |get(?:ting)? )?(?:the )?(?:(?:PRs?|pull requests?) )?(?:it|this|#(?:(?:,? and|,) #)*)(?: merged)?(?: (?:once|when|if) (?:(?!\b(?:and|then)\b)[^.,;:&+])*)?(?:[.;] (?:it|this|a revert)\b(?:(?![.;!?]\s|\bthen\b).)*)*[.!]?$/is;
 
 /** Whether a card whose words speak of merging (`mergePrs`) asks for nothing but that merge. Only words
  *  known to say just that count: any other request may be for something else too, so it isn't one. */
 export function mergeOnly(card: Pick<InboxCard, "needs" | "recommend">): boolean {
   const [needs, recommend] = [card.needs, card.recommend].map((text) =>
-    prReferences(text, true).map((r) => (r.kind === "pr" ? "#" : r.text)).join("").trim().replace(/^approve\b[\s:,]*/i, ""));
+    prsAsHash(text).trim().replace(/^approve\b[\s:,]*/i, ""));
   const silent = (text: string) => /^(?:the (?:proposed fix|recommendation)|No recommendation was given)?\.?$/i.test(text);
   return (ONLY_MERGE.test(needs) && (silent(recommend) || ONLY_MERGE.test(recommend))) || (silent(needs) && ONLY_MERGE.test(recommend));
 }
