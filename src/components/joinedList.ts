@@ -62,7 +62,7 @@ export function joinedList(person: Person | null): HTMLElement | null {
   const mine = listed;
   const section = (...body: (Node | null)[]) => h("section", { class: "joined-list", "aria-label": "Your projects" }, h("h2", {}, "Your projects"), ...body);
   const again = (label = "Try again") => {
-    const b = focusKeyed(button(mine.reading ? "Checking…" : label, () => { void read(mine); render(); }, "link"), "check-projects", "setup-next");
+    const b = focusKeyed(button(mine.reading ? "Checking…" : label, () => { void read(mine); render(); }, "link"), "check-projects", "setup-make");
     // Not disabled, which would drop its focus to the page; `read` ignores a press meanwhile.
     if (mine.reading) b.setAttribute("aria-disabled", "true");
     return b;
