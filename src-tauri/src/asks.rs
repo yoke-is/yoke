@@ -476,7 +476,7 @@ pub fn pick<E: std::fmt::Display>(
     match &picked {
         Ok(Picked::Done) => report::record(&format!("yoke: answered {whose}")),
         Ok(Picked::Stopped) => {
-            report::record(&format!("yoke: was stopped before it answered {whose}"))
+            report::record(&format!("yoke: was held back before it answered {whose}"))
         }
         Ok(Picked::Still) => report::record(&format!("yoke: a key left the question up, {whose}")),
         Ok(Picked::Unseen) => report::record(&format!("yoke: may have answered {whose}")),
@@ -1451,7 +1451,7 @@ Proceed with the deploy?
                 true,
                 true,
                 Ok(Picked::Stopped),
-                "yoke: was stopped before it answered ",
+                "yoke: was held back before it answered ",
             ),
             (
                 "stuck",

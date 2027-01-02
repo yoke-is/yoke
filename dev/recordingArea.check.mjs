@@ -4,18 +4,18 @@
 // one in a panel, one scrolled to, one that comes as Stop is pressed. Then every place that draws a message's
 // words, with two-word ones (PLACES=Gecko,Zebra for those alone). Nothing real is recorded.
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { chromium, webkit } from "playwright-core";
+import { screenshotFolder } from "./screenshotFolder.mjs";
 
-const out = process.argv[2] ?? ".";
-mkdirSync(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
 const browser = await (process.env.ENGINE === "webkit" ? webkit : chromium).launch();
 const problems = [];
 // Every file that opens something over the window. A new one fails here until it is on a list. One that can show what a
 // row holds calls `markedAs` (modal.ts), or marks its own rows, and gets a scene below. It goes by file and by the usual
 // ways to open one: not a second view in a listed file, one that only calls `openViewer` or `openPopover`, or one a library draws.
 const SHOWS_A_ROW = "attachmentViewer docLink inboxCard inlineSketch modal pagePreview pastedPill threadPreview toast".split(" ").map((x) => `components/${x}`).concat("commandPalette", "drag/popover");
-const SHOWS_NONE = `board boardTestFixtures profile shortcuts signin usage drag/gesture drag/textSelection mobile/nameAsk mobile/usage
+const SHOWS_NONE = `board boardTestFixtures canvas/panel profile shortcuts signin usage drag/gesture drag/textSelection mobile/nameAsk mobile/usage
   ${"blockedDialog boardView confirmDialog copyLogs dialogs joinName kitchenRestart limitBanner listenButton memoryStorage pageDeploy personCard projectLinks recordingOutline releaseNotes remoteAccessHelp reportProblem secretShare selectionVideo shortClip taskAsks troubleshoot versionLabel".replace(/\w+/g, "components/$&")}`.split(/\s+/);
 const opening = /showModal\(|(?<!\bnext)\.show\(\)|(show|toggle)Popover\(|\bpopover(:| =) ?["']|["']popover["']|document\.body\.(append(Child)?|prepend|insertBefore)\(|topLayer\(\)|[^.\w]modal\(|"aria-modal"(: |, )"true"/;
 const openers = readdirSync("src", { recursive: true }).filter((x) => /\.ts$/.test(x) && !/\.test\.ts$/.test(x) && opening.test(readFileSync(`src/${x}`, "utf8"))).map((x) => x.slice(0, -3));
@@ -204,7 +204,7 @@ try {
     { type: "posted", id: OTHER, at: Date.now() - 390_000, file: "reading.md", text: `<!-- yoke:one-reading bead=task-7k2.6 a=msg-${SHORT} b=msg-01MA2R7PVQZH4EQDN36ZJBBQ04 -->\nProposed reading: the first.` },
     sentBy("01WAITING", "Lemur cello", true), { ...answer("01WAITING", "<!-- yoke:front-desk-receipt -->Panda oboe"), is_final: false },
     // Last, as a question passed by isn't in the Inbox.
-    sentBy(SHORT, "Zebra xylophone", true), answer(SHORT, "<!-- yoke:needs-answer -->\nQuokka umbrella?"),
+    sentBy(SHORT, "Zebra xylophone", true), answer(SHORT, `<!-- yoke:needs-answer -->\nQuokka umbrella?\n\n![Toucan gong](${SOLID})`),
   ];
   const press = (page, selector, text) => page.locator(selector).filter({ hasText: text }).first().evaluate((el) => el.click());
   const inYoke = (page, run, arg) => page.evaluate(([run, arg]) => { const p = window.yoke.state.projects.find((x) => x.id === "01SEEDLOCAL"); return void new Function("y", "p", "arg", run)(window.yoke, p, arg); }, [run, arg]);
@@ -372,7 +372,14 @@ try {
       await page.keyboard.press("Meta+k");
       await page.locator('.command-palette [role="combobox"]').fill("zebra");
     }, ".command-palette .command-snippet", "Zebra"],
+    ["search in all chats", async (page) => {
+      await page.locator(".chat-search").evaluate((el) => el.click());
+      await page.locator('[role="dialog"][aria-label="Search chats"] [role="combobox"]').fill("zebra");
+    }, '[aria-label="Search chats"] .command-snippet', "Zebra"],
     ["the Inbox", inbox, ".inbox-items", "Quokka"],
+    ["a question's picture in the Inbox", inbox, ".inbox-items .inbox-pictures", "Toucan"],
+    ["that picture, larger", async (page) => { await inbox(page); await page.locator(".inbox-items .inbox-pictures button").first().evaluate((el) => el.click()); }, ".image-scrim", "Toucan"],
+    ["a question's picture in its Inbox card", async (page) => { await inbox(page); await press(page, ".inbox-item", "Quokka"); }, ".inbox-card .inbox-pictures", "Toucan"],
     ["an Inbox card", async (page) => { await inbox(page); await press(page, ".inbox-item", "Quokka"); }, ".inbox-card", "Quokka"],
     ...["Stoat", "Crane"].map((words) => ["the talk in an Inbox card", async (page) => { await inbox(page); await press(page, ".inbox-item", "Quokka"); await press(page, ".inbox-card button", "Discuss"); }, ".card-chat-lines", words]),
     ["the Inbox, asking whether it worked", inbox, ".shipped-ask", "Otter"],

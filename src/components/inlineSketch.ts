@@ -9,6 +9,7 @@ import { icon, iconButton } from "./icons";
 import { SketchDmPicker } from "./sketchDmPicker";
 import type { DmGroup, DmPerson } from "../sketchDm";
 import "./inlineSketch.css";
+import "./sketchWorkspace.css";
 import { Trash2 } from "lucide";
 
 /** `entry`: the history entry this draft was kept as, so keeping it again updates that one unless it is attached or removed. */
@@ -52,6 +53,8 @@ export interface SketchIO {
   seeded?: boolean;
   /** Where kept and attached sketches are listed, to reopen one. */
   history?: SketchHistory;
+  /** Open the project Library filtered to Sketch. */
+  past?(): void;
   /** The channel the open sketch was drawn in; none when nobody knows. */
   channel?(): string | undefined;
   /** `item` has just taken the place of the sketch that was open; its draft is saved next. */
@@ -154,7 +157,7 @@ class Sketch {
     }, "sketch-discard");
     this.root = h("section", { class: "inline-sketch", "aria-label": "Sketch feedback", "data-draft": "" },
       h("header", {}, h("span", { class: "sketch-title" }, h("strong", {}, "Sketch a change"), this.place), h("span", { class: "inline-sketch-actions" }, this.expander, keep, discard)), this.problem, this.host,
-      h("label", {}, "Note ", this.note), h("footer", {}, this.status, h("span", { class: "sketch-actions" }, this.snapshot, this.attach, this.io.dm ? this.byDm : null)), this.picker.el, this.history);
+      h("label", {}, "Note ", this.note), h("footer", {}, this.status, this.io.past ? button("View all past sketches", () => { if (this.busy || this.discarding) return; this.keep(); this.io.past?.(); }, "btn sketch-past") : null, h("span", { class: "sketch-actions" }, this.snapshot, this.attach, this.io.dm ? this.byDm : null)), this.picker.el, this.history);
     this.byDm.setAttribute("aria-expanded", "false");
     this.history.hidden = true;
     this.root.append(this.removed);
@@ -238,6 +241,7 @@ class Sketch {
     if (this.expanded === on) return;
     this.expanded = on;
     this.root.classList.toggle("expanded", on);
+    this.root.classList.toggle("sketch-workspace", on);
     if (on) document.addEventListener("focusin", this.keepFocus);
     else document.removeEventListener("focusin", this.keepFocus);
     // Over the whole window it is a modal view of its own; inline it is a section of the composer.

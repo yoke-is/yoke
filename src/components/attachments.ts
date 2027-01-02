@@ -153,18 +153,19 @@ async function add(p: Project, path: string, to: Spot) {
   }
 }
 
+export const isPng = (f: File) => f.type === "image/png" || /\.png$/i.test(f.name);
+const MAX_PNG = 20 * 1024 * 1024;
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 
 /** A host gives their agents a readable path. An invited member sends the image in the room.
  *  One paste at a time: an invited member's pictures are fitted again together on each. */
 let pasting = Promise.resolve();
-export function attachPngFiles(p: Project, picked: File[]): Promise<void> {
-  const to = here(p);
-  pasting = pasting.catch(() => {}).then(() => attachPngFilesNow(p, picked, to));
+export function attachPngFiles(p: Project, picked: File[], to = here(p), refused = (e: unknown) => attachError(p, e, to)): Promise<void> {
+  pasting = pasting.catch(() => {}).then(() => attachPngFilesNow(p, picked, to, refused));
   return pasting;
 }
 
-async function attachPngFilesNow(p: Project, picked: File[], to: Spot) {
+async function attachPngFilesNow(p: Project, picked: File[], to: Spot, refused: (e: unknown) => void) {
   const guest = isGuestIn(p.id);
   const stillInProject = () => state.projects.some(({ id }) => id === p.id) && isGuestIn(p.id) === guest;
   let failed: { error: unknown } | undefined;
@@ -173,7 +174,7 @@ async function attachPngFilesNow(p: Project, picked: File[], to: Spot) {
     if (!stillInProject()) return;
     try {
       // Match the native PNG save limit before copying bytes out of the browser.
-      if (file.size > 20 * 1024 * 1024) throw new Error("Screenshots can be up to 20 MB.");
+      if (file.size > MAX_PNG) throw new Error("Screenshots can be up to 20 MB.");
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (!PNG_SIGNATURE.every((byte, i) => bytes[i] === byte)) throw new Error("That screenshot isn't a readable PNG.");
       if (!stillInProject()) return;
@@ -197,7 +198,41 @@ async function attachPngFilesNow(p: Project, picked: File[], to: Spot) {
       failed ??= { error: e };
     }
   }
-  if (failed && stillInProject()) attachError(p, failed.error, to);
+  if (failed && stillInProject()) refused(failed.error);
+}
+
+/** Attach files dropped on the message box as Attach a file does, by the paths macOS gave for the drop.
+ *  A PNG goes as a pasted one: a screenshot dragged as it is taken is gone from its path soon after.
+ *  In a joined project any picture goes inside the message, so its path isn't asked for. */
+export async function attachDropped(p: Project, dropped: File[]) {
+  const to = here(p);
+  const pasted = (f: File) => isPng(f) && f.size <= MAX_PNG;
+  const others = dropped.filter((f) => !pasted(f));
+  const guest = isGuestIn(p.id);
+  // Asked at once: the paths are kept only for a moment.
+  const asked = others.length && !guest ? call<(string | null)[]>("dropped_paths", { id: p.id, names: others.map((f) => f.name) }).catch(() => []) : [];
+  notes.delete(heldAt(p.id, to.thread));
+  const failed: string[] = [];
+  const refuse = (f: File, e: unknown) => void failed.push(`Couldn't attach ${f.name}: ${why(e)}`);
+  // One at a time, so each that is refused is named.
+  for (const f of dropped.filter(pasted)) await attachPngFiles(p, [f], to, (e) => refuse(f, e));
+  const paths = await asked;
+  for (const [i, f] of others.entries()) {
+    const path = paths[i];
+    try {
+      if (guest) {
+        const picture = f.type.startsWith("image/");
+        if (picture && f.size > MAX_PNG) throw new Error("Pictures can be up to 20 MB.");
+        await keepInRoom(p, { image: picture ? `data:${f.type};base64,${await blobToBase64(f)}` : undefined }, f.name, to);
+      } else if (path) await attach(p, path, to);
+      else throw new Error("Yoke can't tell where it is on this Mac. Save it, then use Attach a file.");
+    } catch (e) {
+      refuse(f, e);
+    }
+  }
+  const text = failed.join(" ");
+  if (text) notes.set(heldAt(p.id, to.thread), { kind: "error", text });
+  render();
 }
 
 /** Every picture goes in the one room message, so all of an invited member's, kept and `added`,
@@ -372,6 +407,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       const kept: KeptDraft | null = draft && drawnIn && drawnIn !== UNPLACED ? { ...draft, channel: drawnIn } : draft;
       return call("sketch_draft", { id: p.id, draft: kept, clear: draft === null });
     },
+    past: () => { void import("./libraryView").then(({ openSketchLibrary }) => openSketchLibrary(p.id)); },
     history: {
       list: () => call<SketchHistoryItem[]>("sketch_history", { id: p.id }),
       keep: async (keep, thumb) => call<{ id: string }>("sketch_history_keep", { id: p.id, keep, thumb: await blobToBase64(thumb) }),

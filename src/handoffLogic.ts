@@ -15,7 +15,7 @@ export interface HandoffLine {
   unseen?: boolean;
   /** When its agent picked it up. None once a usage limit moved it to another, unless the pickup is known to be that one's. */
   at?: number;
-  /** When the agent it waits on was given it. None while none has it. */
+  /** When the agent it waits on was given it, or may have been. None while none has it. */
   since?: number;
   /** The ticket that asks the lead to answer from the findings. */
   lead_ticket?: string;

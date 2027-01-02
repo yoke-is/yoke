@@ -689,3 +689,11 @@ it("leaves a note begun on a drawing from a row only the host sees as the person
  note.value="Move it";note.dispatchEvent(new Event("input"));
  expect(root.querySelector(".canvas-host")!.hasAttribute("data-host-only")).toBe(true);expect(note.hasAttribute("data-host-only")).toBe(false);
 });
+it("keeps the working sketch before opening all past sketches", async () => {
+ const r=rig();const past=vi.fn();Object.assign(r.io,{past});
+ const root=await r.openFull();r.edit("layout");
+ const button=[...root.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="View all past sketches");
+ expect(button).toBeDefined();button!.click();await flush();
+ expect(past).toHaveBeenCalledOnce();expect(inlineSketch("p1")).toBeNull();
+ expect(r.io.save).toHaveBeenCalledWith({scene:scene("layout"),note:""});
+});

@@ -19,14 +19,23 @@ export interface Product {
   deployed_at: number;
 }
 
-/** A link that lets one person outside the project open a private product. */
+/** A link that lets one person outside the project open a private product, or several. */
 export interface ProductLink {
   id: string;
   /** When someone first opened the product with it, in ms. */
   used: number | null;
   /** Who it was made for; null when this Mac's log doesn't say. */
   name: string | null;
+  /** Who is in by a link for several people; none for one person's. With it: until when it lets people in
+   *  (ms), how many it has places for, and how many are taken, also by people since removed. */
+  people?: LinkPerson[] | null;
+  expires?: number | null;
+  limit?: number | null;
+  taken?: number | null;
 }
+
+/** Someone in by a link for several people, since `at` (ms). They choose `name` themselves; null when it couldn't be read. */
+export interface LinkPerson { id: string; at: number; name: string | null }
 
 /** A tile and its screenshot show one deploy of a preview. */
 export const productKey = (p: Product) => `${p.id}:${p.deployed_at}`;
@@ -57,12 +66,24 @@ export function accessLine(p: Product, links?: ProductLink[] | null): string {
   }
 }
 
-/** "For Ada · used Dec 16". */
+export function day(at: number, now = new Date()): string {
+  const on = new Date(at);
+  return on.toLocaleDateString(undefined, { month: "short", day: "numeric", year: on.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+}
+
+const full = (l: ProductLink) => (l.taken ?? 0) >= (l.limit ?? 0);
+
+/** Whether a link for several people still lets someone new in. */
+export const letsIn = (l: ProductLink, now = new Date()) => !full(l) && (l.expires ?? 0) > now.getTime();
+
+const peopleIn = (l: ProductLink) => (l.people?.length === 1 ? "1 person" : `${l.people?.length || "no"} people`);
+
+/** "For Ada · used Dec 16", or "Press list · 3 people in · 22 of 25 places left · open until Jan 7". */
 export function linkLine(l: ProductLink, now = new Date()): string {
-  const on = new Date(l.used ?? 0);
-  const year = on.getFullYear() === now.getFullYear() ? undefined : "numeric";
-  const used = l.used === null ? "not used yet" : `used ${on.toLocaleDateString(undefined, { month: "short", day: "numeric", year })}`;
-  return `${l.name ? `For ${l.name}` : "Unnamed link"} · ${used}`;
+  if (!l.people) return `${l.name ? `For ${l.name}` : "Unnamed link"} · ${l.used === null ? "not used yet" : `used ${day(l.used, now)}`}`;
+  const places = letsIn(l, now) ? `${l.limit! - l.taken!} of ${l.limit} places left · open until ${day(l.expires!, now)}`
+    : full(l) ? `all ${l.limit} places taken` : "closed to new people";
+  return `${l.name ?? "Unnamed link"} · ${peopleIn(l)} in · ${places}`;
 }
 
 /** Why a known setting can't be switched now, or nothing when it can. */

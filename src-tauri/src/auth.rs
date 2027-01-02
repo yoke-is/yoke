@@ -2728,6 +2728,46 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_saved_sign_in_waits_unsent_while_the_app_uses_another_issuer() {
+        // Yoke's own issuer saves it and one set up separately comes next, then the reverse,
+        // then one saved before labels.
+        for (saved_by_own, labelled) in [(true, true), (false, true), (true, false)] {
+            let what = format!("saved by Yoke's own: {saved_by_own}, labelled: {labelled}");
+            // One client id at both, so only the issuer tells them apart.
+            let ((first, at_first), (second, at_second)) = (clerk_ok(), clerk_ok());
+            let own = if saved_by_own { &first } else { &second };
+            let vault = Mem::default();
+            let launch = |cfg: &Config| {
+                Auth::built_with(cfg.clone(), Box::new(vault.clone()), Some(own.clone()))
+            };
+            let grant = (
+                "c-1".into(),
+                "v-1".into(),
+                "http://127.0.0.1/callback".into(),
+            );
+            launch(&first).exchange(grant).unwrap();
+            if !labelled {
+                *vault.1.lock().unwrap() = None;
+            }
+            at_first.lock().unwrap().clear();
+
+            let mut elsewhere = launch(&second);
+            assert_eq!(elsewhere.person(), Ok(None), "{what}");
+            assert_eq!(elsewhere.access_token(), Err(AuthError::SignedOut));
+            assert_eq!(*at_second.lock().unwrap(), [], "{what}: sent to the other");
+            assert_eq!(*at_first.lock().unwrap(), [], "{what}: sent to its own");
+
+            // Back on its own issuer, it is still there and goes to that one alone.
+            let person = launch(&first).person().unwrap().expect(&what);
+            assert_eq!(person.user_id, "user_1");
+            let sent = at_first.lock().unwrap();
+            assert_eq!(sent[0].0, "/oauth/token", "{what}");
+            assert!(sent[0].1.contains("refresh_token=rt-1"), "{what}");
+            assert_eq!(*at_second.lock().unwrap(), [], "{what}: sent to the other");
+        }
+    }
+
+    #[test]
     fn what_this_version_saves_an_older_one_still_reads_and_the_reverse() {
         let (cfg, _seen) = clerk_ok();
         let vault = Mem::default();

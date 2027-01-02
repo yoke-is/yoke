@@ -11,6 +11,7 @@ import type { Project, UiError } from "../logic";
 import type { AgentAsk } from "../ownerAgentsLogic";
 import { joinedIn } from "../role";
 import { spelled } from "../spelledName";
+import { heldWords } from "./heldWords";
 
 /** Someone the project has no name for, as the host's held messages call them. */
 export const askedBy = (a: AgentAsk) => spelled(a.name) || "Someone who joined";
@@ -64,7 +65,7 @@ export function agentAskCards(p: Project): HTMLElement[] {
       "section",
       { class: "agent-prompt agent-ask", "aria-label": `${askedBy(a)} wrote to ${a.agent}, your agent` },
       h("h3", {}, `${askedBy(a)} wrote to ${a.agent}, your agent`),
-      h("p", { class: "question" }, a.text),
+      h("div", { class: "question" }, ...heldWords(a.text, p.id, `chat ${a.id}`)),
       h("p", { class: "source" }, `${a.agent} starts on it only once you approve · `, since(a)),
       h("div", { class: "options" }, approve, deny),
       why ? h("p", { class: "room-note", role: "alert" }, why) : null,
