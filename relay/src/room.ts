@@ -793,7 +793,9 @@ export class Room extends DurableObject<RoomEnv> {
     // stay. So they do when the instance asked can't say: one that doesn't count for domains, or not the
     // one that knew them here.
     const via = this.sql.exec<{ domain: string | null }>("SELECT domain FROM members WHERE id = ?", user).toArray()[0]?.domain;
-    if (via && !(guest ? p?.domains?.includes(via) : await verifiedAt(this.env, user, issuer, via))) {
+    const there = !via || (guest ? p?.domains?.includes(via) : await verifiedAt(this.env, user, issuer, via));
+    if (!this.exists()) return null;
+    if (!there) {
       if (gone()) return null;
       if (!countsForDomains(this.env, issuer) || row?.issuer !== asked) throw new NotItsWord("another instance's word on a domain");
       const now = Date.now();

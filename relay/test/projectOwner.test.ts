@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Directory } from "../src/mail";
 import type { Room } from "../src/room";
 import { tokenHash } from "../src/streams";
-import { BASE, addresses, clerk, joinTeam, mockClerk, project, requestId, socket, teams, type Msg, type Someone } from "./projectFixture";
+import { BASE, addresses, clerk, joinTeam, mockClerk, person, project, requestId, socket, teams, type Msg, type Someone } from "./projectFixture";
 
 beforeEach(mockClerk);
 afterEach(() => { vi.restoreAllMocks(); addresses.clear(); });
@@ -330,6 +330,31 @@ describe("who someone is, when the Owner changes while Clerk is asked about them
       expect(await atClerk(() => p.api(owner ? p.host : sam, "GET", "/tasks"), erase(p)), `${owner}`).toEqual({ status: 403, body: { error: "not_member" } });
     }
     expect(astray()).toEqual([]);
+  });
+
+  it("refuses someone a team's project let in by a domain, when it was deleted as their address was checked", async () => {
+    for (const verified of [true, false]) {
+      const p = await project({ team: true });
+      const sam = await person("sam");
+      joinTeam("org_t", sam);
+      await p.join(sam, "collaborator");
+      if (verified) addresses.set(sam.user, [{ id: "more", email_address: `${sam.user}@ibm.com`, verification: { status: "verified" } }]);
+      await rows(p, "UPDATE members SET domain = 'ibm.com' WHERE id = ?", sam.user);
+      await forget(p);
+      // The team's list answers at once; only the question about their addresses waits.
+      let go = () => {}, asked = false;
+      const gate = new Promise<void>((r) => { go = r; });
+      const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+      vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+        if (String(input instanceof Request ? input.url : input).includes(`/v1/users/${sam.user}`)) { asked = true; await gate; }
+        return answer(input, init);
+      });
+      const read = p.api(sam, "GET", "/tasks");
+      await vi.waitFor(() => expect(asked).toBe(true), { timeout: 3000 });
+      await erase(p)();
+      go();
+      expect(await read, `${verified}`).toEqual({ status: 403, body: { error: "not_member" } });
+    }
   });
 
   it("isn't asked of anyone else there either: the alarm ends as usual", async () => {
