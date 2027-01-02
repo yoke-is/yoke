@@ -44,7 +44,7 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
         const bar = b.closest('.build-bar'), r = b.getBoundingClientRect(), tabs = bar.querySelector('.sub-seg').getBoundingClientRect();
         const missed = [];
         for (let x = Math.ceil(r.left) + 1; x < r.right - 1; x++) if (!b.contains(document.elementFromPoint(x, r.top + r.height / 2))) missed.push(x);
-        const controls = [b, ...[...bar.children].slice([...bar.children].indexOf(b) + 1).filter((el) => el.matches('.new-chat, .agents-panel-open'))];
+        const controls = [b, ...[...bar.children].slice([...bar.children].indexOf(b) + 1).filter((el) => el.matches('.filter-control, .new-chat, .agents-panel-open'))];
         const gaps = controls.slice(1).map((el, i) => el.getBoundingClientRect().left - controls[i].getBoundingClientRect().right);
         return { fits: bar.scrollWidth <= bar.clientWidth, height: r.height, tabs: tabs.height, missed: missed.length, gaps };
       });

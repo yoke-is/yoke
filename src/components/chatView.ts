@@ -78,7 +78,7 @@ import { agentAskCards } from "./agentAsks";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldPosts, foldReplies, postFolds } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
-import { answersInThread, firstWords, groupTurns, mentionsFirst, nameFromAnswers, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
+import { answersInThread, firstWords, groupTurns, mentionsFirst, nameFromAnswers, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, takesPart, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
 import { closeThreadList, dropThread, newChatShown, openThread, pickThreads, pinnedThreads, setThread, threadsListed, threadsPick, threadUnread, type ThreadsPick } from "../threadOpen";
 import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
@@ -89,6 +89,8 @@ import { sourceAt } from "../replySources";
 import { beingWritten, handoffOf } from "../frontLine";
 import { followed, handoffWords, isLate, isReceived, waitsOn, type HandoffLine } from "../handoffLogic";
 import { replyInThread, rootInThread } from "../threadLogic";
+import { chatFilters, clearChatFilters, filteredWords, filterNeeds, filtersKey, filtersOn, fitsFilters, hasLink, hiddenWords, owedWords, pickChatFrom, startsAtEnd, toggleChatFlag, unfilterSent, wholeThread, type ChatFlag, type ThreadFacts } from "../chatFilterLogic";
+import { filterControl, type Filter } from "./filterMenu";
 import { folded, imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
 import { isReaction, takenBack } from "../imageFeedbackLogic";
@@ -123,7 +125,7 @@ import { icon, iconButton } from "./icons";
 import { msgMenu } from "./msgMenu";
 import { canShareSecretItem, secretLinkButton } from "./secretLinkButton";
 import { openAudit, openDialog, openJobs, openLinear } from "./dialogs";
-import { ArrowDown, Check, Trash2 } from "lucide";
+import { ArrowDown, AtSign, Check, CircleDot, Link, MessageSquareWarning, Pin, Trash2, User } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
 import { splitMemoryKeys } from "../memoryLogic";
@@ -477,6 +479,134 @@ export function threadReply(p: Project, root: string): ReplyReference | null {
   return ref && { ...ref, unchosen: true };
 }
 
+/** Who started a thread, as its From filter keys and names them. */
+function starter(p: Project, [first]: TurnGroup): { key: string; name: string } {
+  if (isMine(first, viewerIn(p.id))) return { key: "you", name: "You" };
+  if (first.posted) {
+    const agent = first.replies[0]?.from || first.cook;
+    return { key: `agent|${agent || ""}`, name: agent || answererOf(p, first) };
+  }
+  const { role, id, name } = first.author;
+  return { key: `person|${role}|${id ?? name}`, name: factsIn(p, first.author).name };
+}
+
+/** What each filter asks of the threads in `p`. */
+function threadFacts(p: Project, threads: Threads): (top: TurnGroup) => ThreadFacts {
+  const due = waitingOn(p);
+  const viewer = viewerIn(p.id);
+  const me = ownHandles(p);
+  const pinned = new Set(pinnedThreads(p.id));
+  let mentions: Set<string> | null = null;
+  return (top) => {
+    const turns = wholeThread(top, threads.under);
+    return { from: () => starter(p, top).key, is: {
+      needs: () => turns.some((t) => due.has(t.id)),
+      unread: () => {
+        const sum = summarize(top, threads.under.get(top[0].id) ?? [], (t) => isMine(t, viewer), p.id);
+        if (sum?.lastOther && threadUnread(p.id, top[0].id, sum.lastOther)) return true;
+        mentions ??= new Set(unopenedMentions(p, mainTurns(p), inboxAnswers(p)).map((t) => t.id));
+        return turns.some((t) => mentions!.has(t.id));
+      },
+      mine: () => takesPart(turns, viewer, me),
+      link: () => hasLink(turns),
+      pinned: () => pinned.has(top[0].id),
+    } };
+  };
+}
+
+/** What the filters last left in the channel on screen. */
+let filtered: { key: string; ids: Set<string>; all: number; /** Hidden, and waiting on the person. */ owed: number } | null = null;
+const filteredKey = (p: Project) => JSON.stringify([p.id, currentChannel(p.id), filtersKey(chatFilters(p.id, currentChannel(p.id)))]);
+
+/** The threads of `tops` that the channel's filters leave. What waits on the person outside any thread (an agent
+ *  at a prompt, someone asking to join) isn't theirs to hide. One open beside the chat stays while it is read,
+ *  since opening it can be what makes it fit no more. */
+function filterThreads(p: Project, tops: TurnGroup[], threads: Threads): TurnGroup[] {
+  const f = chatFilters(p.id, currentChannel(p.id));
+  if (!filtersKey(f)) {
+    filtered = null;
+    return tops;
+  }
+  const key = filteredKey(p);
+  const facts = threadFacts(p, threads);
+  const reading = openThread(p.id)?.root;
+  const stays = filtered?.key === key && !!reading && filtered.ids.has(reading) ? reading : null;
+  const shown = tops.filter((top) => top[0].id === stays || fitsFilters(f, facts(top)));
+  const ids = new Set(shown.map(([first]) => first.id));
+  filtered = { key, ids, all: tops.length, owed: tops.filter((top) => !ids.has(top[0].id) && facts(top).is.needs()).length };
+  return shown;
+}
+
+/** A message asked for from elsewhere is shown even when the filters hide it: they come off. */
+function unfilterForJump(p: Project) {
+  const channel = currentChannel(p.id);
+  if (jump?.project !== p.id || Date.now() >= jump.until || !chat.threads.has(p.id) || !filtersKey(chatFilters(p.id, channel))) return;
+  const { groups, threads } = channelThreads(p);
+  const root = threads.top(jump.key.split("#")[0]);
+  const shown = filterThreads(p, groups.filter(([first]) => threads.top(first.id) === first.id), threads);
+  if (!shown.some(([first]) => first.id === root)) clearChatFilters(p.id, channel);
+}
+
+/** The person sent a message in the channel itself: it goes to its end, out of its filters, which could
+ *  hide what they just wrote. */
+export function sentInChannel(project: string) {
+  if (unfilterSent(project, currentChannel(project))) render();
+  else chatToEnd(project);
+}
+
+const clearFilters = (p: Project) => {
+  clearChatFilters(p.id, currentChannel(p.id));
+  render();
+};
+
+/** Under a filtered channel: how many threads it leaves out, how many of those need the person, and the way to each. */
+function hiddenByFilters(p: Project): HTMLElement | null {
+  const now = filtered?.key === filteredKey(p) ? filtered : null;
+  if (!now || (now.ids.size === now.all && now.all)) return null;
+  return h("p", { class: "filter-hidden" }, now.ids.size ? null : "No threads fit these filters. ", now.all ? `${hiddenWords(now.all - now.ids.size)} ` : null,
+    now.owed ? focusKeyed(button(owedWords(now.owed), () => {
+      filterNeeds(p.id, currentChannel(p.id));
+      render();
+    }, "link filter-owed"), "filter-owed", "filter-hidden-clear", "filter:chat") : null, now.owed ? " · " : null,
+    focusKeyed(button("Clear filters", () => clearFilters(p), "link"), "filter-hidden-clear", "filter:chat"));
+}
+
+/** The filters Chat's menu offers for the channel on screen. */
+function chatFilterList(p: Project): Filter[] {
+  const channel = currentChannel(p.id);
+  const f = chatFilters(p.id, channel);
+  const { groups, threads } = channelThreads(p);
+  const tops = groups.filter(([first]) => threads.top(first.id) === first.id);
+  const facts = threadFacts(p, threads);
+  const flag = (key: ChatFlag, label: string, glyph: Filter["icon"]): Filter => ({ key, label, icon: glyph, on: f.flags.has(key), press: () => {
+    toggleChatFlag(p.id, channel, key);
+    render();
+  } });
+  const people = new Map(tops.map((top) => starter(p, top)).map(({ key, name }) => [key, name]));
+  return [
+    { ...flag("needs", "Needs your answer", MessageSquareWarning), count: tops.filter((top) => facts(top).is.needs()).length },
+    { key: "from", label: "From", icon: User, on: f.from !== null, options: [...people].sort(([a, x], [b, y]) => Number(b === "you") - Number(a === "you") || x.localeCompare(y)).map(([key, label]) => ({ key, label, on: f.from === key, press: () => {
+      pickChatFrom(p.id, channel, key);
+      render();
+    } })) },
+    flag("unread", "Unread", CircleDot),
+    flag("mine", "Includes me", AtSign),
+    flag("link", "Has a link", Link),
+    flag("pinned", "Pinned", Pin),
+  ];
+}
+
+/** Chat's filters for its bar, with what they leave while any is on. None beside a page shown in place of the channel. */
+export function chatFilterBar(p: Project): { words: HTMLElement | null; control: HTMLElement } | null {
+  if (threadsListed(p.id) || newChatShown(p.id) || !chat.threads.has(p.id)) return null;
+  const on = filtersOn(chatFilters(p.id, currentChannel(p.id)));
+  const now = on && filtered?.key === filteredKey(p) ? filtered : null;
+  return {
+    words: now && h("span", { class: "chat-filtered", title: `${filteredWords(now.ids.size, now.all)} shown` }, h("b", {}, "Filtered:"), ` ${filteredWords(now.ids.size, now.all)}`),
+    control: filterControl("chat", on, () => chatFilterList(p), () => clearFilters(p)),
+  };
+}
+
 /** The chat's one column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
@@ -492,8 +622,14 @@ export function chatView(p: Project): HTMLElement {
   // A message asked for from elsewhere opens the channel it is in. An agent's line that waits on the
   // person is in every one.
   const channelsRead = jump?.project !== p.id || (chat.threads.get(p.id) ?? []).some((e) => e.type === "agent_chat" && e.id === jump?.key) || revealChannel(p.id, jump.key, jump);
-  const switched = !!s.seen && s.seen.channel !== currentChannel(p.id);
-  const place = switched ? changeChannel(s, left, currentChannel(p.id)) : left;
+  unfilterForJump(p);
+  // Filtered, a channel is a list of its own: turning a filter on starts at its end, and turning them all
+  // off goes back to where the reader was.
+  const filters = chatFilters(p.id, currentChannel(p.id));
+  const listKey = currentChannel(p.id) + filtersKey(filters);
+  const switched = !!s.seen && s.seen.channel !== listKey;
+  if (!filtersOn(filters) && startsAtEnd(p.id, currentChannel(p.id))) s.places.delete(listKey);
+  const place = switched ? changeChannel(s, left, listKey) : left;
   // The channel list, drawn with this redraw, takes a message on screen out of this channel.
   const drawn = switched ? [] : [...(s.seen?.ids ?? [])].filter((id) => !id.includes("#")).map((id) => ({ id }));
   const refiled = channelTurns(p.id, readableTurns(p.id, drawn)).length < drawn.length;
@@ -505,7 +641,7 @@ export function chatView(p: Project): HTMLElement {
   const turns = mainTurns(p);
   const { groups: all, threads } = channelThreads(p, turns);
   // What answers a message is in its thread, not here.
-  const groups = all.filter(([first]) => threads.top(first.id) === first.id);
+  const unfiltered = all.filter(([first]) => threads.top(first.id) === first.id);
   const viewer = viewerIn(p.id);
   const answers = currentInbox().answer.filter((item) => item.project === p.id);
   const answerIds = new Set(answers.map((item) => item.key));
@@ -514,7 +650,7 @@ export function chatView(p: Project): HTMLElement {
     const id = jump.key.split("#")[0];
     const t = turns.find((x) => x.id === id);
     const root = threads.top(id);
-    if (t && (jump.key.includes("#") ? replyInThread(t, t.replies[Number(jump.key.split("#")[1])]) : false) || (t && !groups.some((group) => group.includes(t)))) {
+    if (t && (jump.key.includes("#") ? replyInThread(t, t.replies[Number(jump.key.split("#")[1])]) : false) || (t && !unfiltered.some((group) => group.includes(t)))) {
       setThread(p.id, root, jump.key.includes("#") ? jump.key : topKey(turns, id));
       jump.key = topKey(turns, root);
     } else if (t && jump.thread && !isHelpTurn(t)) setThread(p.id, root);
@@ -526,7 +662,8 @@ export function chatView(p: Project): HTMLElement {
     }
   }
   const reading = openThread(p.id);
-  if (reading && chat.threads.has(p.id) && !groups.some(([first]) => first.id === reading.root)) dropThread();
+  if (reading && chat.threads.has(p.id) && !unfiltered.some(([first]) => first.id === reading.root)) dropThread();
+  const groups = filterThreads(p, unfiltered, threads);
   // A message asked for from elsewhere is drawn even when it is older than the window.
   // So is a Concierge question (a reply, post or bot line) still waiting on the person: its event
   // id is its turn's id. Waiting agent lines are placed separately (see `chatMessages`).
@@ -557,8 +694,8 @@ export function chatView(p: Project): HTMLElement {
   s.earlier ??= button("", () => earlier(s), "link chat-earlier");
   s.earlier.textContent = earlierLabel(s.win, start);
   s.later ??= button("", () => {
-    const { groups: now, threads: { top } } = channelThreads(p);
-    showLater(s.win, now.map(([first]) => first.id).filter((id) => top(id) === id));
+    const { groups: now, threads } = channelThreads(p);
+    showLater(s.win, filterThreads(p, now.filter(([first]) => threads.top(first.id) === first.id), threads).map(([first]) => first.id));
     render();
   }, "link chat-earlier chat-later");
   s.later.textContent = laterLabel(s.win, ids.length - end);
@@ -573,11 +710,12 @@ export function chatView(p: Project): HTMLElement {
   const messages = windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds, threads);
   const historyLine = start ? null : historyStart(p);
   s.pill ??= newMessagesPill(p.id);
-  const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...t.replies.filter((r) => !replyInThread(t, r)).map((r) => r.key)])) };
+  const seen = { channel: listKey, ids: new Set(groups.flat().flatMap((t) => [t.id, ...t.replies.filter((r) => !replyInThread(t, r)).map((r) => r.key)])) };
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
   const show = (): string | null => {
-    const thread = withPostsFolded(s, messages, place.kept ? null : place.anchor);
-    mount(col, sameAsBefore(col, [h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), historyLine, ...thread, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), ...agentAskCards(p), activityProblem(p), sendProblem(p)]));
+    // A filter's list is short, and asked for: nothing in it folds.
+    const thread = filtersOn(filters) ? messages : withPostsFolded(s, messages, place.kept ? null : place.anchor);
+    mount(col, sameAsBefore(col, [filtersOn(filters) ? null : h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), historyLine, ...thread, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), ...agentAskCards(p), hiddenByFilters(p), activityProblem(p), sendProblem(p)]));
     placeHelpEmails(col);
     redrawListen(col);
     if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);

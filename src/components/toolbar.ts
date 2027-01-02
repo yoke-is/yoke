@@ -5,6 +5,7 @@ import { controlContext, withContext } from "../context";
 import { backToCatchUp, catchUpShown } from "./catchUpView";
 import { button, focusKeyed, h } from "../dom";
 import { chat } from "../chat";
+import { chatFilterBar } from "./chatView";
 import { conciergeName } from "../agentLogic";
 import type { Project } from "../logic";
 import { openDialog } from "./dialogs";
@@ -198,7 +199,7 @@ function inviteButton(p: Project, content: Node[], cls: string): HTMLElement | n
   return withContext(b, controlContext(`Invite someone to ${p.name}'s chat`, p));
 }
 
-/** The bar under the app bar: Chat | Sketch on Discuss, the board's filters on Build. */
+/** The bar under the app bar: Chat | Sketch and the filters on Discuss, the board's filters on Build. */
 export function buildBar(p: Project): HTMLElement {
   if (projectView() === "board") return h("div", { class: "sub-bar build-bar" }, backToCatchUp(p), boardFilters(p.id));
   // A Viewer can't attach a sketch, and someone shut out has no message box to draw over.
@@ -211,10 +212,12 @@ export function buildBar(p: Project): HTMLElement {
     b.setAttribute("aria-pressed", String(pressed));
     return withContext(b, controlContext(says, p));
   };
+  const filters = guestShutOut(p.id) ? null : chatFilterBar(p);
   return h("div", { class: "sub-bar build-bar" }, backToCatchUp(p),
     h("div", { class: "sub-seg discuss-views", role: "group", "aria-label": "Discuss views" },
       withShortcut(tab(ChatIcon, "Chat", `Show the chat with ${conciergeName(p)}`, !sketching, () => showChat(p)), "chat"),
-      canSketch ? tab(SketchIcon, "Sketch", "Draw a sketch for your next message", sketching, () => void openSketch(p)) : null));
+      canSketch ? tab(SketchIcon, "Sketch", "Draw a sketch for your next message", sketching, () => void openSketch(p)) : null),
+    filters?.words, filters?.control);
 }
 
 /** Discuss's Sketch: the drawing canvas over `p`'s message box, whose Attach puts it in the next message. */
