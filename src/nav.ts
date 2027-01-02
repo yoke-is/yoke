@@ -25,10 +25,11 @@ let dropCard = () => {};
 /** Where the window is now, or null while there's nothing to come back to (no project yet, renaming). */
 function here(): Place | null {
   const mode = state.mode.kind;
-  if (state.mode.kind === "people" && state.mode.person !== undefined) return { project: state.selected, mode: "people", view: state.view, task: null, person: state.mode.person, ...(state.mode.inbox && { inbox: true as const }) };
+  // Over the Inbox, or a person's own in People.
   const over = inboxTaskRequest();
-  if (mode === "inbox" && over) return { project: state.selected, mode, view: state.view, task: boardTask(over.project) ?? over.id, taskOf: over.project };
-  if (mode === "settings" || mode === "add" || mode === "inbox" || mode === "people") return { project: state.selected, mode, view: state.view, task: null };
+  const opened = over ? { task: boardTask(over.project) ?? over.id, taskOf: over.project } : { task: null };
+  if (state.mode.kind === "people" && state.mode.person !== undefined) return { project: state.selected, mode: "people", view: state.view, ...opened, person: state.mode.person, ...(state.mode.inbox && { inbox: true as const }) };
+  if (mode === "settings" || mode === "add" || mode === "inbox" || mode === "people") return { project: state.selected, mode, view: state.view, ...opened };
   if (mode !== "view" || !state.selected) return null;
   const p = state.selected;
   // A task's epic opens in the same panel, which then shows another card than the one asked for.
@@ -111,7 +112,7 @@ function restore(place: Place, chat: ReadingPlace | null) {
     // A full-window screen opens over the project it was opened from.
     if (place.project && state.selected !== place.project) select(place.project);
     // Before the Inbox draws, which would open the task it had last.
-    if (place.mode === "inbox") clearChatTask();
+    if (place.mode === "inbox" || place.inbox) clearChatTask();
     setMode(place.mode === "people" && place.person !== undefined ? { kind: "people", person: place.person, ...(place.inbox && { inbox: true as const }) } : { kind: place.mode });
     if (place.task && place.taskOf) openInboxTask(place.taskOf, place.task, null);
     return;

@@ -28,7 +28,7 @@ const chatPanel = vi.hoisted(() => ({ task: null as string | null, inbox: null a
 vi.mock("./components/chatTaskPanel", () => ({
   chatTask: () => chatPanel.task,
   clearChatTask: vi.fn(() => { chatPanel.task = null; chatPanel.inbox = null; }),
-  inboxTaskRequest: () => (app.state.mode.kind === "inbox" ? chatPanel.inbox : null),
+  inboxTaskRequest: () => (app.state.mode.kind === "inbox" || (app.state.mode as { inbox?: true }).inbox ? chatPanel.inbox : null),
   openInboxTask: vi.fn((project: string, id: string) => { chatPanel.inbox = { project, id }; }),
   openChatTask: vi.fn((_p: string, id: string) => { chatPanel.task = id; }),
 }));
@@ -314,15 +314,15 @@ it("takes the draws of one click as one step, and a click that ends where it beg
   go(reset);
 });
 
-it("goes back to the task open over the Inbox, then to the Inbox without it", () => {
+it.each([["the Inbox", { kind: "inbox" }], ["a person's own inbox", { kind: "people", person: "id:ana", inbox: true }]])("goes back to the task open over %s, then to it without the task", (_, inbox) => {
   go(() => { app.state.mode = { kind: "view" }; app.state.selected = "a"; app.state.view = "chat"; });
-  go(() => { app.state.mode = { kind: "inbox" }; });
+  go(() => { app.state.mode = inbox; });
   go(() => { chatPanel.inbox = { project: "b", id: "t9" }; });
   go(() => { app.state.mode = { kind: "settings" }; });
   goBack();
-  expect([app.state.mode.kind, chatPanel.inbox]).toEqual(["inbox", { project: "b", id: "t9" }]);
+  expect([app.state.mode.kind, chatPanel.inbox]).toEqual([inbox.kind, { project: "b", id: "t9" }]);
   goBack();
-  expect([app.state.mode.kind, chatPanel.inbox]).toEqual(["inbox", null]);
+  expect([app.state.mode, chatPanel.inbox]).toEqual([inbox, null]);
   goBack();
   expect([app.state.mode.kind, app.state.selected]).toEqual(["view", "a"]);
   goForward();
