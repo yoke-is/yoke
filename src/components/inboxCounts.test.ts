@@ -45,6 +45,7 @@ beforeEach(() => {
   localStorage.clear();
   localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: "", n: 0 }, q: { k: "", n: 0 } } }));
   app.state.projects = [project("p", "Orchard"), project("q", "Harbor")];
+  Object.assign(app.state, { status: new Map() });
   Object.assign(world, { beads: [], threads: new Map(), hands: [], prompts: [], held: [], red: false });
   app.setMode.mockReset();
   app.call.mockReset();

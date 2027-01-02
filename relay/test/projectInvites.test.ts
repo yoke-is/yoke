@@ -24,7 +24,7 @@ it("lets someone with only an email identity in: invited, listed, joined, workin
   // An invite alone shows nothing of the project.
   expect((await p.api(ada, "GET", "/tasks")).status).toBe(403);
   expect((await p.api(ada, "POST", "/join")).body).toMatchObject({ member: ada.user, role: "collaborator", admitted: true });
-  expect(await list(ada)).toEqual({ projects: [{ project: p.room, name: "Garden", role: "collaborator", admitted: true, host: p.host.user.slice(5) }], invites: [] });
+  expect(await list(ada)).toEqual({ projects: [{ project: p.room, name: "Garden", role: "collaborator", admitted: true, membership: expect.stringMatching(/^[0-9a-f]{32}$/), host: p.host.user.slice(5) }], invites: [] });
   expect((await p.api(ada, "POST", "/messages", { text: "hello" })).status).toBe(201);
   expect((await p.api(ada, "POST", "/tasks", { title: "Plant" })).status).toBe(201);
   expect((await p.api(p.host, "GET", "/invites")).body).toEqual({ invites: [] });
@@ -123,7 +123,7 @@ it("lists a project still on a Mac by the name its creator's app gave it, which 
   expect((await unmoved.api(ada, "PATCH", "/name", { name: "Not hers" })).body).toEqual({ error: "owner_only" });
   expect((await unmoved.api(unmoved.host, "PATCH", "/name", { name: "Launch plan" })).status).toBe(200);
   expect((await list(unmoved.host)).projects).toEqual([{ project: unmoved.room, name: "Launch plan", role: "owner", admitted: true, host: unmoved.host.user.slice(5), onServer: false }]);
-  expect((await list(ada)).projects).toEqual([{ project: unmoved.room, name: "Launch plan", role: "collaborator", admitted: true, host: unmoved.host.user.slice(5), onServer: false }]);
+  expect((await list(ada)).projects).toEqual([{ project: unmoved.room, name: "Launch plan", role: "collaborator", admitted: true, membership: expect.stringMatching(/^[0-9a-f]{32}$/), host: unmoved.host.user.slice(5), onServer: false }]);
 });
 
 it("doesn't count a Mac-kept project's name as something deleting its creator's account erases", async () => {
@@ -160,8 +160,8 @@ it("lists what the creator made and each project someone is in, however they joi
   // A project still kept on its creator's Mac is listed too, saying it can't open here yet.
   expect((await list(unmoved.host)).projects).toEqual([{ project: unmoved.room, name: null, role: "owner", admitted: true, host: unmoved.host.user.slice(5), onServer: false }]);
   expect((await list(ada)).projects).toEqual([
-    { project: p.room, name: null, role: "viewer", admitted: true, host: p.host.user.slice(5) },
-    { project: unmoved.room, name: null, role: "viewer", admitted: true, host: unmoved.host.user.slice(5), onServer: false },
+    { project: p.room, name: null, role: "viewer", admitted: true, membership: expect.stringMatching(/^[0-9a-f]{32}$/), host: p.host.user.slice(5) },
+    { project: unmoved.room, name: null, role: "viewer", admitted: true, membership: expect.stringMatching(/^[0-9a-f]{32}$/), host: unmoved.host.user.slice(5), onServer: false },
   ]);
   expect(await list(eve)).toEqual({ projects: [], invites: [] });
   // A line left in someone's directory lets them see nothing: the room answers.
@@ -191,7 +191,7 @@ it("lists a project still on a Mac to someone waiting for Admit, as waiting", as
   const unmoved = await project({ moved: false });
   const ada = await person("ada");
   await unmoved.join(ada, "collaborator", false);
-  expect((await list(ada)).projects).toEqual([{ project: unmoved.room, name: null, role: "collaborator", admitted: false, host: unmoved.host.user.slice(5), onServer: false }]);
+  expect((await list(ada)).projects).toEqual([{ project: unmoved.room, name: null, role: "collaborator", admitted: false, membership: expect.stringMatching(/^[0-9a-f]{32}$/), host: unmoved.host.user.slice(5), onServer: false }]);
 });
 
 it("never names the host by an email address in anyone's list", async () => {

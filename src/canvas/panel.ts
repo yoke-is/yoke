@@ -128,10 +128,13 @@ export class CanvasPanel {
   /** Close even if the last save fails: set even while an earlier close is still saving. */
   private forcing = false;
   /** A last save when the page goes away. Best effort: a webview being torn down may drop the call. */
-  private readonly leaving = () => void this.queue.flush();
+  private readonly leaving = () => {
+    void this.queue.flush();
+    void this.live?.flush().catch(() => {});
+  };
   /** And when it is hidden, which comes earlier when the app is put away. */
   private readonly hidden = () => {
-    if (document.visibilityState === "hidden") void this.queue.flush();
+    if (document.visibilityState === "hidden") this.leaving();
   };
 
   private readonly words: (text: string) => string;

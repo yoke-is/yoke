@@ -162,7 +162,8 @@ fn has_messages(ack: &serde_json::Value) -> bool {
 }
 
 /// A stop report the page can read: `{settled, checked, stopping, not_stopped}`, each swarm
-/// `{name, host}` with `host` null for one on the Mac itself. A Mac that sends another shape
+/// `{name, host}` with `host` null for one on the Mac itself, and maybe `finishing`, what else the
+/// stop waited for, in words. A Mac that sends another shape
 /// is ignored, and the phone says it hasn't confirmed.
 fn is_report(r: &serde_json::Value) -> bool {
     let swarms = |v: &serde_json::Value| {
@@ -173,10 +174,14 @@ fn is_report(r: &serde_json::Value) -> bool {
             })
         })
     };
+    let finishing = r.get("finishing").is_none_or(|f| {
+        (f.as_array()).is_some_and(|a| a.iter().all(|w| w.as_str().is_some_and(|w| !w.is_empty())))
+    });
     r["settled"].is_boolean()
         && r["checked"].is_boolean()
         && swarms(&r["stopping"])
         && swarms(&r["not_stopped"])
+        && finishing
 }
 
 /// A command the Mac answered: its id, its ack, and the stop report that may follow it.
@@ -1519,6 +1524,7 @@ mod tests {
             "checked": true,
             "stopping": [],
             "not_stopped": [{"name": "b", "host": "box"}],
+            "finishing": ["a pull request's move"],
         });
         let reported = |seq| {
             p.sealed(
@@ -1535,6 +1541,14 @@ mod tests {
                 8,
                 serde_json::json!({"settled": true, "checked": true, "stopping": [], "not_stopped": [{"name": "", "host": null}]}),
             ),
+            (
+                9,
+                serde_json::json!({"settled": true, "checked": true, "stopping": [], "not_stopped": [], "finishing": "a move"}),
+            ),
+            (
+                10,
+                serde_json::json!({"settled": true, "checked": true, "stopping": [], "not_stopped": [], "finishing": [""]}),
+            ),
         ] {
             ws.send(p.sealed(
                 seq,
@@ -1544,7 +1558,7 @@ mod tests {
             ))
             .unwrap();
         }
-        ws.send(reported(9)).unwrap();
+        ws.send(reported(11)).unwrap();
         let with_report = CommandState::Acked {
             ack: serde_json::json!({"status": "done"}),
             report: Some(report.clone()),
@@ -1555,8 +1569,8 @@ mod tests {
         );
         assert_eq!(p.link.command_state(&id), Some(with_report));
         // A replay of the report is not news.
-        ws.send(reported(10)).unwrap();
-        ws.send(ack("someone-elses", 11)).unwrap();
+        ws.send(reported(12)).unwrap();
+        ws.send(ack("someone-elses", 13)).unwrap();
         assert!(p.acks.recv_timeout(Duration::from_millis(300)).is_err());
         assert_eq!(
             p.taken.try_iter().collect::<Vec<_>>(),

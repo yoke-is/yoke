@@ -197,6 +197,12 @@ describe("Add agent's account picker", () => {
       { id: "work", text: "Work · 50% used", disabled: null },
     ]);
     expect(preselect(choices, linked, now)).toBe("claude-default");
+    // For an agent on this Mac's node it is the saved account itself, which the agent keeps.
+    const node = (list: PickableAccount[]) => accountChoices(list, "claude", now, undefined, true)[0];
+    expect(node(linked)).toEqual({ id: "personal", text: "Personal (p@x.com) · 30% used", disabled: null });
+    // One on no saved account says whose it is there.
+    const alone = [acc("claude-default", "claude", { label: "This Mac's Claude login", email: "p@x.com" })];
+    expect(node(alone)).toEqual({ id: "claude-default", text: "This Mac's Claude login (p@x.com)", disabled: null });
     // While the saved account reads signed out, Settings shows both cards, and so does the picker.
     const lapsed = linked.map((a) => (a.id === "personal" ? { ...a, sign_in: "out" as const } : a));
     expect(accountChoices(lapsed, "claude", now).map((c) => [c.id, c.text])).toEqual([

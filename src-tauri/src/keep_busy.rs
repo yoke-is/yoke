@@ -119,10 +119,12 @@ kc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$@\"; else kitche
     )
 }
 
-/// The script that writes the progress picture script, `pull-next.sh`, the two checks and `keep.sh` to `DIR`, each through a
-/// temporary file, so a schedule running meanwhile reads the old file or the new one whole.
-/// `pull-next.sh` goes first, since the idle check names it, and has no prelude: it runs in the
-/// agent's own environment, with the `kitchen` on that agent's PATH. `keep.sh FOLDER LEAD
+/// The script that writes the progress picture script, `budget.sh`, `pull-next.sh`, the two checks
+/// and `keep.sh` to `DIR`, each through a temporary file, so a schedule running meanwhile reads the
+/// old file or the new one whole. The picture script and `budget.sh` (`crate::task_budget`) go
+/// before `pull-next.sh`, whose tickets name them, and that one before the idle check, which names
+/// it. `budget.sh` and `pull-next.sh` have no prelude: they run in the agent's own environment,
+/// with the `kitchen` on that agent's PATH. `keep.sh FOLDER LEAD
 /// [SWARM ID]` then keeps both schedules, each running `sh` on its file: the run stays a short
 /// line a re-run compares exactly, and a newer check reaches a schedule with the file. With
 /// `YOKE_KITCHEN` set, its path goes to `DIR/kitchen`, which every script calls `kitchen` through.
@@ -138,6 +140,7 @@ idle=\"sh \\\"{DIR}/idle-check.sh\\\"${{id:+ $id}}\"; drain=\"sh \\\"{DIR}/backl
     // First, since the next-task script's tickets name it.
     out.push_str(&crate::progress_pictures::install());
     for (file, body) in [
+        ("budget.sh", crate::task_budget::script()),
         ("pull-next.sh", format!("{}\n", pull_next())),
         (
             "idle-check.sh",
@@ -339,6 +342,9 @@ kitchen() {{ if [ \"$1\" = status ]; then printf '%s' '{status}'; else printf '<
             out,
             [
                 vec!["ticket", "nova", "x-1: First (claimed from the work order)"],
+                vec!["This task has a budget of tries and money. Before each try, the first one too, run:"],
+                vec!["sh \"$HOME/.yoke/keep-busy/budget.sh\" x-1 \"WHAT THIS TRY DOES\""],
+                vec!["A new try is a new approach after one failed. In a long try, run it with --check about once an hour instead. When it says the budget is out, stop and follow what it prints."],
                 vec![crate::progress_pictures::STEP],
                 vec!["Claimed x-1"]
             ]

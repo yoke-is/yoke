@@ -9,7 +9,7 @@ import { SPEAK_TIP } from "./present";
 import { ROOM_NOTICE } from "./controller";
 // Imported once, as composer.ts imports it: a test that resets modules must not hand later tests a
 // fresh copy that the composers they mount don't use.
-import { onSpeakPicked, setRepliesMuted, setSpeechPlaying } from "../speech/playback";
+import { onSpeakPicked, setSpokenReplies, setSpeechPlaying } from "../speech/playback";
 import type { TextBox } from "./textBox";
 import { voiceMoved } from "./holder";
 
@@ -33,8 +33,8 @@ function destroyAlive() {
   try {
     for (const vc of [...alive]) vc.destroy();
   } finally {
-    // The reply-audio mute is shared by every composer; each test starts unmuted.
-    setRepliesMuted(false);
+    // The choice to read replies aloud is shared by every composer; each test starts with it on.
+    setSpokenReplies(true);
   }
 }
 afterEach(destroyAlive);
@@ -1320,25 +1320,23 @@ it("updates the Speak source when an initialized composer attaches or detaches",
   } finally { vc.destroy(); un(); }
 });
 
-describe("reply audio mute", () => {
-  it("is one toggle with a fixed name and a pressed state, and says muted audio is still charged", async () => {
-    setRepliesMuted(false);
+describe("spoken replies in Speak", () => {
+  it.each([true, false])("has no reply-audio control in the listening bar, with replies read aloud %s", async (on) => {
+    setSpokenReplies(on);
     const { vc } = await mount("speak");
-    const mute = vc.el.querySelector<HTMLButtonElement>(".vc-mute")!;
-    expect([mute.getAttribute("aria-label"), mute.getAttribute("aria-pressed")]).toEqual(["Mute reply audio", "false"]);
-    expect(mute.title).toBe("Mute reply audio. Muted replies still play silently and use credits as usual.");
-    mute.click();
+    expect(vc.el.querySelector(".vc-listen button")).toBeNull();
+    setSpeechPlaying(true);
     await flush();
-    expect([mute.getAttribute("aria-label"), mute.getAttribute("aria-pressed")]).toEqual(["Mute reply audio", "true"]);
-    expect(mute.title).toBe("Reply audio is muted. Replies still play silently and use credits as usual.");
-    mute.click();
-    await flush();
-    expect(mute.getAttribute("aria-pressed")).toBe("false");
+    try {
+      expect(vc.el.querySelector(".vc-state")!.textContent).toBe("Responding");
+      expect(vc.el.querySelector(".vc-listen button")).toBeNull();
+    } finally { setSpeechPlaying(false); }
   });
 
-  it("Speak's tooltip says replies read aloud use credits, muted too", async () => {
+  it("Speak's tooltip says replies read aloud use credits, and where to turn that off", async () => {
     const { vc } = await mount("speak");
-    expect(vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="speak"]')!.title).toBe(SPEAK_TIP);
+    expect(vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="speak"]')!.title)
+      .toBe("Talk hands-free. Replies are read aloud and use credits, unless you turn that off in Settings.");
   });
 });
 

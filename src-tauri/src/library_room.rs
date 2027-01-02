@@ -87,6 +87,16 @@ pub enum Ask {
     },
     /// What the host's Memory has found in the project's chat: an admitted Owner's only.
     Memory {},
+    /// The project's GitHub merge queue: anyone's who is let in.
+    Queue {},
+    /// Move a queued pull request to the front, or take that back while it still waits: an
+    /// admitted Owner's only.
+    QueueJump {
+        number: u64,
+    },
+    QueueUndo {
+        number: u64,
+    },
     /// Put the asker in public channel `channel`, or take them out. A Viewer's window asks this
     /// way; anyone else's sends `OwnerAsk::JoinChannel` or `LeaveChannel`, as older hosts know those.
     Channel {
@@ -154,6 +164,10 @@ pub enum Reply {
     /// The host's Memory finds, as [`memory_for_guest`] gives them.
     Memory {
         moments: Vec<crate::sparkle::Moment>,
+    },
+    /// The merge queue, as `merge_queue::View::for_members` gives it.
+    Queue {
+        view: crate::merge_queue::View,
     },
     /// Whether the asker is in public channel `channel` now.
     Channel {

@@ -351,6 +351,85 @@ fn a_message_waits_until_a_run_stopped_while_starting_has_ended() {
 }
 
 #[test]
+fn an_agent_on_a_saved_account_starts_and_wakes_on_it_and_never_on_another_login() {
+    let mut m = Mac::new();
+    let home = m._home.path().to_path_buf();
+    // Each runtime writes down the login it was given, and says this Mac's own is signed out.
+    for (name, stub) in [("claude", CLAUDE), ("codex", CODEX)] {
+        let stub = stub
+            .replace(r#"{"loggedIn": true}"#, r#"{"loggedIn": false}"#)
+            .replace("echo 'Logged in'; exit 0", "echo 'Not logged in'; exit 1")
+            .replacen(
+                "\nwhile read",
+                "\necho \"$CODEX_HOME$CLAUDE_CONFIG_DIR\" >> login.txt\nwhile read",
+                1,
+            );
+        fs::write(m.bin.join(name), stub).unwrap();
+    }
+    let (claude, codex) = (home.join("login-claude"), home.join("login-codex"));
+    for dir in [&claude, &codex, &home.join("app")] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let email = r#"{"oauthAccount":{"emailAddress":"sam@example.com"}}"#;
+    fs::write(claude.join(".claude.json"), email).unwrap();
+    fs::write(codex.join("auth.json"), "{}").unwrap();
+    let account = |id: &str, provider: &str, dir: &Path| json!({"id": id, "provider": provider, "label": id, "dir": dir, "expected_email": null});
+    let accounts = json!({"accounts": [account("acc-c", "claude", &claude), account("acc-x", "codex", &codex)]});
+    let store = m.n.shared.accounts.dir().to_path_buf();
+    fs::create_dir_all(&store).unwrap();
+    fs::write(store.join("accounts.json"), accounts.to_string()).unwrap();
+
+    for (runtime, account, dir) in [("claude", "acc-c", &claude), ("codex", "acc-x", &codex)] {
+        let _ = fs::remove_file(m.work.join("login.txt"));
+        let (first, next) = (format!("{runtime}-1"), format!("{runtime}-2"));
+        m.start(
+            &first,
+            json!({"name": runtime, "runtime": runtime, "account": account}),
+        );
+        m.ended(&first);
+        let r = m.message_ended(&next, &first, "go on");
+        assert_eq!(r["ok"], true, "{r:?}");
+        m.ended(&next);
+        let used = fs::read_to_string(m.work.join("login.txt")).unwrap();
+        assert_eq!(used, format!("{0}\n{0}\n", dir.display()), "{runtime}");
+    }
+
+    // Which account it is stays in the node's own list: no event says it.
+    let events = m.n.shared.lock().events_after(0).unwrap();
+    let told = |w: &str| events.iter().any(|e| body(e).to_string().contains(w));
+    assert!(told("codex-2") && !told("acc-c") && !told("acc-x") && !told("sam@example.com"));
+
+    // Signed out since, one it doesn't know, one of another vendor, and none: each is refused.
+    fs::remove_file(codex.join("auth.json")).unwrap();
+    let r = m.message_ended("late", "codex-2", "go on");
+    assert_eq!(
+        r["error"],
+        "That account is signed out. Sign in to it again in Settings."
+    );
+    let unknown = "That account isn't in Yoke any more. Choose another one.";
+    for (id, more, why) in [
+        ("g1", json!({"account": "gone"}), unknown),
+        (
+            "g2",
+            json!({"account": "acc-c", "runtime": "codex"}),
+            unknown,
+        ),
+        (
+            "g3",
+            json!({"runtime": "codex"}),
+            "Codex isn't signed in on this Mac.",
+        ),
+    ] {
+        let mut params = json!({"name": "finch", "project": "p1", "folder": m.work, "prompt": "go", "autonomy": "teammate"});
+        for (k, v) in more.as_object().unwrap() {
+            params[k] = v.clone();
+        }
+        let r = body(&m.c.ask(id, "agent.start", params));
+        assert_eq!(r["error"], why, "{id}");
+    }
+}
+
+#[test]
 fn a_message_is_refused_with_why_when_it_can_wake_nothing() {
     let mut m = Mac::new();
     m.start("a1", json!({}));
