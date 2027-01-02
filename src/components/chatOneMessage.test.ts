@@ -408,6 +408,16 @@ it("puts Copy and Download on every picture of a reply, your message, an attachm
   expect(c.msg("t2") === kept).toBe(true);
   expect(copy.getAttribute("aria-label")).toBe("Copied");
 
+  // Opened large, the attached one saves from its own file too.
+  answers.picture_download = async () => ["shot.png"];
+  document.body.replaceChildren(el);
+  el.querySelector<HTMLButtonElement>('[data-msg="t2"] .attach-sent .attach-open')!.click();
+  document.querySelector<HTMLButtonElement>('.image-dialog [aria-label="Download"]')!.click();
+  await vi.waitFor(() => expect(document.querySelector(".viewer-note")?.textContent).toBe("Saved shot.png to Downloads."));
+  expect(app.call).toHaveBeenLastCalledWith("picture_download", { id: "p", pictures: [{ name: "shot.png", data: jpeg, msg: "t2", path: "/a/shot.png" }] });
+  document.querySelector<HTMLButtonElement>(".image-dialog .viewer-close")!.click();
+  app.call.mockClear();
+
   // The attached one saves from its own file, which only the host's Mac holds.
   let done!: (names: string[]) => void;
   answers.picture_download = () => new Promise((resolve) => { done = resolve; });

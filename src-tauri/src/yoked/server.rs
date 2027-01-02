@@ -564,6 +564,7 @@ impl Server {
                 b["kitchen"] = json!(self.kitchen_version);
                 b["uptime"] = self.started.elapsed().as_secs().into();
                 b["development"] = super::confirm::DEVELOPMENT.into();
+                b["accounts"] = true.into();
                 reply(Message::ok(id, b))
             }
             // The app gave up on the install it asked for: starts are taken again at once.

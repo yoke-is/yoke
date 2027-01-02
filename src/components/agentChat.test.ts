@@ -218,6 +218,29 @@ it("marks a waiting question answered without sending anything, and Undo brings 
   expect(chatView(p as never).querySelector('.agent-needs-you[data-msg="ask"]')).not.toBeNull();
 });
 
+it("marks Yoke's note on a message not started yet answered, and says nothing more of it once its agent answers", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  const { NEEDS_ANSWER_MARKER } = await import("../thread");
+  const sent = { type: "sent" as const, id: "m1", at: 1, to: "p", label: "basil", cook: "basil", text: "Ship it" };
+  const note = { type: "agent_chat" as const, id: "not-picked-up-m1", at: 2, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false, text: `${NEEDS_ANSWER_MARKER}\nNot picked up: basil is busy and hasn't started on your message “Ship it”. Check basil's live screen.` };
+  const answer = { type: "reply" as const, id: "m1", at: 3, file: "m1.md", seq: 1, is_final: true, text: "Shipped." };
+  const over = () => chatView(p as never).querySelector(".agent-note-over")?.textContent;
+  const draw = () => {
+    chat.threads.set("p", [sent, note]);
+    return chatView(p as never).querySelector('.agent-needs-you[data-msg="not-picked-up-m1"]');
+  };
+  // Left alone, the note says how it ended.
+  expect(draw()?.querySelector(".mark-answered")?.textContent).toBe("Mark answered");
+  chat.threads.set("p", [sent, note, answer]);
+  expect(over()).toBe("basil has answered.");
+  draw()!.querySelector<HTMLButtonElement>(".mark-answered")!.click();
+  expect(draw()).toBeNull();
+  chat.threads.set("p", [sent, note, answer]);
+  expect(over()).toBeUndefined();
+  expect(callsButReads()).toEqual([]);
+});
+
 it("offers Mark answered again when a reviewer's edit rewords a question the viewer marked", async () => {
   const { chat } = await import("../chat");
   const { chatView } = await import("./chatView");
@@ -643,6 +666,49 @@ it("addresses a needs-you agent line to the person and opens its Inbox card, and
   expect([...card!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(expect.arrayContaining(["Approve", "Discuss"]));
   closeInboxCard();
   app.state.mode = { kind: "view" };
+});
+
+it("offers the live screen on Yoke's own note only to the host of an agent in the roster, and names no sender", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./threadTestHelpers");
+  const { NEEDS_ANSWER_MARKER } = await import("../thread");
+  const row = (says: string) => {
+    chat.threads.set("p", [
+      { type: "sent", id: "m1", at: 1, to: "p", label: "basil", cook: "basil", text: "Ship it" },
+      { type: "agent_chat", id: "not-picked-up-m1", at: 2, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false, text: `${NEEDS_ANSWER_MARKER}\nNot picked up: basil ${says} your message “Ship it”. Check basil's live screen.` },
+    ]);
+    const el = chatView(p as never).querySelector('[data-msg="not-picked-up-m1"]')!;
+    return [el.querySelector("b")?.textContent, el.querySelector(".agent-needs-card")?.textContent, el.querySelector(".agent-chat-direction")];
+  };
+  const busy = "is busy and hasn't started on", paused = "is paused, so it isn't working on";
+  try {
+    app.state.status.set("p", { agents: [{ name: "basil", role: "cook", state: "busy", backend: "claude" }] });
+    expect(row(busy)).toEqual(["Not started yet", "Open live screen", null]);
+    expect(row(paused)).toEqual(["Needs you", "Open live screen", null]);
+    // One note for two agents has no one screen.
+    const both = ["m1", "m2"].flatMap((id) => [
+      { type: "sent", id, at: 1, to: "p", label: "basil", cook: "basil", group_id: "g", text: "Ship it" },
+      { type: "agent_chat", id: `not-picked-up-${id}`, at: 2, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: id, is_final: false, text: `${NEEDS_ANSWER_MARKER}\nNot picked up: basil ${busy} your message “Ship it”. Check basil's live screen.` },
+    ]);
+    chat.threads.set("p", both.sort((x, y) => x.at - y.at) as never);
+    const grouped = chatView(p as never).querySelector(".agent-needs-you")!;
+    expect(grouped.textContent).toContain("2 agents need checking");
+    expect(grouped.querySelector(".agent-needs-card")?.textContent).toBe("Open card");
+    app.state.status.set("p", { agents: [] });
+    expect(row(busy)).toEqual(["Not started yet", "Open card", null]);
+    // The card it opens names whom the message went to, not the app.
+    expect(row(paused)).toEqual(["Needs you", "Open card", null]);
+    const { inboxCardOverlay, closeInboxCard } = await import("./inboxCard");
+    chatView(p as never).querySelector<HTMLButtonElement>('[data-msg="not-picked-up-m1"] .agent-needs-card')!.click();
+    await vi.waitFor(() => expect(app.setMode).toHaveBeenCalledWith({ kind: "inbox" }));
+    app.state.mode = { kind: "inbox" };
+    expect(inboxCardOverlay()?.querySelector("h2")?.textContent).toBe("Message to basil");
+    closeInboxCard();
+  } finally {
+    app.state.mode = { kind: "view" };
+    app.state.status.delete("p");
+    chat.threads.delete("p");
+  }
 });
 
 it("says above the chat that the project's agents aren't running, with Kitchen's own words only under Details", async () => {
