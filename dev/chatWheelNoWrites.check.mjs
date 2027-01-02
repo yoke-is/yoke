@@ -13,14 +13,16 @@ assert.ok(process.env.YOKE_MOCK_URL, 'Run this through scripts/check-ui.py.');
 const ID = '01SEEDLOCAL';
 const TURNS = 150;
 const ABOVE = 125;
-/** Turns above the reader still waiting for their answer. */
-const WAITING = 12;
-/** The wheel goes on this many steps after the answers are drawn (an app that holds them while the
- *  wheel moves draws them only once it stops), and at most MAX_STEPS. */
+/** Turns above the reader still waiting for their answer. Each grows by only about 8px: its "Received" goes
+ *  as the answer's line comes. */
+const WAITING = 24;
+/** The wheel goes on this many steps after the app has the answers: an app that holds the drawing
+ *  while the wheel moves draws them only once it stops. */
 const AFTER = 20;
-/** 60 steps of 30px keep the reader below the turns that grow, which start 3000px above. */
-const MAX_STEPS = 60;
-const STEP_PX = -30;
+/** How long the wheel moves, at most, for the app to get the answers. */
+const WHEEL_MS = 4_600;
+/** At most WHEEL_MS / 40 steps of 20px keep the reader below the turns that grow, which start 3000px above. */
+const STEP_PX = -20;
 /** How soon after a wheel step a write counts as made during the wheel. */
 const DURING_MS = 200;
 
@@ -62,7 +64,7 @@ async function run(engine) {
       localStorage.setItem(key, JSON.stringify(events.map((e) => (e.type === 'sent' && /^w/.test(e.id) ? { ...e, at: Date.now() - 3_600_000 } : e))));
     }, [`yoke-mock-thread-${ID}`, events]);
     await page.addInitScript(instrument);
-    await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none`);
+    await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none&nopush`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.locator(`.thread [data-msg="q${TURNS - 1}#0"]`).waitFor({ state: 'attached' });
     await page.waitForTimeout(1500);
@@ -74,6 +76,9 @@ async function run(engine) {
       t.scrollTop = w.getBoundingClientRect().top - t.getBoundingClientRect().top + t.scrollTop + 3000;
       window.__harness = false;
     }, `w${ABOVE - 1}`);
+    // The chat opened with its newest 30 turns. It draws the older ones, the first waiting turns among
+    // them, once the reader has left the end and is still: over a second later on a busy machine.
+    await page.locator(`.thread [data-msg="w${ABOVE - WAITING}"]`).waitFor({ state: 'attached' });
     await page.waitForTimeout(800);
     const above = await page.evaluate((last) => { const t = document.querySelector('.thread'); return t.querySelector(`[data-msg="${last}"]`).getBoundingClientRect().bottom < t.getBoundingClientRect().top; }, `w${ABOVE - 1}`);
     assert.ok(above, `${engine.name()}: the waiting turns start above the view`);
@@ -95,20 +100,32 @@ async function run(engine) {
       tick();
     });
 
-    // Answers land for the waiting turns while the wheel moves up: the app's next poll draws them.
-    await page.evaluate(([id, first, count]) => {
-      import('/src/app.ts').then(({ call }) => {
-        let n = 0;
-        window.__answers = setInterval(() => { if (n >= count) return; const w = `w${first + n++}`; void call('chat_record', { id, event: { type: 'reply', id: w, at: Date.now(), file: `${w}.md`, seq: null, is_final: true, text: `The answer to ${w}.\n\n${'It took a while to find. '.repeat(12)}` } }); }, 150);
-      });
+    // Answers land for all the waiting turns once the wheel moves up, and the app is told once, when all
+    // are saved. Most of the growth is each turn's "Not filed yet" line, which waits for a read of the
+    // tasks, at most one every 4 s: answers read one by one got it 4 s apart.
+    await page.mouse.wheel(0, STEP_PX);
+    await page.evaluate(async ([id, first, count]) => {
+      const { call } = await import('/src/app.ts');
+      for (let n = first; n < first + count; n++) await call('chat_record', { id, event: { type: 'reply', id: `w${n}`, at: Date.now(), file: `w${n}.md`, seq: null, is_final: true, text: `The answer to w${n}.\n\n${'It took a while to find. '.repeat(12)}` } });
+      await window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'thread-changed', payload: id });
+    }, [ID, ABOVE - WAITING, WAITING]);
+    // The app has every answer, and the read of the tasks that lets it draw their lines.
+    const arrived = () => page.evaluate(async ([id, first, count]) => {
+      const { chat } = await import('/src/chat.ts');
+      const answered = new Set((chat.threads.get(id) ?? []).filter((e) => e.type === 'reply').map((e) => e.id));
+      return Array.from({ length: count }, (_, i) => `w${first + i}`).every((w) => answered.has(w) && !chat.beadsUnread.get(id)?.has(w));
     }, [ID, ABOVE - WAITING, WAITING]);
     let left = AFTER;
-    for (let i = 0; i < MAX_STEPS && left > 0; i++) {
+    for (const from = Date.now(); Date.now() - from < WHEEL_MS && left > 0; ) {
       await page.mouse.wheel(0, STEP_PX);
       await page.waitForTimeout(40);
-      if (left < AFTER || (await page.evaluate(`(${gapSrc})()`)) - before > 100) left--;
+      if (left < AFTER || (await arrived())) left--;
     }
-    const end = await page.evaluate(() => { clearInterval(window.__answers); return performance.now(); });
+    const end = await page.evaluate(() => performance.now());
+    // Without this, answers that came only after the wheel stopped would pass, with nothing held back.
+    assert.equal(left, 0, `${engine.name()}: the app had the answers while the wheel moved, ${AFTER} steps before it stopped (${AFTER - left} steps)`);
+    // On a busy machine the drawing can come late: the growth is judged below.
+    await page.waitForFunction(`(${gapSrc})() - ${before} > 100`, null, { timeout: 10_000 }).catch(() => {});
     await page.waitForTimeout(500);
     const seen = await page.evaluate(() => { cancelAnimationFrame(window.__tick); return window.__seen; });
     // What the reader saw the message do besides follow their own scrolling, frame by frame: the
@@ -127,7 +144,7 @@ async function run(engine) {
     const during = writes.filter((w) => w.at >= start && w.at <= end + DURING_MS && wheels.some((at) => w.at >= at && w.at - at < DURING_MS));
     console.log(`${engine.name()}: ${wheels.length} wheel steps over ${Math.round(end - start)}ms, the waiting turns above grew ${Math.round(grew)}px, ${during.length} scroll writes by the app during the wheel`);
     for (const w of during.slice(0, 5)) console.log(`  write at ${Math.round(w.at - start)}ms: ${w.from} -> ${w.to} by ${w.by}`);
-    assert.ok(grew > 100, `${engine.name()}: the answers above were drawn while the reader scrolled (${Math.round(grew)}px)`);
+    assert.ok(grew > 100, `${engine.name()}: the answers above are drawn once the reader stops (${Math.round(grew)}px)`);
     assert.equal(during.length, 0, `${engine.name()}: the app wrote the thread's scroll position ${during.length} times during the wheel`);
     // Writing nothing must not leave the growth above to push what they read down the screen.
     assert.ok(Math.abs(strayed) <= 1, `${engine.name()}: the message being read moved ${Math.round(strayed)}px besides following the wheel`);

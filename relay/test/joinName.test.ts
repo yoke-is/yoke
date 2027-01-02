@@ -1,12 +1,14 @@
 // Someone with no name: every way into a project asks for one when the app can, nobody already in is
 // put out, and until they give one the host alone is told how they came in.
-import { runInDurableObject } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
+import { SignJWT, exportSPKI, generateKeyPair } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import worker, { type Env } from "../src/index";
 import { personName } from "../src/text";
-import { addresses, call, clerk, gone, joinTeam, mockClerk, named, person, project, socket, type Msg, type Someone } from "./projectFixture";
+import { addresses, banned, call, clerk, gone, joinTeam, mockClerk, named, person, project, socket, type Msg, type Someone } from "./projectFixture";
 
 beforeEach(mockClerk);
-afterEach(() => { vi.restoreAllMocks(); addresses.clear(); gone.clear(); named.clear(); });
+afterEach(() => { vi.restoreAllMocks(); addresses.clear(); banned.clear(); gone.clear(); named.clear(); });
 
 type Project = Awaited<ReturnType<typeof project>>;
 const SHARE = "5".repeat(32);
@@ -148,6 +150,154 @@ describe("an older team's room", () => {
     expect((await ask(await una())).status).toBe(201);
   });
 
+  // None of these requests says `asks_name`.
+  describe("from an app that can't ask for a name", () => {
+    const sharing = async () => {
+      const p = await team();
+      await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("INSERT INTO item_shares (id, visibility, sealed, level) VALUES (?, 'anyone', 'x', 'full')", SHARE));
+      const path = `/api/rooms/${p.room}/shares/${SHARE}/join`;
+      return { p, ask: (who: Someone) => call(who, "POST", path), stands: (who: Someone) => call(who, "GET", path) };
+    };
+    const asked = async (p: Project) => (await p.rooms("GET", "/join-requests")).body.requests.map((r: Msg) => [r.member, r.name]);
+    const listed = async (p: Project, who: Someone) => (await p.rooms("GET", "/members")).body.members.find((m: Msg) => m.id === who.user);
+
+    it.each(["a single-use link", "a secret link"])("someone with only a username joins by %s under it, and the host isn't told they have no name", async (way) => {
+      const p = await team();
+      const u = await una();
+      const host = await socket(p.room, p.host, 0, false);
+      expect(await (await ways[way](p, u))(u, {})).toMatchObject({ status: 201, body: { name: "una" } });
+      const row = await listed(p, u);
+      expect(row.name).toBe("una");
+      expect(row).not.toHaveProperty("joined");
+      const told = await host.until((m) => m.type === "member" && m.member === u.user);
+      expect(told.name).toBe("una");
+      expect(told).not.toHaveProperty("joined");
+    });
+
+    it("asks Clerk about them once, for their username and for the invites their addresses end", async () => {
+      const p = await team();
+      const u = await una();
+      expect((await p.invite(`${u.user}@example.com`)).status).toBe(201);
+      const waiting = async () => JSON.stringify((await p.api(p.host, "GET", "/invites")).body).includes(`${u.user}@example.com`);
+      expect(await waiting()).toBe(true);
+      const use = await link(true)(p);
+      const before = clerk.asked;
+      expect((await use(u, {})).status).toBe(201);
+      expect(clerk.asked - before).toBe(2); // The team list, then their account.
+      expect(await waiting()).toBe(false);
+    });
+
+    it("someone with only a username asks to join under it", async () => {
+      const { p, ask } = await sharing();
+      const u = await una();
+      expect((await ask(u)).status).toBe(201);
+      expect(await asked(p)).toEqual([[u.user, "una"]]);
+    });
+
+    it("someone with no name at all still gets in, and can still ask", async () => {
+      const { p, ask } = await sharing();
+      for (const way of ["a single-use link", "a secret link"]) {
+        const nora = await onTeam();
+        expect((await (await ways[way](p, nora))(nora, {})).status).toBe(201);
+        expect((await listed(p, nora)).joined).toEqual({ ...HOW[way], at: expect.any(Number) });
+      }
+      const nora = await onTeam();
+      expect((await ask(nora)).status).toBe(201);
+      expect(await asked(p)).toEqual([[nora.user, "Someone with no name"]]);
+    });
+
+    it("a failed look at the username lets no one in nameless, and spends nothing", async () => {
+      const { p, ask } = await sharing();
+      const u = await una();
+      const use = await ways["a single-use link"](p, u);
+      const unavailable = { status: 503, body: { error: "identity_unavailable" } };
+      clerk.answers = 1; // The team list answers; the username doesn't.
+      expect(await use(u, {})).toEqual(unavailable);
+      expect(await ask(u)).toEqual(unavailable);
+      clerk.answers = Infinity;
+      expect(await asked(p)).toEqual([]);
+      expect(await use(u, {})).toMatchObject({ status: 201, body: { name: "una" } });
+    });
+
+    it("looks up the account of everyone not let in yet, and of no one else", async () => {
+      const { p, ask, stands } = await sharing();
+      // One Clerk answer, the team list's, is enough for everyone but them.
+      const withOne = async (run: () => Promise<{ status: number }>) => {
+        await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET checked = 0"));
+        clerk.answers = 1;
+        const { status } = await run();
+        clerk.answers = Infinity;
+        return status;
+      };
+      const [nora, ada] = [await onTeam(), await onTeam("ada", { first_name: "Ada" })];
+      const use = await link(true)(p);
+      expect(await withOne(() => stands(nora))).toBe(200);
+      expect(await withOne(() => ask(ada))).toBe(503);
+      expect((await ask(ada)).status).toBe(201);
+      expect(await withOne(() => use(nora, {}))).toBe(503);
+      expect((await use(nora, {})).status).toBe(201);
+      expect(await withOne(() => use(nora, {}))).toBe(201);
+      named.set(p.host.user, { username: "hal" });
+      expect(await withOne(() => use(p.host, {}))).toBe(409);
+    });
+  });
+
+  describe("someone whose account can't be used", () => {
+    const refused = { status: 403, body: { error: "not_member" } };
+    const share = (p: Project) => runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("INSERT INTO item_shares (id, visibility, sealed, level) VALUES (?, 'anyone', 'x', 'full')", SHARE));
+
+    describe.each([
+      ["with a name", { first_name: "Ada" }], ["with only a username", { username: "ada" }], ["with no name", {}],
+    ])("%s", (_, as) => {
+      it.each([
+        ["banned", (who: Someone) => void banned.add(who.user)],
+        ["locked", (who: Someone) => void named.set(who.user, { ...as, locked: true } as Msg)],
+      ])("%s, isn't let in by a link or a request, and spends no invite", async (_, close) => {
+        const p = await team();
+        await share(p);
+        const [ada, bea] = [await onTeam("ada", as), await onTeam("bea", { first_name: "Bea" })];
+        const single = await link(false)(p), reusable = await link(true)(p);
+        close(ada);
+        for (const asks of [{}, { asks_name: true }]) {
+          expect(await single(ada, asks)).toEqual(refused);
+          expect(await reusable(ada, asks)).toEqual(refused);
+          expect(await call(ada, "POST", `/api/rooms/${p.room}/shares/${SHARE}/join`, asks)).toEqual(refused);
+        }
+        expect(await people(p)).not.toHaveProperty(ada.user);
+        expect((await p.rooms("GET", "/join-requests")).body).toEqual({ requests: [] });
+        expect((await single(bea, {})).status).toBe(201);
+      });
+    });
+
+    it("isn't let in by a secret link while waiting for Admit either", async () => {
+      const p = await team();
+      const ada = await onTeam("ada", { first_name: "Ada" });
+      expect((await (await link(false)(p))(ada, {})).body.admitted).toBe(false);
+      const reusable = await link(true)(p);
+      banned.add(ada.user);
+      expect(await reusable(ada, {})).toEqual(refused);
+      expect((await p.rooms("GET", "/members")).body.members.find((m: Msg) => m.id === ada.user).admitted).toBe(false);
+    });
+  });
+
+  it("asks the sign-in service they signed in with", async () => {
+    const p = await team();
+    const u = await una();
+    const issuer = "https://clerk.next.test";
+    const { publicKey, privateKey } = await generateKeyPair("RS256", { extractable: true });
+    const two = { ...env, CLERK_ALT_ISSUER: issuer, CLERK_ALT_AUDIENCE: "yoke-next", CLERK_ALT_SECRET_KEY: "sk_test_next_fake", CLERK_ALT_JWT_KEY: await exportSPKI(publicKey) } as Env;
+    await runInDurableObject(p.stub, (room) => void ((room as unknown as { env: Env }).env = two));
+    const token = await new SignJWT({ client_id: "yoke-next" }).setProtectedHeader({ alg: "RS256", typ: "at+jwt" }).setSubject(u.user).setIssuer(issuer).setIssuedAt().setExpirationTime("1h").sign(privateKey);
+    const { body } = await p.rooms("POST", "/invites", { role: "collaborator" });
+    vi.mocked(globalThis.fetch).mockClear();
+    const res = await worker.fetch(new Request(`https://relay.test/api/rooms/${p.room}/redeem`, {
+      method: "POST", headers: { authorization: `Bearer ${token}`, "cf-connecting-ip": "198.51.100.7" }, body: JSON.stringify({ invite: body.secret }),
+    }), two);
+    expect(res.status).toBe(201);
+    const keys = vi.mocked(globalThis.fetch).mock.calls.map(([, init]) => new Headers(init?.headers).get("authorization"));
+    expect(keys).toEqual(["Bearer sk_test_next_fake", "Bearer sk_test_next_fake"]); // The team list, then their account.
+  });
+
   it("goes on calling them what it did when they open another link", async () => {
     const p = await team();
     const u = await una();
@@ -162,6 +312,103 @@ describe("an older team's room", () => {
     const told = host.got.slice(before).find((m) => m.type === "member")!;
     expect(told.name).toBe("una");
     expect(told).not.toHaveProperty("joined");
+  });
+
+  const ask = (p: Project, who: Someone, body?: Msg) => call(who, "POST", `/api/rooms/${p.room}/shares/${SHARE}/join`, body);
+  /** Each way in to an older team's room that asks Clerk's team list about them first. */
+  const listed: Record<string, (p: Project) => Promise<(who: Someone) => Promise<{ status: number; body: Msg }>>> = {
+    "a single-use link": async (p) => { const use = await link(false)(p); return (who) => use(who, { asks_name: true }); },
+    "a secret link": async (p) => { const use = await link(true)(p); return (who) => use(who, { asks_name: true }); },
+    "a shared item": async (p) => {
+      await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("INSERT INTO item_shares (id, visibility, sealed, level) VALUES (?, 'anyone', 'x', 'full')", SHARE));
+      return (who) => ask(p, who, { asks_name: true });
+    },
+  };
+  const kept = (p: Project, who: Someone) => runInDurableObject(p.stub, (_, ctx) => ctx.storage.sql.exec("SELECT id FROM people WHERE id = ?", who.user).toArray().length);
+
+  describe.each(Object.entries(listed))("by %s", (_, make) => {
+    it("keeps nothing of someone it asks for a name", async () => {
+      const p = await team();
+      const nora = await onTeam();
+      const use = await make(p);
+      expect((await use(nora)).body).toEqual({ error: "name_needed" });
+      expect(await kept(p, nora)).toBe(0);
+      named.set(nora.user, { first_name: "Nora" });
+      expect((await use(nora)).status).toBe(201);
+    });
+
+    it("keeps nothing of someone new whose username can't be looked up", async () => {
+      const p = await team();
+      const nora = await onTeam();
+      const use = await make(p);
+      clerk.answers = 1;
+      expect(await use(nora)).toEqual({ status: 503, body: { error: "identity_unavailable" } });
+      clerk.answers = Infinity;
+      expect(await kept(p, nora)).toBe(0);
+    });
+
+    it("keeps the creator's own details when they have no name", async () => {
+      const p = await team();
+      named.set(p.host.user, { first_name: null, last_name: null, username: null });
+      joinTeam("org_t", p.host);
+      const use = await make(p);
+      await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET name = '', checked = 0 WHERE id = ?", p.host.user));
+      clerk.answers = 1;
+      // Refused as the creator, whether or not their username is looked up first.
+      expect([409, 503]).toContain((await use(p.host)).status);
+      clerk.answers = Infinity;
+      expect(await kept(p, p.host)).toBe(1);
+    });
+  });
+
+  /** Holds Clerk's next answer about one account, which is the username lookup: the team list goes on answering. */
+  const holdUsername = () => {
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    let release = () => {}, arrived = false;
+    const held = new Promise<void>((done) => { release = done; });
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      if (!arrived && new URL(input instanceof Request ? input.url : String(input)).pathname.startsWith("/v1/users/")) {
+        arrived = true;
+        await held;
+      }
+      return answer(input, init);
+    });
+    return { reached: () => vi.waitFor(() => expect(arrived).toBe(true)), release };
+  };
+
+  it("keeps someone let in while their username was being looked up", async () => {
+    const p = await team();
+    const nora = await onTeam();
+    const use = await listed["a shared item"](p);
+    const lookup = holdUsername();
+    const asking = use(nora);
+    await lookup.reached();
+    expect((await (await link(true)(p))(nora, {})).status).toBe(201);
+    clerk.answers = 0;
+    lookup.release();
+    expect((await asking).status).toBe(503);
+    expect(await kept(p, nora)).toBe(1);
+  });
+
+  it("answers as usual when the project is deleted while a username is being looked up", async () => {
+    const p = await team();
+    const nora = await onTeam();
+    const use = await listed["a shared item"](p);
+    const lookup = holdUsername();
+    const asking = use(nora);
+    await lookup.reached();
+    await runInDurableObject(p.stub, (room) => (room as unknown as { erase(): Promise<void> }).erase());
+    clerk.answers = 0;
+    lookup.release();
+    expect(await asking).toEqual({ status: 503, body: { error: "identity_unavailable" } });
+  });
+
+  it("keeps a member with no name who opens another link", async () => {
+    const p = await team();
+    const nora = await onTeam();
+    expect((await (await link(true)(p))(nora, {})).status).toBe(201);
+    expect((await (await link(true)(p))(nora, { asks_name: true })).status).toBe(201);
+    expect(await kept(p, nora)).toBe(1);
   });
 });
 

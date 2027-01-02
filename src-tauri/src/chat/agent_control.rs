@@ -423,6 +423,7 @@ mod tests {
                 file: "shot.md".into(),
                 text: image,
                 by_concierge: false,
+                answers: None,
             }],
         )
         .unwrap();
@@ -627,6 +628,49 @@ mod tests {
         );
         assert_eq!(state(&t, &p, &again).state, "open");
         assert_eq!(tickets(&rig), 1);
+    }
+
+    #[test]
+    fn a_resend_that_fails_tells_the_host_once_when_its_sender_cant_be_told() {
+        let resend = |(rig, p, t, id): &(Rig, Project, Threads, String)| {
+            let act = AgentAction::Resend;
+            t.agent_action(&rig.bridge, &p.id, id, act, true, true, &|| true)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
+        let untold = "the resend was not delivered and its sender could not be told";
+        // Neither the look at the recipient nor a ticket works.
+        let down = "  peek|ticket) echo 'no running kitchen' >&2; exit 1 ;;";
+        let case = setup();
+        let (rig, p, t, id) = &case;
+        uncertain(t, id);
+        rig.kitchen_cases(down);
+        assert_eq!(resend(&case).unwrap_err(), untold);
+        // The first request, then the notice to AD. A second press sends nothing.
+        assert_eq!(tickets(rig), 2);
+        resend(&case).unwrap();
+        assert_eq!(tickets(rig), 2);
+        let again = state(t, p, id).resend_id.unwrap();
+        assert_eq!(state(t, p, &again).state, "finished");
+
+        // A session hears through its inbox instead.
+        for blocked in [false, true] {
+            let (rig, p, t, _) = session_setup();
+            let out = rig.dir.path().join(".yoke/outbox").join(&p.id);
+            let ask = r#"{"from":"Dragon","text":"@AP check the site"}"#;
+            fs::write(out.join("s.md"), format!("{}\n{ask}", agent::MARKER)).unwrap();
+            let sent = t.outbox(&rig.bridge, &p.id).unwrap().agent_requests;
+            let id = sent.last().unwrap().id.clone();
+            uncertain(&t, &id);
+            rig.kitchen_cases(down);
+            if blocked {
+                let sessions = rig.dir.path().join(".yoke/sessions");
+                fs::remove_dir_all(&sessions).unwrap();
+                fs::write(&sessions, "").unwrap();
+            }
+            let told = resend(&(rig, p, t, id));
+            assert_eq!(told.err().as_deref(), blocked.then_some(untold));
+        }
     }
 
     #[test]

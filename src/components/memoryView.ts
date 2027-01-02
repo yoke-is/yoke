@@ -7,7 +7,7 @@ import { call, loadProjects, render, setMode, setView } from "../app";
 import { SOON } from "../renderSoon";
 import type { Bead } from "../boardLogic";
 import { button, focusKeyed, h } from "../dom";
-import type { Project, UiError } from "../logic";
+import { isUnconfirmed, type Project, type UiError } from "../logic";
 import { callOwner, isGuestIn } from "../role";
 import { categoryOf, chatKey, creatorsIn, creditLine, headline, kindLabel, kindsIn, memoryItems, passes, passesKind, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type MomentFeedback, type SavedMemory } from "../memoryLogic";
 import { mapGraph, visit, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
@@ -21,10 +21,12 @@ import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { memoryPill } from "./memoryReference";
 import { libraryRefsIn } from "../libraryRefLogic";
 import { libraryPill, libraryRuns, libraryTitles } from "./libraryPill";
+import { same } from "../messageReads";
 import { memoryId } from "../memoryIdLogic";
 import { showInChat } from "./chatView";
 import { beadsRead } from "../beadsReads";
 import { signedInPerson } from "../signin";
+import { spelled } from "../spelledName";
 
 const KIND: Record<Category, { icon: Icon; word: string }> = {
   decision: { icon: Gavel, word: "Decision" },
@@ -54,9 +56,9 @@ interface Loaded {
   stale?: string;
   /** Which read `saved` came from, by when it started (see listReads). */
   listRead?: number;
-  /** Saves that failed after the person moved on, by key, with what they typed; cleared when that key saves. */
+  /** Saves that failed, or may have, after the person moved on, by key, with what they typed; cleared when that key saves. */
   failed?: Map<string, string>;
-  /** The memory deleted last, as it was, so Undo can put it back; with why a delete or undo failed. */
+  /** The memory deleted last, as it was, so Undo can put it back; with what to say when an undo failed or may have. */
   deleted?: { memory: SavedMemory; error?: string };
   deleteError?: string;
 }
@@ -114,7 +116,7 @@ function feedbackNotes(p: Project, m: MemoryState | "loading"): HTMLElement {
   for (const { action, moment } of dismissed) {
     const undo = focusKeyed(button("Undo dismissal", () => void giveFeedback(p, action.moment, false, action.action)), `mem-undismiss-${action.action}`, "mem-dismissed");
     undo.disabled = feedbackPending.has(p.id) || !!myReads().loaded.get(p.id)?.finding;
-    details.append(h("p", {}, moment ? headline(moment) : "Found moment", ` — dismissed by ${action.actor} on ${new Date(action.at).toLocaleString()}. `, undo));
+    details.append(h("p", {}, moment ? headline(moment) : "Found moment", ` — dismissed by ${spelled(action.actor)} on ${new Date(action.at).toLocaleString()}. `, undo));
   }
   box.append(details);
   return box;
@@ -222,7 +224,8 @@ const readAfterWrite = new Map<string, number>();
 function givePills(project: string, list: SavedMemory[], turn: number): PillList {
   const had = forPills.get(project);
   if (had && turn < had.turn) return had;
-  const got = { list, read: Date.now(), turn };
+  // The same memories read again stay the same list, so no message is made again for them.
+  const got = { list: same(had?.list, list) ? had!.list : list, read: Date.now(), turn };
   forPills.set(project, got);
   return got;
 }
@@ -351,8 +354,9 @@ function changeProvider(p: Project, apply: () => Promise<void>) {
   });
 }
 
-/** Read the saved list again after a write; a failed read leaves the old list and says so. */
-async function reloadSaved(p: Project, what: string, reads: Reads) {
+/** Read the saved list again after a write, and return it; a failed read leaves the old list and
+ *  says so. `what` was done, or null when nobody can tell. */
+async function reloadSaved(p: Project, what: string | null, reads: Reads): Promise<SavedMemory[] | undefined> {
   try {
     const turn = ++listReads;
     readAfterWrite.set(p.id, turn);
@@ -374,11 +378,24 @@ async function reloadSaved(p: Project, what: string, reads: Reads) {
         delete got.stale;
       }
     }
+    return saved;
   } catch (e) {
     const got = reads.loaded.get(p.id);
-    if (got) got.stale = `${what}, but couldn't reload the list: ${(e as UiError).message}`;
+    if (got) got.stale = `${what === null ? "Couldn't" : `${what}, but couldn't`} reload the list: ${(e as UiError).message}`;
   }
 }
+
+/** After write error `e`: whether the write was made all the same. One the server may have made
+ *  is looked for in the list, read again, where `shows` finds it. */
+async function madeAnyway(p: Project, e: unknown, reads: Reads, shows: (saved: SavedMemory[]) => boolean): Promise<boolean> {
+  if (!isUnconfirmed(e)) return false;
+  const saved = await reloadSaved(p, null, reads);
+  return saved !== undefined && shows(saved);
+}
+
+/** Whether `saved` has memory `key` with these words and this priority. */
+const holds = (saved: SavedMemory[], key: string, text: string, priority: number | null) =>
+  saved.some((m) => m.key === key && m.text === text.trim() && (m.priority ?? null) === priority);
 
 /** Saved memories being deleted, by project and key, so a second click doesn't delete twice. */
 const deleting = new Set<string>();
@@ -396,13 +413,20 @@ function forget(p: Project, key: string): Promise<void> {
     const current = () => reads.loaded.get(p.id);
     const before = current();
     if (before) delete before.deleteError;
+    // As the list has it, for Undo when the answer that carries it can't be read.
+    const listed = Array.isArray(before?.saved) ? before.saved.find((m) => m.key === key) : undefined;
     let memory: SavedMemory;
+    let reread = false;
     try {
       memory = await call<SavedMemory>("memory_forget", { id: p.id, provider: provider(p), key });
     } catch (e) {
-      const got = current();
-      if (got) got.deleteError = `Couldn't delete mem:${key}: ${(e as UiError).message}`;
-      return;
+      reread = await madeAnyway(p, e, reads, (saved) => !saved.some((m) => m.key === key));
+      if (!reread || !listed) {
+        const got = current();
+        if (got) got.deleteError = isUnconfirmed(e) ? `Yoke can't tell whether mem:${key} was deleted.` : `Couldn't delete mem:${key}: ${(e as UiError).message}`;
+        return;
+      }
+      memory = listed;
     } finally {
       deleting.delete(id);
       render();
@@ -415,7 +439,7 @@ function forget(p: Project, key: string): Promise<void> {
       got.deleted = { memory };
       got.failed?.delete(key);
     }
-    await reloadSaved(p, "Deleted", reads);
+    if (!reread) await reloadSaved(p, "Deleted", reads);
     render();
   });
 }
@@ -434,20 +458,25 @@ function undoForget(p: Project): Promise<void> {
   // The queue skips the work after a storage switch, so release the mark whatever runs.
   return queue(p, async () => {
     const current = () => reads.loaded.get(p.id);
+    let reread = false;
     try {
       await call("memory_restore", { id: p.id, provider: provider(p), memory });
     } catch (e) {
-      const got = current();
-      // A later delete's Undo stays on screen; this one's failure still shows.
-      if (got && got.deleted && got.deleted.memory.key !== memory.key) got.deleteError = `Couldn't restore mem:${memory.key} ("${memory.text}"): ${(e as UiError).message}`;
-      else if (got) got.deleted = { memory, error: (e as UiError).message };
-      render();
-      return;
+      reread = await madeAnyway(p, e, reads, (saved) => holds(saved, memory.key, memory.text, memory.priority ?? null));
+      if (!reread) {
+        const got = current();
+        const unsure = isUnconfirmed(e);
+        // A later delete's Undo stays on screen; this one's failure still shows.
+        if (got && got.deleted && got.deleted.memory.key !== memory.key) got.deleteError = unsure ? `Yoke can't tell whether mem:${memory.key} ("${memory.text}") was restored.` : `Couldn't restore mem:${memory.key} ("${memory.text}"): ${(e as UiError).message}`;
+        else if (got) got.deleted = { memory, error: unsure ? `Yoke can't tell whether mem:${memory.key} was restored.` : `Couldn't undo: ${(e as UiError).message}` };
+        render();
+        return;
+      }
     }
     const got = current();
     // Another delete may have finished since the click: its Undo stays.
     if (got?.deleted?.memory.key === memory.key) delete got.deleted;
-    await reloadSaved(p, "Restored", reads);
+    if (!reread) await reloadSaved(p, "Restored", reads);
     render();
   }).finally(() => restoring.delete(id));
 }
@@ -471,18 +500,27 @@ function save(p: Project, key: string, text: string, priority: number | null): P
 }
 
 async function write(p: Project, key: string, text: string, priority: number | null, mine: number, reads: Reads) {
+  let reread = false;
   try {
     await call("memory_save", { id: p.id, provider: provider(p), key, text, priority });
   } catch (e) {
-    // The editor that saved shows its own failure; if the person has moved on, or signed out, their
-    // list says it, with what they typed.
-    if (session === mine) saveError = (e as UiError).message;
-    else {
-      const got = reads.loaded.get(p.id);
-      if (got) (got.failed ??= new Map()).set(key, `Couldn't save mem:${key} ("${text}"): ${(e as UiError).message}`);
+    reread = await madeAnyway(p, e, reads, (saved) => holds(saved, key, text, priority));
+    if (!reread) {
+      const unsure = isUnconfirmed(e);
+      // The editor that saved shows its own failure; if the person has moved on, or signed out, their
+      // list says it, with what they typed.
+      if (session === mine) {
+        saveError = unsure ? "Yoke can't tell whether this was saved." : (e as UiError).message;
+        // Saved without a change, it has no draft yet; the list may no longer have its words.
+        const id = draftKey(p.id, key);
+        if (!drafts.has(id)) drafts.set(id, { text, priority });
+      } else {
+        const got = reads.loaded.get(p.id);
+        if (got) (got.failed ??= new Map()).set(key, unsure ? `Yoke can't tell whether mem:${key} ("${text}") was saved.` : `Couldn't save mem:${key} ("${text}"): ${(e as UiError).message}`);
+      }
+      render();
+      return;
     }
-    render();
-    return;
   }
   const id = draftKey(p.id, key);
   const current = drafts.get(id);
@@ -494,7 +532,7 @@ async function write(p: Project, key: string, text: string, priority: number | n
   if (aside && aside.text === text && aside.priority === priority) parked!.drafts.delete(id);
   if (session === mine && unchanged) edit(null);
   reads.loaded.get(p.id)?.failed?.delete(key);
-  await reloadSaved(p, "Saved", reads);
+  if (!reread) await reloadSaved(p, "Saved", reads);
   render();
 }
 
@@ -640,7 +678,7 @@ export function memoryView(p: Project): HTMLElement {
       open ? thoughtPanel(graph, open, actions) : null);
     requestAnimationFrame(() => { if (body.isConnected) refocus(body, ".side-panel-close"); });
   }
-  return h("main", { class: "memory" }, head(kinds, creators, !!got.refreshing && (m !== "loading" || got.saved !== "loading")), guest ? null : memoryStorage(p, (apply) => changeProvider(p, apply)), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m, guest), guest ? null : agentsAsk(p, m), guest ? null : feedbackNotes(p, m), body);
+  return h("main", { class: "memory" }, head(kinds, creators, !!got.refreshing && (m !== "loading" || got.saved !== "loading")), guest ? null : memoryStorage(p, (apply) => changeProvider(p, apply)), h("p", { class: "mem-redaction" }, "Passwords, API keys and invite links are hidden before chat is sent to Sparkle, though Yoke can miss one."), sparkleNote(p, m, guest), guest ? null : agentsAsk(p, m), guest ? null : feedbackNotes(p, m), body);
 }
 
 /** Timeline | Graph, for the bar beside the page's name. */
@@ -687,8 +725,8 @@ function agentsAsk(p: Project, m: MemoryState | "loading"): HTMLElement | null {
   if (m === "loading" || m.state !== "ready" || !(m.ask_agents || m.ask_transcripts)) return null;
   const failed = myReads().allowErrors.get(p.id);
   const [words, label] = m.ask_agents
-    ? ["Memory can now also send the conversations your agents have with each other to Sparkle: their requests, final replies, tickets and reports, and their terminal sessions, with words that look like keys or tokens hidden first. Until you allow it, Memory sends this project's chat as before, without those.", "Send agent conversations too"]
-    : ["Memory can now also send your agents' terminal sessions to Sparkle, with words that look like keys or tokens hidden first. Until you allow it, Memory sends this project's chat and agent conversations as before, without those.", "Send terminal sessions too"];
+    ? ["Memory can now also send the conversations your agents have with each other to Sparkle: their requests, final replies, tickets and reports, and their terminal sessions, with passwords, API keys and invite links hidden first. Until you allow it, Memory sends this project's chat as before, without those.", "Send agent conversations too"]
+    : ["Memory can now also send your agents' terminal sessions to Sparkle, with passwords, API keys and invite links hidden first. Until you allow it, Memory sends this project's chat and agent conversations as before, without those.", "Send terminal sessions too"];
   return h("div", { class: "mem-notice", role: "group", "aria-label": "Agent conversations" },
     h("span", {}, words),
     failed ? h("span", { role: "alert" }, failed) : null,
@@ -711,6 +749,14 @@ async function allowAgents(p: Project) {
 const PRIORITIES: (number | null)[] = [null, 0, 1, 2, 3, 4];
 const pLabel = (n: number | null | undefined) => (n === null || n === undefined ? "No priority" : `P${n}`);
 
+/** The project's unsaved edits to memories that `saved` doesn't have, so no row opens them. */
+function unlistedDrafts(project: string, saved: SavedMemory[]): SavedMemory[] {
+  return [...drafts]
+    .map(([id, d]) => ({ id: JSON.parse(id) as [string, string], d }))
+    .filter(({ id }) => id[0] === project && !saved.some((m) => m.key === id[1]))
+    .map(({ id, d }) => ({ key: id[1], ...d, said: null }));
+}
+
 /** What to know about the saved memories. `shown`: some memories show, so "none" would contradict it. */
 function savedNotes(p: Project, got: Loaded, items: Item[], shown: boolean): HTMLElement {
   const raw = got.saved;
@@ -720,14 +766,16 @@ function savedNotes(p: Project, got: Loaded, items: Item[], shown: boolean): HTM
   else if (!items.length && !shown) list.append(h("p", { class: "mem-empty" }, "None yet. Ask in the chat to remember something, and it's saved here."));
   if (got.deleted) {
     const { memory, error } = got.deleted;
-    list.append(h("p", { class: "mem-empty mem-deleted", role: "status" }, `Deleted mem:${memory.key}. `, focusKeyed(button("Undo", () => void undoForget(p), "mem-undo"), "mem-undo"), error ? h("span", { class: "mem-error" }, ` Couldn't undo: ${error}`) : null));
+    list.append(h("p", { class: "mem-empty mem-deleted", role: "status" }, `Deleted mem:${memory.key}. `, focusKeyed(button("Undo", () => void undoForget(p), "mem-undo"), "mem-undo"), error ? h("span", { class: "mem-error" }, ` ${error}`) : null));
   }
   if (got.deleteError) list.append(h("p", { class: "mem-empty mem-error", role: "alert" }, got.deleteError));
   if (got.old && got.refreshing) list.append(h("p", { class: "mem-empty", role: "status" }, "These are from the last time Yoke read them. You can edit them once it has read them again."));
   if (got.stale) list.append(h("p", { class: "mem-empty" }, got.stale));
   for (const why of got.failed?.values() ?? []) list.append(h("p", { class: "mem-empty mem-error" }, why));
   // An old copy can't say what isn't saved.
-  if (focusKey && !got.old && !got.refreshing && got.memory !== "loading" && Array.isArray(raw) && !raw.some((m) => m.key === focusKey) && !(got.memory.state === "ready" && got.memory.moments.some((m) => m.id === focusKey))) list.append(h("p", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
+  const unlisted = Array.isArray(raw) && !got.old ? unlistedDrafts(p.id, raw) : [];
+  for (const it of savedItems(unlisted, new Set())) list.append(h("p", { class: "mem-empty" }, `mem:${it.key} isn't in the saved list now. What you typed is still here.`), editor(p, it, false));
+  if (focusKey && !got.old && !got.refreshing && got.memory !== "loading" && Array.isArray(raw) && ![...raw, ...unlisted].some((m) => m.key === focusKey) && !(got.memory.state === "ready" && got.memory.moments.some((m) => m.id === focusKey))) list.append(h("p", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
   return list;
 }
 
@@ -774,12 +822,13 @@ function savedRow(p: Project, it: Item): HTMLElement {
   return h("li", { class: "mem-row saved", "data-id": it.id }, h("div", { class: "mem-saved-line" }, edit_, actions), libs, memoryPill(it.key!, open, { project: p.id, text: it.text }), credit(it, true));
 }
 
-function editor(p: Project, it: Item): HTMLElement {
+/** `listed`: `it` is what the saved list has; otherwise it is only an unsaved edit, which stays until saved or cancelled. */
+function editor(p: Project, it: Item, listed = true): HTMLElement {
   const id = draftKey(p.id, it.key!);
   const d = drafts.get(id) ?? { text: it.text, priority: it.priority ?? null };
   const remember = () => {
     // The original value can be new unsaved work while a different value is being saved.
-    if (!pendingDrafts.has(id) && d.text === it.text && d.priority === (it.priority ?? null)) drafts.delete(id);
+    if (listed && !pendingDrafts.has(id) && d.text === it.text && d.priority === (it.priority ?? null)) drafts.delete(id);
     else drafts.set(id, d);
   };
   if (drafts.has(id)) remember();
@@ -792,7 +841,7 @@ function editor(p: Project, it: Item): HTMLElement {
   return h(
     "div",
     { class: "mem-edit on", "data-id": it.id },
-    h("div", { class: "mem-edit-head" }, memoryPill(it.key!, undefined, { project: p.id, text: it.text }), credit(it, true)),
+    h("div", { class: "mem-edit-head" }, memoryPill(it.key!, undefined, { project: p.id, text: it.text }), listed ? credit(it, true) : null),
     text,
     h(
       "div",
@@ -802,14 +851,16 @@ function editor(p: Project, it: Item): HTMLElement {
         d.text = text.value;
         d.priority = pri.value === "" ? null : Number(pri.value);
         remember();
+        // So its failure shows here, not in another editor that is open.
+        if (editing !== it.key) edit(it.key!);
         void save(p, it.key!, d.text, d.priority);
       }, "primary"), `mem-save-${it.key}`),
       focusKeyed(button("Cancel", () => {
         drafts.delete(id);
-        edit(null);
+        if (editing === it.key) edit(null);
         render();
       }), `mem-cancel-${it.key}`),
-      saveError ? h("span", { class: "mem-error" }, saveError) : null,
+      saveError && editing === it.key ? h("span", { class: "mem-error" }, saveError) : null,
     ),
   );
 }
@@ -870,17 +921,33 @@ interface PillList { list: SavedMemory[]; read: number; turn: number }
 /** Each project's saved memories as last read, for the chat's pills; read again for a key it
  *  hasn't got, at most every PILL_MS. */
 const forPills = new Map<string, PillList>();
-/** The project's saved memories as its pills last read them; a new read is a new list. */
+/** The project's saved memories as its pills last read them; a new list only once they change. */
 export const savedMemoryList = (project: string): readonly SavedMemory[] | undefined => forPills.get(project)?.list;
 
 const asking = new Set<string>();
 export const PILL_MS = 30_000;
 
+/** Each list's memories by key, and by the short id a pill shows. A drawn message asks on every redraw,
+ *  and an id is a hash. */
+const byName = new WeakMap<readonly SavedMemory[], Map<string, SavedMemory>>();
+function named(project: string, list: readonly SavedMemory[]): Map<string, SavedMemory> {
+  let names = byName.get(list);
+  if (!names) {
+    byName.set(list, (names = new Map()));
+    for (const m of list) if (!names.has(m.key)) names.set(m.key, m);
+    for (const m of list) {
+      const id = memoryId({ project, source: "saved", storageId: m.key }).replace(/^mem-/, "");
+      if (!names.has(id)) names.set(id, m);
+    }
+  }
+  return names;
+}
+
 /** Saved memory `key` of `project` for a chat pill: undefined until read (the read redraws). */
 export function savedMemory(project: string, key: string): SavedMemory | undefined {
   if (isGuestIn(project)) return undefined;
   const got = forPills.get(project);
-  const hit = got?.list.find((m) => m.key === key) ?? got?.list.find((m) => memoryId({ project, source: "saved", storageId: m.key }) === `mem-${key}`);
+  const hit = got && named(project, got.list).get(key);
   if (hit || asking.has(project) || (got && Date.now() - got.read < PILL_MS)) return hit;
   asking.add(project);
   const revision = memoryRevision.get(project);
@@ -888,9 +955,9 @@ export function savedMemory(project: string, key: string): SavedMemory | undefin
   call<SavedMemory[]>("memories_list", { id: project })
     .then((list) => {
       if (revision !== memoryRevision.get(project)) return;
-      if (givePills(project, list, turn).list !== list) return;
       // A pill naming a memory that isn't there asks again every PILL_MS: redraw only for news.
-      if (JSON.stringify(list) !== JSON.stringify(got?.list)) render(SOON);
+      const had = forPills.get(project)?.list;
+      if (givePills(project, list, turn).list !== had) render(SOON);
     })
     // No detail is shown when the memories can't be read; the pill still opens the view.
     .catch(() => { if (revision === memoryRevision.get(project)) givePills(project, forPills.get(project)?.list ?? [], forPills.get(project)?.turn ?? 0); })
@@ -900,7 +967,7 @@ export function savedMemory(project: string, key: string): SavedMemory | undefin
 
 /** "Lena Ortiz, Sat, Dec 13, 1:20 AM" for a saved memory; null when it records nobody. */
 export function savedTrail(m: SavedMemory): string | null {
-  return m.said ? [m.said.by, when(m.said.at)].filter(Boolean).join(", ") : null;
+  return m.said ? [spelled(m.said.by), when(m.said.at)].filter(Boolean).join(", ") : null;
 }
 
 /** The project drawn, and its thread, to link items back to their message. */

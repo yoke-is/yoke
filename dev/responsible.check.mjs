@@ -41,8 +41,15 @@ try {
   await card.click();
   const start = page.locator('.drawer button.start-task');
   await start.waitFor();
+  // A card opens on what the Board has of it, and its full read moves the rows once as it lands.
+  await page.waitForFunction(() => !document.querySelector('.drawer :is(.task-updating, .task-from-list)'));
   assert.equal(await start.isDisabled(), true, 'Start now greyed with nobody Responsible');
-  await page.locator('.drawer .start-why', { hasText: 'Pick who is Responsible to start it.' }).waitFor();
+  // Only its tooltip says why, so the pointer has to reach the greyed button.
+  assert.equal(await page.locator('.drawer .arci-rows').getByText('Pick who is Responsible').count(), 0, 'no line under Start now');
+  assert.equal(await start.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('[title]')?.title;
+  }), 'Pick who is Responsible to start it.');
   await page.locator('.drawer .arci-rows').screenshot({ path: `${out}/start-greyed.png` });
 
   assert.equal(await page.locator('.drawer .arci-rows > h3').textContent(), 'ARCI');
@@ -54,7 +61,9 @@ try {
   await option.waitFor();
   await option.click();
   await page.waitForFunction(() => !document.querySelector('.drawer button.start-task')?.disabled);
-  await page.locator('.drawer .arci-rows').screenshot({ path: `${out}/start-enabled.png` });
+  // The save and the reads after it redraw the rows, which can replace them while the shot waits on them.
+  const enabled = () => page.locator('.drawer .arci-rows').screenshot({ path: `${out}/start-enabled.png` });
+  await enabled().catch(enabled).catch(enabled);
   await page.locator('.drawer button.start-task').click();
   await page.locator('.board-view [data-column="in_progress"] [data-bead="yoke-7k2.6"]').waitFor();
   await page.screenshot({ path: `${out}/started.png` });

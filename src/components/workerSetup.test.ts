@@ -256,6 +256,13 @@ describe('Claude sign-in code draft',()=>{
   input.focus();fail(new Error('exchange failed'));await flush();
   expect(codeInput(view)).toBe(input);expect(input.value).toBe('half-ty');expect(document.activeElement).toBe(input);
  });
+ it('keeps a selection made backwards through a redraw, with the end that moves',async()=>{
+  const view=await signin();const input=codeInput(view);input.value='half-typed';
+  let fail!:(e:unknown)=>void;app.call.mockReturnValueOnce(new Promise((_,r)=>fail=r));click(view,'Complete Claude sign-in');await flush();
+  input.focus();input.setSelectionRange(2,6,'backward');fail(new Error('exchange failed'));await flush();
+  expect(document.activeElement).toBe(input);
+  expect([input.selectionStart,input.selectionEnd,input.selectionDirection]).toEqual([2,6,'backward']);
+ });
  it('keeps the code after a failed submission so it can be retried',async()=>{
   const view=await signin();codeInput(view).value='fake-once#state';
   let fail!:(e:unknown)=>void;app.call.mockReturnValueOnce(new Promise((_,r)=>fail=r));click(view,'Complete Claude sign-in');await flush();
@@ -546,7 +553,7 @@ describe('a Mac Yoke has never reached', () => {
   expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length,'the password step isn\'t asked again').toBe(1);
   expect(view.querySelector('.worker-password')).toBeNull();
  });
- it.each([['proxied','through another machine'],['not_own_key','shared list']] as const)('never asks for a password a Mac would refuse (%s)', async (no_password, says) => {
+ it.each([['proxied','through another machine'],['not_own_key','shared list'],['lists_apart','check together'],['known_hosts_command','KnownHostsCommand'],['keys_unread','every key'],[{cant_check:'/etc/ssh/ssh_known_hosts'},'read /etc/ssh/ssh_known_hosts,'],[{folder:'/etc/ssh/ssh_known_hosts'},'/etc/ssh/ssh_known_hosts is a folder']] as const)('never asks for a password a Mac would refuse (%s)', async (no_password, says) => {
   const view=await form();
   app.contact.mockResolvedValueOnce({...ready,step:'own_key',no_password});
   click(view,'Check this Mac');await flush();
@@ -715,6 +722,12 @@ it("says a tool setup installed for Yoke is Yoke's, with its folder on hover, an
  expect(rows.map(r=>r.textContent)).toEqual(['ReadyCodex · installed for Yoke','ReadyRust','NeededSwarm engine']);
  expect(rows[0].querySelector<HTMLElement>('.worker-private')!.title).toBe('~/.local/share/yoke-worker');
 });
+it("says when setup left Yoke's own swarm engine there as it is, at the sign-in step too",async()=>{
+ const kept="newer than this Yoke's, so left as it is";
+ const view=await form();app.call.mockResolvedValueOnce({phase:'signin',provider:'claude',free_gb:40,tools:[{id:'Swarm engine',ready:true,for_yoke:true,kept},{id:'Session host',ready:true}],detail:'Sign in'});click(view,'Check this Mac');await flush();
+ const rows=[...view.querySelectorAll('.worker-tools li')];
+ expect(rows.map(r=>r.textContent)).toEqual([`ReadySwarm engine · installed for Yoke · ${kept}`,'ReadySession host']);
+});
 it('keeps the line above the sign-in step still while it checks in the background',async()=>{
  const view=await form();
  app.call.mockResolvedValueOnce({phase:'signin',free_gb:40,tools:[],detail:'Sign in',provider:'codex'});click(view,'Check this Mac');await flush();
@@ -753,4 +766,13 @@ describe('once agents run there',()=>{
   expect(buttons(await started({...running,phase:'ready'},add))).not.toContain('Connect AI providers');
   expect(buttons(await started({...running,project:undefined},add))).not.toContain('Connect AI providers');
  });
+ });
+it("lists a missing Yoke app as needed only while setup would install it, and never in the agents' way",async()=>{
+ const view=await form();const tools=[{id:'Codex',ready:true},{id:'Yoke app',ready:false}];
+ const rows=()=>[...view.querySelectorAll('.worker-tools li')].map(li=>li.textContent);
+ app.call.mockResolvedValueOnce({phase:'missing',free_gb:40,tools,detail:'x'});click(view,'Check this Mac');await flush();
+ expect(rows()).toEqual(['ReadyCodex','NeededYoke app']);
+ app.call.mockResolvedValueOnce({phase:'signin',free_gb:40,tools,detail:'x'});click(view,'Set up this Mac');await flush();
+ expect(rows()).toEqual(['ReadyCodex',"OptionalYoke app · not installed; get it from yoke.is on that Mac if you want it there"]);
+ expect(buttons(view)).toContain('Sign in to Codex for fake-worker.local');
 });

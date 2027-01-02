@@ -11,7 +11,7 @@ import type { Project } from "../logic";
 import type { Turn } from "../thread";
 import { icon } from "./icons";
 import { link } from "./markdownView";
-import { EMAIL_KEY, errorText } from "./reportProblem";
+import { droppedText, EMAIL_KEY, errorText, type Sent } from "./reportProblem";
 
 type Preview = { diagnostics: string };
 type Card = { email: HTMLInputElement; include: boolean; preview: Preview | null | "failed"; sending: boolean; error: string };
@@ -59,12 +59,13 @@ function card(id: string): Card {
 }
 
 /** What Help says in the chat once a ticket is filed. Everyone in the project reads it, and the link
- *  lets whoever has it answer as the person who filed, so it is never part of this. */
+ *  lets whoever has it answer as the person who filed, so it is never part of this. That the diagnostics
+ *  weren't kept may follow it. */
 const FILED = "Filed. The Yoke team replies by email and on the ticket's page.";
 
 /** The links of the tickets filed on this Mac, by the message to Help each is under: `links` as saved,
- *  `unsaved` those only this window has. */
-const tickets = { links: {} as Record<string, string[]>, unsaved: {} as Record<string, string[]>, state: "unread" as "unread" | "reading" | "read" | "failed", reads: 0, version: 0 };
+ *  `unsaved` those a read didn't have. `landed` is the newest read `links` came from. */
+const tickets = { links: {} as Record<string, string[]>, unsaved: {} as Record<string, string[]>, state: "unread" as "unread" | "reading" | "read" | "failed", reads: 0, landed: 0, version: 0 };
 
 /** Changes whenever a ticket's link line would. */
 export const helpTicketsVersion = () => tickets.version;
@@ -73,15 +74,20 @@ async function readTickets() {
   tickets.state = "reading";
   const n = ++tickets.reads;
   const links = await call<Record<string, string[]> | null>("help_tickets").then((all) => all ?? {}, () => null);
-  // A later read has what this one has, and any ticket filed since.
-  if (n !== tickets.reads) return;
-  if (links) tickets.links = links;
+  // A later read has what this one has, and any ticket filed since; one that hasn't landed may yet fail.
+  if (n < tickets.landed) return;
+  if (links) {
+    tickets.links = links;
+    tickets.landed = n;
+  }
   tickets.state = links ? "read" : "failed";
   tickets.version++;
 }
 
-const saidFiled = (t: Turn) => t.replies.some((r) => r.from === HELP && r.text === FILED);
-const linksOf = (t: Turn) => [...(tickets.links[t.id] ?? []), ...(tickets.unsaved[t.id] ?? [])];
+const saidFiled = (t: Turn) => t.replies.some((r) => r.from === HELP && r.text.startsWith(FILED));
+/** The links under `t` that no read has had. One whose own read failed may be in a later one. */
+const unsavedOf = (t: Turn) => (tickets.unsaved[t.id] ?? []).filter((url) => !tickets.links[t.id]?.includes(url));
+const linksOf = (t: Turn) => [...(tickets.links[t.id] ?? []), ...unsavedOf(t)];
 
 /** Whether the ticket `t` offers was filed though Help's line saying so is missing (it couldn't be
  *  saved), so its card isn't shown again. */
@@ -103,7 +109,7 @@ export function helpTicket(t: Turn): HTMLElement | null {
     { class: "help-ticket", "data-ticket": t.id },
     ...links.flatMap((url, n) => [link(url, [links.length > 1 ? `Open ticket ${n + 1}` : "Open your ticket"]), ". "]),
     "Only you see this link here. Anyone you give it to can read the ticket and answer as you.",
-    tickets.unsaved[t.id] ? " Yoke couldn't save this link on this Mac: it's in the email about the ticket too." : null,
+    unsavedOf(t).length ? " Yoke couldn't save this link on this Mac: it's in the email about the ticket too." : null,
   );
 }
 
@@ -114,11 +120,11 @@ async function file(p: Project, t: Turn, ticket: Ticket, c: Card) {
   render();
   const diagnostics = c.include && c.preview && c.preview !== "failed" ? c.preview.diagnostics : null;
   try {
-    const url = await call<string>("report_send", { report: { email: c.email.value.trim(), subject: ticket.subject, message: ticket.summary, diagnostics }, help: t.id });
+    const sent = await call<Sent>("report_send", { report: { email: c.email.value.trim(), subject: ticket.subject, message: ticket.summary, diagnostics }, help: t.id });
     localStorage.setItem(EMAIL_KEY, c.email.value.trim());
     await readTickets();
-    if (!tickets.links[t.id]?.includes(url)) (tickets.unsaved[t.id] ??= []).push(url);
-    await record(p, helpLine(t.id, FILED));
+    if (!tickets.links[t.id]?.includes(sent.url)) (tickets.unsaved[t.id] ??= []).push(sent.url);
+    await record(p, helpLine(t.id, FILED + droppedText(sent)));
   } catch (e) {
     c.error = errorText(e);
   }

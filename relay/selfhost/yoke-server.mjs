@@ -8,7 +8,8 @@
 // 127.0.0.1:8787 unless YOKE_LISTEN says otherwise, and keeps its data in ./data (YOKE_DATA).
 // Only Node's own modules are used here; workerd comes from `npm install` in this folder or WORKERD.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { constants, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -42,8 +43,11 @@ const OPTIONAL = [
   "CLERK_ALT_ISSUER", "CLERK_ALT_AUDIENCE", "CLERK_ALT_JWT_KEY", "CLERK_ALT_MAC_AUDIENCE", "CLERK_ALT_SECRET_KEY", "CLERK_ALT_PUBLISHABLE_KEY",
   "APNS_KEY_ID", "APNS_TEAM_ID", "APNS_TOPIC", "APNS_KEY",
   "RESEND_API_KEY", "INVITE_FROM",
+  "LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET",
   "PROJECT_REQUEST_DAYS", "PROJECT_ID_DAYS", "NODE_PING_SECONDS", "NODE_OFFLINE_SECONDS", "LEASE_MINUTES", "AUTH_TIMEOUT_MS",
   "WEB_JOIN_RELAY", "NODE_SERVER_ORIGIN",
+  // Made and kept in the data folder when unset (below), so credits work with no setting of yours.
+  "SIGNUP_MAILBOX_KEY",
 ];
 
 const missing = Object.keys(REQUIRED).filter((k) => !env[k]?.trim());
@@ -68,6 +72,17 @@ const proxied = env.YOKE_TRUST_PROXY === "1";
 // Sign-in tokens travel with every request, so anything off this machine must reach the server over HTTPS.
 if (!loopback && !tls && !proxied)
   fail(`not starting: ${listen} is reachable from other machines, and the Yoke app's sign-in tokens must not cross a network unencrypted. HTTPS is needed: set YOKE_TLS_CERT and YOKE_TLS_KEY, or put a reverse proxy that serves HTTPS in front of a loopback YOKE_LISTEN (or set YOKE_TRUST_PROXY=1 when that proxy reaches this server over a private network).`);
+// Paired Macs sign their connections to this origin, and the front door serves only its host.
+let origin = env.NODE_SERVER_ORIGIN?.trim();
+if (origin) {
+  let url;
+  try { url = new URL(origin); } catch {}
+  const bare = url && /^https?:$/.test(url.protocol) && url.pathname === "/" && !url.search && !url.hash && !url.username && !url.password;
+  if (!bare || /[?#]$/.test(origin))
+    fail(`NODE_SERVER_ORIGIN should be the address people reach this server at, with no path, query, fragment or user name, such as https://yoke.example.com, not ${origin}.`);
+  // Written the way the server builds it, so a capital letter, a default port or a trailing slash doesn't count as another address.
+  env.NODE_SERVER_ORIGIN = origin = url.origin;
+}
 
 const data = resolve(env.YOKE_DATA || join(here, "data"));
 
@@ -89,6 +104,20 @@ if (!printOnly) {
   // A folder this makes is private to you; one you made yourself keeps its own permissions.
   if (!existsSync(data)) mkdirSync(data, { recursive: true, mode: 0o700 });
   else if (process.platform !== "win32" && statSync(data).mode & 0o077) say(`warning: others on this machine can read ${data}, which holds every project in plain text: run chmod 700 on it.`);
+  // Keys the names of the records of which mailboxes had their sign-up credits; without it no new
+  // account gets them. Kept with the data it names, so a backup of the folder keeps it too.
+  if (!env.SIGNUP_MAILBOX_KEY?.trim()) {
+    const keyFile = join(data, "signup-mailbox.key");
+    if (!existsSync(keyFile)) {
+      // Written whole beside it, then renamed into place, so the file never exists half written.
+      const draft = `${keyFile}.${process.pid}`;
+      writeFileSync(draft, randomBytes(32).toString("hex"), { mode: 0o600 });
+      renameSync(draft, keyFile);
+    }
+    env.SIGNUP_MAILBOX_KEY = readFileSync(keyFile, "utf8").trim();
+    if (!env.SIGNUP_MAILBOX_KEY) fail(`${keyFile} is empty. Put back the key from a backup of ${data}, or delete the file to start a new one, which forgets which mailboxes already had their sign-up credits.`);
+    if (!settings.includes("SIGNUP_MAILBOX_KEY")) settings.push("SIGNUP_MAILBOX_KEY");
+  }
 }
 // workerd listens only on a socket in a folder private to this run; front.mjs takes the requests on
 // YOKE_LISTEN and passes them on with the client's address and protocol, which workerd can't see itself.
@@ -146,7 +175,7 @@ child.on("error", (e) => {
 });
 let front;
 try {
-  front = serveFront({ host, port: Number(parsed[3]), socketPath, proxied, origin: env.NODE_SERVER_ORIGIN?.trim(), ...certificate });
+  front = serveFront({ host, port: Number(parsed[3]), socketPath, proxied, origin, ...certificate });
 } catch (e) {
   child.kill("SIGTERM");
   clean();

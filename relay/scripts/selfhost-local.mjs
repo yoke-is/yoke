@@ -16,8 +16,9 @@ import { connect } from "node:net";
 import { join, resolve } from "node:path";
 import { frontHeaders } from "../selfhost/front.mjs";
 import limiter, { MAX_KEYS } from "../selfhost/ratelimit.js";
+import { freePorts } from "./free-ports.mjs";
 import { noticesFor, packageServer, SECRET_SHAPES } from "./package-selfhost.mjs";
-import { dir, endAfter, freePort, run, twoPeopleAcrossRestart, until } from "./workerd-local.mjs";
+import { dir, endAfter, run, twoPeopleAcrossRestart, until } from "./workerd-local.mjs";
 
 const node = process.execPath;
 const WORKERD = resolve("node_modules/.bin/workerd");
@@ -119,10 +120,11 @@ async function check() {
   console.log("PASS refuses to start without its sign-in settings:");
   bare.stderr.trim().split("\n").forEach(shown);
 
-  const [port, clerkPort, tlsPort] = [await freePort(), await freePort(), await freePort()];
+  const [port, clerkPort, tlsPort] = await freePorts(3);
   run(node, ["scripts/fake-clerk.mjs", dir, String(clerkPort)]);
   const [host, guest] = await until("the stand-in Clerk", async () => Promise.all(["host.json", "visitor.json"].map(async (f) => JSON.parse(await readFile(join(dir, f), "utf8")))));
-  const signIn = (await readFile(join(dir, "relay.env"), "utf8")).trim() + `\nCLERK_PUBLISHABLE_KEY=pk_test_${Buffer.from("fake-clerk.test$").toString("base64url")}\n`;
+  // Without the stand-in's mailbox key, so the launcher makes and keeps its own.
+  const signIn = (await readFile(join(dir, "relay.env"), "utf8")).trim().replace(/^SIGNUP_MAILBOX_KEY=.*\n?/m, "") + `\nCLERK_PUBLISHABLE_KEY=pk_test_${Buffer.from("fake-clerk.test$").toString("base64url")}\n`;
   const fakeSecret = /^CLERK_SECRET_KEY=(.*)$/m.exec(signIn)[1];
   const data = join(dir, "data");
   const envFile = join(folder, "yoke-server.env");
@@ -140,6 +142,25 @@ async function check() {
   assert.match(open.stderr, /HTTPS is needed/);
   console.log("PASS refuses plain HTTP on an address other machines reach:");
   shown(open.stderr.trim());
+
+  const misaddressed = once({ NODE_SERVER_ORIGIN: "yoke.example.com" });
+  assert.equal(misaddressed.status, 2);
+  assert.match(misaddressed.stderr, /NODE_SERVER_ORIGIN should be the address people reach this server at, with no path, query, fragment or user name, such as https:\/\/yoke\.example\.com, not yoke\.example\.com\./);
+  for (const bad of ["localhost:8787", "https://yoke.example.com/join", "ftp://yoke.example.com", "https://me@yoke.example.com", "https://yoke.example.com/?"])
+    assert.equal(once({ NODE_SERVER_ORIGIN: bad }, ["--print-config"]).status, 2, `NODE_SERVER_ORIGIN=${bad} is refused`);
+  for (const good of ["https://Yoke.Example.com/", "https://yoke.example.com:443", "http://127.0.0.1:8787"])
+    assert.equal(once({ NODE_SERVER_ORIGIN: good }, ["--print-config"]).status, 0, `NODE_SERVER_ORIGIN=${good} is taken`);
+  console.log("PASS refuses a NODE_SERVER_ORIGIN that isn't an address:");
+  shown(misaddressed.stderr.trim());
+
+  const damaged = join(dir, "damaged-data");
+  await mkdir(damaged, { mode: 0o700 });
+  writeFileSync(join(damaged, "signup-mailbox.key"), "", { mode: 0o600 });
+  const empty = once({ YOKE_DATA: damaged });
+  assert.equal(empty.status, 2, empty.stdout + empty.stderr);
+  assert.match(empty.stderr, /signup-mailbox\.key is empty\. Put back the key from a backup/);
+  console.log("PASS refuses to start with an empty sign-up mailbox key rather than forget which mailboxes had credits:");
+  shown(empty.stderr.trim());
 
   const config = once({}, ["--print-config"]);
   assert.equal(config.status, 0, config.stderr);
@@ -169,6 +190,9 @@ async function check() {
   await twoPeopleAcrossRestart({ base, host, guest, call, start: async () => (starts.push(Date.now()), start()) });
   assert.equal(starts.length, 2, "the server restarted once");
   assert(readdirSync(data, { recursive: true }).some((f) => /\.sqlite$/.test(String(f))), "projects are kept in YOKE_DATA");
+  assert.equal((await call(guest, "GET", "/api/credits")).balance_units, 100_000_000, "a new person starts with the sign-up credits");
+  assert.match(readFileSync(join(data, "signup-mailbox.key"), "utf8"), /^[0-9a-f]{64}$/, "the mailbox key is kept in YOKE_DATA");
+  console.log("PASS a new person starts with the 100 sign-up credits, under a mailbox key the server made and keeps in YOKE_DATA.");
   console.log(`PASS two people on different teams share one project on the unpacked server ${version}: tasks, members, chat and an agent request outlast a restart, and the one who was away is sent exactly what they missed.`);
 
   // One connection: an upgrade workerd refuses, then room creations each claiming another address. Only the

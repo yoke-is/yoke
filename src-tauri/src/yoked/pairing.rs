@@ -252,7 +252,7 @@ pub fn pair(
     }
     let hardware = hardware()?;
     confirm.confirm(&format!(
-        "pair this Mac with your Yoke account on {host}, so it can run your agents"
+        "pair this Mac with your Yoke account on {host}, so it receives the projects it hosts there and can send its agents' output and which tasks they're on"
     ))?;
     let machine = machine_id(&hardware, user);
     let sig = key.sign(&pairing(user, nonce, &machine, key.public()));
@@ -295,6 +295,10 @@ pub fn paired(
         .map_err(|e| format!("couldn't save the pairing: {e}"))?;
     Ok(p)
 }
+
+/// What Unpair says when this Mac's node is paired with someone else's account.
+pub const PAIRED_TO_ANOTHER: &str =
+    "This Mac is paired with another Yoke account. Sign in with that account to unpair it.";
 
 /// `node.unpaired`: forget the server; the connection closes.
 pub fn unpaired(dir: &Path) -> Result<(), String> {

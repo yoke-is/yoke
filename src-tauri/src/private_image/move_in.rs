@@ -1,20 +1,27 @@
 //! Copies a moved project's own files into their private images, and checks the copies: the
 //! project's into the project's image, and direct messages and unsent sketches into the account's,
-//! so someone taken out of a project keeps those. Originals are only read here, never changed or
-//! deleted, and stay the ones in use.
+//! so someone taken out of a project keeps those. Copying only reads the originals, which stay the
+//! ones in use.
 //!
-//! Files that hold several projects at once, and the tracker, aren't in these lists.
+//! Of a file that holds several projects at once, only the project's part is copied ([`shared`]), and
+//! [`take_out`] then rewrites the original without it. No original is deleted here. The tracker isn't
+//! in these lists.
 
-use super::{close, flush, make_until, open, there, Closing, Disk, Held, Keys, Place, State};
+mod shared;
+
+use super::{
+    close, flush, flush_names, make_until, open, there, Closing, Disk, Held, Keys, Place, State,
+};
+use sha2::Digest;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Where in an image a copy waits until it is taken into use, in a folder per project.
-const INCOMING: &str = "incoming";
+pub(super) const INCOMING: &str = "incoming";
 
 /// Where in an image the files in use are. A copy never touches one that is there: by then it may
 /// be the only one.
-const FILES: &str = "files";
+pub(super) const FILES: &str = "files";
 
 /// The folders on this Mac a project's files are in.
 pub struct Roots<'a> {
@@ -24,6 +31,8 @@ pub struct Roots<'a> {
     pub yoke: &'a Path,
     /// The project's own folder, when it is on this Mac.
     pub folder: Option<&'a Path>,
+    /// The Mac's folder for temporary files, where a picture pasted in a message is.
+    pub temp: &'a Path,
 }
 
 /// A file or folder to copy, and its path in the image.
@@ -34,6 +43,8 @@ pub struct Source {
     /// Whether it was there when it was listed. A project needn't have one of each, but one that
     /// comes or goes later, with its disk say, must not pass for one it never had.
     found: bool,
+    /// For a file that holds other projects too, which part is this one's: only that is copied.
+    cut: Option<shared::Cut>,
 }
 
 /// What belongs to `project` alone and holds its words, for its image. `account` is whose image it
@@ -57,6 +68,7 @@ pub fn project_sources(
         format!("memory-accounts/{account}/memory/{project}.json"),
         format!("memory-accounts/{account}/memory/transcripts-{project}.json"),
         format!("saved-memories/{project}"),
+        format!("saved-memories/{project}.json"),
         format!("rooms/{project}.json"),
         format!("item-rooms/{project}.json"),
         // Channels have names, and a short message can be guessed from its hash in the audit log.
@@ -76,19 +88,31 @@ pub fn project_sources(
     if let Some(folder) = roots.folder {
         all.extend(under(folder, "folder", [crate::canvas::DIR.to_string()])?);
     }
+    all.extend(shared::sources(roots, project, room)?);
     Ok(all)
 }
 
-/// What is a person's own in `project`, for their account's image.
-pub fn direct_sources(roots: &Roots, project: &str) -> Result<Vec<Source>, String> {
-    named(project)?;
+/// What is a person's own in `project`, for their account's image. `room` is the project's room, when
+/// it is one they joined on this Mac: what they wrote there and haven't sent is theirs.
+pub fn direct_sources(
+    roots: &Roots,
+    project: &str,
+    room: Option<&str>,
+) -> Result<Vec<Source>, String> {
+    for id in [project].into_iter().chain(room) {
+        named(id)?;
+    }
     let sketches = crate::canvas::scene_sha(project);
     let app = [
         format!("dm/{project}"),
         format!("sketches/draft-{sketches}.json"),
         format!("sketches/history/{sketches}"),
     ];
-    under(roots.app, "app", app)
+    let mut all = under(roots.app, "app", app)?;
+    if let Some(room) = room {
+        all.extend(shared::unsent(roots, project, room)?);
+    }
+    Ok(all)
 }
 
 /// An id must name one thing in a folder: an empty one would name the folder, and all in it.
@@ -132,6 +156,7 @@ fn under(
                 found: there(&from)?,
                 from,
                 to: Path::new(name).join(&p),
+                cut: None,
             })
         })
         .collect()
@@ -159,6 +184,8 @@ pub enum Step {
 pub struct Copied {
     pub files: usize,
     pub bytes: u64,
+    /// What was compared, by its path in the image.
+    pub(super) all: Listing,
     _held: Held,
 }
 
@@ -218,7 +245,13 @@ pub(super) fn copy_until(
     for s in sources.iter().filter(|s| s.found) {
         let to = incoming.join(&s.to);
         std::fs::create_dir_all(to.parent().expect("in a folder")).map_err(failed)?;
-        copy(&s.from, &to)?;
+        match &s.cut {
+            None => copy(&s.from, &to)?,
+            Some(cut) => match cut.of(&s.from)?.mine {
+                mine if mine.is_empty() => {}
+                mine => std::fs::write(&to, mine).map_err(failed)?,
+            },
+        }
     }
     flush(&place.at.join(INCOMING))
         .and_then(|()| std::fs::File::open(&place.at)?.sync_all())
@@ -231,10 +264,12 @@ pub(super) fn copy_until(
 
     open(place, keys, disk)?;
     stop(Step::Reopened)?;
-    let sizes = compare(&incoming, sources)?;
+    let all = compare(&incoming, sources)?;
+    let sizes = || all.values().flatten().map(|(size, _)| *size);
     Ok(Copied {
-        files: sizes.len(),
-        bytes: sizes.iter().sum(),
+        files: sizes().count(),
+        bytes: sizes().sum(),
+        all,
         _held,
     })
 }
@@ -252,14 +287,14 @@ fn unmoved(sources: &[Source]) -> Result<(), String> {
     Ok(())
 }
 
-/// Closes the image without cutting anyone off. macOS itself can look at new files for a moment, so
+/// Closes the image without cutting anyone off. A disk macOS is busy with is waited for, and
 /// one in use is tried again for a second.
-fn close_unforced(place: &Place, disk: &dyn Disk) -> Result<(), String> {
+pub(super) fn close_unforced(place: &Place, disk: &dyn Disk) -> Result<(), String> {
     let mut tries = 5;
     loop {
-        match close(place, disk, false) {
+        match super::outlast_macos(disk, || close(place, disk, false)) {
             Ok(()) => return Ok(()),
-            Err(Closing::Busy | Closing::InUse) if tries > 0 => tries -= 1,
+            Err(Closing::InUse) if tries > 0 => tries -= 1,
             Err(Closing::Failed(e)) => return Err(format!("the image couldn't be closed: {e}")),
             Err(_) => return Err("a program is using the image".into()),
         }
@@ -324,7 +359,7 @@ fn unlock(_: &Path) -> std::io::Result<()> {
 }
 
 /// Every file and folder in `path`, by its path from `base`: a file's size and SHA-256, none for a folder.
-type Listing = BTreeMap<PathBuf, Option<(u64, String)>>;
+pub(super) type Listing = BTreeMap<PathBuf, Option<(u64, String)>>;
 
 fn list(path: &Path, base: &Path, all: &mut Listing) -> Result<(), String> {
     let failed = |e| format!("couldn't read {}: {e}", path.display());
@@ -346,21 +381,107 @@ fn list(path: &Path, base: &Path, all: &mut Listing) -> Result<(), String> {
     Ok(())
 }
 
-/// The size of each file in `incoming`, when it holds what `sources` hold now, no more and no less.
-fn compare(incoming: &Path, sources: &[Source]) -> Result<Vec<u64>, String> {
+/// What is in `incoming`, when it holds what `sources` hold now, no more and no less.
+fn compare(incoming: &Path, sources: &[Source]) -> Result<Listing, String> {
     let (mut theirs, mut ours) = (Listing::new(), Listing::new());
     for s in sources {
-        list(&s.from, &s.to, &mut theirs)?;
+        match &s.cut {
+            Some(cut) if there(&s.from)? => {
+                let mine = cut.of(&s.from)?.mine;
+                if !mine.is_empty() {
+                    let is = (
+                        mine.len() as u64,
+                        format!("{:x}", sha2::Sha256::digest(&mine)),
+                    );
+                    theirs.insert(s.to.clone(), Some(is));
+                }
+            }
+            _ => list(&s.from, &s.to, &mut theirs)?,
+        }
         list(&incoming.join(&s.to), &s.to, &mut ours)?;
     }
     // After reading them: a disk that went meanwhile would leave both sides without its files.
     unmoved(sources)?;
-    let differs = (theirs.keys().chain(ours.keys())).find(|p| theirs.get(*p) != ours.get(*p));
-    match differs {
+    match differs(&theirs, &ours) {
         Some(path) => Err(format!(
             "{} in the image isn't the same as its original",
             path.display()
         )),
-        None => Ok(ours.values().flatten().map(|(size, _)| *size).collect()),
+        None => Ok(ours),
     }
+}
+
+/// The first path the two don't agree on.
+pub(super) fn differs<'a>(one: &'a Listing, other: &'a Listing) -> Option<&'a PathBuf> {
+    (one.keys().chain(other.keys())).find(|p| one.get(*p) != other.get(*p))
+}
+
+/// Takes the project's part out of each file among `sources` that holds other projects too, once the
+/// files in use in `place`'s open image have it. Every other project's part stays as it was. A whole
+/// file is left alone: nothing is deleted here.
+///
+/// The image must have been closed and opened again since its files were put in use, so they are on
+/// the disk, and what writes the originals must be stopped. Each original is replaced in one step, so
+/// a stop anywhere leaves it whole or without the project's part, which the image has by then. The
+/// next run, with the files listed afresh, does the rest. Do this before any whole file is deleted:
+/// the project's thread and reviews say which replies are its own. The node must stay stopped until
+/// they are deleted too: its log no longer says it has the replies and posts still in their folders,
+/// so it would write them there again. With a second copy, note that the originals go
+/// ([`super::second::Twice::keep_from`]) before this too.
+pub fn take_out(place: &Place, disk: &dyn Disk, sources: &[Source]) -> Result<(), String> {
+    take_out_until(place, disk, sources, &|_| Ok(()))
+}
+
+/// [`take_out`], with `stop` asked before each original is replaced: a test stands in for a kill there.
+pub(super) fn take_out_until(
+    place: &Place,
+    disk: &dyn Disk,
+    sources: &[Source],
+    stop: &dyn Fn(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let _held = place.hold_as("copying", "files are being copied into the image already")?;
+    if !disk.mounted(&place.at) {
+        return Err("the image isn't open".into());
+    }
+    unmoved(sources)?;
+    let mut parts = Vec::new();
+    for s in sources.iter().filter(|s| s.found) {
+        let Some(cut) = &s.cut else { continue };
+        let split = cut.of(&s.from)?;
+        if split.mine.is_empty() {
+            continue;
+        }
+        let held = place.at.join(FILES).join(&s.to);
+        if !there(&held)? {
+            return Err(format!("{} isn't in the image yet", s.to.display()));
+        }
+        let kept = std::fs::read(&held)
+            .map_err(|e| format!("couldn't read {} in the image: {e}", s.to.display()))?;
+        if kept != split.mine {
+            return Err(format!(
+                "{} in the image isn't the same as its original",
+                s.to.display()
+            ));
+        }
+        parts.push((s, cut, split));
+    }
+    // Nothing is replaced until the image is known to have every part.
+    for (s, cut, split) in parts {
+        let failed = |e| format!("couldn't write {}: {e}", s.from.display());
+        let name = s.from.file_name().expect("a file").to_string_lossy();
+        let next = s.from.with_file_name(format!(".{name}.without"));
+        let mode = std::fs::symlink_metadata(&s.from)
+            .map_err(failed)?
+            .permissions();
+        std::fs::write(&next, &split.rest).map_err(failed)?;
+        std::fs::set_permissions(&next, mode).map_err(failed)?;
+        flush(&next).map_err(failed)?;
+        stop(&s.from)?;
+        if cut.of(&s.from)? != split {
+            return Err(format!("{} is still being written", s.from.display()));
+        }
+        std::fs::rename(&next, &s.from).map_err(failed)?;
+        flush_names(s.from.parent().expect("in a folder"))?;
+    }
+    Ok(())
 }

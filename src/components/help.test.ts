@@ -2,6 +2,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const preview = { version: "0.1.3", os: "macos 15.1 aarch64", diagnostics: "Yoke 0.1.3\nmacos 15.1 aarch64\n\nRecent log (1 lines, secrets removed):\nyoke: token «redacted»" };
+/** Whether yoke.is had no room for the ticket's diagnostics. */
+let dropped = false;
 const LINK = "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
 /** As help-tickets.json on this Mac; `keeps` false when it can't be written. */
 let kept: Record<string, string[]> = {};
@@ -13,7 +15,7 @@ const call = vi.fn(async (cmd: string, _a?: unknown): Promise<unknown> => {
   if (cmd === "report_send") {
     const { help } = _a as { help?: string };
     if (help && keeps) kept[help] = [...(kept[help] ?? []), LINK];
-    return LINK;
+    return { url: LINK, diagnostics_dropped: dropped };
   }
   if (cmd === "help_tickets") {
     if (unreadable) throw { kind: "unreadable", message: "bad file" };
@@ -82,6 +84,7 @@ describe("@help in chat", () => {
   beforeEach(() => {
     vi.resetModules();
     call.mockClear();
+    dropped = false;
     store.clear();
     kept = {};
     keeps = true;
@@ -259,6 +262,14 @@ describe("@help in chat", () => {
     expect(theirs.querySelector(".help-ticket")).toBeNull();
   });
 
+  it("under a line whose link an update moved out of the chat, the person who filed still opens the ticket", async () => {
+    kept = { m1: [LINK] };
+    const m = await load();
+    m.chat.threads.set("p", [...asked, m.helpLine("m1", "Filed. Your ticket is at a private link. The Yoke team replies by email and on that page.")]);
+    await vi.waitFor(() => expect(m.draw().querySelector(".help-ticket a")?.getAttribute("data-href")).toBe(LINK));
+    expect(m.draw().querySelector(".help-card")).toBeNull();
+  });
+
   it("says so when the link couldn't be saved, or the saved ones can't be read", async () => {
     keeps = false;
     const after = await fileIt(await withTicket());
@@ -288,6 +299,50 @@ describe("@help in chat", () => {
     await vi.waitFor(() => expect(m.draw().querySelectorAll(".help-ticket a")).toHaveLength(2));
   });
 
+  describe("two tickets filed within moments", () => {
+    /** The first ticket's message and a second one, each with its card. */
+    async function twoCards() {
+      const m = await withTicket();
+      m.chat.threads.set("p", [...asked, ...asked.map((e) => ({ ...e, id: "m2", at: e.at + 10 }))] as never);
+      m.draw();
+      await vi.waitFor(() => expect([...m.draw().querySelectorAll(".help-card pre")].map((x) => x.textContent)).toEqual([preview.diagnostics, preview.diagnostics]));
+      return m;
+    }
+    const reads = () => call.mock.calls.filter(([c]) => c === "help_tickets").length;
+    const pressFile = (el: Element) => [...el.querySelectorAll(".help-card button")].find((b) => b.textContent === "File" && !(b as HTMLButtonElement).disabled) as HTMLButtonElement;
+    const under = (el: Element, id: string) => el.querySelector(`.help-ticket[data-ticket="${id}"]`);
+    const SAVED = "Open your ticket. Only you see this link here. Anyone you give it to can read the ticket and answer as you.";
+
+    it("each shows its link once, as saved, though the second's read began before the first's ended", async () => {
+      const m = await twoCards();
+      const before = reads();
+      let first!: () => void, second!: () => void;
+      slow = new Promise<void>((r) => (first = r));
+      pressFile(m.draw()).click();
+      await vi.waitFor(() => expect(reads()).toBe(before + 1));
+      slow = new Promise<void>((r) => (second = r));
+      pressFile(m.draw()).click();
+      await vi.waitFor(() => expect(reads()).toBe(before + 2));
+      slow = null;
+      first();
+      await vi.waitFor(() => expect(under(m.draw(), "m1")?.textContent).toBe(SAVED));
+      second();
+      await vi.waitFor(() => expect(under(m.draw(), "m2")?.textContent).toBe(SAVED));
+      expect(under(m.draw(), "m1")!.textContent).toBe(SAVED);
+    });
+
+    it("a link whose own read failed shows once when a later read has it", async () => {
+      const m = await twoCards();
+      unreadable = true;
+      pressFile(m.draw()).click();
+      await vi.waitFor(() => expect(under(m.draw(), "m1")?.textContent).toContain("couldn't save this link"));
+      unreadable = false;
+      pressFile(m.draw()).click();
+      await vi.waitFor(() => expect(under(m.draw(), "m2")?.textContent).toBe(SAVED));
+      expect(under(m.draw(), "m1")!.textContent).toBe(SAVED);
+    });
+  });
+
   it("the link is found again though Help's line about it wasn't saved", async () => {
     await fileIt(await withTicket());
     vi.resetModules();
@@ -308,6 +363,23 @@ describe("@help in chat", () => {
     answer();
     await new Promise((r) => setTimeout(r));
     expect(m.draw().querySelector(".help-ticket a")!.getAttribute("data-href")).toBe(LINK);
+  });
+
+  it("Help says when the ticket was kept without its diagnostics, and still knows it was filed after a restart", async () => {
+    dropped = true;
+    const after = await fileIt(await withTicket());
+    const thread = recorded();
+    expect(thread[0].text).toBe("Filed. The Yoke team replies by email and on the ticket's page. There was no room for the diagnostics, so only your message was kept.");
+    expect(after.querySelector(".help-ticket a")!.getAttribute("data-href")).toBe(LINK);
+    expect(after.querySelector(".help-card")).toBeNull();
+    // The line alone says it was filed: with its link lost, the person is told where to find it.
+    kept = {};
+    vi.resetModules();
+    const m = await load();
+    m.chat.threads.set("p", [...asked, ...thread] as never);
+    m.draw();
+    await vi.waitFor(() => expect(m.draw().querySelector(".help-ticket")?.textContent).toContain("doesn't have this ticket's link"));
+    expect(m.draw().querySelector(".help-card")).toBeNull();
   });
 
   it("unticking diagnostics previews and sends none", async () => {

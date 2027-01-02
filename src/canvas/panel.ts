@@ -1,8 +1,10 @@
-// A canvas open beside the board. A new one starts blank and is kept only once
+// A sketch open over the window. A new one starts blank and is kept only once
 // it is added to its task (or epic); one already added loads from the project
 // folder. Once added, each edit is saved back, with a picture of it for agents.
 // In a room, an added canvas is also shared live (see live.ts).
 import "./canvas.css";
+import "../components/sketchWorkspace.css";
+import { modal } from "../components/modal";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor, type CanvasLink } from "./adapter";
 import { SaveQueue, type SaveState } from "./canvasLogic";
 import { canvasBrief, hasDrawing } from "./brief";
@@ -32,6 +34,8 @@ export interface LivePanel {
   problems(f: (message: string) => void): () => void;
   /** Hand this Mac's unsent edits to the room now. */
   flush(): Promise<void>;
+  /** How far this window's own edits go, for the host to wait until it has them. */
+  drew(): string | undefined;
   close(): void;
 }
 
@@ -54,13 +58,18 @@ export interface CanvasOptions {
   kind: string;
   /** It was just added to the bead, which now has a comment naming it. */
   onAttached?: () => void;
+  /** Close requested from the workspace controls, through the card's save checks. */
+  onClose?: () => void;
   /** "Close without saving" (or "without adding") was pressed. */
   onDiscard?: () => void;
   /** A snapshot was sent to agents, in folder `dir` (with a picture or not): tell the
    *  Concierge, answering whether it was told. Without it there is no Send button. */
   onSent?: (dir: string, picture: boolean) => Promise<boolean>;
-  /** On a guest's Mac: ask the host to send this canvas to agents, from its own live copy. */
-  askHost?: () => Promise<void>;
+  /** Whether the project has no agents to send it to, so there is no Send button. */
+  noAgents?: () => boolean;
+  /** On a guest's Mac: ask the host to send this canvas to agents, from its own live copy once it
+   *  has what this window `drew`. */
+  askHost?: (drew?: string) => Promise<void>;
   /** Share: invite someone to the room, landing on this card. Only on the host's added canvas. */
   onShare?: () => void;
   /** Shared with a room: drawn from, and edited into, the room's live canvas. Only an added canvas is. */
@@ -74,14 +83,15 @@ export class CanvasPanel {
   private readonly status = h("p", { class: "canvas-status", role: "status" });
   private readonly add: HTMLButtonElement;
   private readonly send: HTMLButtonElement;
-  private readonly share = h("button", { type: "button", class: "share-canvas", title: "Invite someone to the project; the link opens on this canvas" }, "Share");
-  private readonly exportMenu = h("div", { class: "export-menu", role: "menu", hidden: "" });
+  private readonly share = h("button", { type: "button", class: "share-canvas", title: "Invite someone to the project; the link opens on this sketch" }, "Share");
+  private readonly exportMenu = h("div", { class: "export-menu", role: "menu", "aria-label": "Export", hidden: "" });
   private readonly exportBox: HTMLElement;
   /** While the Export menu is open, a click anywhere else or Escape closes it. */
   private readonly offMenu = (ev: Event) => {
     const escape = ev instanceof KeyboardEvent && ev.key === "Escape";
     // This Escape is the menu's: the card behind it stays open.
     if (escape) ev.stopPropagation();
+    if (escape) this.exportBox.querySelector<HTMLElement>(".export-canvas")?.focus();
     if (escape || (!(ev instanceof KeyboardEvent) && !this.exportBox.contains(ev.target as Node))) this.showExportMenu(false);
   };
   /** An export's save panel is open: another waits for it. */
@@ -113,6 +123,7 @@ export class CanvasPanel {
   /** Stops hearing the room's problems. */
   private readonly unheard: () => void;
   private closed = false;
+  private releaseModal: (() => void) | null = null;
   private closing: Promise<boolean> | null = null;
   /** Close even if the last save fails: set even while an earlier close is still saving. */
   private forcing = false;
@@ -155,6 +166,7 @@ export class CanvasPanel {
     this.share.addEventListener("click", () => this.opts.onShare?.());
     const exportButton = iconButton(ExportIcon, "Export", () => this.showExportMenu(this.exportMenu.hidden), "export-canvas");
     exportButton.setAttribute("aria-haspopup", "menu");
+    exportButton.setAttribute("aria-expanded", "false");
     for (const [label, ext] of [["Picture (.png)", "png"], ["Excalidraw file (.excalidraw)", "excalidraw"]] as const) {
       const item = h("button", { type: "button", role: "menuitem" }, label);
       item.addEventListener("click", () => {
@@ -165,14 +177,26 @@ export class CanvasPanel {
     }
     this.exportBox = h("span", { class: "export" }, exportButton, this.exportMenu);
     const tools = h("span", { class: "canvas-tools" }, this.share, this.exportBox, this.add, this.send, this.discard);
-    this.el = h("aside", { class: "canvas-panel", "aria-label": `Canvas for ${bead}` }, head, h("div", { class: "canvas-bar" }, this.status, tools), this.host);
+    this.el = h("aside", { class: "canvas-panel sketch-workspace", "aria-label": `Sketch for ${bead}` }, head, h("div", { class: "canvas-bar" }, this.status, tools), this.host);
     window.addEventListener("pagehide", this.leaving);
     document.addEventListener("visibilitychange", this.hidden);
   }
 
   /** Load the scene and the editor. A scene that can't be read is never drawn, so it can't be saved over. */
   async start() {
-    this.host.append(h("p", { class: "canvas-note" }, "Opening the canvas…"));
+    const from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    this.releaseModal = modal(this.el, {
+      from,
+      escape: () => this.opts.onClose?.(),
+      keepKey: e => {
+        const target = e.target as Node;
+        return (e.key === "Escape" && (!this.exportMenu.hidden || this.host.contains(target)))
+          || (e.key === "Tab" && target instanceof Element && this.host.contains(target)
+            && (target instanceof HTMLTextAreaElement || !!target.closest('.canvas-host [role="dialog"][data-state="open"]')));
+      },
+    });
+    this.el.querySelector<HTMLButtonElement>(".task-canvas-toggle")?.focus();
+    this.host.append(h("p", { class: "canvas-note" }, "Opening the sketch…"));
     try {
       const scene = this.live
         ? this.live.initial()
@@ -187,7 +211,7 @@ export class CanvasPanel {
       this.editor = adapter.mount(this.host, initial, (s) => this.edited(s), this.live?.link);
     } catch (e) {
       if (this.closed) return;
-      this.host.replaceChildren(h("p", { class: "canvas-note error" }, `Couldn't open this canvas: ${this.why(e)}`));
+      this.host.replaceChildren(h("p", { class: "canvas-note error" }, `Couldn't open this sketch: ${this.why(e)}`));
     }
   }
 
@@ -231,6 +255,8 @@ export class CanvasPanel {
       this.unheard();
       this.live?.close();
       this.el.remove();
+      this.releaseModal?.();
+      this.releaseModal = null;
       return true;
     })();
     return this.closing;
@@ -313,6 +339,8 @@ export class CanvasPanel {
 
   private showExportMenu(open: boolean) {
     this.exportMenu.hidden = !open;
+    this.exportBox.querySelector(".export-canvas")?.setAttribute("aria-expanded", String(open));
+    if (open) this.exportMenu.querySelector<HTMLElement>("button")?.focus();
     const listen = open ? document.addEventListener.bind(document) : document.removeEventListener.bind(document);
     listen("pointerdown", this.offMenu, true);
     listen("keydown", this.offMenu, true);
@@ -322,7 +350,7 @@ export class CanvasPanel {
    *  file excalidraw.com opens. The save panel is the backend's, so only the person names the file. */
   private async exportAs(ext: "png" | "excalidraw") {
     const editor = this.editor;
-    if (!editor) return this.say("The canvas isn't ready yet.");
+    if (!editor) return this.say("The sketch isn't ready yet.");
     if (this.exporting) return;
     this.exporting = true;
     try {
@@ -340,12 +368,14 @@ export class CanvasPanel {
 
   /** Send to agents is offered on an added canvas this Mac keeps, once there's someone to tell. */
   private sends(): boolean {
+    if (this.opts.noAgents?.()) return false;
     const guest = !!this.live && !this.live.saves;
     return this.attached && (guest ? !!this.opts.askHost : !!this.opts.onSent);
   }
 
   /** Save what's drawn, freeze it with a picture and a brief, and tell the Concierge. */
   private sendToAgents(): Promise<void> {
+    this.send.hidden = !this.sends();
     if (this.sending || this.closing || !this.sends()) return this.sending ?? Promise.resolve();
     this.sending = this.sendNow().finally(() => {
       this.sending = null;
@@ -383,13 +413,13 @@ export class CanvasPanel {
 
   /** A guest's Send: the host snapshots its own copy, which has every edit that reached it,
    *  and says so if there's nothing on it; this Mac's copy may not have the host's yet. */
-  private async ask(askHost: () => Promise<void>) {
+  private async ask(askHost: (drew?: string) => Promise<void>) {
     this.status.textContent = this.words("Asking the project owner to send it to agents…");
     this.status.classList.remove("error");
     try {
       // The host snapshots its own copy: what was drawn here goes first, so it's in it.
       await this.live?.flush();
-      await askHost();
+      await askHost(this.live?.drew());
       this.status.textContent = this.words("Asked the project owner to send it to agents. Your message in the chat shows how it went.");
     } catch (e) {
       this.status.textContent = `Couldn't send it: ${this.why(e)}`;
