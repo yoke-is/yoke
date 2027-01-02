@@ -1,12 +1,13 @@
-// npm run build:web && node dev/webProject.check.mjs [evidence/web/project]
+// npm run build:web && node dev/webProject.check.mjs [OUT_DIR]
 // Someone with only an email address, start to finish: invited, signed in at app.yoke.is, joined, and at
 // work in a project that is on the server, in Chromium and WebKit at desktop and phone width. The web app
 // is the built one and the relay is the real Worker under `wrangler dev`, both on their production
 // addresses; only Clerk is stood in for. YOKE_RELAY_DIR runs another checkout's relay/; PART=landing runs only the signed-in landing.
+import { screenshotFolder } from './screenshotFolder.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { generateKeyPairSync, randomUUID, sign as signed } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
@@ -15,7 +16,6 @@ import worker, { WEB_ORIGINS } from '../web/worker.mjs';
 import { collectErrors, noNetwork, webBuild } from './webBuild.mjs';
 
 const dist = webBuild(), proxy = await noNetwork(), relayDir = resolve(process.env.YOKE_RELAY_DIR ?? 'relay');
-const out = process.argv[2] ?? 'evidence/web/project';
 const { relay, issuer } = WEB_ORIGINS.production;
 const app = 'https://app.yoke.is';
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.json': 'application/json' };
@@ -211,6 +211,16 @@ async function check(name, type, viewport, host, visitor) {
     await page.locator('.drawer').getByText('Thank you.').waitFor({ timeout: 15_000 });
     assert.equal(await page.getByText(/Concierge|project owner/).count(), 0, 'nothing speaks of a Mac this project is not on');
     await fits(); await shot('5-task');
+    // A task someone else adds redraws the panel: a title half typed there isn't saved until it is done.
+    const title = page.locator('.drawer .title-edit'), saves = [];
+    page.on('request', r => r.method() === 'PATCH' && saves.push(r.postDataJSON().title));
+    await title.evaluate(e => { e.focus(); e.setSelectionRange(e.value.length, e.value.length); window.typedIn = e; });
+    await page.keyboard.type(' whi');
+    await api(host, 'POST', `${p.at}/tasks`, { title: 'Rake the leaves' });
+    await until('the redraw', () => page.evaluate(() => !window.typedIn.isConnected));
+    await page.keyboard.type('te'); await page.keyboard.press('Enter');
+    await until('the whole title', async () => (await api(host, 'GET', `${p.at}/tasks`)).tasks.some(t => t.title === 'Paint the fence white'));
+    assert.deepEqual(saves, ['Paint the fence white']);
 
     // Agents on two Macs: one takes a task, its Mac goes, the other takes it over, and it is stopped and allowed again.
     await page.locator('.drawer button.close').click();
@@ -406,7 +416,7 @@ async function landing(name, type, viewport, host, gus) {
   }
 }
 
-await mkdir(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
 try {
   run(process.execPath, ['scripts/fake-clerk.mjs', dir, String(clerkPort)]);
   const [host, visitor] = await until('the stand-in Clerk', () => Promise.all(['host.json', 'visitor.json'].map(async f => JSON.parse(await readFile(join(dir, f), 'utf8')))));

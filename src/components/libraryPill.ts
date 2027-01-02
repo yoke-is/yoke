@@ -5,10 +5,11 @@ import { call } from "../app";
 import { browserGuest } from "../platform";
 import { button, h } from "../dom";
 import { kindWord } from "../libraryLogic";
+import type { Project } from "../logic";
 import { read } from "../messageReads";
 import { libraryRef, splitLibraryRefs } from "../libraryRefLogic";
 import { icon } from "./icons";
-import { KIND_ICON, libraryItem, openLibraryItem } from "./libraryView";
+import { KIND_ICON, libraryItem, libraryTile, openLibraryItem } from "./libraryView";
 
 export function libraryPill(project: string, id: string): HTMLElement {
   const item = read(() => libraryItem(project, id));
@@ -52,6 +53,16 @@ function withPlayer(project: string, id: string, pill: HTMLElement, label: strin
   for (const type of ["pointerdown", "click"]) play.addEventListener(type, (e) => e.stopPropagation());
   wrap.append(play);
   return wrap;
+}
+
+/** The item as a card in a sent message. One not read yet, or that can't be shown, takes the same
+ *  room, so nothing moves when the list arrives. */
+export function libraryCard(p: Project, id: string): HTMLElement {
+  const item = read(() => libraryItem(p.id, id));
+  if (item && typeof item === "object") return libraryTile(p, item);
+  const says = item === null ? "Not in this Library" : item === "unknown" ? "Couldn't read the Library" : "Loading…";
+  const inside = [h("span", { class: "lib-preview" }, icon(Library, 28), says), h("span", { class: "lib-tile-name" }, "Library item")];
+  return item === null ? h("span", { class: "lib-tile gone" }, ...inside) : button(inside, () => openLibraryItem(p.id, id), "lib-tile");
 }
 
 /** `text` with each reference shown by its item's title, for places a pill can't go (inside a

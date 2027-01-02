@@ -5,6 +5,7 @@ import { room, beads, cardBox, cardSend, typeInCard } from "./boardTestFixtures"
 import * as composers from "./cardComposer";
 import { cardDraft, forgetCardDrafts } from "./cardDrafts";
 import type { DiscussionLine } from "./epicDiscussionLogic";
+import { keepingScroll } from "./scroll";
 const savedDrafts = () => localStorage.getItem(`yoke.card-drafts.${room.id}`);
 afterEach(() => {
   vi.restoreAllMocks();
@@ -25,7 +26,7 @@ const lines: DiscussionLine[] = [
 function open(links: Partial<ChatLinks>, id = "demo-ep", comments: { author: string; text: string; created_at: string | null }[] = []) {
   const call = vi.fn(async (cmd: string, args?: { bead: string }) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: list.find((b) => b.id === args!.bead), comments: args!.bead === id ? comments : [] } : []));
   const el = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, { mentions: () => [], show: () => {}, ...links });
-  return { el, ready: (async () => {
+  return { el, call, ready: (async () => {
     await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
     await openBead(id);
   })() };
@@ -209,7 +210,41 @@ it("stays with a details control focused from out of view, though the page hasn'
   expect(arrives()).toBe(800);
   press("Chat");
   expect(scroller.scrollTop).toBe(900);
+  // Chromium scrolls first, then tells of the focus. A list still at its end, as when the message box shrank, follows.
+  above = false;
+  const focusAt = (top: number) => { scroller.dispatchEvent(new Event("scroll")); toggle().blur(); scroller.scrollTop = top; toggle().focus(); return arrives(); };
+  expect(focusAt(890)).toBe(1000);
+  // The window's own redraw puts the list at its top for a moment, and gives focus back then.
+  scroller.dispatchEvent(new Event("scroll"));
+  keepingScroll(document.body, () => { scroller.scrollTop = 0; toggle().blur(); toggle().focus(); });
+  expect(arrives()).toBe(1100);
+  // New messages can be drawn and not yet followed.
+  scroller.dispatchEvent(new Event("scroll"));
+  for (let i = 0; i < 4; i++) scroller.querySelector(".task-chat")!.append(Object.assign(document.createElement("p"), { className: "discussion-line" }));
+  toggle().blur();
+  toggle().focus();
+  expect(arrives()).toBe(1200);
+  expect(focusAt(300)).toBe(300);
   el.remove();
+});
+
+it("follows new messages after a taller window moves the focused status row into the details", async () => {
+  let place = () => {}, width = 619;
+  vi.stubGlobal("ResizeObserver", class { constructor(private told: () => void) {} observe(el: Element) { if (el.matches(".drawer")) place = this.told; } disconnect() {} });
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => width);
+  const shown = [...lines];
+  const { el, scroller, redraw } = await measured({ discussion: () => [...shown] }, "demo-ep.1");
+  const pill = el.querySelector<HTMLElement>(".drawer .task-top .task-from .pill-open")!;
+  pill.focus();
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) { return new DOMRect(0, this === pill ? -200 : 0, 10, 10); });
+  width = 620;
+  place();
+  expect([pill.closest(".task-side") !== null, document.activeElement === pill]).toEqual([true, true]);
+  shown.push({ ...lines[1], key: "later" });
+  redraw();
+  expect(scroller.scrollTop).toBe(700);
+  el.remove();
+  vi.unstubAllGlobals();
 });
 
 it("opens a card pressed in another's details at its newest message, however tall its details are", async () => {
@@ -324,6 +359,50 @@ it("draws a task alone in backticks as its pill in the Discussion and in comment
   expect(said.querySelector("h4.md-heading .pill-id")?.textContent).toBe("task-2");
   expect([...said.querySelectorAll(".pill-id")].map((p) => p.textContent)).toEqual(["task-2", "task-2", "task-2"]);
   expect([...said.querySelectorAll("code")].map((c) => c.textContent)).toEqual(["bd show demo-2", "demo-404"]);
+});
+
+it.each(["demo-ep", "demo-ep.1"])("draws tasks an agent's reply has just filed as pills once the list has them, in %s", async (card) => {
+  const text = "Filed two:\n\n- task-ep.24: sections start open\n- **task-ep.25**, then task-ep.24.";
+  const line: DiscussionLine = { key: `${MSG}#0`, turn: MSG, who: "Otter", at: Date.parse("2026-12-17T10:00:00Z"), text, reply: true };
+  const started = list.length;
+  const { el, ready } = open({ discussion: () => [line], discuss: async () => null }, card);
+  await ready;
+  const said = () => el.querySelector(".drawer .discussion-line.reply .text")!;
+  const pills = () => [...said().querySelectorAll(".task-id-pill")].map((p) => [p.querySelector(".pill-id")?.textContent, p.querySelector(".pill-size")?.textContent, p.textContent?.includes("P1")]);
+  expect(pills()).toEqual([]);
+  try {
+    list.push(...[24, 25].map((n) => ({ ...beads[0], id: `demo-ep.${n}`, title: `Child ${n}`, parent: "demo-ep", priority: 1, labels: ["size:S"] })) as never[]);
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(pills()).toEqual([["task-ep.24", "S", true], ["task-ep.25", "S", true], ["task-ep.24", "S", true]]));
+  } finally {
+    list.length = started;
+  }
+});
+
+it("draws the pull requests an agent's reply names as chat does", async () => {
+  const text = "yoke-site #268 is up, and #999 isn't one.\n\n- PR **#41** and #42\n\n| PR | State |\n| --- | --- |\n| PR #43 | open |";
+  const at = Date.parse("2026-12-17T10:00:00Z");
+  const prs = (root: Element) => [...root.querySelectorAll(".pr-pill .pr-label")].map((p) => p.textContent);
+  const reply: DiscussionLine = { key: `${MSG}#0`, turn: MSG, who: "Otter", at, text, reply: true };
+  const own: DiscussionLine = { key: MSG, turn: MSG, who: "Owner", at, text: "Is it #268?\n\nPR **#41** and #42\n\n## PR **#44** and #45", reply: false };
+  const { el, call, ready } = open({ discussion: () => [own, reply], discuss: async () => null });
+  call.mockImplementation((async (cmd: string, args: { repo?: string | null; number?: number }) => {
+    if (cmd === "beads_list") return list;
+    if (cmd === "bead_show") return { bead: epic, comments: [] };
+    if (cmd !== "pull_request") return [];
+    if (args.number === 999) throw { kind: "failed", message: "no such pull request" };
+    const repo = args.repo?.endsWith("yoke-site") ? "yoke-is/yoke-site" : "yoke-is/yoke";
+    return { url: `https://github.com/${repo}/pull/${args.number}`, repo, state: "open" };
+  }) as never);
+  await ready;
+  const [mine, said] = [...el.querySelectorAll(".drawer .discussion-line .text")];
+  // A bare number becomes a pill once GitHub has it, in the repository named before it.
+  await vi.waitFor(() => expect(prs(said)).toEqual(["#268", "#41", "#42", "PR #43"]));
+  expect(call).toHaveBeenCalledWith("pull_request", { id: room.id, repo: "yoke-is/yoke-site", number: 268 });
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("pull_request", { id: room.id, repo: "yoke-is/yoke", number: 999 }));
+  expect(said.textContent).toContain("and #999 isn't one.");
+  // A person's bare number stays text, unless the paragraph or heading says it is a pull request.
+  expect(prs(mine)).toEqual(["#41", "#42", "#44", "#45"]);
 });
 
 it("keeps a card's unsent post while it stays open, when it closes and on this Mac, until it is sent", async () => {
@@ -673,4 +752,25 @@ it("marks a message on its way as the host's own when it quotes a line only the 
   expect([...el.querySelectorAll<HTMLElement>(".discussion-line")].map((li) => li.dataset.hostOnly)).toEqual(["", undefined]);
   chat.threads.delete(room.id);
   chat.sending.delete(room.id);
+});
+
+it("draws names and pull requests in one line as pills, whoever wrote it", async () => {
+  const at = Date.parse("2026-12-17T10:00:00Z");
+  const own: DiscussionLine = { key: MSG, turn: MSG, who: "Owner", at, text: "Is the PR @Dragon opened #42?", reply: false };
+  const reply: DiscussionLine = { key: `${MSG}#0`, turn: MSG, who: "Otter", at, text: "Yes, @Dragon opened #415.", reply: true };
+  const withMentions: ChatLinks["withMentions"] = (text, plain) => text.split(/(@Dragon)/).flatMap((run) => {
+    if (run !== "@Dragon") return plain(run);
+    const pill = document.createElement("i");
+    pill.textContent = run;
+    return [pill];
+  });
+  const { el, call, ready } = open({ discussion: () => [own, reply], discuss: async () => null, withMentions });
+  call.mockImplementation((async (cmd: string, args: { number?: number }) => {
+    if (cmd === "beads_list") return list;
+    if (cmd === "bead_show") return { bead: epic, comments: [] };
+    return cmd === "pull_request" ? { url: `https://github.com/yoke-is/yoke/pull/${args.number}`, repo: "yoke-is/yoke", state: "open" } : [];
+  }) as never);
+  await ready;
+  const pills = () => [...el.querySelectorAll(".drawer .discussion-line .text")].map((l) => [...l.querySelectorAll("i, .pr-pill .pr-label")].map((x) => x.textContent));
+  await vi.waitFor(() => expect(pills()).toEqual([["@Dragon", "#42"], ["@Dragon", "#415"]]));
 });

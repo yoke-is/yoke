@@ -26,6 +26,7 @@ import {
   setArmed,
   type AutoSendState,
 } from "./upstream/autoSendTimer";
+import { endsInFence } from "./formatLogic";
 import { SEND_FAILED, toVoiceError, type MicAuth, type Unchecked, type VoiceBackend, type VoiceError, type VoiceEvent } from "./backend";
 
 export type Mode = "send" | "ptt" | "speak";
@@ -99,6 +100,8 @@ export interface ControllerOptions {
   /** Whether Send has to wait for the person to say where the words go: they stay in the draft,
    *  and neither Send, a pause nor a push to talk moves them until this is false. */
   waits?: () => boolean;
+  /** A send was asked for: it goes now, or once the one before it has. */
+  onSend?: () => void;
   /** A send that was asked for won't run: what the caller noted for it isn't for the next one. */
   onSendDropped?: () => void;
   /** Where words are being said: read as each utterance starts, and handed to `onWords` when its
@@ -118,6 +121,8 @@ export interface ControllerOptions {
   /** The id of the thread a send goes to now, which the voice log names on the line of a
    *  countdown or push-to-talk release that sends, so the message can be found after. */
   thread?: () => string | undefined;
+  /** The draft as it is sent, when that isn't quite as it stands (spaces beside a format's marker), or as it is kept for later when the person leaves it unsent. */
+  asSent?: (draft: string, to: "send" | "keep") => string;
 }
 
 const MODE_KEY = "yoke.voice.mode";
@@ -242,12 +247,13 @@ export function joinTranscript(draft: string, text: string): string {
   const t = text.trim();
   if (!t) return draft;
   if (!draft.trim()) return t;
+  if (endsInFence(draft)) return `${draft.trimEnd()}\n${t}`;
   return /\s$/.test(draft) ? draft + t : `${draft} ${t}`;
 }
 
 export class VoiceController {
-  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "onSendDropped" | "place" | "onWords" | "thread" | "roomReplies">> &
-    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "onSendDropped" | "place" | "onWords" | "thread">;
+  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "onSend" | "onSendDropped" | "place" | "onWords" | "thread" | "roomReplies">> &
+    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "onSend" | "onSendDropped" | "place" | "onWords" | "thread">;
   private s: VoiceView;
   private timer: AutoSendState = initialState();
   private unlisten: (() => void) | null = null;
@@ -280,7 +286,7 @@ export class VoiceController {
   private destroyed = false;
 
   constructor(opts: ControllerOptions) {
-    this.o = { now: () => Date.now(), ...opts, inFront: opts.inFront ?? (() => true) };
+    this.o = { now: () => Date.now(), asSent: (draft) => draft, ...opts, inFront: opts.inFront ?? (() => true) };
     this.roomReplies = opts.roomReplies ?? { at: [] };
     const mode = (opts.prefs?.get(MODE_KEY) as Mode | null) ?? "send";
     this.s = {
@@ -660,7 +666,7 @@ export class VoiceController {
     } finally {
       this.handingOff = false;
     }
-    const draft = this.s.draft;
+    const draft = this.o.asSent(this.s.draft, "keep");
     this.s.draft = "";
     // Held words were heard in the old conversation.
     this.clearHeld();
@@ -1081,12 +1087,17 @@ export class VoiceController {
     this.o.onSendDropped?.();
   }
 
-  private async doSend(): Promise<void> {
+  /** `queued`: one asked for while another was being sent, whose turn it is now. */
+  private async doSend(queued = false): Promise<void> {
     if (this.handingOff) return this.dropSend();
     if (this.sending) {
-      if (this.s.draft.trim() || this.o.canSendEmpty?.()) this.sendQueued = true;
+      if (this.s.draft.trim() || this.o.canSendEmpty?.()) {
+        this.sendQueued = true;
+        this.o.onSend?.();
+      }
       return;
     }
+    this.s.draft = this.o.asSent(this.s.draft, "send");
     const text = this.s.draft.trim();
     if (!text && !this.o.canSendEmpty?.()) return this.dropSend();
     if (this.o.waits?.()) {
@@ -1108,6 +1119,7 @@ export class VoiceController {
     this.updateCountdown();
     this.o.onDraftReplaced?.("");
     this.changed();
+    if (!queued) this.o.onSend?.(); // Now the box has its size without the words.
     try {
       await this.o.send(text);
       if (era === this.handOffs && this.s.problem?.kind === "send") {
@@ -1136,7 +1148,7 @@ export class VoiceController {
       this.sending = false;
       if (this.sendQueued) {
         this.sendQueued = false;
-        void this.doSend();
+        void this.doSend(true);
       }
     }
   }

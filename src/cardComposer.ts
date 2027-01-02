@@ -4,9 +4,18 @@
 import { chat } from "./chat";
 import { holdsVoice, takeVoice } from "./voice/holder";
 import { createVoiceComposer, type VoiceComposer } from "./voice/composer";
-import type { TextBox } from "./voice/textBox";
+import type { MentionMenu } from "./components/mentionMenu";
+import type { AgentIcon, Run, TextBox } from "./voice/textBox";
 import { DRAFT_REPLACED } from "./voice/draftReplaced";
+import { composing } from "./sendKey";
 import { voicePrefs } from "./voicePrefs";
+
+/** The project's @-names in the box: offered as they are typed, and drawn as pills. */
+export interface CardMentions {
+  marks: (draft: string) => Run[];
+  agentIcon: AgentIcon;
+  menu: (text: TextBox, box: HTMLElement) => MentionMenu;
+}
 
 export interface CardComposer {
   readonly card: string;
@@ -38,6 +47,7 @@ export function cardComposer(opts: {
   send: (words: string) => Promise<void>;
   /** The voice note control, with the line that says how the last note went. */
   voiceNote?: (HTMLElement & { said: HTMLElement }) | null;
+  mentions?: CardMentions;
 }): CardComposer {
   const about = `Message about this ${opts.epic ? "epic" : "task"}`;
   const vc: VoiceComposer = createVoiceComposer({
@@ -48,6 +58,8 @@ export function cardComposer(opts: {
     standsBy: true,
     send: opts.send,
     tools: opts.voiceNote ? [opts.voiceNote] : [],
+    marks: opts.mentions?.marks,
+    agentIcon: opts.mentions?.agentIcon,
   });
   if (opts.voiceNote) vc.el.append(opts.voiceNote.said);
   vc.el.classList.add("card-composer");
@@ -55,6 +67,19 @@ export function cardComposer(opts: {
   text.setAttribute("aria-label", about);
   // An update waits for the words in it, as for any draft.
   text.dataset.updateDraft = "";
+  const menu = opts.mentions?.menu(text, vc.el.querySelector<HTMLElement>(".vc-box")!);
+  if (menu) {
+    // Capture phase, so taking a suggestion runs before the composer's own Enter-to-send.
+    vc.el.addEventListener("keydown", (e) => {
+      if (e.target !== text) return;
+      // The key that ends an input method's word is its own, as in the chat's box: it picks nothing,
+      // and an Escape doesn't close the card.
+      if (!composing(e)) menu.key(e);
+      else if (!e.isComposing) e.stopPropagation();
+    }, true);
+    // A redraw around the card can blur the box and focus it again at once.
+    text.addEventListener("blur", () => queueMicrotask(() => document.activeElement !== text && menu.hide()));
+  }
   let listening = true;
   vc.controller.handBack(opts.draft);
   for (const change of ["input", DRAFT_REPLACED]) text.addEventListener(change, () => listening && opts.keep(text.value));

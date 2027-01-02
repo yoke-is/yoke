@@ -1,4 +1,4 @@
-//! Open the system share sheet for an image the person chose in this window.
+//! Open the system share sheet for an image the person chose in this window, with its caption.
 
 use crate::{bridge::BridgeError, selection_image::Rect};
 
@@ -9,6 +9,7 @@ pub(crate) use mac::show;
 pub(crate) async fn show(
     _window: tauri::WebviewWindow,
     _picture: String,
+    _caption: String,
     _rect: Rect,
 ) -> Result<(), BridgeError> {
     Err(BridgeError::Failed(
@@ -64,8 +65,8 @@ pub(crate) fn image_parts(picture: &str) -> Result<(&'static str, Vec<u8>), Brid
 mod mac {
     use super::*;
     use objc2::{rc::Retained, runtime::AnyObject, AnyThread, MainThreadMarker};
-    use objc2_app_kit::{NSImage, NSSharingServicePicker};
-    use objc2_foundation::{NSArray, NSData, NSRectEdge};
+    use objc2_app_kit::{NSImage, NSPreviewRepresentingActivityItem, NSSharingServicePicker};
+    use objc2_foundation::{NSArray, NSData, NSRectEdge, NSString};
     use objc2_web_kit::WKWebView;
     use std::cell::RefCell;
 
@@ -81,6 +82,7 @@ mod mac {
     pub(crate) async fn show(
         window: tauri::WebviewWindow,
         picture: String,
+        caption: String,
         rect: Rect,
     ) -> Result<(), BridgeError> {
         let bytes = image_bytes(&picture)?;
@@ -90,7 +92,7 @@ mod mac {
                 let shown = if let Some(main) = MainThreadMarker::new() {
                     // Tauri hands us the invoking WKWebView on the main thread.
                     let view: &WKWebView = unsafe { &*platform.inner().cast() };
-                    open(view, rect, &bytes, main)
+                    open(view, rect, &bytes, &caption, main)
                 } else {
                     Err(unavailable())
                 };
@@ -104,6 +106,7 @@ mod mac {
         view: &WKWebView,
         rect: Rect,
         bytes: &[u8],
+        caption: &str,
         _main: MainThreadMarker,
     ) -> Result<(), BridgeError> {
         if view.window().is_none() {
@@ -115,8 +118,25 @@ mod mac {
             .ok_or_else(|| {
                 BridgeError::Invalid("This picture couldn’t be opened for sharing.".into())
             })?;
-        let items = NSArray::<AnyObject>::from_slice(&[&image]);
-        // NSImage conforms to NSPasteboardWriting, which the picker requires of image items.
+        // A blank line would offer the services an empty text to send.
+        let typed = !caption.trim().is_empty();
+        let caption = NSString::from_str(if typed { caption } else { "Picture" });
+        // The sheet shows a bare image as a blank icon, and only the text once there is a caption.
+        let shown = unsafe {
+            NSPreviewRepresentingActivityItem::initWithItem_title_image_icon(
+                NSPreviewRepresentingActivityItem::alloc(),
+                &image,
+                Some(&caption),
+                Some(&image),
+                None,
+            )
+        };
+        let mut items: Vec<&AnyObject> = vec![&shown];
+        if typed {
+            items.push(&caption);
+        }
+        let items = NSArray::from_slice(&items);
+        // The picker takes a preview item for what it holds, and NSString as it is.
         let picker = unsafe {
             NSSharingServicePicker::initWithItems(NSSharingServicePicker::alloc(), &items)
         };

@@ -406,6 +406,29 @@ describe("who Send DM can write to", () => {
     expect(box.value).toBe("Keep these words");
   });
 
+  it.each([
+    ["DROdio left", DRODIO, ADA, [null]], ["Ada left", ADA, DRODIO, [null]],
+    ["DROdio left and came back", DRODIO, ADA, [null, "cs_3"]], ["Ada left and came back", ADA, DRODIO, [null, "cs_3"]],
+  ])("a team lookup answered after %s doesn't offer their old entry", async (_, former, other, reads) => {
+    const { s, draw, pick } = await load();
+    const read = (member: string | null) => { answers.support_dm_list = { ok: true, member, conversations: [], last: 0, next: null }; return s.refreshSupport(); };
+    await read(former.handle);
+    await s.writeToFounder(HEY);
+    for (const use of [true, false]) {
+      let answer!: (v: unknown) => void;
+      answers.support_dm_team = new Promise((ok) => { answer = ok; });
+      const lookup = s.writeToFounder(HEY);
+      if (use) await pick(other.name);
+      if (use) draw().querySelector("textarea")!.value = "Keep these words";
+      for (const member of reads) await read(member);
+      answer({ ok: true, members: [DRODIO, ADA] });
+      await lookup;
+      expect(offered(draw())[0]).toEqual(["Yoke team", [other.name]]);
+      if (use) expect([chosen(draw()), draw().querySelector("textarea")!.value]).toEqual([other.name, "Keep these words"]);
+      else expect(s.supportOpen()?.to?.handle).not.toBe(former.handle);
+    }
+  });
+
   it("keeps the available team after a read for someone who was never a member", async () => {
     answers.support_dm_list = { ok: true, member: null, conversations: [], last: 0, next: null };
     const { s, draw } = await load();
@@ -445,7 +468,7 @@ describe("who Send DM can write to", () => {
 
   it("picking someone while the team is looked up keeps them, and the team is listed once found", async () => {
     let found!: (v: unknown) => void;
-    app.call.mockImplementationOnce(() => new Promise((r) => { found = r; }));
+    answers.support_dm_team = new Promise((r) => { found = r; });
     const { s, draw, pick } = await load();
     const finding = s.writeToFounder(HEY);
     draw();
@@ -479,6 +502,21 @@ describe("who Send DM can write to", () => {
     expect(people()).toBeUndefined();
     dmLists.set("g", { me: "user_me", conversations: [{ with: "user_host", unread: 0, last: { id: "1", from: "user_host", to: "user_me", text: "hi", at: 1, delivered: true, when: 1 } }] });
     expect(people()).toEqual(["Mo · Theirs"]);
+  });
+
+  it("someone in a group with them is offered and named by the name the host has now, never by an id", async () => {
+    app.state.projects = [{ id: "g", name: "Theirs" }];
+    app.state.selected = "g";
+    role.guest = ["g"];
+    const names = { user_me: "Me", user_kim: "Quiet Kim", user_lee: "Lee Park", user_x: "user_x", user_y: "Someone with no name", user_ana: "Someone with no name" };
+    app.state.joined = [{ room: "g", member: "user_me", host_id: "user_host", host: { name: "Mo" }, admitted: true, removed: false, channels: { channels: [{ id: "general", name: "General", at: 0 }], placed: {}, names } }];
+    // Lee wrote before taking a new name, and Ana while having one.
+    chat.turns = [{ author: { role: "guest", id: "user_lee", name: "Lee" } }, { author: { role: "guest", id: "user_ana", name: "Ana" } }, { author: { role: "guest", id: "user_y", name: "Someone with no name" } }];
+    const { s, draw, pick } = await load();
+    await s.writeToFounder(HEY);
+    expect(offered(draw()).find(([l]) => l === "People in your projects")?.[1]).toEqual(["Ana · Theirs", "Lee Park · Theirs", "Mo · Theirs", "Quiet Kim · Theirs"]);
+    await pick("Quiet Kim · Theirs");
+    expect(draw().querySelector("h3")!.textContent).toBe("Quiet Kim");
   });
 
   it("someone in several shared projects is offered each one's people by their own place in it", async () => {

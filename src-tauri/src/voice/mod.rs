@@ -663,13 +663,13 @@ mod tests {
             rewrite(
                 VoiceEvent::Partial {
                     text: said("Ask Drodeo."),
-                    voice: Some(speaker::verdict(0.2)),
+                    voice: Some(speaker::verdict(0.2, speaker::MIN_JUDGE_SAMPLES)),
                 },
                 &mut table
             ),
             VoiceEvent::Partial {
                 text: said("Ask DROdio."),
-                voice: Some(speaker::verdict(0.2)),
+                voice: Some(speaker::verdict(0.2, speaker::MIN_JUDGE_SAMPLES)),
             }
         );
         assert_eq!(
@@ -765,7 +765,7 @@ mod tests {
     fn a_partial_carries_its_voice_score_only_when_judged() {
         let judged = serde_json::to_value(VoiceEvent::Partial {
             text: "hi there".into(),
-            voice: Some(speaker::verdict(0.2)),
+            voice: Some(speaker::verdict(0.2, speaker::MIN_JUDGE_SAMPLES)),
         })
         .unwrap();
         assert_eq!(judged["voice"]["matched"], false);

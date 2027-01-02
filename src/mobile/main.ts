@@ -22,6 +22,7 @@ import { followControl, type Mirror } from "./controlLogic";
 import { afterLink, afterState, afterWait, canStop, REPORT_WAIT_MS, type CommandState, type Stop, type StopAction } from "./stopLogic";
 import { createNameAsk } from "./nameAsk";
 import { emptyState, type Link, type Tab } from "./shellLogic";
+import { createUsage, type UsageRecord, type UsageView } from "./usage";
 import { phoneVoice } from "./voice";
 import "../theme.css";
 import "./mobile.css";
@@ -57,6 +58,23 @@ const names = createNameAsk({
     render();
   },
 });
+
+const usage = createUsage({
+  view: () => invoke<UsageView>("usage_view"),
+  noted: (seconds) => invoke<boolean>("usage_noted", { seconds }),
+  set: (on) => invoke("usage_set", { on }),
+  opened: (signedIn) => invoke("usage_opened", { signedIn }),
+  count: (feature) => invoke("usage_count", { feature }),
+  sent: () => invoke<UsageRecord>("usage_sent"),
+  signedIn: () => (state.account && state.account.kind !== "unknown" ? state.account.kind === "signed_in" : null),
+  covered: () => state.pending !== null,
+  away: () => demo !== null,
+  render: () => render(),
+});
+/** The tab the page was last drawn for. */
+let drawn: Tab | null = null;
+/** The demo was opened, and the app's own page hasn't been drawn since. */
+let inDemo = false;
 
 /** Who is signed in with their projects on screen; null while that isn't so. */
 function atProjects(): string | null {
@@ -108,6 +126,9 @@ function render() {
   if (demo) return;
   follow();
   document.documentElement.classList.toggle("scanning", state.scanning);
+  // However the demo ended, the person is now in the app itself.
+  if (inDemo) usage.opened();
+  inDemo = false;
   const root = document.getElementById("app")!;
   const project = state.control?.projects?.find((p) => p.id === openProject);
   // Gone from the Mac, or the phone no longer reaches it as its owner: back to the list, which says why.
@@ -131,7 +152,13 @@ function render() {
     return;
   }
   if (root.firstElementChild === chat.el) chat.left();
-  root.replaceChildren(shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop, demo: openDemo }));
+  const scrolled = drawn === state.tab ? (root.querySelector(".phone-page")?.scrollTop ?? 0) : 0;
+  root.replaceChildren(shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop, demo: openDemo }, usage.parts()));
+  // A new page starts at its top: Settings is longer than the screen, and is drawn again as news comes in.
+  const page = root.querySelector(".phone-page");
+  if (page && scrolled) page.scrollTop = scrolled;
+  drawn = state.tab;
+  if (!state.scanning) usage.shown(state.tab);
   names.see(atProjects());
 }
 
@@ -139,6 +166,7 @@ function render() {
 function openDemo() {
   demo = createDemo(leaveDemo);
   document.getElementById("app")!.replaceChildren(demo);
+  inDemo = true;
 }
 
 function leaveDemo() {
@@ -153,9 +181,12 @@ function leaveDemo() {
 let openProject: string | null = null;
 const chat = createChat({
   send: (project, text) => invoke<string>("send_message", { project, text }),
+  fetch: (project, message) => invoke<string>("read_message", { project, message }),
+  drop: (id) => void invoke("drop_read", { id }).catch(() => {}),
   withdraw: (id) => invoke<boolean>("withdraw_command", { id }),
   read: (id) => invoke<CommandState | null>("command_state", { id }),
   voice: phoneVoice,
+  voiceUsed: () => usage.voiceUsed(),
   back: () => {
     openProject = null;
     render();
@@ -356,6 +387,7 @@ document.addEventListener("visibilitychange", () => {
   invoke("link_wake").catch(() => {});
   refreshStop();
   chat.refresh();
+  usage.opened();
 });
 // The keyboard covers the page: the chat takes the height left above it, so its text box stays in sight.
 const seen = window.visualViewport;
@@ -379,4 +411,5 @@ invoke<Account>("account_state").then(
     state.account = { kind: "unknown", error: failure(e, "Yoke couldn't check your sign-in.") };
     render();
   },
-);
+).finally(() => usage.opened());
+void usage.start();
