@@ -1,0 +1,27 @@
+# Local-only, separate ledger classes and no paid-service credentials or production routes.
+name = "yoke-stripe-test-local"
+main = "src/stripeTestWorker.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+
+[[durable_objects.bindings]]
+name = "CREDITS"
+class_name = "CreditAccount"
+[[durable_objects.bindings]]
+name = "STRIPE_TEST_CREDITS"
+class_name = "StripeTestCreditAccount"
+[[migrations]]
+tag = "stripe-test-v1"
+new_sqlite_classes = ["CreditAccount", "StripeTestCreditAccount"]
+
+[[ratelimits]]
+name = "ROOMS_RL"
+namespace_id = "1099"
+simple = { limit = 10, period = 60 }
+
+[[rules]]
+type = "Text"
+globs = ["**/sign-in-client.js", "**/preview-open-client.js", "**/shared-item-client.js", "**/shared-link-session.js", "**/shared-video-client.js", "**/*.html", "**/*.svg"]
+fallthrough = true

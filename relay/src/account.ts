@@ -1,4 +1,5 @@
 import { secretFor, verifiedAddresses, verifyToken } from "./clerk";
+import { closeStripeTestAccount } from "./stripeCredits";
 import { markSignupSpent } from "./creditAccount";
 import { CloudflareError, takeDownAll } from "./deploy";
 import { jsonWithin } from "./body";
@@ -89,7 +90,10 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
     return await refuse("projects_unavailable", 503);
   }
   // Close before any destructive sweep or upstream wait: a late paid event cannot reopen it.
-  try { await env.CREDITS.get(env.CREDITS.idFromName(person.user)).closeCreditAccount(); }
+  try {
+    await closeStripeTestAccount(env, person);
+    await env.CREDITS.get(env.CREDITS.idFromName(person.user)).closeCreditAccount();
+  }
   catch { return answer("account_deletion_failed", 502); }
   if (env.SPARKLE_PARTNER_KEY) {
     try {
