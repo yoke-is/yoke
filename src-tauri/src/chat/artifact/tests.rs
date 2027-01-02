@@ -390,6 +390,20 @@ fn a_file_name_used_again_leaves_only_its_newest_answer() {
     assert_eq!(d.beside("same.md.kept"), None);
 }
 
+/// As when the move to sent/ failed after a refusal, and the next read keeps what it hands over.
+#[test]
+fn a_request_kept_on_a_later_read_loses_the_reason_it_was_refused_before() {
+    let d = desk();
+    d.write("again.md", &framework(serde_json::json!({})).to_string());
+    d.stopped.store(true, Relaxed);
+    d.read();
+    fs::write(d.dir().join("claimed/again.md.why"), "Nothing was kept").unwrap();
+    d.stopped.store(false, Relaxed);
+    d.read();
+    assert!(d.beside("again.md.kept").is_some());
+    assert_eq!(d.beside("again.md.why"), None);
+}
+
 /// What quotes the host's iMessage stays with the host; a message taken back before an agent
 /// answered is still in the chat for everyone.
 #[test]

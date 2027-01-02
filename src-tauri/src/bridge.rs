@@ -4558,7 +4558,7 @@ for f in "$d"/*.md "$c"/*.md; do
   # Another read may have moved it meanwhile.
   if [ "$no" ]; then
     if mkdir -p "$d/sent" && mv -f "$f" "$d/sent/"; then
-      rm -f "$d/sent/$n.msg" "$d/sent/$n.link" "$d/sent/$n.linked"
+      rm -f "$d/sent/$n.msg" "$d/sent/$n.link" "$d/sent/$n.linked" "$d/sent/$n.kept"
       printf 'Not sent: %s\n' "$no" > "$d/sent/$n.why" || bad=1
     elif [ -f "$f" ]; then
       bad=1
@@ -4616,7 +4616,7 @@ t=$(mktemp "$c/.note.$3.XXXXXXXX") || exit 1
 [ "$3" = why ] && [ -f "$c/$2.why" ] && grep -vxF -e "$4" "$c/$2.why" > "$t"
 printf '%s\n' "$4" >> "$t" && mv -f "$t" "$c/$2.$3" || { rm -f "$t"; exit 1; }
 # A file whose ack failed is read again, and can end the other way: only the newest outcome stays.
-case $3 in why) rm -f "$c/$2.linked" ;; linked) rm -f "$c/$2.why" ;; esac
+case $3 in why) rm -f "$c/$2.linked" "$c/$2.kept" ;; linked|kept) rm -f "$c/$2.why" ;; esac
 # An ack that moved the file meanwhile left nothing to clear this note.
 [ -e "$c/$2" ] || rm -f "$c/$2.$3"
 "#;
