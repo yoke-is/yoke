@@ -1071,6 +1071,20 @@ const channelsForGuest = (project: string) => {
   saved.channels = saved.channels.flatMap((c) => (c.id !== channel ? [c] : people ? [{ ...c, people }] : []));
   void emit("guest-changed", null);
 };
+/** The messages each channel held when it was opened to everyone: they stay its people's. */
+const writtenInPrivate = new Set<string>();
+/** Why the Library doesn't take what `library_add` was given, as library.rs's add_here: it was
+ *  written or drawn in a private channel. */
+const notForEveryone = (project: string, a: Record<string, unknown>): string | null => {
+  const { channels, placed } = mockChannels(project);
+  const forSome = (id?: string) => !!channels.find((c) => c.id === id)?.people;
+  const message = (a.message as string | undefined)?.split("#")[0];
+  if (message && (writtenInPrivate.has(message) || forSome(placed[message]))) return "This message was written in a private channel, and everyone in the project sees the Library.";
+  const drawn = a.drawn as { channel: string | null } | undefined;
+  if (!drawn) return null;
+  const mayBe = drawn.channel === null ? writtenInPrivate.size > 0 || channels.some((c) => c.people) : drawn.channel !== "general" && (forSome(drawn.channel) || !channels.some((c) => c.id === drawn.channel));
+  return mayBe ? "This sketch may be from a private channel, and everyone in the project sees the Library." : null;
+};
 const placeInChannel = (project: string, message: string, channel: string | undefined) => {
   if (!channel || channel === "general") return;
   const saved = mockChannels(project);
@@ -2153,7 +2167,7 @@ mockIPC(async (cmd, args) => {
       return events.some((e) => e.type === "sent" && e.author?.role !== "guest" && !gone.has(e.id) && e.text.split("\n").some((l) => l.startsWith("- /") && l.endsWith(file)));
     };
     const library = params.get("library");
-    const opts = { carried, demo: library === "demo" || library === "draft", draft: library === "draft", picture: () => mockThumb(320), pdfPage: () => mockPdfPage(0, 640), guest, priya: params.has("personpanel") };
+    const opts = { carried, demo: library === "demo" || library === "draft", draft: library === "draft", picture: () => mockThumb(320), pdfPage: () => mockPdfPage(0, 640), guest, priya: params.has("personpanel"), refuses: (item: Record<string, unknown>) => notForEveryone(a.id, item) };
     const available = () => !guest && sparkle().projects.includes(a.id) && localStorage.getItem("yoke-mock-ai") !== "off";
     if (cmd === "library_memory_available") return available();
     if (cmd === "library_make_memories") {
@@ -2729,6 +2743,7 @@ mockIPC(async (cmd, args) => {
       if (people) c.people = [...new Set(people)];
       else {
         if (c.people && c.joined) c.joined = [...new Set([...c.joined, ...c.people])];
+        if (c.people) for (const [message, at] of Object.entries(mockChannels(a.id).placed)) if (at === id) writtenInPrivate.add(message);
         delete c.people;
       }
       return { view: channelsView(a.id), before };

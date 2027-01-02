@@ -72,7 +72,7 @@ async function imagePreview(mime: string, data: string): Promise<string | null> 
   return canvas.toDataURL("image/png");
 }
 
-type Opts = { /** Whether a message the host sent, and didn't delete, lists a file whose path ends so. */ carried: (file: string) => boolean; demo: boolean; draft: boolean; picture: () => string; pdfPage: () => string; guest: { name: string; access: string } | null; priya?: boolean };
+type Opts = { /** Whether a message the host sent, and didn't delete, lists a file whose path ends so. */ carried: (file: string) => boolean; demo: boolean; draft: boolean; picture: () => string; pdfPage: () => string; guest: { name: string; access: string } | null; priya?: boolean; refuses?: (a: Record<string, unknown>) => string | null };
 
 /** `?library=draft`: the demo items and a sketch kept as a draft, which nothing in the app makes yet. */
 const draftItem = (picture: string): Stored => ({ item: { id: demoId(6), kind: "file", title: "Empty state idea", mime: "image/png", size: 18_400, excerpt: "", file: `${demoId(6)}.png`, sketch: true, draft: true, added_by: "AD", added_at: Date.UTC(2026, 11, 14, 17), host_added: true }, data: picture.split(",")[1] });
@@ -106,6 +106,7 @@ const shown = (i: LibraryItem, { guest, carried }: Opts): LibraryItem => ({
 export function libraryMock(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
   const out = answer(cmd, a, opts);
   if (!["library_list", "library_add", "library_add_attachment", "library_add_sketch", "library_edit", "library_remove", "library_restore"].includes(cmd)) return out;
+  if (out === null) return null;
   return Array.isArray(out) ? out.map((i: LibraryItem) => shown(i, opts)) : shown(out as LibraryItem, opts);
 }
 
@@ -128,6 +129,8 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
     case "library_list":
       return shelf.map((s) => s.item).sort((x, y) => y.added_at - x.added_at);
     case "library_add": {
+      const refused = opts.refuses?.(a);
+      if (refused) throw { kind: "invalid", message: refused };
       const n = a.item as { kind: LibraryItem["kind"]; title?: string; mime?: string; data?: string; text?: string; url?: string; card?: string; follows?: string };
       if (n.follows !== undefined && !shelf.some((s) => s.item.id === n.follows)) throw { kind: "invalid", message: "The item this follows up isn't in the Library any more. Add it without the link." };
       const itemId = demoId(100 + ++seq);
@@ -152,6 +155,8 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
     // The real one reads the file the message attached on the host's Mac; here, a 1x1 picture.
     case "library_add_attachment":
     case "library_add_sketch": {
+      // Sending it decides, in a project that has had a private channel (keep_attached_sketch in chat.rs).
+      if (cmd === "library_add_sketch" && opts.refuses?.({ drawn: { channel: null } })) return null;
       const name = cmd === "library_add_sketch" ? String(a.title) : String(a.path).split("/").pop() || "file";
       const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
       const s: Stored = { item: { id: demoId(100 + ++seq), kind: "file", title: name, mime: cmd === "library_add_sketch" || /\.png$/i.test(name) ? "image/png" : "application/octet-stream", size: 68, excerpt: "", file: name, ...(cmd === "library_add_sketch" ? { sketch: true, copied_from: `/tmp/yoke-shots/Sketch-${a.sketch}.png` } : { copied_from: String(a.path) }), added_by: "AD", added_at: Date.now(), host_added: true }, data };

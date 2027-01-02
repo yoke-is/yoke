@@ -6850,7 +6850,7 @@ fn shown(items: Vec<library::Item>, host: bool) -> Vec<library::Shown> {
 }
 
 /// Keep a file, pasted text, link or recording in the project's Library, under the host's name.
-/// `message` names the chat row its words came from, if they did.
+/// `message` names the chat row it came from, if it did, and `drawn` where a sketch was drawn.
 #[tauri::command]
 async fn library_add(
     b: State<'_, Bridge>,
@@ -6859,15 +6859,26 @@ async fn library_add(
     id: String,
     item: library::NewItem,
     message: Option<String>,
+    drawn: Option<channels::Drawn>,
 ) -> R<library::Shown> {
     // A guest's goes to the host's app, which adds it under the guest's name if their role may.
     if g.mode_in(&id) != guest::Mode::Host {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
-            from_room(
+            from_room((|| {
+                if let Some(message) = message {
+                    if g.is_private(&id, &message)? {
+                        return Err(library::PRIVATE_CHANNEL.into());
+                    }
+                }
+                if let Some(drawn) = drawn {
+                    if g.drawn_in_private(&id, &drawn)? {
+                        return Err(library::PRIVATE_SKETCH.into());
+                    }
+                }
                 library_room::add(item, |ask, payload| g.library(&id, ask, payload))
-                    .map(|item| item.shown(false)),
-            )
+                    .map(|item| item.shown(false))
+            })())
         })
         .await;
     }
@@ -6875,9 +6886,9 @@ async fn library_add(
     blocking(&b, move |b| {
         let by = b.host_author().name;
         let p = b.store().get_project(&id)?;
-        let message = message.as_deref();
+        let from = library::Origin { message, drawn };
         let now = chat::now_ms();
-        Ok(library::Library::add_here(b.store(), &t, &p.id, message, item, &by, now)?.shown(true))
+        Ok(library::Library::add_here(b.store(), &t, &p.id, &from, item, &by, now)?.shown(true))
     })
     .await
 }
@@ -6962,9 +6973,9 @@ async fn library_add_attachment(
             )
             .into());
         }
-        let library = project_library(b, &id)?;
         let by = b.host_author().name;
-        let item = library.add_attachment(&t.load(&id)?, &msg, &path, &by, chat::now_ms())?;
+        let now = chat::now_ms();
+        let item = library::Library::attach_here(b.store(), &t, &id, &msg, &path, &by, now)?;
         Ok(one_shown_here(&t, &id, item))
     })
     .await
@@ -16698,6 +16709,8 @@ mod tests {
             scene: r#"{"type":"excalidraw","elements":[],"files":{}}"#.into(),
             note: "Move the heading".into(),
             channel: None,
+            message: None,
+            unsure: false,
             entry: None,
         };
         let id = super::sketch_project(&store, &g, room).unwrap();

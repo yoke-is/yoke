@@ -402,7 +402,20 @@ impl Threads {
             }
         };
         self.time_sent(bridge, thread, &e, began, confirmed);
-        if confirmed && author.role == Role::Host {
+        // The Library is everyone's: what is said in a private channel isn't kept there, nor when
+        // Yoke can't tell.
+        let kept = || {
+            let events = self.load(thread)?;
+            crate::channels::is_private(bridge.store().dir(), thread, &events, &id).map(|p| !p)
+        };
+        if confirmed
+            && author.role == Role::Host
+            && !sketches.is_empty()
+            && kept().unwrap_or_else(|e| {
+                eprintln!("yoke: a sent sketch isn't kept in the Library: {e}");
+                false
+            })
+        {
             let store = bridge.store();
             // One the Library took when it was attached isn't added again.
             for path in crate::sketch::sent_pictures(store.dir(), sketches) {

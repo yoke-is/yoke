@@ -21,6 +21,13 @@ pub struct Draft {
     /// has none, and Send asks where it goes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
+    /// The chat row whose picture or sketch it started from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Whether `channel` may not be where it was drawn, or the row it started from isn't known, as
+    /// for one reopened from the history: the Library then goes by neither.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsure: bool,
     /// The sketch history entry this draft was kept as, so keeping it again updates that entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
@@ -84,7 +91,13 @@ pub fn draft(
                 "Keep the sketch note under 4,000 bytes.".into(),
             ));
         }
-        channel_id(value.channel.as_deref())?;
+        if ([&value.channel, &value.message].into_iter().flatten())
+            .any(|c| c.is_empty() || c.len() > 200)
+        {
+            return Err(BridgeError::Invalid(
+                "Where that sketch was drawn couldn't be read.".into(),
+            ));
+        }
         crate::store::write_json(&path, &value)?;
         return Ok(Some(value));
     }
@@ -330,6 +343,8 @@ mod tests {
             scene: SCENE.into(),
             note: "Move the heading".into(),
             channel: Some("c1".into()),
+            message: Some("m1#0".into()),
+            unsure: true,
             entry: Some("01JF0000000000000000000000".into()),
         };
         draft(root.path(), "project-a", Some(value.clone()), false).unwrap();

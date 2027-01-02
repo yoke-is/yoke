@@ -97,7 +97,7 @@ export function imageTools(p: Project, key: string, panel = false): ImageTools {
     sending.get(image)?.push(...buttons);
     // Attaching a drawing is the host's: a guest's window attaches nothing.
     const annotate = roleIn(p.id) === "host"
-      ? iconButton(SketchPencilIcon, "Sketch", () => void annotateImage(p, ref, src, img), "image-tool")
+      ? iconButton(SketchPencilIcon, "Sketch", () => void annotateImage(p, key, ref, src, img), "image-tool")
       : null;
     const bar = h("div", { class: "image-tools", role: "toolbar", "aria-label": `${alt || "Image"}: feedback` }, ...buttons, ...pictureButtons(p.id, key, { src, name: alt, index }, "image-tool", panel ? "thread" : "chat"), annotate);
     const shown = (["up", "down"] as Reaction[]).filter((r) => counts[r] > 0);
@@ -113,13 +113,13 @@ export function imageTools(p: Project, key: string, panel = false): ImageTools {
 }
 
 /** Quote the image in the next reply and open it on the canvas to draw over. */
-async function annotateImage(p: Project, ref: Parameters<typeof replyTo>[1], src: string, img: HTMLImageElement) {
+async function annotateImage(p: Project, key: string, ref: Parameters<typeof replyTo>[1], src: string, img: HTMLImageElement) {
   const channel = currentChannel(p.id);
   try {
     const data = imageRef(src) ? await imageData(src, p.id) : src;
     const size = img.naturalWidth ? { width: img.naturalWidth, height: img.naturalHeight } : imageRef(src)?.size ?? await naturalSize(data);
     // Quoted only once the canvas opens on it: a sketch already under way keeps the composer as it was.
-    if (!(await draw(p, annotationScene(data, size.width, size.height), channel))) return;
+    if (!(await draw(p, annotationScene(data, size.width, size.height), channel, undefined, key))) return;
     replyTo(p, ref, channel);
     // The quote is in the image's thread, so the sketch goes there with it.
     moveSketch(p.id, openThread(p.id)?.root ?? "");
