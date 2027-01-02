@@ -50,6 +50,10 @@ describe("production routes on yoke.is", () => {
     "https://yoke.is/.well-known/apple-app-site-association",
     "https://yoke.is/auth-logo.svg",
     "https://yoke.is/api/account/projects",
+    "https://yoke.is/api/link",
+    "https://yoke.is/api/link?side=new&after=0",
+    "https://yoke.is/api/link/transfer/abc?after=0&place=0",
+    "https://yoke.is/api/link/transfer/abc/open",
   ])("sends %s to the relay", (url) => {
     expect(routed(url)).toBe(true);
   });
@@ -73,8 +77,7 @@ describe("production routes on yoke.is", () => {
   // Staging serves its whole host, so a path the relay answers there can still miss every
   // production pattern and reach the site instead. Paths matched by a regex are listed above.
   it("routes every literal path the relay answers", () => {
-    // Link a device's mailbox gets its route with the screens that use it.
-    const notDeployed = new Set(["/api/mail/", "/api/link"]);
+    const notDeployed = new Set(["/api/mail/"]);
     const exact = [...source.matchAll(/pathname === "([^"]+)"/g)].map((m) => m[1]);
     const prefixes = [...source.matchAll(/pathname\.startsWith\("([^"]+)"\)/g)].map((m) => m[1]);
     expect(exact.length + prefixes.length).toBeGreaterThan(10);

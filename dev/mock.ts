@@ -123,6 +123,9 @@
 //   codex=old|new       two saved Codex accounts, on a swarm that can't run agents on them yet, or can (with accounts)
 //   limit=N             the first account's 5-hour use in percent (with accounts; default 62)
 //   limitpause          every agent but the Concierge is paused on a spend limit
+//   link                this Yoke links devices: Link a device in Settings (or a joined Mac's account menu)
+//                       and "I already use Yoke on another Mac" beside an invite link. The other Mac shows its
+//                       code after 1 s and confirms 1 s after this one; window.__link holds the link's state
 //   links=two|fail      a room's reusable links: two used ones, or the read fails. In Use, a private page's links
 //                       too; there also shared (one for several people) and old (the relay has none of those yet)
 //   live=real           agent screens come from dev/peek.local.json (a real yoke-live peek)
@@ -360,6 +363,7 @@ import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from 
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { Moment, SavedMemory } from "../src/memoryLogic";
 import { putStreamsElsewhere } from "./mockStreams";
+import type { LinkRow, LinkView } from "../src/linkDeviceLogic";
 import type { KitchenStatus, Project } from "../src/logic";
 import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
 import type { HandoffLine } from "../src/handoffLogic";
@@ -380,6 +384,35 @@ const NO_SCREEN = { kind: "screen-denied", message: "Yoke doesn't have Screen Re
 if (params.has("streamelsewhere")) putStreamsElsewhere();
 /** Settings → Macs' pairings, by host, once the page has read or changed one. */
 let mockMachines: Map<string, Record<string, unknown>> | null = null;
+/** `?link`: this Mac's side of a link, as the core reports it. A check sets `rows` to what it wants shown. */
+const mockLink = {
+  view: null as LinkView | null,
+  turn: 0,
+  rows: [
+    { name: "Orchard", state: "copied", chunks: null }, { name: "Harbor website", state: "copied", chunks: null },
+    { name: "Field notes", state: "held", chunks: null },
+  ] as LinkRow[],
+  start(side: "new" | "old") {
+    const turn = ++this.turn;
+    this.view = { side, code: null, confirmed: false, rows: [], copied: 0, no_list: true, met: false, list_failed: false, waiting: false, unreached: false, over: null, until: null, link_again: false };
+    setTimeout(() => { if (this.view && turn === this.turn) this.view = { ...this.view, code: "402917" }; }, 1000);
+  },
+  confirm() {
+    const turn = this.turn;
+    this.view = { ...this.view!, confirmed: true, waiting: true };
+    setTimeout(() => { if (this.view && turn === this.turn) this.show(this.rows); }, 1000);
+  },
+  show(rows: LinkRow[], more: Partial<LinkView> = {}) {
+    const done = rows.every((r) => !["unlisted", "waiting", "copying", "failed", "unsaved"].includes(r.state));
+    this.view = { ...this.view!, code: null, confirmed: true, waiting: false, no_list: false, met: true, rows, copied: rows.filter((r) => r.state === "copied").length, over: done ? "finished" : null, ...more };
+  },
+  retry(project: number | null) {
+    if (project !== null) this.show(this.view!.rows.map((r, i) => (i === project ? { ...r, state: "copied" } : r)));
+    else this.view = { ...this.view!, list_failed: false };
+  },
+  end(over: string, again: boolean) { this.view = { ...this.view!, code: null, over, link_again: again }; },
+};
+(window as unknown as { __link: typeof mockLink }).__link = mockLink;
 /** Whether this Mac's node is paired (`?nodepaired=`, `?nodemacs=`), or null when it can't be read. Pair and Unpair change it. */
 let mockNodePaired: boolean | null = params.get("nodepaired") === "unknown" ? null
   : ["yes", "stuck"].includes(params.get("nodepaired") ?? "") || ["paired", "revoked"].includes(params.get("nodemacs") ?? "");
@@ -2434,6 +2467,17 @@ mockIPC(async (cmd, args) => {
       }
       return { available: flag !== "unavailable", machines: [...(mockMachines ?? new Map()).values()].filter((m) => m.state !== "unpaired") };
     }
+    case "device_link_offered": return params.has("link");
+    case "device_link_open":
+      if (!person) throw { kind: "invalid", message: "Sign up or log in to Yoke first, then try again." };
+      mockLink.start(a.side as "new" | "old");
+      return mockLink.view;
+    case "device_link_view": return mockLink.view;
+    case "device_link_confirm": mockLink.confirm(); return mockLink.view;
+    case "device_link_mismatch": mockLink.end("mismatch", true); return mockLink.view;
+    case "device_link_retry": mockLink.retry(a.project as unknown as number | null); return mockLink.view;
+    case "device_link_again": mockLink.start(mockLink.view!.side); return mockLink.view;
+    case "device_link_close": mockLink.view = null; return null;
     case "node_macs": {
       if (!person) throw { kind: "invalid", message: "Sign up or log in to Yoke first, then try again." };
       if (params.get("nodemacs") === "fail") throw { kind: "refused", message: "Yoke couldn't read your list of Macs. Try again." };

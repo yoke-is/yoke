@@ -137,6 +137,7 @@ impl NewMac {
             copied: rows.iter().filter(|r| r.state == State::Copied).count(),
             rows,
             no_list: self.list.is_none(),
+            met: self.list.is_some(),
             list_failed: self
                 .list
                 .as_ref()

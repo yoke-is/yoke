@@ -25,8 +25,9 @@ import { accountsSection, type AccountView } from "./accounts";
 import { agentLimits, agentLimitsList, codexElsewhere } from "./agentLimits";
 import { state } from "./app";
 import { macsSection } from "./components/macsSection";
+import { devicesSection, openLinkDevice } from "./components/linkDevice";
 import { yourMacsSection } from "./components/yourMacsSection";
-import { signedInPerson } from "./signin";
+import { signedIn, signedInPerson } from "./signin";
 import { reloadAgentSessions } from "./components/shippingStats";
 import { knightwatchSection } from "./knightwatchSettings";
 import { macLogins } from "./components/macLogins";
@@ -897,7 +898,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         replacementsNote.el,
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
-      h("section", { class: "settings-macs" }, h("h2", {}, "Macs"), fleetSection(call), yourMacs.element, macs.element),
+      h("section", { class: "settings-macs" }, h("h2", {}, "Macs"), fleetSection(call), devicesSection(() => signedIn("link a device", () => openLinkDevice(call, "old"))), yourMacs.element, macs.element),
       autoscaleSection(call),
       buildCleanupSection(call),
       yourVoice,

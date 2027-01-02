@@ -7,6 +7,7 @@ import { avatar } from "../photos";
 import { openProfile, ownPhoto } from "../profile";
 import { clearWelcome, openAccount, askSignOut, recheckSignIn, shownName, signedInPerson, signInUnchecked, startSignIn, welcomeLine, type Person } from "../signin";
 import { icon, iconButton } from "./icons";
+import { linkOffered, openLinkDevice } from "./linkDevice";
 import { updateMenuItems, updateReady } from "./versionLabel";
 import { menuFocusKey, menuKey } from "./menuFocus";
 import { closeOnPressOutside } from "./pressOutside";
@@ -105,6 +106,8 @@ function menu(p: Person | null): HTMLElement {
       : null,
     p ? item("Edit profile", then(openProfile)) : null,
     // Settings (bots, tool paths) are the host's (D9).
+    // An invited person has no Settings, where the host links a device.
+    p && guestWindow() && !browserGuest && linkOffered() ? item("Link a device", then(() => openLinkDevice(call, "old"))) : null,
     guestWindow() ? checkItem(`Send messages with ${cmdReturn()}`, "send-key", cmdReturnSends(), setCmdReturnSends) : item("Settings", then(() => setMode({ kind: "settings" }))),
     guestWindow() ? h("div", { class: "menu-theme" }, h("span", {}, "Theme"), themeChoices()) : null,
     // The web app has no drag to capture.

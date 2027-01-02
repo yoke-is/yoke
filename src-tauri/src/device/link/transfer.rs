@@ -268,6 +268,8 @@ pub struct View {
     pub list_failed: bool,
     /// The list isn't known yet: the old Mac fixes it at Confirm, and the new one reads the Open.
     pub no_list: bool,
+    /// The other Mac has confirmed too: the old one took an ask, or the new one read the Open.
+    pub met: bool,
     /// The other Mac hasn't said anything for a while.
     pub waiting: bool,
     pub over: Option<Over>,
@@ -524,7 +526,7 @@ const ANSWER_MAX: u64 = 4 * 1024 * 1024;
 
 impl Relays {
     /// The status and JSON of an answer, or `None` when none came.
-    fn call(
+    pub(super) fn call(
         &self,
         method: &str,
         relay: &str,

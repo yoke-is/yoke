@@ -16,6 +16,9 @@ use crate::seal::RoomKey;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The window that runs the code exchange and this transfer ([`super::super::screen`]).
+mod screen;
+
 const ANN: &str = "user_ann";
 const START: u64 = 1_000_000;
 const SEC: u64 = 1_000;
@@ -553,16 +556,19 @@ fn nothing_is_handed_over_on_one_macs_confirm() {
 #[test]
 fn records_the_relay_signed_do_nothing() {
     let relay = Relay::default();
-    let mut m = Macs::started(&relay, 1);
+    let mut m = Macs::new(&relay, 1);
     let own = DeviceKey::random();
-    let (names, room) = (
-        Link::new(Side::New, show(&m.new_key, &m.old_key).0, 0),
-        name(0),
-    );
+    // For this very link, so only the signature is wrong.
+    let (mine, theirs) = show(&m.new_key, &m.old_key);
+    let names = Link::new(Side::New, mine.clone(), 0).names;
+    (m.new, m.old) = (NewMac::new(mine, START), OldMac::new(theirs, START));
+    assert!(m.on_old(|o, c| o.confirm(c, "Ann's iMac")));
+    assert!(m.on_new(|n, c| n.confirm(c)));
+    let room = name(0);
     let end = sign(
         &own,
         &End {
-            names: names.names,
+            names,
             finished: true,
             states: Some("d".into()),
         },
@@ -1806,28 +1812,63 @@ fn a_room_the_new_mac_holds_gains_only_what_it_lacks() {
 
 #[test]
 fn a_hand_over_naming_another_host_key_or_chain_changes_nothing() {
-    for other_host in [true, false] {
+    for held_as in [
+        "another host",
+        "another chain",
+        "the same chain, another host",
+    ] {
         let relay = Relay::default();
         let mut m = Macs::new(&relay, 1);
-        // The new Mac holds the room under another host's key, or the same one's other chain.
+        // The new Mac holds the room under another host's key, the same one's other chain, or
+        // another host's key and the same chain.
         let (h, mut held) = host_room(&m.new_key, "room000", 1);
-        if !other_host {
-            let mine = m.old_held(0);
+        let mine = m.old_held(0);
+        if held_as == "another chain" {
             held.view = MemberView::pin("room000", ANN, "another chain", &mine.view.host);
             held.keys = DeviceKeys::new("room000", ANN, &mine.view.host);
+        }
+        if held_as == "the same chain, another host" {
+            let host = held.view.host.clone();
+            held.view = MemberView::pin("room000", ANN, &mine.view.chain, &host);
+            held.chain = vec![];
         }
         let key = RoomKey::random().at(1);
         let n = RoomNumbers::new(&h.kc);
         let a = h.h.announce(&h.host, &n, &key, 1).unwrap();
-        if other_host {
+        if held_as != "another chain" {
             assert!(held.keys.announced(&a));
         }
         assert!(held.keys.waiting());
         m.new_rooms.save(&held).unwrap();
         m.relink();
         m.run(MIN);
-        assert_eq!(m.state(0), State::AskHost);
-        assert_eq!(m.copied(0).unwrap(), held);
+        assert_eq!(m.state(0), State::AskHost, "{held_as}");
+        assert_eq!(m.copied(0).unwrap(), held, "{held_as}");
+    }
+}
+
+#[test]
+fn a_room_already_held_gains_nothing_once_either_mac_was_removed_from_it() {
+    for new_removed in [true, false] {
+        let relay = Relay::default();
+        let mut m = Macs::started(&relay, 1);
+        m.run(MIN);
+        // A new epoch it has only heard of, so it asks for the room again.
+        let mut old = m.old_held(0);
+        m.hosted["room000"].key_change(&m.old_key, &mut old, 2);
+        m.old_rooms.save(&old).unwrap();
+        let mut held = m.copied(0).unwrap();
+        assert!(held.keys.announced(&old.keys.announcements()[2]));
+        // Only the new Mac has heard of the removal.
+        let gone = if new_removed { &m.new_key } else { &m.old_key };
+        let s = revoke(&m, &m.old_key, &held, &gone.id());
+        assert!(held.view.note_revocation(&s));
+        held.waiting.push(s);
+        m.new_rooms.save(&held).unwrap();
+        m.relink();
+        m.run(MIN);
+        assert_eq!(m.state(0), State::AskHost, "{new_removed}");
+        assert_eq!(m.copied(0).unwrap(), held, "{new_removed}");
     }
 }
 

@@ -185,6 +185,8 @@ routes = [
   { pattern = "yoke.is/api/projects*", zone_name = "yoke.is" },
   # A person's Macs: the reads and changes take no query, but /connect names the person in one.
   { pattern = "yoke.is/api/nodes*", zone_name = "yoke.is" },
+  # Link a device: reads of the mailbox take a query, and the transfer is under it.
+  { pattern = "yoke.is/api/link*", zone_name = "yoke.is" },
   { pattern = "yoke.is/s/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/m/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/health", zone_name = "yoke.is" },

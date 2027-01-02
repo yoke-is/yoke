@@ -32,6 +32,7 @@ import { accountFailure, canLogIn, personEdited, recordedName, shownName, signed
 import { typingNow } from "./typing";
 import { needsName, seenByOthers } from "./joinNameLogic";
 import { ALREADY_IN, askJoinName, askingName } from "./components/joinName";
+import { linkOffered, openLinkDevice } from "./components/linkDevice";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 import { serverPeople } from "./components/serverPeople";
@@ -442,6 +443,10 @@ function joinForm(joined: (room: string) => void, first = false): HTMLElement {
   // Read out with the field when it gets focus.
   if (failed) link.setAttribute("aria-describedby", failed.id);
   else link.removeAttribute("aria-describedby");
+  // Their other Mac has the projects they were invited to, and can hand them over.
+  const linkMac = linkOffered() && !browserGuest
+    ? focusKeyed(button("I already use Yoke on another Mac", () => signedIn("link this Mac", () => openLinkDevice(call, "new")), "link link-this-mac"), "link-this-mac")
+    : null;
   const form = first ? h(
     "form",
     { class: "first-run-join" },
@@ -450,6 +455,7 @@ function joinForm(joined: (room: string) => void, first = false): HTMLElement {
     failed,
     h("p", { class: "note" }, "Your messages go to that project's agents, which run on their Mac; nothing runs on yours."),
     waiting,
+    linkMac,
   ) : h(
     "form",
     { class: "add-form" },
@@ -461,6 +467,7 @@ function joinForm(joined: (room: string) => void, first = false): HTMLElement {
     waiting,
     failed,
     h("div", { class: "actions" }, join),
+    linkMac,
   );
   // One line to look at, so Return joins, as in any one-line field.
   if (first) form.addEventListener("keydown", (ev) => {

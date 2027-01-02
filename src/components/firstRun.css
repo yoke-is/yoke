@@ -36,6 +36,7 @@
 .first-run-join textarea { flex: 1; min-width: 0; height: 40px; padding: 8px 10px; border: 1px solid var(--rule-mid); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; resize: none; white-space: pre; overflow: hidden; }
 .first-run-join button[aria-disabled="true"] { opacity: 0.55; cursor: default; }
 .first-run-join .note { margin: 10px 0 0; font-size: 13px; }
+.first-run-join .link-this-mac { margin-top: 10px; }
 
 /* Setup: a project first, then the parts agents need: what each is for, and its button. */
 .first-run-setup .first-run-scroll { grid-template-columns: minmax(0, 660px) minmax(0, 1fr); padding-top: clamp(32px, 12vh, 200px); }
