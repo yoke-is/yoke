@@ -1,5 +1,5 @@
 const EXTENSIONS: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
-const NAMED = /\.(?:png|jpe?g|gif|webp|heic|avif|tiff?|bmp)$/i;
+export const NAMED = /\.(?:png|jpe?g|gif|webp|heic|avif|tiff?|bmp)$/i;
 
 /** Pictures from a message as files to save, each unchanged and named as Yoke for Mac names it
  *  (`save_pictures` in src-tauri/src/library.rs). The browser tidies what its file system won't take. */

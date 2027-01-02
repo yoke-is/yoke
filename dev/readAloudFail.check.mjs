@@ -28,7 +28,7 @@ try {
     };
   });
   await page.locator('[data-mode="speak"]').click();
-  await page.locator('.vc-mute').waitFor();
+  await page.locator('[data-mode="speak"][aria-pressed="true"]').waitFor();
   const log = (cmd) => page.evaluate((cmd) => window.__tts.filter(([c]) => c === cmd).length, cmd);
   // The two questions waiting in the open chat are answered, one after the other.
   await page.locator('.thread [data-msg^="fail1"]').first().waitFor({ state: 'attached' });
