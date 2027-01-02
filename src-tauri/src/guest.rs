@@ -11674,8 +11674,9 @@ pub(crate) mod tests {
         assert!(g.work_in(&home, picked).is_err());
     }
 
-    /// Its output on the project's server then goes to them and the project's creator alone
-    /// (`relay/test/agentOutput.test.ts` reads one whose channel the Mac didn't say).
+    /// Only the host's Mac keeps the project's channels. None of this agent's output is sent to the
+    /// server today either: this Mac's node follows only the projects this Mac hosts
+    /// (`node_server::hosted_rooms`).
     #[test]
     fn an_owners_own_agent_starts_with_no_channel_named_as_this_mac_cant_know_it() {
         use crate::room::RoomRole::Owner;
