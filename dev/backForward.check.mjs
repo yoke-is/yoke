@@ -101,7 +101,7 @@ async function run(engine) {
     await up('.thread', 1_000_000);
     await page.locator('.thread .chat-earlier').first().click().catch(() => {});
     await settle();
-    await page.locator('.thread .thread-bar[data-thread="g20"]').scrollIntoViewIfNeeded();
+    await page.locator('.thread .thread-bar[data-thread="g20"]').evaluate((el) => el.scrollIntoView({ block: 'nearest' }));
     await settle();
     const channel = await look(page);
     assert.ok(channel.chat?.msg && channel.thread === null && channel.task === null, JSON.stringify(channel));
@@ -110,7 +110,7 @@ async function run(engine) {
     await page.locator('.thread .thread-bar[data-thread="g20"]').click();
     await page.locator('.thread-panel [data-msg="r19"]').waitFor();
     await settle();
-    await page.locator('.thread-panel [data-msg="r8"]').scrollIntoViewIfNeeded();
+    await page.locator('.thread-panel [data-msg="r8"]').evaluate((el) => el.scrollIntoView({ block: 'nearest' }));
     await page.evaluate(() => { document.querySelector('.thread').scrollTop -= 300; });
     await settle();
     const thread = await look(page);

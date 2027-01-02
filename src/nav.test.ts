@@ -4,6 +4,8 @@ const app = vi.hoisted(() => {
   const state = { mode: { kind: "view" } as { kind: string }, view: "chat", selected: "a" as string | null, projects: [{ id: "a" }, { id: "b" }] as { id: string; on_mac?: true }[], joined: [] as { room: string }[] };
   return {
     state,
+    /** As app.ts answers it: the Inbox, or the viewer's own under People. */
+    inboxShown: () => { const m = state.mode as { kind: string; person?: string; inbox?: true }; return m.kind === "inbox" || (m.kind === "people" && !!m.inbox && m.person === "you"); },
     render: vi.fn(),
     select: vi.fn((id: string) => { state.selected = id; state.mode = { kind: "view" }; }),
     setMode: vi.fn((m: { kind: string }) => { state.mode = m; }),
@@ -28,7 +30,7 @@ const chatPanel = vi.hoisted(() => ({ task: null as string | null, inbox: null a
 vi.mock("./components/chatTaskPanel", () => ({
   chatTask: () => chatPanel.task,
   clearChatTask: vi.fn(() => { chatPanel.task = null; chatPanel.inbox = null; }),
-  inboxTaskRequest: () => (app.state.mode.kind === "inbox" || (app.state.mode as { inbox?: true }).inbox ? chatPanel.inbox : null),
+  inboxTaskRequest: () => (app.inboxShown() ? chatPanel.inbox : null),
   openInboxTask: vi.fn((project: string, id: string) => { chatPanel.inbox = { project, id }; }),
   openChatTask: vi.fn((_p: string, id: string) => { chatPanel.task = id; }),
 }));
@@ -314,7 +316,7 @@ it("takes the draws of one click as one step, and a click that ends where it beg
   go(reset);
 });
 
-it.each([["the Inbox", { kind: "inbox" }], ["a person's own inbox", { kind: "people", person: "id:ana", inbox: true }]])("goes back to the task open over %s, then to it without the task", (_, inbox) => {
+it.each([["the Inbox", { kind: "inbox" }], ["the person's own inbox", { kind: "people", person: "you", inbox: true }]])("goes back to the task open over %s, then to it without the task", (_, inbox) => {
   go(() => { app.state.mode = { kind: "view" }; app.state.selected = "a"; app.state.view = "chat"; });
   go(() => { app.state.mode = inbox; });
   go(() => { chatPanel.inbox = { project: "b", id: "t9" }; });
