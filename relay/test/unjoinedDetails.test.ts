@@ -533,7 +533,7 @@ describe("a member whose own list couldn't be reached as they joined", () => {
     const { p, redeemed, answer } = await joining(false);
     expect((await call(p.host, "DELETE", `/api/rooms/${p.room}`)).status).toBe(204);
     answer();
-    expect((await redeemed).status).toBe(201);
+    expect(await redeemed).toEqual({ status: 404, body: { error: "no_room" } });
     expect(logged).not.toHaveBeenCalled();
   });
 });
