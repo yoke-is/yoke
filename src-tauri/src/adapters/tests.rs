@@ -10,6 +10,12 @@ fn want() -> Want<'static> {
         effort: None,
         resume: None,
         access: Access::Edit,
+        tools: &[],
+        bare: false,
+        system: None,
+        partial: false,
+        unsaved: false,
+        login: None,
     }
 }
 
@@ -126,6 +132,74 @@ fn codex_is_refused_what_only_a_person_may_allow() {
     let step = s.read(r#"{"id":7,"method":"item/tool/requestUserInput","params":{}}"#);
     let answer: Value = serde_json::from_str(&step.write[0]).unwrap();
     assert!(answer["error"].is_object() && answer["id"] == 7);
+}
+
+#[test]
+fn codex_asks_the_callers_tools_as_client_declared_ones() {
+    let tools = [Tool {
+        name: "report",
+        description: "Tell them.",
+        input: r#"{"type":"object","required":["text"]}"#,
+    }];
+    let want = Want {
+        tools: &tools,
+        ..want()
+    };
+    let (mut s, open) = opened(&want, json!({}));
+    assert_eq!(
+        open["params"]["dynamicTools"],
+        json!([{"type": "function", "name": "report", "description": "Tell them.",
+                "inputSchema": {"type": "object", "required": ["text"]}}])
+    );
+    s.read(THREAD);
+    let ask = |id: Value, tool: &str| {
+        json!({"id": id, "method": "item/tool/call", "params": {"threadId": "t1", "turnId": "u1",
+               "callId": "c", "namespace": null, "tool": tool, "arguments": {"text": "hi"}}})
+        .to_string()
+    };
+    let parsed = |lines: &[String]| -> Vec<Value> {
+        let v = lines.iter().map(|l| serde_json::from_str(l).unwrap());
+        v.collect()
+    };
+    // JSON-RPC ids may be numbers or text, and each answer carries its call's as it came.
+    for id in [json!(7), json!("7")] {
+        let step = s.read(&ask(id.clone(), "report"));
+        assert!(step.write.is_empty(), "the caller answers: {step:?}");
+        let [Event::Call {
+            id: call,
+            tool,
+            args,
+        }] = &step.events[..]
+        else {
+            panic!("no call: {step:?}");
+        };
+        assert_eq!((call.as_str(), tool.as_str()), ("7", "report"));
+        assert_eq!(args["text"], "hi");
+        assert_eq!(
+            parsed(&s.answer(call, Ok("told".into()))),
+            [json!({"id": id, "result": {"success": true,
+                    "contentItems": [{"type": "inputText", "text": "told"}]}})]
+        );
+        assert!(s.answer(call, Ok("again".into())).is_empty());
+    }
+    // A failed call says why.
+    let step = s.read(&ask(json!(8), "report"));
+    let [Event::Call { id: call, .. }] = &step.events[..] else {
+        panic!("no call: {step:?}");
+    };
+    assert_eq!(
+        parsed(&s.answer(call, Err("full".into()))),
+        [json!({"id": 8, "result": {"success": false,
+                "contentItems": [{"type": "inputText", "text": "full"}]}})]
+    );
+    // A tool it wasn't offered is refused here, without the caller.
+    let step = s.read(&ask(json!(9), "rm"));
+    assert!(step.events.is_empty(), "{step:?}");
+    assert_eq!(
+        parsed(&step.write),
+        [json!({"id": 9, "result": {"success": false,
+                "contentItems": [{"type": "inputText", "text": "\"rm\" isn't a tool here."}]}})]
+    );
 }
 
 #[test]
@@ -318,6 +392,191 @@ fn claude_code_and_codex_are_driven_through_the_one_interface() {
         assert!(!s.open().is_empty(), "{name} opens its conversation");
         assert!(s.send("hi").is_empty(), "{name} waits until it is ready");
     }
+}
+
+/// What follows `flag`, when it is there.
+fn after<'a>(launch: &'a Launch, flag: &str) -> Option<&'a str> {
+    let at = launch.args.iter().position(|a| a == flag)?;
+    launch.args.get(at + 1).map(String::as_str)
+}
+
+#[test]
+fn a_bare_claude_code_session_has_no_tools_and_loads_no_project_instructions() {
+    let d = tempfile::tempdir().unwrap();
+    let claude = adapter("claude").unwrap();
+    let tools = [Tool {
+        name: "report",
+        description: "Tell them.",
+        input: r#"{"type":"object"}"#,
+    }];
+    let bare = Want {
+        bare: true,
+        tools: &tools,
+        ..want()
+    };
+    let l = claude.launch(d.path(), &bare).unwrap();
+    assert_eq!(after(&l, "--tools"), Some(""));
+    // Only the caller's own tools are left.
+    assert_eq!(after(&l, "--allowedTools"), Some("mcp__yoke__report"));
+    // The folder's instructions load only through --add-dir, and the person's only with a source.
+    assert!(!l.args.iter().any(|a| a == "--add-dir" || a == "/work"));
+    assert!(!l
+        .env
+        .contains_key("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"));
+    assert_eq!(after(&l, "--setting-sources"), Some(""));
+    // What Claude Code would read by itself: a file named as @path, and the folder's git state.
+    let off = [
+        "CLAUDE_CODE_DISABLE_FILE_MENTIONS",
+        "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS",
+    ];
+    for var in off {
+        assert_eq!(l.env.get(var).map(String::as_str), Some("1"), "{var}");
+    }
+
+    let l = claude.launch(d.path(), &want()).unwrap();
+    assert!(!off.iter().any(|var| l.env.contains_key(*var)));
+    assert_eq!(after(&l, "--tools"), None);
+    assert_eq!(after(&l, "--add-dir"), Some("/work"));
+}
+
+#[test]
+fn a_claude_code_session_takes_the_callers_system_prompt_new_or_resumed() {
+    let d = tempfile::tempdir().unwrap();
+    let claude = adapter("claude").unwrap();
+    for resume in [None, Some("s1")] {
+        let want = Want {
+            system: Some("--You are Marlow's front desk."),
+            resume,
+            ..want()
+        };
+        let l = claude.launch(d.path(), &want).unwrap();
+        let file = after(&l, "--system-prompt-file").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap(),
+            "--You are Marlow's front desk."
+        );
+        // Without this a resumed conversation keeps the prompt it began with.
+        assert_eq!(after(&l, "--system-prompt-snapshot"), Some("off"));
+    }
+    let l = claude.launch(d.path(), &want()).unwrap();
+    assert!(!l.args.iter().any(|a| a.starts_with("--system-prompt")));
+}
+
+#[test]
+fn a_claude_code_session_keeps_no_copy_of_its_conversation_when_asked() {
+    let d = tempfile::tempdir().unwrap();
+    let claude = adapter("claude").unwrap();
+    let flag = |unsaved| {
+        let want = Want { unsaved, ..want() };
+        let l = claude.launch(d.path(), &want).unwrap();
+        l.args.iter().any(|a| a == "--no-session-persistence")
+    };
+    assert!(flag(true));
+    assert!(!flag(false));
+}
+
+#[test]
+fn every_runtime_starts_through_the_login_it_is_given() {
+    let d = tempfile::tempdir().unwrap();
+    let login = Login {
+        command: vec!["/bin/launcher".into(), "acc-2".into()],
+        set: [("LOGIN_FOLDER".to_string(), "/accounts/2".to_string())].into(),
+        clear: vec!["OTHER_LOGIN".into()],
+    };
+    for a in ADAPTERS {
+        let own = Want {
+            folder: d.path(),
+            ..want()
+        };
+        let plain = a.launch(d.path(), &own).unwrap();
+        let on = Want {
+            login: Some(&login),
+            ..own
+        };
+        let l = a.launch(d.path(), &on).unwrap();
+        assert_eq!(l.program, "/bin/launcher");
+        assert_eq!(l.args[..2], ["acc-2".to_string(), plain.program]);
+        assert_eq!(l.args[2..], plain.args);
+        assert_eq!(l.env["LOGIN_FOLDER"], "/accounts/2");
+        assert!(plain.env.iter().all(|(k, v)| l.env.get(k) == Some(v)));
+        assert!(l.env_remove.contains(&"OTHER_LOGIN".to_string()));
+    }
+}
+
+#[test]
+fn a_claude_code_session_hands_on_its_words_as_they_are_written_when_asked() {
+    let d = tempfile::tempdir().unwrap();
+    let claude = adapter("claude").unwrap();
+    let asked = Want {
+        partial: true,
+        ..want()
+    };
+    let flag = |l: Launch| l.args.iter().any(|a| a == "--include-partial-messages");
+    assert!(flag(claude.launch(d.path(), &asked).unwrap()));
+    assert!(!flag(claude.launch(d.path(), &want()).unwrap()));
+
+    let mut s = Session::new(claude.protocol(&asked));
+    let piece = |parent: Value, delta: Value| {
+        json!({"type": "stream_event", "session_id": "s1", "parent_tool_use_id": parent,
+            "event": {"type": "content_block_delta", "index": 0, "delta": delta}})
+        .to_string()
+    };
+    let said = |t: &str| json!({"type": "text_delta", "text": t});
+    assert_eq!(
+        s.read(&piece(Value::Null, said("rea"))).events,
+        [Event::Delta("rea".into())]
+    );
+    assert_eq!(
+        s.read(&piece(Value::Null, said("dy"))).events,
+        [Event::Delta("dy".into())]
+    );
+    // Neither its thinking, a tool's arguments nor a subagent's words are what it is saying.
+    for line in [
+        piece(
+            Value::Null,
+            json!({"type": "thinking_delta", "thinking": "hm"}),
+        ),
+        piece(
+            Value::Null,
+            json!({"type": "input_json_delta", "partial_json": "{}"}),
+        ),
+        piece(json!("t9"), said("sub")),
+    ] {
+        assert_eq!(s.read(&line), Step::default(), "{line}");
+    }
+    let whole = r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"ready"}]}}"#;
+    assert_eq!(s.read(whole).events, [Event::Text("ready".into())]);
+}
+
+#[test]
+fn codex_refuses_each_thing_it_cant_do_by_name() {
+    let d = tempfile::tempdir().unwrap();
+    let refused = |bare, system, partial| {
+        let want = Want {
+            bare,
+            system,
+            partial,
+            ..want()
+        };
+        adapter("codex").unwrap().launch(d.path(), &want)
+    };
+    assert_eq!(
+        refused(true, None, false).unwrap_err(),
+        "Yoke's Codex adapter can't do this yet: a bare session."
+    );
+    assert_eq!(
+        refused(false, Some("Be brief."), false).unwrap_err(),
+        "Yoke's Codex adapter can't do this yet: a system prompt."
+    );
+    assert_eq!(
+        refused(false, None, true).unwrap_err(),
+        "Yoke's Codex adapter can't do this yet: partial text."
+    );
+    assert_eq!(
+        refused(true, Some("Be brief."), true).unwrap_err(),
+        "Yoke's Codex adapter can't do this yet: a bare session, a system prompt, partial text."
+    );
+    assert!(refused(false, None, false).is_ok());
 }
 
 #[test]

@@ -8,19 +8,21 @@ export async function openPreview(clerk, config, options = {}) {
   let login = config.origin + '/preview/' + config.name;
   const returnKey = 'yoke-preview-return:' + config.name;
   const linkKey = 'yoke-preview-link:' + config.name;
+  const stateKey = 'yoke-preview-state:' + config.name;
   const explain = (text) => {
     status.textContent = text + ' ';
     const link = status.ownerDocument.createElement('a');
-    link.href = login; link.textContent = 'Sign in'; status.append(link);
+    link.href = login; link.textContent = 'Sign up or log in'; status.append(link);
   };
-  const refused = "Couldn't open this preview. Try again or ask the project's host for access.";
+  const refused = "Couldn't open this preview. Try again or ask the project's owner for access.";
   let returnTo = '/';
   const ask = async (link) => {
     const token = await clerk.session.getToken();
-    return fetcher('/api/preview-grants/' + config.name, { method: 'POST', headers: { authorization: 'Bearer ' + token }, ...(link && { body: JSON.stringify({ link }) }) });
+    const state = storage.getItem(stateKey);
+    return fetcher('/api/preview-grants/' + config.name, { method: 'POST', headers: { authorization: 'Bearer ' + token }, ...((link || state) && { body: JSON.stringify({ ...(link && { link }), ...(state && { state }) }) }) });
   };
   const enter = async (response) => {
-    storage.removeItem(linkKey);
+    storage.removeItem(linkKey); storage.removeItem(stateKey);
     const grant = await response.json();
     const url = new URL(grant.url);
     if (url.protocol !== 'https:' || url.username || url.password || typeof grant.token !== 'string') throw Error('invalid_preview');
@@ -31,7 +33,8 @@ export async function openPreview(clerk, config, options = {}) {
     location.replace(url.href);
   };
   // Using a link puts this account on the product's list, so it takes a press: arriving here,
-  // signing in or being redirected never sends it.
+  // signing in or being redirected never sends it. The page can't tell which kind of link this is
+  // without trusting the address, which its maker could change, so it says what either kind shows.
   const offer = () => {
     const button = status.ownerDocument.createElement('button');
     button.type = 'button'; button.textContent = 'Open';
@@ -43,13 +46,13 @@ export async function openPreview(clerk, config, options = {}) {
         await enter(response).catch(() => explain(refused));
       } else if (response?.status === 403) {
         button.remove(); storage.removeItem(linkKey);
-        status.textContent = 'This link has been used or has expired. Ask for a new one.';
+        status.textContent = 'This link no longer works. Ask for a new one.';
       } else {
         status.textContent = "Couldn't open it just now. Try again.";
         button.disabled = false; button.focus();
       }
     });
-    status.textContent = "Your Yoke account stays on this product's list until its owner removes it. They'll see that this link was used.";
+    status.textContent = "Your Yoke account stays on this product's list until its owner removes it. They'll see that this link was used and, if it was made for several people, the name on your Yoke account.";
     status.after(button);
   };
   try {
@@ -66,7 +69,7 @@ export async function openPreview(clerk, config, options = {}) {
     const key = 'yoke-preview-login:' + config.name;
     if (!clerk.session) {
       const previous = Number(storage.getItem(key));
-      if (now() - previous < 60_000) { explain('Sign in to continue to this preview.'); return; }
+      if (now() - previous < 60_000) { explain('Sign up or log in to continue to this preview.'); return; }
       storage.setItem(key, String(now())); location.replace(login); return;
     }
     storage.removeItem(key);

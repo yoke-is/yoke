@@ -8,6 +8,7 @@ use regex::Regex;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 /// The board label for a task only the project's person can move forward.
 pub const NEEDS_YOU: &str = "needs-you";
@@ -22,6 +23,8 @@ pub fn waits_on_person(labels: &[String]) -> bool {
 /// Lines of the agent's screen kept with a prompt, so the person sees what it is about.
 const EXCERPT_LINES: usize = 12;
 const MAX_OPTIONS: usize = 9;
+/// How much of a line must still be on screen for a key to be pressed.
+pub const EXPECT_CHARS: usize = 200;
 /// How Claude Code labels the way out of an optional offer or tip ("Teach auto mode about your
 /// environment?"). A permission prompt's way out reads "No, …", so an option that is exactly one
 /// of these marks an offer nobody has to answer.
@@ -64,6 +67,18 @@ pub struct Ask {
     /// An offer the agent's tool makes that nothing waits on (see [`Prompt::optional`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+    /// Whether the project's lead has it or the person does (`prompt_route`); none when no lead can.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<crate::prompt_route::Route>,
+}
+
+impl Ask {
+    /// Whether it waits on the person: not an optional offer or tip, which waits on nobody, nor a
+    /// prompt the project's lead has or just answered (`forPerson` in `src/promptLogic.ts`).
+    pub fn for_person(&self) -> bool {
+        use crate::prompt_route::Route;
+        !self.optional && !matches!(self.route, Some(Route::Lead | Route::Answered))
+    }
 }
 
 /// A numbered choice on a screen: the question above it and each option's
@@ -91,6 +106,17 @@ pub struct Prompt {
 }
 
 impl Prompt {
+    /// Whether `later`, read from the same screen since, is this prompt still: only the excerpt,
+    /// which holds the screen as it was with any countdown, may differ.
+    pub fn is_still(&self, later: &Prompt) -> bool {
+        let excerpt = later.excerpt.clone();
+        *later
+            == Prompt {
+                excerpt,
+                ..self.clone()
+            }
+    }
+
     /// This prompt as it may be offered, with no options when what it asks about may start
     /// above the screen. Claude Code draws a rule over every prompt, so one without it is cut
     /// off; Codex draws none, so only its prompts keep their options then. `backend` (asked only
@@ -119,6 +145,19 @@ fn ticking(line: &str) -> bool {
         ]
     });
     hint.is_match(line) || spinner.is_match(line)
+}
+
+/// Claude Code's own countdown in a permission prompt, wrapped or not: "⚠ Claude Code will
+/// automatically block this request in 1:58, to avoid holding up an unattended session". Only the
+/// whole sentence on lines of its own counts, so a command that quotes part of it stays as it is.
+fn countdown() -> &'static Regex {
+    static SHAPE: OnceLock<Regex> = OnceLock::new();
+    SHAPE.get_or_init(|| {
+        let words = |s: &str| s.replace(' ', r"\s+");
+        let before = words("⚠ Claude Code will automatically block this request in ");
+        let after = words(", to avoid holding up an unattended session");
+        Regex::new(&format!(r"(?m)^({before})\d[\d:hms ]*({after})$")).expect("valid")
+    })
 }
 
 /// A line drawn across the screen to open a prompt that has no side bars. Claude Code's
@@ -314,16 +353,24 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
         .filter(|l| !l.is_empty() && !border(l) && !ticking(l))
         .collect::<Vec<_>>()
         .join("\n");
+    // The same prompt a second later is still the same one.
+    let subject = countdown().replace_all(&subject, "$1…$2").into_owned();
     // The longest line inside the prompt's own box, past its header ("Bash
     // command", "Edit file"), wins: "Do you want to proceed?" asks about every
     // command, but the command's line is on screen only for its prompt. Lines
     // above the box may be old output, so without a box (or with nothing past
-    // the header) the question is the anchor.
-    let anchor = top
+    // the header) the question is the anchor. A countdown never is: it has changed by the press.
+    let own = top
         .map_or(&screen[first..first], |t| &screen[t + 1..first])
         .iter()
         .map(|l| inner(l))
         .filter(|l| !l.is_empty() && !border(l) && !ticking(l))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let own = countdown().replace_all(&own, "");
+    let anchor = own
+        .lines()
+        .filter(|l| !l.is_empty())
         .skip(1)
         .filter(|l| *l != question)
         .max_by_key(|l| l.chars().count())
@@ -354,9 +401,163 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     })
 }
 
+/// The highlighted option of a menu whose footer says "enter confirm", as Codex's hooks menu does:
+/// its number, and its line as it is on screen. None for a menu without that footer, whose options
+/// all act on their number.
+fn to_confirm(screen: &[String]) -> Option<(usize, String)> {
+    let last = screen.iter().rposition(|l| option(l).is_some())?;
+    if !screen[last + 1..]
+        .iter()
+        .any(|l| inner(l).starts_with("enter confirm"))
+    {
+        return None;
+    }
+    let row = screen[..=last]
+        .iter()
+        .rfind(|l| cursor(l) && option(l).is_some())?;
+    Some((option(row)?.0, inner(row).to_string()))
+}
+
+/// How long a menu may take to show what its keys did, and how often its screen is read meanwhile.
+const LEAVES_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+const LOOK_AGAIN: Duration = Duration::from_millis(200);
+
+/// What [`pick`] did.
+#[derive(Debug, PartialEq)]
+pub enum Picked {
+    Done,
+    /// Everything was stopped before the option was picked: at most its row was highlighted.
+    Stopped,
+    /// The menu asks for Return and is still on screen, so nothing is known to be picked.
+    Still,
+    /// A key went and the screen couldn't be read since.
+    Unseen,
+}
+
+/// What the person is told of [`Picked::Still`].
+pub const STILL_UP: &str =
+    "The question is still on the agent's screen. Try again, or answer it in the agent's terminal.";
+
+/// What the phone is told of [`Picked::Unseen`].
+pub const UNSEEN: &str =
+    "The answer may have gone through. Check the agent before answering again.";
+
+/// Pick `option` (1-based) of the prompt `is_it` knows, which `screen` shows: `press(expect, key)`
+/// presses a key while `expect` is on screen, and `read` reads the screen again.
+///
+/// Codex's hooks menu ends with "enter confirm": some of its options act on their number, and others
+/// only move the highlight there. Return is pressed only once the screen shows that option
+/// highlighted, so it never lands on whatever follows an option that acted by itself, and the option
+/// counts as picked once the prompt has left the screen.
+///
+/// Any key that may have gone leaves a line in Yoke's log about `whose` prompt and option it was.
+#[allow(clippy::too_many_arguments)]
+pub fn pick<E: std::fmt::Display>(
+    whose: &str,
+    screen: &[String],
+    option: usize,
+    expect: &str,
+    is_it: &dyn Fn(&Prompt) -> bool,
+    read: &dyn Fn() -> Result<Vec<String>, E>,
+    press: &dyn Fn(&str, &str) -> Result<(), E>,
+    running: &dyn Fn() -> bool,
+) -> Result<Picked, E> {
+    let sent = std::cell::Cell::new(false);
+    let press = |expect: &str, key: &str| {
+        sent.set(true);
+        press(expect, key)
+    };
+    let picked = press_option(screen, option, expect, is_it, read, &press, running);
+    if !sent.get() {
+        return picked;
+    }
+    // A call each, since a copied log shows only words written in the call itself.
+    use crate::report;
+    match &picked {
+        Ok(Picked::Done) => report::record(&format!("yoke: answered {whose}")),
+        Ok(Picked::Stopped) => {
+            report::record(&format!("yoke: was held back before it answered {whose}"))
+        }
+        Ok(Picked::Still) => report::record(&format!("yoke: a key left the question up, {whose}")),
+        Ok(Picked::Unseen) => report::record(&format!("yoke: may have answered {whose}")),
+        Err(e) => {
+            let why = crate::secrets::redact(&e.to_string());
+            report::record(&format!("yoke: may have answered {whose}: {why}"));
+        }
+    }
+    picked
+}
+
+fn press_option<E>(
+    screen: &[String],
+    option: usize,
+    expect: &str,
+    is_it: &dyn Fn(&Prompt) -> bool,
+    read: &dyn Fn() -> Result<Vec<String>, E>,
+    press: &dyn Fn(&str, &str) -> Result<(), E>,
+    running: &dyn Fn() -> bool,
+) -> Result<Picked, E> {
+    if !running() {
+        return Ok(Picked::Stopped);
+    }
+    let Some((mut at, mut row)) = to_confirm(screen) else {
+        press(expect, &option.to_string())?;
+        return Ok(Picked::Done);
+    };
+    let up = |lines: &[String]| prompt(lines).is_some_and(|p| is_it(&p));
+    let end = Instant::now() + LEAVES_WITHIN;
+    // Once a key has gone, a read that fails says nothing about it, so the screen is read again.
+    let look = || loop {
+        match read() {
+            Ok(lines) => return Some(lines),
+            Err(_) if Instant::now() < end => std::thread::sleep(LOOK_AGAIN),
+            Err(_) => return None,
+        }
+    };
+    // Already highlighted, its number would leave nothing to see: Return alone picks it.
+    if at != option {
+        press(expect, &option.to_string())?;
+    }
+    while at != option {
+        let Some(lines) = look() else {
+            return Ok(Picked::Unseen);
+        };
+        if !up(&lines) {
+            return Ok(Picked::Done);
+        }
+        if let Some(now) = to_confirm(&lines) {
+            (at, row) = now;
+        }
+        if at != option {
+            if Instant::now() >= end {
+                return Ok(Picked::Still);
+            }
+            std::thread::sleep(LOOK_AGAIN);
+        }
+    }
+    if !running() {
+        return Ok(Picked::Stopped);
+    }
+    let row: String = row.chars().take(EXPECT_CHARS).collect();
+    // Refused, it may have acted on its number just after it was read: the screen says.
+    let refused = press(&row, "Enter").is_err();
+    loop {
+        let Some(lines) = look() else {
+            return Ok(Picked::Unseen);
+        };
+        if !up(&lines) {
+            return Ok(Picked::Done);
+        }
+        if refused || Instant::now() >= end {
+            return Ok(Picked::Still);
+        }
+        std::thread::sleep(LOOK_AGAIN);
+    }
+}
+
 /// A stable digest of `parts` (ids are kept on disk and on the phone, so
 /// they must not change with the toolchain).
-fn hash(parts: &[&str]) -> String {
+pub(crate) fn hash(parts: &[&str]) -> String {
     let mut h = Sha256::new();
     for p in parts {
         h.update((p.len() as u64).to_le_bytes());
@@ -368,10 +569,18 @@ fn hash(parts: &[&str]) -> String {
         .collect()
 }
 
+/// `text`'s lines with keys hidden, a key the terminal wrapped onto the next line included, gluing
+/// the text inside the prompt's box so its borders don't split a wrapped key.
+fn redact_box(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    crate::secrets::redact_lines_glued(&lines, inner).join("\n")
+}
+
 /// The ask for a prompt on `agent`'s screen. Its id covers the screen around
 /// the prompt, not just its question: "Do you want to proceed? 1. Yes" asks
 /// about a different command each time, and an answer must only ever go to
-/// the one the person saw.
+/// the one the person saw. Its words are the screen's with keys hidden, since the
+/// ask goes on to the owner's phone; the id and the press still read the screen as it is.
 pub fn prompt_ask(project: &str, agent: &str, p: &Prompt) -> Ask {
     let mut parts = vec![project, agent, p.question.as_str(), p.subject.as_str()];
     parts.extend(p.options.iter().map(String::as_str));
@@ -381,12 +590,17 @@ pub fn prompt_ask(project: &str, agent: &str, p: &Prompt) -> Ask {
         kind: Kind::Prompt,
         agent: agent.into(),
         bead: None,
-        question: p.question.clone(),
-        subject: p.subject.clone(),
-        excerpt: p.excerpt.clone(),
-        options: p.options.clone(),
+        question: crate::secrets::redact(&p.question),
+        subject: redact_box(&p.subject),
+        excerpt: redact_box(&p.excerpt),
+        options: p
+            .options
+            .iter()
+            .map(|o| crate::secrets::redact(o))
+            .collect(),
         multi_select: p.multi_select,
         optional: p.optional,
+        route: None,
     }
 }
 
@@ -408,6 +622,7 @@ pub fn task_ask(project: &str, bead: &str, title: &str) -> Ask {
         options: Vec::new(),
         multi_select: false,
         optional: false,
+        route: None,
     }
 }
 
@@ -482,6 +697,50 @@ Proceed with the deploy?
             prompt(&lines(&again)).unwrap().anchor,
             "git push origin main"
         );
+    }
+
+    /// A Bash prompt for `command` with Claude Code's countdown at `left`, wrapped or not.
+    fn counting(command: &str, left: &str, wrapped: bool) -> Vec<String> {
+        let gap = if wrapped { "\n " } else { " " };
+        lines(&format!(
+            "────────────────────\n Bash command\n\n   {command}\n   Tidy up\n\n \
+             ⚠ Claude Code will automatically block this request in{gap}{left}, to avoid holding \
+             up{gap}an unattended session\n\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No"
+        ))
+    }
+
+    #[test]
+    fn a_countdown_in_a_prompt_doesnt_make_it_another_prompt() {
+        for wrapped in [false, true] {
+            let read = |command: &str, left: &str| {
+                let p = prompt(&counting(command, left, wrapped)).unwrap();
+                assert_eq!(
+                    p.anchor, command,
+                    "what a press waits for must still be there"
+                );
+                (prompt_ask("p", "cook", &p), p.subject)
+            };
+            let (first, subject) = read("rm notes.txt", "1:58");
+            assert!(subject.contains("automatically block"), "{subject}");
+            for left in ["1:57", "0:02", "58s"] {
+                assert_eq!(read("rm notes.txt", left).0.id, first.id, "{left}");
+            }
+            assert_ne!(read("rm other.txt", "1:58").0.id, first.id);
+        }
+    }
+
+    #[test]
+    fn a_command_that_quotes_the_countdown_keeps_its_own_words() {
+        let id = |left: &str| {
+            let quoted = format!(
+                "echo ⚠ Claude Code will automatically block this request in {left}, to avoid \
+                 holding up an unattended session"
+            );
+            let p = prompt(&counting(&quoted, "1:58", false)).unwrap();
+            assert_eq!(p.anchor, quoted);
+            prompt_ask("p", "cook", &p).id
+        };
+        assert_ne!(id("1:58"), id("1:57"));
     }
 
     /// A Bash prompt whose command, `first`, is followed by more lines than the old window kept.
@@ -596,6 +855,34 @@ Proceed with the deploy?
             "Auto mode works better when it knows your environment. Takes about a minute."
         );
         assert!(!p.excerpt.contains("Lark"), "{}", p.excerpt);
+    }
+
+    #[test]
+    fn a_key_the_terminal_wrapped_inside_the_box_is_hidden_from_the_card() {
+        // Built here so no raw text matches a provider's key pattern.
+        let (head, tail) = (format!("sk{}ant", '-'), "-api03-Q7xZ9kLm");
+        let screen = lines(&format!(
+            "\
+⏺ Bash(curl)
+╭──────────────────────────────────────────╮
+│ Bash command                             │
+│   curl -H 'x-api-key: {head}            │
+│   {tail}' https://api.example.com │
+│ Do you want to proceed?                  │
+│ ❯ 1. Yes                                 │
+│   2. No                                  │
+╰──────────────────────────────────────────╯"
+        ));
+        let p = prompt(&screen).unwrap();
+        let ask = prompt_ask("p", "cook", &p);
+        for (field, text) in [("excerpt", &ask.excerpt), ("subject", &ask.subject)] {
+            assert!(!text.contains(&head), "{field}: {text}");
+            assert!(!text.contains("Q7xZ9kLm"), "{field}: {text}");
+            assert!(text.contains("[REDACTED SECRET]"), "{field}: {text}");
+            assert!(text.contains("https://api.example.com"), "{field}: {text}");
+        }
+        // Only the card is hidden: the press still checks the screen as it is.
+        assert_eq!(p.anchor, format!("{tail}' https://api.example.com"));
     }
 
     #[test]
@@ -1117,5 +1404,90 @@ Proceed with the deploy?
         );
         assert_eq!(hash(&["P", "yoke-1"]), "65c26d1d983d84f7");
         assert_ne!(hash(&["ab", "c"]), hash(&["a", "bc"]));
+    }
+
+    #[test]
+    fn every_key_that_may_have_gone_is_logged_with_what_came_of_it() {
+        let menu = |at: usize| {
+            let row = |n: usize, l: &str| format!("{} {n}. {l}", if n == at { "›" } else { " " });
+            let lines = ["Trust them?".into(), row(1, "Review"), row(2, "Trust")];
+            [&lines[..], &["".into(), "enter confirm".into()]].concat()
+        };
+        // What the screen shows after each key, by its number.
+        let run = |name: &str, after: [Result<Vec<String>, String>; 2], stop: bool, press: bool| {
+            let keys = std::cell::Cell::new(0);
+            let whose = format!("{name}'s prompt in Loggy: 2. Trust");
+            let picked = pick(
+                &whose,
+                &menu(1),
+                2,
+                "Trust them?",
+                &|_| true,
+                &|| after[keys.get() - 1].clone(),
+                &|_, _| {
+                    keys.set(keys.get() + 1);
+                    press.then_some(()).ok_or_else(|| "press broke".to_string())
+                },
+                &|| !stop || (keys.get() == 0 && name != "never"),
+            );
+            let lines = crate::report::recent_lines();
+            let said = lines.iter().filter(|l| l.contains(&whose)).cloned();
+            (picked, said.collect::<Vec<String>>())
+        };
+        let gone = || Ok(vec!["Ask Codex".to_string()]);
+        let cut = || Err("no peek".to_string());
+        for (name, after, stop, press, picked, said) in [
+            (
+                "done",
+                [Ok(menu(2)), gone()],
+                false,
+                true,
+                Ok(Picked::Done),
+                "yoke: answered ",
+            ),
+            (
+                "halted",
+                [Ok(menu(2)), gone()],
+                true,
+                true,
+                Ok(Picked::Stopped),
+                "yoke: was held back before it answered ",
+            ),
+            (
+                "stuck",
+                [Ok(menu(2)), Ok(menu(2))],
+                false,
+                true,
+                Ok(Picked::Still),
+                "yoke: a key left the question up, ",
+            ),
+            (
+                "blind",
+                [cut(), cut()],
+                false,
+                true,
+                Ok(Picked::Unseen),
+                "yoke: may have answered ",
+            ),
+            (
+                "broken",
+                [cut(), cut()],
+                false,
+                false,
+                Err("press broke".to_string()),
+                "yoke: may have answered ",
+            ),
+        ] {
+            let (got, lines) = run(name, after, stop, press);
+            assert_eq!(got, picked, "{name}");
+            assert_eq!(lines.len(), 1, "{name}: {lines:?}");
+            assert!(lines[0].contains(said), "{name}: {lines:?}");
+            // A copied log hides whose it was, and keeps what came of it.
+            let copied = crate::log_copy::clean(&lines);
+            assert!(copied.contains(said.trim_end()), "{copied}");
+            assert!(!copied.contains("Loggy"), "{copied}");
+        }
+        let (got, lines) = run("never", [cut(), cut()], true, true);
+        assert_eq!((got, lines), (Ok(Picked::Stopped), Vec::new()));
     }
 }

@@ -193,7 +193,7 @@ fn older(e: &BridgeError) -> bool {
 /// takes the place of the `{file}` argument.
 fn with_text(b: &KitchenBridge, k: &KitchenRef, args: &[&str], text: &str) -> Result<String> {
     let (sub, rest) = args.split_first().expect("subcommand");
-    let mut command = vec![sh_quote(&b.tool(&k.host, "kitchen")?), sh_quote(sub)];
+    let mut command = vec![sh_quote(&b.kitchen_program(k)?), sh_quote(sub)];
     if !k.name.is_empty() {
         command.extend(["--kitchen".into(), sh_quote(&k.name)]);
     }
@@ -256,6 +256,31 @@ fn write_role(b: &KitchenBridge, k: &KitchenRef, role: &str, cook: &str, text: &
         return Err(BridgeError::Failed(format!(
             "writing {role}'s instructions on {}: {}",
             k.host,
+            out.stderr.trim()
+        )));
+    }
+    Ok(())
+}
+
+/// Puts a global role file `role` with `text` on `host` unless it already has one, so a role
+/// file someone wrote there stays as they wrote it.
+pub fn keep_role(
+    b: &KitchenBridge,
+    host: &str,
+    role: &str,
+    description: &str,
+    text: &str,
+) -> Result<()> {
+    let file = format!("+++\ndescription = \"{description}\"\n+++\n{text}");
+    let script = format!(
+        "d={ROLES}\nf=\"$d\"/{}\n[ -e \"$f\" ] || {{ mkdir -p \"$d\" && printf '%s' {} > \"$f\"; }}\n",
+        sh_quote(&format!("{role}.md")),
+        sh_quote(&file),
+    );
+    let out = b.run_script(host, &script)?;
+    if !out.success() {
+        return Err(BridgeError::Failed(format!(
+            "writing the {role} role on {host}: {}",
             out.stderr.trim()
         )));
     }

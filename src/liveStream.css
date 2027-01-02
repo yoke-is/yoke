@@ -22,3 +22,5 @@
   background: var(--ink);
 }
 .live-stream-stopping { color: var(--amber); }
+.live-stream-ended { font-weight: 600; }
+.live-stream-ended-reason { color: var(--ink-2); }

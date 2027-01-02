@@ -1,16 +1,22 @@
-// An agent's own autonomy, from its ⋯ menu: its level, and whose requests go ahead without the
-// owner's Approve. The core decides and logs every change (`agent_autonomy.rs`).
-import { call, showNotice } from "../app";
+// An agent's own autonomy, from its ⋯ menu or its live view: its level, and whose requests go
+// ahead without the owner's Approve. The core decides and logs every change (`agent_autonomy.rs`).
+import { used } from "../called";
+import { call, refreshProject, showNotice } from "../app";
 import { button, h } from "../dom";
+import { slideTo } from "../autonomyLogic";
 import type { Project, UiError } from "../logic";
 import type { Member } from "../room";
+import { spelled } from "../spelledName";
 import { LEVELS, levelName, needsResponsible, requestsLine, settingFor, type AutonomyPerson, type AutonomyView, type Level } from "../agentAutonomyLogic";
 
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
 
 export function autonomyForm(p: Project, cook: string, shown: string): HTMLElement {
   const lead = h("p", { class: "help" }, "Loading…");
-  const level = h("select", { name: "level", "aria-label": `Autonomy for ${shown}` });
+  const level = h("input", { type: "range", class: "autonomy-slider", name: "level", min: "0", max: String(LEVELS.length - 1), step: "1", "aria-label": `Autonomy for ${shown}`, disabled: "" });
+  const levelTitle = h("strong", { class: "autonomy-level" });
+  const follow = h("input", { type: "checkbox", name: "follow", disabled: "" });
+  const followText = h("span", {}, "Follow Settings");
   const responsible = h("input", { type: "checkbox", name: "responsible" });
   const yoloNote = h("label", { class: "yolo-note", hidden: "" }, responsible, ` I stay responsible for what ${shown} runs at YOLO, including other people's requests. I can turn YOLO off at any time.`);
   const people = h("ul", { class: "autonomy-people", "aria-label": "Requests that go ahead" });
@@ -30,18 +36,22 @@ export function autonomyForm(p: Project, cook: string, shown: string): HTMLEleme
   let approves: AutonomyPerson[] = [];
   let members: Member[] = [];
 
-  const choice = () => level.value as Level | "";
+  const choice = (): Level | "" => (follow.checked ? "" : LEVELS[Number(level.value)].key);
+  const place = (l: Level) => slideTo(level, LEVELS.findIndex((x) => x.key === l));
   const draw = () => {
     if (!view) return;
+    const { name } = LEVELS[Number(level.value)];
+    levelTitle.textContent = name;
+    level.setAttribute("aria-valuetext", name);
     yoloNote.hidden = !needsResponsible(view, choice());
     // What is saved now, not the unsaved pick.
-    lead.textContent = requestsLine(view.level, shown, view.approves);
-    people.replaceChildren(...approves.map((a) => h("li", {}, a.name, " ", button("Remove", () => {
+    lead.textContent = requestsLine(view.level, shown, view.approves.map((a) => ({ ...a, name: spelled(a.name) })));
+    people.replaceChildren(...approves.map((a) => h("li", {}, spelled(a.name), " ", button("Remove", () => {
       approves = approves.filter((x) => x.id !== a.id);
       draw();
     }, "btn link"))));
     const open = members.filter((m) => m.admitted && !approves.some((a) => a.id === m.id));
-    pick.replaceChildren(...open.map((m) => h("option", { value: m.id }, m.name)));
+    pick.replaceChildren(...open.map((m) => h("option", { value: m.id }, spelled(m.name))));
     adding.hidden = !open.length;
     none.hidden = !!open.length || !!approves.length;
     undo.disabled = !view.version;
@@ -50,18 +60,20 @@ export function autonomyForm(p: Project, cook: string, shown: string): HTMLEleme
   const show = (v: AutonomyView) => {
     view = v;
     approves = [...v.approves];
-    level.replaceChildren(
-      h("option", { value: "" }, `Follow Settings (${levelName(v.follows)})`),
-      ...LEVELS.map((l) => h("option", { value: l.key }, l.name)),
-    );
-    level.value = v.chosen ?? "";
+    followText.textContent = `Follow Settings (${levelName(v.follows)})`;
+    follow.checked = !v.chosen;
+    place(v.level);
+    level.disabled = follow.disabled = false;
     responsible.checked = false;
     draw();
   };
   const act = async (run: () => Promise<AutonomyView>, done: string) => {
     save.disabled = undo.disabled = true;
     try {
+      const holds = () => JSON.stringify([view?.chosen, view?.approves]);
+      const before = holds();
       show(await run());
+      if (holds() !== before) used("autonomy_changed");
       out.textContent = done;
       showNotice(`${shown}: ${done}`);
     } catch (e) {
@@ -76,15 +88,22 @@ export function autonomyForm(p: Project, cook: string, shown: string): HTMLEleme
         }
       }
       draw();
+    } finally {
+      // The live view's header shows the level from the project's status, which a refused save
+      // may also have found changed.
+      void refreshProject(p.id);
     }
   };
-  level.addEventListener("change", draw);
+  // Moving the slider gives the agent a level of its own.
+  level.addEventListener("input", () => { slideTo(level, Number(level.value)); follow.checked = false; draw(); });
+  follow.addEventListener("change", () => { if (follow.checked && view) place(view.follows); draw(); });
   save.disabled = undo.disabled = true;
   const form = h(
     "form",
     { class: "hire autonomy-form" },
     lead,
-    h("label", {}, h("span", {}, "Level"), level),
+    h("div", {}, levelTitle, level, h("div", { class: "autonomy-levels", "aria-hidden": "true" }, ...LEVELS.map((l) => h("span", {}, l.name)))),
+    h("label", { class: "follow-settings" }, follow, followText),
     yoloNote,
     h("h3", {}, "Requests that go ahead at any level"),
     people,

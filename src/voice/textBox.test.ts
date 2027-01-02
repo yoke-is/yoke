@@ -52,6 +52,22 @@ it("takes its own edits back with Undo, and Redo puts them again", () => {
   expect(heard).toBe(3);
 });
 
+it("writes to the page only when it goes between taking words and not", () => {
+  const box = mount();
+  let writes = 0;
+  const set = box.setAttribute.bind(box);
+  box.setAttribute = (name, value) => { writes++; set(name, value); };
+  box.disabled = false;
+  expect(writes).toBe(0);
+  box.disabled = true;
+  expect(box.getAttribute("contenteditable")).toBe("false");
+  writes = 0;
+  box.disabled = true;
+  expect(writes).toBe(0);
+  box.disabled = false;
+  expect(box.getAttribute("contenteditable")).toBe("plaintext-only");
+});
+
 it("is greyed and takes no words while disabled, and shows its placeholder while empty", () => {
   const box = mount();
   box.placeholder = "Message";
@@ -273,6 +289,21 @@ it("places a caret code moves mid-composition in the composed words, and an edit
   expect(box.value).toBe("abにほ");
 });
 
+it("comes back to where the caret was moved while another app was in front", () => {
+  const box = mount();
+  box.focus();
+  box.value = "See you at 5";
+  box.setSelectionRange(11, 11);
+  // Switching apps leaves the box the page's active element: it only hears that focus went and came.
+  box.dispatchEvent(new FocusEvent("blur"));
+  const text = box.firstChild!;
+  document.getSelection()!.collapse(text, 12);
+  document.dispatchEvent(new Event("selectionchange"));
+  box.dispatchEvent(new FocusEvent("focus"));
+  expect(document.getSelection()!.anchorOffset).toBe(12);
+  expect([box.selectionStart, box.selectionEnd]).toEqual([12, 12]);
+});
+
 it("reads the caret of a composition that commits after focus left", () => {
   const box = mount();
   box.value = "cd";
@@ -292,4 +323,20 @@ it("reads the caret of a composition that commits after focus left", () => {
   expect(box.value).toBe("cd日本");
   box.setRangeText("?");
   expect(box.value).toBe("cd日本?");
+});
+
+it("keeps the caret after a letter still being composed when the window goes and comes back", () => {
+  const box = mount();
+  box.value = "caf";
+  box.focus();
+  box.dispatchEvent(new CompositionEvent("compositionstart"));
+  const text = box.firstChild as Text;
+  text.data = "café";
+  getSelection()!.collapse(text, 4);
+  // Switching apps leaves the box the page's active element: it only hears that focus went and came.
+  box.dispatchEvent(new FocusEvent("blur"));
+  box.dispatchEvent(new FocusEvent("focus"));
+  expect([getSelection()!.anchorNode, getSelection()!.anchorOffset]).toEqual([text, 4]);
+  box.dispatchEvent(new CompositionEvent("compositionend"));
+  expect([box.value, box.selectionStart, box.selectionEnd]).toEqual(["café", 4, 4]);
 });

@@ -43,7 +43,7 @@ try {
     const style = await page.locator(".command-results h2").first().evaluate((h) => getComputedStyle(h).textTransform);
     check(style === "none", "section titles are in sentence case, not upper case");
   }
-  check(errors.length === 0, `no page errors${errors.length ? `: ${errors.join("; ")}` : ""}`);
+  if (errors.length) { console.log(`page errors: ${errors.join("; ")}`); failed = true; }
 } finally {
   await browser.close();
 }

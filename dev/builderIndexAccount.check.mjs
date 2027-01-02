@@ -53,7 +53,7 @@ try {
 
   // Forgotten: back to empty and off.
   await section.locator(".builder-index-forget").click();
-  await page.getByText("Turned off. Your Builder Index username and API key are gone from this Mac.").waitFor();
+  await page.getByText("Turned off. Your Builder Index username and API key are gone from this Mac. Reports already sent stay on the Builder Index.").waitFor();
   assert.equal(await user.inputValue(), "");
   assert.equal(await box.isChecked(), false);
   assert.equal(await section.locator(".builder-index-forget").count(), 0);

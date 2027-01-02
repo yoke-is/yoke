@@ -3,6 +3,7 @@ import { call, render, setView } from "../app";
 import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
 import { initials } from "../memberAvatarsLogic";
+import { spelled } from "../spelledName";
 import { askPublic } from "./askPublic";
 import { icon } from "./icons";
 import { productPeople, readLinks, type People } from "./productPeople";
@@ -67,6 +68,19 @@ async function setVisibility(pr: Product, s: Shelf, access: "public" | "permissi
   if (failed) { s.error = failed; render(); }
 }
 
+/** Private: only the project's members from now on, with the panel open to let others in. */
+function goPrivate(pr: Product, s: Shelf) {
+  const key = productKey(pr);
+  if (s.open !== key) {
+    s.open = key;
+    s.people = undefined;
+  }
+  if (pr.visibility === "private") render();
+  else void setVisibility(pr, s, "permissioned");
+  // The choice isn't there while its links are read.
+  [".shipped-way", ".shipped-add input", ".side-panel-close"].some((control) => focusInPanel(control));
+}
+
 /** Private | Public, pressed as the relay answers (neither while it's asked again), or the question
  *  before `pr` goes public. `place` is where this copy is drawn; `home` has focus when the switch
  *  can't take it. */
@@ -79,27 +93,28 @@ function visibility(pr: Product, s: Shelf, place: "tile" | "panel", home: string
   });
   const hint = switchHint(pr);
   const side = (value: "private" | "public", face: (Node | string)[], act: () => void, next: string) => {
-    const b = focusKeyed(button(face, () => { if (pr.visibility !== value) act(); }, ""), `${at}:${value}`, next);
+    const b = focusKeyed(button(face, act, ""), `${at}:${value}`, next);
     b.disabled = s.loading || !pr.can_switch;
     if (hint) b.title = hint;
     b.setAttribute("aria-pressed", String(!s.loading && pr.visibility === value));
     return b;
   };
   return h("div", { class: "modes shipped-visibility", role: "group", "aria-label": "Visibility" },
-    side("private", [icon(Lock, 14), "Private"], () => void setVisibility(pr, s, "permissioned"), home),
-    side("public", [icon(Globe, 14), "Public"], () => { s.asking = at; render(); }, `${at}:cancel`));
+    side("private", [icon(Lock, 14), "Private"], () => goPrivate(pr, s), home),
+    side("public", [icon(Globe, 14), "Public"], () => { if (pr.visibility !== "public") { s.asking = at; render(); } }, `${at}:cancel`));
 }
 
 /** Open the product's page. A private one opens through the host's own one-use link: its bare
  *  address would ask them to sign in. */
 function goTo(pr: Product, s: Shelf) {
   if (pr.visibility !== "private" || pr.state !== "live") return void call("open_url", { url: pr.url }).catch(() => {});
-  const failed = `Couldn't open ${pr.name}. Sign in and try again.`;
+  const failed = `Couldn't open ${pr.name}. Log in and try again.`;
   const say = (error?: string) => { s.error = error; render(); };
   void call("site_preview_open", { id: pr.id }).then(() => { if (s.error === failed) say(); }, () => say(failed));
 }
 
-function builder(name: string | null): HTMLElement | null {
+function builder(recorded: string | null): HTMLElement | null {
+  const name = spelled(recorded ?? "");
   return name ? h("span", { class: "shipped-by" }, h("span", { class: "member-avatar", role: "img", "aria-label": name, title: name }, initials(name)), name) : null;
 }
 
@@ -198,7 +213,7 @@ export function shippedView(p: Project): HTMLElement {
   let body: HTMLElement;
   if (shelf.error && !list.length) body = h("p", { class: "shipped-note", role: "alert" }, shelf.error);
   else if (!list.length && shelf.loading) body = h("ul", { class: "shipped-grid", "aria-busy": "true" }, h("li", { class: "shipped-tile loading" }, h("div", { class: "shipped-thumb none" }), h("p", {}, "Checking…")));
-  else if (!list.length) body = h("p", { class: "shipped-note" }, "Nothing shipped yet. ", button("Deploy", () => setView("deploy"), "link"), " puts it out.");
+  else if (!list.length) body = h("p", { class: "shipped-note" }, "Nothing shipped yet. ", button("Ship", () => setView("deploy"), "link"), " puts it out.");
   else body = h("div", {},
     shelf.error ? h("p", { class: "shipped-note", role: "alert" }, shelf.error) : null,
     h("ul", { class: "shipped-grid", ...(shelf.loading ? { "aria-busy": "true" } : {}) }, ...list.map((pr) => tile(pr, shelf, now))));

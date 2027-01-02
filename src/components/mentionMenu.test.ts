@@ -77,7 +77,8 @@ describe("the composer's @ menu", () => {
     const { type, groups, rows } = await load();
     await type("@");
     expect(groups()).toEqual(["People", "Agents", "Chats", "Epics", "Tasks", "Library", "Memories", "Projects"]);
-    expect(rows()).toEqual(expect.arrayContaining(["#General Chat", "@epic-msd7 Epic", "@task-msd7.1 Task", "Roadmap notes Pasted text · Yesterday", "Ship the weekly build on Fridays Memory", "Site Project · @Sitey"]));
+    expect(rows()).toEqual(expect.arrayContaining(["#General Chat", "@epic-msd7 Epic", "@task-msd7.1 Task", "Roadmap notes Pasted text · Yesterday", "Ship the weekly build on Fridays", "Site"]));
+    expect(rows().join("\n")).not.toMatch(/Memory|Project ·|person here/);
     expect(document.querySelectorAll(".mentions .mention-row svg.icon")).toHaveLength(document.querySelectorAll(".mentions .mention-row").length);
   });
 
@@ -208,6 +209,22 @@ describe("the composer's @ menu", () => {
     expect(hidden()).toBe(true);
   });
 
+  it("points the box at the chosen row, and lets go when the draft is sent with no input event", async () => {
+    const { box, type } = await load();
+    const row = () => document.getElementById(box.getAttribute("aria-activedescendant") ?? "");
+    await type("@ma");
+    const before = row()?.id;
+    await type("@road");
+    // Another row in the same place is another one to a screen reader.
+    expect(row()?.textContent).toContain("Roadmap notes");
+    expect(row()?.id).not.toBe(before);
+    // Voice sends by itself, the box still focused.
+    box.value = "";
+    box.dispatchEvent(new Event("yoke:draft-replaced"));
+    expect(document.querySelector<HTMLElement>(".mentions")!.hidden).toBe(true);
+    expect(["role", "aria-multiline", "aria-expanded", "aria-controls", "aria-activedescendant"].map((a) => box.getAttribute(a))).toEqual(["textbox", "true", null, null, null]);
+  });
+
   it("closes on Esc, and Esc does nothing else while it is open", async () => {
     const { type, key } = await load();
     await type("@road");
@@ -215,6 +232,18 @@ describe("the composer's @ menu", () => {
     expect(document.querySelector<HTMLElement>(".mentions")!.hidden).toBe(true);
     expect(esc.defaultPrevented).toBe(true);
     expect(key("Escape").defaultPrevented).toBe(false);
+  });
+
+  it("tells two projects of one name apart by the handle each inserts", async () => {
+    const twin = { ...site, id: "s2", folder: "/site2", kitchen: { host: "local", name: "site2" }, chief: "Sitey2" };
+    app.state.projects.push(twin);
+    try {
+      const { type } = await load();
+      await type("@site");
+      expect([...document.querySelectorAll('.mentions .mention-row[data-kind="projects"]')].map((li) => li.textContent)).toEqual(["Site @Sitey", "Site @Sitey2"]);
+    } finally {
+      app.state.projects.pop();
+    }
   });
 
   it("offers a guest no memories or other projects", async () => {

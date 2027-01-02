@@ -340,10 +340,10 @@ impl Threads {
                 }
                 let quoted = format!("Agent request from {}: {}", from.name, text);
                 let told = if to.session {
-                    let notice = crate::bridge::cancel_notice(message, &quoted, None);
+                    let notice = crate::bridge::cancel_notice(message, &quoted, None, None);
                     crate::session_inbox::cancel(bridge, &target, &to.name, message, &notice)
                 } else {
-                    bridge.cancel_to_sous(&target, message, &quoted, cook)
+                    bridge.cancel_to_sous(&target, message, &quoted, cook, None)
                 };
                 let confirmed = told.is_ok();
                 crate::store::write_json(&self.cancellation_path(message), &confirmed)?;
@@ -422,6 +422,8 @@ mod tests {
                 at: 1,
                 file: "shot.md".into(),
                 text: image,
+                by_concierge: false,
+                answers: None,
             }],
         )
         .unwrap();
@@ -629,6 +631,49 @@ mod tests {
     }
 
     #[test]
+    fn a_resend_that_fails_tells_the_host_once_when_its_sender_cant_be_told() {
+        let resend = |(rig, p, t, id): &(Rig, Project, Threads, String)| {
+            let act = AgentAction::Resend;
+            t.agent_action(&rig.bridge, &p.id, id, act, true, true, &|| true)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
+        let untold = "the resend was not delivered and its sender could not be told";
+        // Neither the look at the recipient nor a ticket works.
+        let down = "  peek|ticket) echo 'no running kitchen' >&2; exit 1 ;;";
+        let case = setup();
+        let (rig, p, t, id) = &case;
+        uncertain(t, id);
+        rig.kitchen_cases(down);
+        assert_eq!(resend(&case).unwrap_err(), untold);
+        // The first request, then the notice to AD. A second press sends nothing.
+        assert_eq!(tickets(rig), 2);
+        resend(&case).unwrap();
+        assert_eq!(tickets(rig), 2);
+        let again = state(t, p, id).resend_id.unwrap();
+        assert_eq!(state(t, p, &again).state, "finished");
+
+        // A session hears through its inbox instead.
+        for blocked in [false, true] {
+            let (rig, p, t, _) = session_setup();
+            let out = rig.dir.path().join(".yoke/outbox").join(&p.id);
+            let ask = r#"{"from":"Dragon","text":"@AP check the site"}"#;
+            fs::write(out.join("s.md"), format!("{}\n{ask}", agent::MARKER)).unwrap();
+            let sent = t.outbox(&rig.bridge, &p.id).unwrap().agent_requests;
+            let id = sent.last().unwrap().id.clone();
+            uncertain(&t, &id);
+            rig.kitchen_cases(down);
+            if blocked {
+                let sessions = rig.dir.path().join(".yoke/sessions");
+                fs::remove_dir_all(&sessions).unwrap();
+                fs::write(&sessions, "").unwrap();
+            }
+            let told = resend(&(rig, p, t, id));
+            assert_eq!(told.err().as_deref(), blocked.then_some(untold));
+        }
+    }
+
+    #[test]
     fn a_settled_cancellation_is_read_once_not_on_every_poll() {
         let (rig, p, t, id) = setup();
         t.agent_action(
@@ -687,12 +732,11 @@ mod tests {
     fn cancellation_is_durable_before_the_notice_leaves() {
         let (rig, p, t, id) = setup();
         let marker = rig.dir.path().join("reserved-before-notice");
-        let hook = format!(
-            r#"case " $* " in *" --notice "*) grep -q '"type":"cancelled"' {} && touch {} ;; esac"#,
+        rig.kitchen_cases(&format!(
+            r#"  ticket) case " $* " in *" --notice "*) grep -q '"type":"cancelled"' {} && touch {} ;; esac; exit 99 ;;"#,
             quote(&t.path(&p.id)),
             quote(&marker)
-        );
-        fs::write(rig.dir.path().join("ticket-hook"), hook).unwrap();
+        ));
         t.agent_action(
             &rig.bridge,
             &p.id,

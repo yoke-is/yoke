@@ -1,13 +1,16 @@
 //! Moves a project's tasks and memories from bd on its creator's Mac to the project server, once, and from then on
 //! keeps bd there as a read-only copy of the server's log. bd refuses direct writes; what gets into it
 //! some other way is put back to what the server says, and named. The app doesn't move a project
-//! yet; it uses only [`moved`] and [`remember`], so agents save memories once one has moved.
+//! yet; for one that has moved, it keeps bd's copy current (`bd_mirror`) and sends the Board's
+//! writes ([`board`]) and agents' memories ([`remember`]) to the server.
 
 use crate::exec::{self, Spec};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+pub mod board;
 
 const BD_TIMEOUT: Duration = Duration::from_secs(180);
 const SERVER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -47,30 +50,61 @@ const FIELDS: &[&str] = &[
     "started_at",
     "closed_at",
 ];
-/// What bd exports that isn't kept: `owner` is an email address, and the rest bd works out.
+/// What bd exports that isn't kept: `owner` is an email address, `ephemeral` and `wisp_type` say when
+/// bd may delete a task, which the server never does, and the rest bd works out.
 const LEFT_OUT: &[&str] = &[
     "_type",
     "id",
     "owner",
+    "ephemeral",
+    "wisp_type",
     "dependencies",
     "comments",
     "dependency_count",
     "dependent_count",
     "comment_count",
 ];
+/// bd's own records, which its plain export leaves out: made with `--ephemeral`, they aren't tasks.
+const BDS_OWN: &[&str] = &["agent", "role", "message"];
 /// Set when a task is made. bd never changes them, so a copy isn't compared by them.
 const MADE: &[&str] = &["created_at", "created_by"];
 
 /// The project server's API for one project.
 pub trait Server {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal>;
+
+    /// The id of the person it is asked as, when that is known.
+    fn person(&self) -> Option<String> {
+        None
+    }
 }
 
-/// Why the server didn't do something: its own code for it, or none when it couldn't be asked.
+/// Why the server didn't do something: its own code for it (`http_NNN` when it answered with a
+/// status but named none), or none when it couldn't be asked or its answer couldn't be read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refusal {
     pub code: Option<String>,
     pub why: String,
+}
+
+impl Refusal {
+    /// Whether the server answered a write with something Yoke couldn't read, so it has settled
+    /// the write one way or the other and nobody here knows which.
+    pub(crate) fn unread(&self) -> bool {
+        self.code.is_none() && self.why == UNREAD_WRITE
+    }
+
+    /// Whether the server may have made the write it was sent all the same: no answer came, or none
+    /// that says. Only for a write: a read that got no answer changed nothing.
+    pub(crate) fn maybe_done(&self) -> bool {
+        self.unread()
+            || self.code.is_none() && [NO_ANSWER, UNSURE].iter().any(|s| self.why.starts_with(s))
+    }
+}
+
+/// Whether `why` says the server gave no answer at all, after every try.
+pub(crate) fn no_answer(why: &str) -> bool {
+    [NO_ANSWER, NOT_SENT].iter().any(|s| why.starts_with(s))
 }
 
 impl From<Refusal> for String {
@@ -79,9 +113,24 @@ impl From<Refusal> for String {
     }
 }
 
+/// Said when the server doesn't take the sign-in Yoke sent.
+pub(crate) const SIGN_IN_AGAIN: &str =
+    "The project server didn't accept your sign-in. Sign out, log in again, then try again.";
+
+/// How a refusal starts when no answer came: the server may still have done what was asked.
+const NO_ANSWER: &str = "Yoke can't reach the project server";
+
+/// How a write's refusal starts when no try got as far as sending it.
+const NOT_SENT: &str = "Yoke couldn't connect to the project server";
+
+/// How a refusal starts when an answer came that doesn't say whether an earlier send was taken.
+const UNSURE: &str = "The project server may have done that already";
+
 /// One project on the relay at `relay`, asked with the signed-in person's token.
 pub struct Project {
     url: String,
+    /// The server `url` is on: the one the token is asked for.
+    relay: String,
     token: crate::relay::Token,
 }
 
@@ -89,12 +138,36 @@ impl Project {
     pub fn new(relay: &str, room: &str, token: crate::relay::Token) -> Project {
         Project {
             url: format!("{}/api/projects/{room}", relay.trim_end_matches('/')),
+            relay: relay.trim_end_matches('/').to_string(),
             token,
         }
     }
 }
 
+/// Said when the server answered a write and its answer couldn't be read.
+pub(crate) const UNREAD_WRITE: &str =
+    "Yoke couldn't read the project server's answer, so it can't tell whether that change was made.";
+
+/// What the person is told when the server answered and its answer couldn't be read. A write may
+/// have been made, so these words don't say it failed ([`Refusal::maybe_done`]).
+fn unreadable(method: &str) -> &'static str {
+    if method == "GET" {
+        "Yoke couldn't read the project server's answer. Try again in a moment."
+    } else {
+        UNREAD_WRITE
+    }
+}
+
+/// A 4xx that says "ask again later" (a timeout, too early, too many requests) rather than no.
+fn retried(status: u16) -> bool {
+    matches!(status, 408 | 425 | 429)
+}
+
 impl Server for Project {
+    fn person(&self) -> Option<String> {
+        crate::auth::sub_claim(&(self.token)(&self.relay).ok()?)
+    }
+
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         let unasked = |why: String| Refusal { code: None, why };
         let agent = ureq::AgentBuilder::new().timeout(SERVER_TIMEOUT).build();
@@ -106,10 +179,20 @@ impl Server for Project {
             }
             b
         });
+        let writes = method != "GET";
         let mut tries = 0;
+        // Whether a try sent the write, so it may have been taken whatever stops the next one.
+        let mut sent = false;
+        let unsure = |why: &str| unasked(format!("{UNSURE}. {why}"));
         loop {
             tries += 1;
-            let token = (self.token)().map_err(unasked)?;
+            let token = (self.token)(&self.relay).map_err(|why| {
+                if sent {
+                    unsure(&why)
+                } else {
+                    unasked(why)
+                }
+            })?;
             let request = agent
                 .request(method, &format!("{}{path}", self.url))
                 .set("Authorization", &format!("Bearer {token}"));
@@ -118,26 +201,53 @@ impl Server for Project {
                 None => request.call(),
             };
             let failed = match answer {
-                Ok(r) => return r.into_json().map_err(|e| unasked(e.to_string())),
-                Err(ureq::Error::Status(code, r)) if code < 500 => {
+                Ok(r) => {
+                    return r.into_json().map_err(|e| {
+                        crate::applog::write(&format!(
+                            "the project server's answer to {method} {path} couldn't be read: {e}"
+                        ));
+                        unasked(unreadable(method).into())
+                    })
+                }
+                Err(ureq::Error::Status(401, _)) if sent => {
+                    return Err(unsure(SIGN_IN_AGAIN));
+                }
+                // The sign-in wasn't taken: like being signed out, the server wasn't asked.
+                Err(ureq::Error::Status(401, _)) => {
+                    return Err(unasked(SIGN_IN_AGAIN.into()));
+                }
+                // A timeout or a busy server is worth asking again, like a 5xx.
+                Err(ureq::Error::Status(code, r)) if code < 500 && !retried(code) => {
                     let said: Value = r.into_json().unwrap_or_default();
                     let named = said["task"].as_str().map(|t| format!(" for {t}"));
                     let error = said["error"].as_str().unwrap_or("no reason given");
+                    // It answered, so it has a code even when its body names none.
+                    let named_code = said["error"].as_str().map(str::to_string);
                     return Err(Refusal {
-                        code: said["error"].as_str().map(str::to_string),
+                        code: Some(named_code.unwrap_or_else(|| format!("http_{code}"))),
                         why: format!(
                             "The project server refused ({code} {error}){}.",
                             named.unwrap_or_default()
                         ),
                     });
                 }
-                Err(ureq::Error::Status(code, _)) => format!("it answered {code}"),
-                Err(ureq::Error::Transport(t)) => t.kind().to_string(),
+                Err(ureq::Error::Status(code, _)) => {
+                    sent = writes;
+                    format!("it answered {code}")
+                }
+                Err(ureq::Error::Transport(t)) => {
+                    // These two come before the request is written.
+                    let connected = !matches!(
+                        t.kind(),
+                        ureq::ErrorKind::Dns | ureq::ErrorKind::ConnectionFailed
+                    );
+                    sent |= writes && connected;
+                    t.kind().to_string()
+                }
             };
             if tries == 3 {
-                return Err(unasked(format!(
-                    "Yoke can't reach the project server: {failed}."
-                )));
+                let start = if writes && !sent { NOT_SENT } else { NO_ANSWER };
+                return Err(unasked(format!("{start}: {failed}.")));
             }
             std::thread::sleep(Duration::from_secs(tries));
         }
@@ -180,7 +290,9 @@ impl Bd {
     fn write(&self, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
         let mut all = vec!["--readonly=false", "--sandbox", "--actor", "yoke"];
         all.extend(args);
-        self.run(&all, stdin)
+        let said = self.run(&all, stdin);
+        crate::beads::wrote(&self.folder);
+        said
     }
 
     fn export(&self) -> Result<Held, String> {
@@ -205,6 +317,100 @@ impl Bd {
             tasks.insert(task.id.clone(), task);
         }
         Ok((tasks, memories))
+    }
+
+    /// The tasks made with `--ephemeral`, which bd's plain export and its lists leave out, and the ids
+    /// of the other records made so, which aren't tasks.
+    fn ephemeral(&self) -> Result<(BTreeMap<String, Task>, BTreeSet<String>), String> {
+        let (mut tasks, mut others) = (BTreeMap::new(), BTreeSet::new());
+        for line in self.run(&["export", "--all"], None)?.lines() {
+            if !line.trim_start().starts_with('{') {
+                continue;
+            }
+            let row: Row = serde_json::from_str(line).map_err(|e| format!("bd export: {e}"))?;
+            let is = |k: &str| row.get(k) == Some(&Value::Bool(true));
+            let kind = row.get("issue_type").and_then(Value::as_str);
+            if !is("ephemeral") {
+                continue;
+            }
+            if is("is_template") || kind.is_some_and(|k| BDS_OWN.contains(&k)) {
+                others.extend(row.get("id").and_then(Value::as_str).map(str::to_string));
+                continue;
+            }
+            let task = Task::from_bd(row)?;
+            tasks.insert(task.id.clone(), task);
+        }
+        Ok((tasks, others))
+    }
+
+    /// The ids of the ordinary records that aren't tasks, which don't move. `export --all` can't say:
+    /// it gives only the ephemeral one of two records under one id.
+    fn hidden(&self) -> Result<BTreeSet<String>, String> {
+        let bad = |e| format!("bd's hidden records: {e}");
+        let infra = self.run(&["export", "--include-infra"], None)?;
+        let infra = infra.lines().filter(|l| l.trim_start().starts_with('{'));
+        let mut rows: Vec<Value> =
+            (infra.map(serde_json::from_str).collect::<Result<_, _>>()).map_err(bad)?;
+        rows.retain(|r| {
+            r["issue_type"]
+                .as_str()
+                .is_some_and(|k| BDS_OWN.contains(&k))
+        });
+        let list = [
+            "list",
+            "--include-templates",
+            "--all",
+            "--limit",
+            "0",
+            "--json",
+        ];
+        let listed: Vec<Value> = serde_json::from_str(&self.run(&list, None)?).map_err(bad)?;
+        rows.extend(listed.into_iter().filter(|r| r["is_template"] == true));
+        Ok((rows.iter().filter_map(|r| r["id"].as_str()))
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// Everything that moves: what `export` gives, and the tasks it leaves out. bd before 1.4 took an
+    /// ordinary and an ephemeral record under one id, gives each the other's comments, and an upgrade
+    /// keeps both, so that is refused.
+    fn all(&self) -> Result<Held, String> {
+        let (tasks, memories) = self.export()?;
+        let (mut all, others) = self.ephemeral()?;
+        let hidden = match all.is_empty() {
+            true => BTreeSet::new(),
+            false => self.hidden()?,
+        };
+        let shared: Vec<&str> = (tasks.keys())
+            .filter(|id| others.contains(*id) || all.contains_key(*id))
+            .chain(hidden.iter().filter(|id| all.contains_key(*id)))
+            .map(String::as_str)
+            .collect();
+        if !shared.is_empty() {
+            return Err(format!(
+                "bd has both an ordinary and an ephemeral record under the same id: {}. Nothing was moved. Leave one under each id, then try again.",
+                few(&shared)
+            ));
+        }
+        if !all.is_empty() && !self.keeps_ephemeral()? {
+            let ids: Vec<&str> = all.keys().map(String::as_str).collect();
+            return Err(format!(
+                "This bd can't make a task created with --ephemeral an ordinary one: {}. Nothing was moved. Update bd, then try again.",
+                few(&ids)
+            ));
+        }
+        all.extend(tasks);
+        Ok((all, memories))
+    }
+
+    /// Whether `update --persistent` makes an ephemeral task an ordinary one. Before 1.4 bd keeps it
+    /// among the ephemeral ones, where no import reaches it any more.
+    fn keeps_ephemeral(&self) -> Result<bool, String> {
+        let said = self.run(&["version"], None)?;
+        let version = said.lines().find_map(|l| l.strip_prefix("bd version "));
+        let mut parts = version.unwrap_or_default().split(['.', ' ']);
+        let mut next = || parts.next().and_then(|n| n.parse::<u32>().ok());
+        Ok(next().zip(next()).is_some_and(|v| v >= (1, 4)))
     }
 
     /// Every status bd takes: its own and any the project configured.
@@ -355,7 +561,7 @@ impl Task {
         .tidy())
     }
 
-    /// A task the server sent. `names` are its members', whose ids it may have for who made a task.
+    /// A task the server sent. `names` are of its people, those who left too, whose ids it may have for who made a task.
     fn from_server(row: &Value, names: &BTreeMap<String, String>) -> Result<Task, String> {
         let mut fields = row
             .as_object()
@@ -528,10 +734,20 @@ pub fn import(bd: &Bd, server: &dyn Server) -> Result<Moved, String> {
     }
 }
 
+/// Whether an import finished, so the project is the server's. bd's own read-only line can't say: it
+/// is there from the import's start, and stays when the end of one couldn't be learned.
+pub(crate) fn finished(server: &dyn Server) -> Result<bool, String> {
+    match server.ask("GET", "/import?after=0", None) {
+        Ok(_) => Ok(false),
+        Err(r) if r.code.as_deref() == Some("tasks_on_server") => Ok(true),
+        Err(r) => Err(r.why),
+    }
+}
+
 /// Sends every task and memory to the server and compares what it holds with bd. Returns its counts of them.
 fn bring(bd: &Bd, server: &dyn Server) -> Result<Value, String> {
     let as_sent = |(key, text): (&String, &String)| json!({ "key": key, "text": text });
-    let (tasks, memories) = bd.export()?;
+    let (tasks, memories) = bd.all()?;
     let tasks: Vec<Value> = tasks.values().map(Task::to_send).collect();
     let memories: Vec<Value> = memories.iter().map(as_sent).collect();
     let mut held = json!({});
@@ -563,7 +779,7 @@ fn bring(bd: &Bd, server: &dyn Server) -> Result<Value, String> {
         }
         after = page["next"].clone();
     }
-    let (here, memories) = bd.export()?;
+    let (here, memories) = bd.all()?;
     let here: BTreeMap<String, Value> = here
         .iter()
         .map(|(id, t)| (id.clone(), t.to_send()))
@@ -645,37 +861,57 @@ pub struct Mirrored {
     /// Tasks bd was sent the server's version of but didn't take as it was, such as one linked to a
     /// task bd doesn't have.
     pub not_taken: Vec<String>,
+    /// Why bd, written, still doesn't match the server, if it doesn't. What was found above holds.
+    pub error: Option<String>,
 }
 
 /// Makes bd say what the server says. `since` is the newest event bd has from last time.
-pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, String> {
+pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, NotMirrored> {
     mirror_while(bd, server, since, &|| true)
 }
 
-/// Why a [`mirror_while`] ended early.
-pub const STOPPED: &str = "Everything was stopped before bd was brought up to date.";
+/// Why a [`mirror_while`] didn't bring bd up to date.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NotMirrored {
+    /// Everything was stopped first, so bd wasn't written.
+    Stopped,
+    /// What went wrong, as the host reads it.
+    Failed(String),
+}
 
-/// [`mirror`], ending with [`STOPPED`] once `go_on` says to stop: before each task, before the
-/// memories are read, and once more before bd is written, which happens only after everything was
-/// read, so a mirror that stops writes nothing to bd.
+impl From<String> for NotMirrored {
+    fn from(why: String) -> Self {
+        NotMirrored::Failed(why)
+    }
+}
+
+impl From<&str> for NotMirrored {
+    fn from(why: &str) -> Self {
+        NotMirrored::Failed(why.into())
+    }
+}
+
+impl From<Refusal> for NotMirrored {
+    fn from(r: Refusal) -> Self {
+        NotMirrored::Failed(r.why)
+    }
+}
+
+/// [`mirror`], ending with [`NotMirrored::Stopped`] once `go_on` says to stop: before each task,
+/// before the memories are read, and once more before bd is written, which happens only after
+/// everything was read, so a mirror that stops writes nothing to bd.
 pub fn mirror_while(
     bd: &Bd,
     server: &dyn Server,
     since: u64,
     go_on: &dyn Fn() -> bool,
-) -> Result<Mirrored, String> {
+) -> Result<Mirrored, NotMirrored> {
     bd.lock()?;
     let mut done = Mirrored {
         seq: since,
         ..Default::default()
     };
-    let members = server.ask("GET", "/members", None)?;
-    let names: BTreeMap<String, String> = members["members"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|m| Some((m["id"].as_str()?.into(), m["name"].as_str()?.into())))
-        .collect();
+    let names = crate::project_chat::names(&server.ask("GET", "/members", None)?);
 
     let mut comments: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut forgotten = BTreeSet::new();
@@ -715,6 +951,9 @@ pub fn mirror_while(
         .ok_or("The project server sent tasks Yoke can't read.")?;
     let (here, remembered) = bd.export()?;
     let statuses = bd.statuses()?;
+    // Read once a task isn't among bd's ordinary ones.
+    let mut ephemeral: Option<BTreeMap<String, Task>> = None;
+    let mut to_keep = Vec::new();
     let mut rows = String::new();
     let mut wanted = Vec::new();
     let mut known = BTreeSet::new();
@@ -722,7 +961,7 @@ pub fn mirror_while(
     let mut prepared = Vec::new();
     for row in sent {
         if !go_on() {
-            return Err(STOPPED.into());
+            return Err(NotMirrored::Stopped);
         }
         let task = Task::from_server(row, &names)?;
         known.insert(task.id.clone());
@@ -733,7 +972,21 @@ pub fn mirror_while(
                 continue;
             }
         }
-        let held = here.get(&task.id);
+        let mut held = here.get(&task.id);
+        // One made with `--ephemeral`: bd takes no ordinary task beside it, so it becomes one.
+        let made_ephemeral = held.is_none() && {
+            if ephemeral.is_none() {
+                ephemeral = Some(match bd.keeps_ephemeral()? {
+                    true => bd.ephemeral()?.0,
+                    false => BTreeMap::new(),
+                });
+            }
+            held = ephemeral.as_ref().and_then(|e| e.get(&task.id));
+            held.is_some()
+        };
+        if made_ephemeral {
+            to_keep.push(task.id.clone());
+        }
         let differs = !held.is_some_and(|h| h.same(&task));
         let mut said = comments.remove(&task.id).unwrap_or_default();
         let has = |c: &Value| held.is_some_and(|h| h.comments.iter().any(|h| same_comment(h, c)));
@@ -756,7 +1009,8 @@ pub fn mirror_while(
                 .filter(|c| !has(c))
                 .collect();
         }
-        if !differs && said.is_empty() {
+        // Making it ordinary may date it as changed, so it is written even when it is the same.
+        if !differs && said.is_empty() && !made_ephemeral {
             continue;
         }
         own_ids(&task.id, &mut said, &here);
@@ -778,7 +1032,7 @@ pub fn mirror_while(
     done.only_in_bd = here.into_keys().filter(|id| !known.contains(id)).collect();
 
     if !go_on() {
-        return Err(STOPPED.into());
+        return Err(NotMirrored::Stopped);
     }
     let sent = server.ask("GET", "/memories", None)?;
     let sent = sent["memories"]
@@ -810,7 +1064,10 @@ pub fn mirror_while(
         }
     }
     if !go_on() {
-        return Err(STOPPED.into());
+        return Err(NotMirrored::Stopped);
+    }
+    for id in &to_keep {
+        bd.write(&["update", "--persistent", "--", id], None)?;
     }
     for (held, task) in &prepared {
         prepare(bd, held, task)?;
@@ -835,8 +1092,9 @@ pub fn mirror_while(
         .filter(|(key, text)| remembered.get(*key) != Some(*text))
         .map(|(key, _)| key.as_str())
         .collect();
+    // bd was written: what this pass found holds, beside why bd still differs.
     if !wrong.is_empty() {
-        return Err(format!(
+        done.error = Some(format!(
             "bd didn't take the project server's version of {}.",
             few(&wrong)
         ));
@@ -905,7 +1163,7 @@ fn versions(task: &Value, names: &BTreeMap<String, String>) -> Result<Vec<Task>,
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ` for epoch milliseconds, as bd writes a time.
-fn utc(ms: u64) -> String {
+pub(crate) fn utc(ms: u64) -> String {
     let (y, mo, d) = crate::said::civil((ms / 86_400_000) as i64);
     let s = ms / 1000 % 86_400;
     format!(
@@ -951,43 +1209,66 @@ pub fn moved(folder: &Path) -> bool {
         .is_ok_and(|c| c.lines().any(|l| l.trim_end() == LOCK))
 }
 
-/// The server of `project`, whose room this Mac keeps, asked with the signed-in person's token.
-pub fn server_for(dir: &Path, project: &str) -> Result<Project, String> {
-    #[derive(serde::Deserialize)]
-    struct Saved {
-        relay: String,
-        room: String,
-    }
-    let saved = crate::store::read_json::<Saved>(&crate::room::path(dir, project))
+#[derive(serde::Deserialize)]
+struct SavedRoom {
+    relay: String,
+    room: String,
+}
+
+fn saved_room(dir: &Path, project: &str) -> Option<SavedRoom> {
+    crate::store::read_json::<SavedRoom>(&crate::room::path(dir, project))
         .ok()
         .flatten()
-        .ok_or("This Mac doesn't keep the project's room, so Yoke can't reach its server.")?;
+}
+
+/// The id of the room this Mac keeps for `project`, whose log its server is.
+pub fn room_of(dir: &Path, project: &str) -> Option<String> {
+    saved_room(dir, project).map(|s| s.room)
+}
+
+/// The server of `project`, whose room this Mac keeps, asked with the signed-in person's token.
+pub fn server_for(dir: &Path, project: &str) -> Result<Project, String> {
+    let saved = saved_room(dir, project).ok_or(
+        "This Mac doesn't keep this project's sharing details, so Yoke can't reach its server.",
+    )?;
     if !crate::relay::trusted(&saved.relay, &crate::relay::base()) {
         return Err(crate::rooms::UNTRUSTED.into());
     }
-    let token: crate::relay::Token =
-        std::sync::Arc::new(|| crate::auth::access_token().map_err(|e| e.to_string()));
-    Ok(Project::new(&saved.relay, &saved.room, token))
+    Ok(Project::new(
+        &saved.relay,
+        &saved.room,
+        crate::relay::clerk_token(),
+    ))
 }
 
-/// Saves `text` under `key` on the project server for `agent`, or forgets the memory under `key`
-/// when `text` is none. `id` names the write, so the same request sent again is run once.
+/// Saves `text` under `key` on the project server for `agent` (none for the person signed in), or
+/// forgets the memory under `key` when `text` is none. `id` names the write, so the same request
+/// sent again is run once. A refusal keeps the server's code, so a caller can tell one it named
+/// from no answer at all.
 pub fn remember(
     server: &dyn Server,
     id: &str,
-    agent: &str,
+    agent: Option<&str>,
     key: &str,
     text: Option<&str>,
-) -> Result<(), String> {
-    let body = json!({ "id": id, "agent": agent, "key": key, "text": text });
+) -> Result<(), Refusal> {
+    let mut body = json!({ "id": id, "key": key, "text": text });
+    if let Some(agent) = agent {
+        body["agent"] = json!(agent);
+    }
     match server.ask("POST", "/memories", Some(body)) {
         Ok(_) => Ok(()),
-        Err(r) => Err(match r.code.as_deref() {
-            Some("no_memory") => format!("No memory is saved under mem-{key}."),
-            Some("bad_text") => "The project server can't keep a memory that long.".into(),
-            Some("viewer") => "Viewers can't save memories.".into(),
-            Some("tasks_not_here") => "This project's memories aren't on its server yet.".into(),
-            _ => r.why,
+        Err(r) => Err(Refusal {
+            code: r.code.clone(),
+            why: match r.code.as_deref() {
+                Some("no_memory") => format!("No memory is saved under mem-{key}."),
+                Some("bad_text") => "The project server can't keep a memory that long.".into(),
+                Some("viewer") => "Viewers can't save memories.".into(),
+                Some("tasks_not_here") => {
+                    "This project's memories aren't on its server yet.".into()
+                }
+                _ => board::words(r),
+            },
         }),
     }
 }

@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
+import './webBuild.mjs'; // Tries a refused screenshot again.
 
 const [manifest, screenshot] = process.argv.slice(2);
 const { link, title, text } = JSON.parse(await readFile(manifest, 'utf8'));
@@ -32,7 +33,7 @@ try {
   const article = page.locator('article');
   await article.waitFor();
   assert.equal(await article.innerText(), text);
-  assert.equal(await page.getByRole('link', { name: 'Sign in to Yoke', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('link', { name: /sign up|log in|sign in/i }).count(), 0);
   await page.screenshot({ path: screenshot });
   console.log('PASS signed-out Chromium opened the synthetic message published to staging by the Mac publisher.');
 } finally {

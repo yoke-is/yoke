@@ -3,12 +3,13 @@
 // listed in the Inbox's Tasks that need you. The host answers it with a button or its key, takes that
 // back, and under Stop the card says agents are told after Resume.
 //   python3 scripts/check-ui.py -- node dev/oneReading.check.mjs OUT_DIR
+import { screenshotFolder } from './screenshotFolder.mjs';
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
+import { openReplies } from './threadFixture.mjs';
 
-const out = process.argv[2] ?? 'evidence/one-reading';
-await mkdir(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
+
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
@@ -18,12 +19,15 @@ try {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
 
   const cards = page.locator('.reading-card');
+  // One is an answer, in its question's thread; the other was posted in the channel.
+  await openReplies(page, 'These two asks pull');
   await cards.nth(1).waitFor();
   assert.equal(await cards.count(), 2, 'one card per marker');
 
   const held = cards.filter({ has: page.locator('[data-bead-id="yoke-7k2.6"]') });
   const asks = held.locator('.reading-ask');
-  assert.match(await asks.nth(0).innerText(), /Priya Nair[\s\S]*invited[\s\S]*Make the countdown shorter when the transcript is confident/);
+  assert.match(await asks.nth(0).innerText(), /Priya Nair[\s\S]*Make the countdown shorter when the transcript is confident/);
+  assert.doesNotMatch(await asks.nth(0).innerText(), /invited/, 'someone who wrote has joined');
   assert.match(await asks.nth(1).innerText(), /owner[\s\S]*Keep the countdown a fixed 3 seconds/);
   assert.match(await held.innerText(), /Agents won't claim it until one reading is agreed\./);
   // The proposal is the Concierge's, under the card, and the marker itself never shows.
@@ -76,7 +80,11 @@ try {
   await boardCard.waitFor();
   assert.equal(await page.locator("section.lane[aria-label='Blocked'] .card[data-bead-id='yoke-7k2.6']").count(), 1, 'the held task is in Blocked');
   assert.match(await boardCard.locator('p.why.needs-you').innerText(), /Two people's asks need one reading/);
-  const red = await boardCard.locator('.task-id-pill .dot').evaluate((el) => getComputedStyle(el).backgroundColor);
+  // Found and read in one step: the Board can redraw between two, and a mark that has left the page has no colour.
+  const red = await (await page.waitForFunction(() => {
+    const dot = document.querySelector(".board-view .card[data-bead-id='yoke-7k2.6'] .task-id-pill .dot");
+    return dot && getComputedStyle(dot).backgroundColor;
+  })).jsonValue();
   assert.equal(red, 'rgb(166, 27, 27)', `the held task's mark is red, got ${red}`);
   await page.screenshot({ path: `${out}/board.png` });
   await boardCard.click();

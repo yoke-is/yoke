@@ -41,7 +41,7 @@ it("redirects a signed-out viewer once, offers sign-in during a loop, and expire
   options.location.replace.mockClear();
   await openPreview(clerk, config, options);
   expect(options.location.replace).not.toHaveBeenCalled();
-  expect(options.status.textContent).toContain("Sign in to continue");
+  expect(options.status.textContent).toContain("Sign up or log in to continue");
   expect(options.status.querySelector("a")?.href).toBe("https://relay.example.test/preview/ydp-preview");
   await openPreview(clerk, config, { ...options, now: () => 161_000 });
   expect(options.location.replace).toHaveBeenCalledOnce();
@@ -91,7 +91,7 @@ describe("a link for one person", () => {
     await openPreview(signedIn(), { ...config, returnTo: "/draft" }, page);
     expect(page.fetch).toHaveBeenCalledOnce();
     expect(asked(page)).not.toContain(secret);
-    expect(page.status.textContent).toBe("Your Yoke account stays on this product's list until its owner removes it. They'll see that this link was used.");
+    expect(page.status.textContent).toBe("Your Yoke account stays on this product's list until its owner removes it. They'll see that this link was used and, if it was made for several people, the name on your Yoke account.");
     expect(document.activeElement).not.toBe(button());
     expect(sessionStorage.getItem(key)).toBe(secret);
 
@@ -115,7 +115,7 @@ describe("a link for one person", () => {
     const page = arrive(no, no);
     await openPreview(signedIn(), config, page);
     button()!.click();
-    await vi.waitFor(() => expect(page.status.textContent).toBe("This link has been used or has expired. Ask for a new one."));
+    await vi.waitFor(() => expect(page.status.textContent).toBe("This link no longer works. Ask for a new one."));
     expect(button()).toBeNull();
     expect(sessionStorage.getItem(key)).toBeNull();
     expect(page.location.replace).not.toHaveBeenCalled();
@@ -160,4 +160,13 @@ describe("a link for one person", () => {
     expect(button()).toBeNull();
     expect(page.status.textContent).toContain("Couldn't open this preview");
   });
+});
+
+it("sends the mark of the browser that asked with the grant request, once", async () => {
+  const options = fixture(), state = "a".repeat(64), key = "yoke-preview-state:" + config.name;
+  sessionStorage.setItem(key, state);
+  const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ url: "https://preview.example.test", token: "test-preview-grant" }) });
+  await openPreview({ load: vi.fn(), session: { getToken: vi.fn().mockResolvedValue("test-session-token") } }, config, { ...options, fetch: fetcher });
+  expect(fetcher.mock.calls[0][1].body).toBe(JSON.stringify({ state }));
+  expect(sessionStorage.getItem(key)).toBeNull();
 });

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
+import './webBuild.mjs'; // Tries a refused screenshot again.
 
 const [manifest, shots] = process.argv.slice(2);
 const { state, origin, publicLink, publicTitle, publicText, memberLink, memberText } = JSON.parse(await readFile(manifest, 'utf8'));
@@ -43,7 +44,7 @@ try {
     await page.screenshot({ path: join(shots, 'public.png') });
 
     assert.equal(await open(memberLink), 401);
-    await page.getByRole('link', { name: 'Sign in to Yoke', exact: true }).waitFor();
+    await page.getByRole('link', { name: 'Sign up or log in', exact: true }).waitFor();
     assert.equal(await page.locator('article:visible').count(), 0);
     assert.equal(await page.getByText(memberText, { exact: false }).count(), 0);
     await page.screenshot({ path: join(shots, 'members-signed-out.png') });

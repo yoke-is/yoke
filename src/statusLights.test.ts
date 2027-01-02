@@ -3,13 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => {
   const state = { projects: [{ id: "p", kitchen: { host: "imac" } }], status: new Map<string, unknown>() };
-  return { call: vi.fn(), render: vi.fn(), state, statusWriter: (id: string) => (st: unknown) => state.status.set(id, st) };
+  return { call: vi.fn(), render: vi.fn(), state, swarmPreparing: () => false, statusWriter: (id: string) => (st: unknown) => state.status.set(id, st) };
 });
 vi.mock("./app", () => app);
 const room = vi.hoisted(() => ({ waitingToJoin: vi.fn((): { name: string }[] => []), askingToJoin: vi.fn((): string[] => []) }));
 vi.mock("./room", () => room);
 
-const { BEADS_EVERY, LIGHT_MS, lightOf, startLights } = await import("./statusLights");
+const { BEADS_EVERY, LIGHT_MS, PROMPT_MS, lightBesidesInbox, lightOf, startLights } = await import("./statusLights");
 const { prompts, waitingAgents } = await import("./agentPrompts");
 const { chat, loadBeadIds, noteBeads } = await import("./chat");
 
@@ -29,12 +29,41 @@ afterEach(() => {
   chat.inProgress.clear();
   chat.beadClaims.clear();
   prompts.open.clear();
+  prompts.note.clear();
+  prompts.missed.clear();
 });
 
 describe("status lights", () => {
+  it("reads nothing of a project the web app can only name, and gives it no light", async () => {
+    vi.useFakeTimers();
+    app.state.projects = [{ id: "mac", on_mac: true, kitchen: { host: "Dana's Mac" } } as never, ...initial];
+    app.call.mockReset();
+    answer([async () => busy]);
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
+    const asked = app.call.mock.calls.map(([, args]) => (args as { id?: string } | undefined)?.id);
+    expect(asked).toContain("p");
+    expect(asked).not.toContain("mac");
+    expect(lightOf(app.state.projects[0] as never)).toBeNull();
+  });
+
+  it("reads the tasks of a project as soon as it moves off its Mac", async () => {
+    const { ensureLights } = await import("./statusLights");
+    const p = { id: "moving", on_mac: true, kitchen: { host: "Dana's Mac" } };
+    app.state.projects = [p as never];
+    app.call.mockReset();
+    answer([]);
+    const asked = () => app.call.mock.calls.some(([cmd, args]) => cmd === "beads_list" && (args as { id: string }).id === "moving");
+    ensureLights();
+    expect(asked()).toBe(false);
+    p.on_mac = false;
+    ensureLights();
+    await vi.waitFor(() => expect(asked()).toBe(true));
+  });
+
   it("redraws after a background read only when what it shows changed", async () => {
     vi.useFakeTimers();
-    const at = (seconds: number) => ({ kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "busy", active: "t1", active_seconds: seconds }] });
+    const at = (seconds: number) => ({ kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "busy", active: "t1", active_seconds: seconds, limits: [{ name: "7d", used_percent: seconds, resets_at: 900 }] }] });
     app.state.status.set("p", at(10));
     const failed = { kind: "failed", message: "kitchen daemon is not running" };
     const reads: unknown[] = [at(25), failed, failed];
@@ -46,7 +75,7 @@ describe("status lights", () => {
     }) as never);
     app.render.mockClear();
     startLights();
-    // The ticket clock moves on every read; the live view keeps its own.
+    // The ticket clock and the limits used move on every read; the live view and Settings show them on their own.
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
     expect(app.render).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
@@ -113,6 +142,26 @@ describe("status lights", () => {
     expect(lightOf(p)).toEqual({ color: "red", why: "Lena Fischer is waiting on you" });
   });
 
+  it("turns red, by name, in a window with no Inbox while someone's message waits for the Approve of its agent's person", () => {
+    const [p, other] = [app.state.projects[0], { id: "first", kitchen: { host: "imac" } }] as never[];
+    const ask = { id: "a1", agent: "finch", text: "@finch check the page", name: "Kim Lee", at: 1, waiting: true };
+    const joined = (...agent_asks: unknown[]) => [{ room: "first", agent_asks: [] }, { room: "p", agent_asks }];
+    app.state.status.set("p", busy);
+    app.state.status.set("first", busy);
+    try {
+      Object.assign(app.state, { role: "guest", joined: joined(ask, { ...ask, id: "a2" }) });
+      expect([lightOf(p), lightOf(other)?.color]).toEqual([{ color: "red", why: "Kim Lee is waiting on you" }, "green"]);
+      // Approved, it is under way and asks nothing more.
+      Object.assign(app.state, { joined: joined({ ...ask, waiting: false }) });
+      expect(lightOf(p)?.color).toBe("green");
+      // A window that also hosts lists it in its Inbox.
+      Object.assign(app.state, { role: "host", joined: joined(ask) });
+      expect(lightOf(p)?.color).toBe("green");
+    } finally {
+      Object.assign(app.state, { role: undefined, joined: undefined });
+    }
+  });
+
   it("replaces stale remote agents when their swarm stops answering", async () => {
     vi.useFakeTimers();
     app.state.status.set("p", busy);
@@ -136,7 +185,7 @@ describe("status lights", () => {
         if (++reads === 1) throw { kind: "parse", message: "unexpected status" };
         return recovered;
       }
-      return cmd === "agent_prompts" ? [ask] : [];
+      return cmd === "agent_prompts" ? { prompts: [ask], unread: [] } : [];
     });
     startLights();
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
@@ -148,6 +197,55 @@ describe("status lights", () => {
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
     expect(waitingAgents(p)).toEqual(["a"]);
     expect(app.state.status.get("p")).toEqual(recovered);
+    // The Inbox lists the prompt itself, so it isn't a second reason there.
+    expect([lightOf(p)?.color, lightBesidesInbox(p)?.color]).toEqual(["red", "gray"]);
+  });
+
+  it.each([
+    // Every peek failed (ssh down or timed out): the call still answers, and names each agent as unread.
+    ["every screen is unread", async () => ({ prompts: [], unread: ["a", "b"] })],
+    ["the whole call fails", () => Promise.reject({ kind: "failed", message: "no answer" })],
+  ])("stops calling a held agent's prompt an optional tip, and keeps a real one, when %s", async (_, unreadable) => {
+    vi.useFakeTimers();
+    const p = app.state.projects[0] as never;
+    const held = (name: string) => ({ name, role: "eng", state: "busy", active: "t1", blocked: { reason: "Claude blocked, needs approval: Bash" } });
+    const tip = { id: "tip", project: "p", agent: "a", question: "Teach auto mode?", options: ["Yes", "Not now"], optional: true };
+    const real = { id: "real", project: "p", agent: "b", question: "Proceed?", options: ["Yes", "No"] };
+    let agents = [held("a")];
+    let screens: unknown[] | null = [tip];
+    app.call.mockImplementation((async (cmd: string) => {
+      if (cmd === "kitchen_status") return { kitchen_id: "k", agents };
+      // No board here: only the agents decide the light.
+      if (cmd !== "agent_prompts") throw { kind: "failed", message: "no board" };
+      return screens ? { prompts: screens, unread: [] } : unreadable();
+    }) as never);
+    const shown = () => prompts.open.get("p")?.map((x) => x.id);
+    const atTip = { color: "amber", why: "No agent is working; 1 agent is at an optional tip" };
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(lightOf(p)).toEqual(atTip);
+    // It may be at a real approval by now: one failed read is enough, and the window redraws.
+    screens = null;
+    app.render.mockClear();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(lightOf(p)).toEqual({ color: "red", why: "1 agent is blocked" });
+    expect(app.render).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(lightOf(p)).toEqual({ color: "red", why: "1 agent is blocked" });
+    expect(app.render).toHaveBeenCalledTimes(1);
+    screens = [tip];
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(lightOf(p)).toEqual(atTip);
+    // A real prompt beside the tip outlasts any number of failed reads.
+    agents = [held("a"), held("b")];
+    screens = [tip, real];
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(shown()).toEqual(["tip", "real"]);
+    screens = null;
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * 3);
+    expect(shown()).toEqual(["real"]);
+    expect(prompts.note.has("p")).toBe(false);
+    expect(lightOf(p)).toEqual({ color: "red", why: "1 agent is blocked; b is waiting on you" });
   });
 
   it("turns amber when the project's board has a task blocked on something else, read every few rounds", async () => {
@@ -233,6 +331,10 @@ describe("status lights", () => {
     const ask = "<!-- yoke:needs-answer -->\nWhich account should I bill?";
     chat.threads.set("p", [{ type: "posted", id: "o1", at: 2, file: "o1.md", text: ask }]);
     expect(lightOf(p)).toEqual({ color: "red", why: "1 question waits on your answer; 1 agent is working" });
+    // The Inbox lists the question itself; what it has no row for still turns this one red.
+    expect(lightBesidesInbox(p)?.color).toBe("green");
+    room.waitingToJoin.mockReturnValueOnce([{ name: "Mary" }]);
+    expect(lightBesidesInbox(p)?.color).toBe("red");
     chat.threads.set("p", [{ type: "posted", id: "o1", at: 2, file: "o1.md", text: ask }, { type: "sent", id: "m", at: 3, text: "The team one", to: "p", label: "Concierge" }]);
     expect(lightOf(p)?.color).toBe("green");
     chat.threads.delete("p");
@@ -249,4 +351,21 @@ describe("status lights", () => {
     // Same kitchen name on another Mac is another kitchen.
     expect(lightOf(other as never)?.why).toBe("1 agent is working");
   });
+});
+
+it("checks a prompt on screen here every 5 seconds, so one answered elsewhere leaves within two checks, and reads no other project for it", async () => {
+  vi.useFakeTimers();
+  const at = { kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "blocked", active: null, blocked: { reason: "needs approval" } }] };
+  app.state.status.set("p", at);
+  prompts.open.set("p", [{ id: "x", project: "p", agent: "a", question: "Go?", options: ["Yes"] }]);
+  app.call.mockClear();
+  app.call.mockImplementation((async (cmd: string) => (cmd === "agent_prompts" ? { prompts: [], unread: [] } : [])) as never);
+  startLights();
+  await vi.advanceTimersByTimeAsync(PROMPT_MS);
+  expect(prompts.open.get("p")?.length).toBe(1);
+  await vi.advanceTimersByTimeAsync(PROMPT_MS);
+  expect(prompts.open.has("p")).toBe(false);
+  await vi.advanceTimersByTimeAsync(PROMPT_MS - 1);
+  expect(app.call.mock.calls).toEqual([["agent_prompts", { id: "p", cooks: ["a"] }], ["agent_prompts", { id: "p", cooks: ["a"] }]]);
+  vi.useRealTimers();
 });
