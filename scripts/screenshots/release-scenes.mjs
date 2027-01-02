@@ -3606,7 +3606,8 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
-      await page.locator('.agent-prompt').first().waitFor();
+      // The question comes with a status poll, which a loaded machine can stretch past the usual wait.
+      await page.locator('.agent-prompt').first().waitFor({ timeout: 45_000 });
       await page.evaluate(async () => {
         const [{ openLive }, { state }] = await Promise.all([import('/src/components/liveView.ts'), import('/src/app.ts')]);
         openLive(state.projects.find((p) => p.id === state.selected), 'sous');
