@@ -12,6 +12,9 @@ export interface FleetMac {
   capacity: number | null;
   free_memory_percent: number | null;
   idle_cpu_percent: number | null;
+  /** Free disk, and what a task that builds wants, in GB; null when it couldn't be read. */
+  free_disk_gib: number | null;
+  build_disk_gib: number | null;
   /** Tasks, never epics (fleet.rs `in_progress`), its agents hold. */
   claimed: { agent: string; id: string; title: string }[] | null;
   claims_problem: string | null;
@@ -40,6 +43,9 @@ export function macView(m: FleetMac): MacView {
     ? `; memory ${Math.round(m.free_memory_percent)}% free, CPU ${Math.round(m.idle_cpu_percent)}% idle`
     : "";
   const lines = [room + load];
+  if (m.free_disk_gib !== null && m.build_disk_gib !== null && m.free_disk_gib < m.build_disk_gib) {
+    lines.push(`Disk: ${m.free_disk_gib} GB free, needs ${m.build_disk_gib} GB to build`);
+  }
   if (!m.agents) {
     lines.push(`Agents unknown: ${agentsWhy(m.problem)}`, "Tasks claimed unknown");
     return { name, lines, claims: [] };

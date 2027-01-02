@@ -427,7 +427,7 @@ mod tests {
         t.agent_runs("bd create 'Sign in on the iMac' -l human-only");
         assert_eq!(
             t.agent_runs(&crate::preamble::pull_order()),
-            "tt-1  P2  Water\n"
+            "build tt-1  P2  Water\n"
         );
     }
 
@@ -437,7 +437,7 @@ mod tests {
         t.agent_runs("bd create 'Ticket #12: the app will not open' -l ticket");
         assert_eq!(
             t.agent_runs(&crate::preamble::pull_order()),
-            "tt-1  P2  Water\n"
+            "build tt-1  P2  Water\n"
         );
     }
 
@@ -456,13 +456,17 @@ mod tests {
             "bd ready --unassigned --exclude-label {RELEASED_SKIPS} --limit 0 --json | jq -r '.[].id'"
         );
         assert_eq!(t.agent_runs(&released), "tt-1\n");
-        for order in [crate::preamble::WORK_ORDER, &crate::preamble::pull_order()] {
-            assert_eq!(t.agent_runs(order), "tt-1  P2  Water\n", "{order}");
+        let orders = [
+            (crate::preamble::WORK_ORDER.to_string(), "tt-1  P2  Water\n"),
+            (crate::preamble::pull_order(), "build tt-1  P2  Water\n"),
+        ];
+        for (order, lines) in &orders {
+            assert_eq!(t.agent_runs(order), *lines, "{order}");
         }
         // Someone taking `discussion` off doesn't put the idea in the line either.
         t.agent_runs(&format!("bd update {id} --remove-label discussion"));
-        for order in [crate::preamble::WORK_ORDER, &crate::preamble::pull_order()] {
-            assert_eq!(t.agent_runs(order), "tt-1  P2  Water\n", "{order}");
+        for (order, lines) in &orders {
+            assert_eq!(t.agent_runs(order), *lines, "{order}");
         }
         let ready = beads::ready_work(&t.rig.bridge, &t.project).unwrap();
         assert_eq!(
@@ -524,7 +528,7 @@ mod tests {
         assert_eq!(board[0]["id"], "tt-1");
         assert_eq!(
             t.agent_runs(&crate::preamble::pull_order()),
-            "tt-1  P2  Water\n"
+            "build tt-1  P2  Water\n"
         );
     }
 
