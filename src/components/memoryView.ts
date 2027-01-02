@@ -50,6 +50,8 @@ interface Loaded {
   refreshing?: boolean;
   /** Its part from Sparkle is; the core takes no dismissal meanwhile. */
   finding?: boolean;
+  /** The saved list is the one an earlier launch read. It may be old, so it can't be changed yet. */
+  old?: boolean;
   /** Why the list shown is an older one: it couldn't be read again, after a save or on a refresh. */
   stale?: string;
   /** Which read `saved` came from, by when it started (see listReads). */
@@ -210,6 +212,8 @@ const provider = (p: Project) => p.storage?.memories ?? "beads";
 /** Each project's latest read: an earlier one that is still running lands nothing. */
 const latestRead = new Map<string, symbol>();
 
+const couldntRefresh = (e: UiError) => `Couldn't refresh saved memories: ${e.message}`;
+
 /** Reads of the saved list, numbered as they start. They can land in any order: of two lists, the one
  *  whose read started later is the newer, on the page and for the chat's pills alike. */
 let listReads = 0;
@@ -235,7 +239,7 @@ async function load(p: Project, redraw = true) {
   const mine = Symbol();
   latestRead.set(p.id, mine);
   const was = loaded.get(p.id);
-  loaded.set(p.id, { memory: was?.memory ?? "loading", beads: was?.beads ?? [], saved: was?.saved ?? "loading", failed: was?.failed, deleted: was?.deleted, deleteError: was?.deleteError, stale: was?.stale, listRead: was?.listRead, refreshing: true, finding: true });
+  loaded.set(p.id, { memory: was?.memory ?? "loading", beads: was?.beads ?? [], saved: was?.saved ?? "loading", failed: was?.failed, deleted: was?.deleted, deleteError: was?.deleteError, stale: was?.stale, listRead: was?.listRead, old: was?.old, refreshing: true, finding: true });
   if (redraw) render();
   // Reopening while feedback is being written must read after that write, not restore a stale view.
   await feedbackWrites.get(p.id);
@@ -246,6 +250,7 @@ async function load(p: Project, redraw = true) {
   const guest = isGuestIn(p.id);
   // A pill's memory is shown once, as soon as it is on the page.
   let asked = focusKey;
+  let showedOld = false;
   const land = (part: (got: Loaded) => void, overtaken = latestRead.get(p.id) !== mine) => {
     // An answer from before a storage switch, for an earlier account, or overtaken by a later read.
     if (revision !== memoryRevision.get(p.id) || who !== account() || overtaken) return;
@@ -253,8 +258,21 @@ async function load(p: Project, redraw = true) {
     if (!got) return;
     part(got);
     render();
-    if (asked && asked === focusKey && revealFocus()) asked = null;
+    // An old copy can't be edited yet: scroll to its row once, then again when its editor opens.
+    if (!asked || asked !== focusKey || (got.old && showedOld) || !revealFocus()) return;
+    if (got.old) showedOld = true;
+    else asked = null;
   };
+  // Nothing read since Yoke opened: show what it last read before that, unless that was nothing.
+  if (!guest && !Array.isArray(was?.saved)) void call<SavedMemory[] | null>("memories_last", { id: p.id }).then(
+    (last) => { if (last?.length) land((got) => {
+      if (Array.isArray(got.saved)) return;
+      if (got.saved !== "loading") got.stale ??= couldntRefresh(got.saved);
+      got.saved = last;
+      got.old = true;
+    }); },
+    () => undefined,
+  );
   await Promise.all([
     call<MemoryState>(guest ? "room_memory" : "memory_read", { id: p.id }).then(
       (memory) => land((got) => { got.memory = memory; got.finding = false; }),
@@ -274,6 +292,7 @@ async function load(p: Project, redraw = true) {
         land((got) => {
           got.saved = newest.list;
           got.listRead = newest.turn;
+          delete got.old;
           // A read from before the last write can't settle a note that the write isn't in the list.
           if (newest.turn >= (readAfterWrite.get(p.id) ?? 0)) delete got.stale;
         }, newest.turn <= (loaded.get(p.id)?.listRead ?? 0));
@@ -281,7 +300,7 @@ async function load(p: Project, redraw = true) {
       (e) => land((got) => {
         // An older read's failure says nothing about the newer list on screen.
         if (turn < (got.listRead ?? 0)) return;
-        if (Array.isArray(got.saved)) got.stale ??= `Couldn't refresh saved memories: ${(e as UiError).message}`;
+        if (Array.isArray(got.saved)) got.stale ??= couldntRefresh(e as UiError);
         else got.saved = e as UiError;
       }),
     ),
@@ -355,6 +374,7 @@ async function reloadSaved(p: Project, what: string | null, reads: Reads): Promi
       if (got && !overtaken(got)) {
         got.saved = saved;
         got.listRead = turn;
+        delete got.old;
         delete got.stale;
       }
     }
@@ -636,7 +656,7 @@ export function memoryView(p: Project): HTMLElement {
     select: (id) => explore(p.id, id),
     close: () => closePanel(p.id, nav),
     destination: (node) => destination(p, node),
-    editor: (node) => (node.item?.origin === "saved" && node.item.key === editing ? editor(p, node.item) : null),
+    editor: (node) => (node.item?.origin === "saved" && node.item.key === editing && !got.old ? editor(p, node.item) : null),
     prose: (text) => (guest ? [text] : libraryRuns(p.id, text)),
     librarySource: (id) => (guest ? null : libraryPill(p.id, id)),
   };
@@ -749,11 +769,13 @@ function savedNotes(p: Project, got: Loaded, items: Item[], shown: boolean): HTM
     list.append(h("p", { class: "mem-empty mem-deleted", role: "status" }, `Deleted mem:${memory.key}. `, focusKeyed(button("Undo", () => void undoForget(p), "mem-undo"), "mem-undo"), error ? h("span", { class: "mem-error" }, ` ${error}`) : null));
   }
   if (got.deleteError) list.append(h("p", { class: "mem-empty mem-error", role: "alert" }, got.deleteError));
+  if (got.old && got.refreshing) list.append(h("p", { class: "mem-empty", role: "status" }, "These are from the last time Yoke read them. You can edit them once it has read them again."));
   if (got.stale) list.append(h("p", { class: "mem-empty" }, got.stale));
   for (const why of got.failed?.values() ?? []) list.append(h("p", { class: "mem-empty mem-error" }, why));
-  const unlisted = Array.isArray(raw) ? unlistedDrafts(p.id, raw) : [];
+  // An old copy can't say what isn't saved.
+  const unlisted = Array.isArray(raw) && !got.old ? unlistedDrafts(p.id, raw) : [];
   for (const it of savedItems(unlisted, new Set())) list.append(h("p", { class: "mem-empty" }, `mem:${it.key} isn't in the saved list now. What you typed is still here.`), editor(p, it, false));
-  if (focusKey && !got.refreshing && got.memory !== "loading" && Array.isArray(raw) && ![...raw, ...unlisted].some((m) => m.key === focusKey) && !(got.memory.state === "ready" && got.memory.moments.some((m) => m.id === focusKey))) list.append(h("p", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
+  if (focusKey && !got.old && !got.refreshing && got.memory !== "loading" && Array.isArray(raw) && ![...raw, ...unlisted].some((m) => m.key === focusKey) && !(got.memory.state === "ready" && got.memory.moments.some((m) => m.id === focusKey))) list.append(h("p", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
   return list;
 }
 
@@ -785,11 +807,16 @@ function savedRow(p: Project, it: Item): HTMLElement {
     open,
     "mem-open",
   );
-  edit_.title = "Edit this memory";
+  // An edit of a copy from an earlier launch could undo a change made since.
+  const old = !!myReads().loaded.get(p.id)?.old;
+  edit_.title = old ? "Show this memory" : "Edit this memory";
   focusKeyed(edit_, `mem-row-${it.id}`);
   const remove = focusKeyed(iconButton(Trash2, `Delete mem:${it.key}`, () => void forget(p, it.key!), "mem-action mem-delete"), `mem-delete-${it.id}`, `mem-row-${it.id}`);
-  remove.disabled = deleting.has(draftKey(p.id, it.key!));
-  const actions = h("span", { class: "mem-actions" }, focusKeyed(iconButton(Pencil, `Edit mem:${it.key}`, open, "mem-action mem-edit-open"), `mem-edit-${it.id}`), remove);
+  remove.disabled = old || deleting.has(draftKey(p.id, it.key!));
+  const change = focusKeyed(iconButton(Pencil, `Edit mem:${it.key}`, open, "mem-action mem-edit-open"), `mem-edit-${it.id}`, `mem-row-${it.id}`);
+  change.disabled = old;
+  if (old) change.title = remove.title = "Yoke hasn't read the latest saved memories yet";
+  const actions = h("span", { class: "mem-actions" }, change, remove);
   const items = libraryRefsIn(it.text);
   const libs = items.length ? h("div", { class: "mem-libs" }, ...items.map((id) => libraryPill(p.id, id))) : null;
   return h("li", { class: "mem-row saved", "data-id": it.id }, h("div", { class: "mem-saved-line" }, edit_, actions), libs, memoryPill(it.key!, open, { project: p.id, text: it.text }), credit(it, true));

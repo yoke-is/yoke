@@ -50,6 +50,7 @@
 //   codexused=N         with accounts, Codex's weekly limit is N% used (without it, no reading)
 //   credits=N           the person's credit balance (default 100)
 //   credits-unavailable the relay can't say the credit balance
+//   verify-email        credits wait for a verified email address, so Settings, under Credits, offers to verify it
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
 //   doclinks            a Concierge post linking to files in the project's folder: documents, one of them missing, and code by its line
 //   domains             a project on the project server: Share's Domain row lists ibm.com (4 joined), and
@@ -152,6 +153,7 @@
 //                       bar's member circles, room reads and the Share dialog also need relay=up
 //   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
 //   memory=sessions     agents' terminal sessions can't be kept on this Mac
+//   slowmemories        saved memories take 20 s to read, with a copy from the last launch (all but one)
 //   memory=off          as an Owner guest: the host hasn't turned on Memory for the project
 //   merge=N             one more needs-you task asking to merge PR #N (default 49)
 //   mode=fresh          a first run, on a Mac with none of the agents' tools: no projects until Host
@@ -185,6 +187,7 @@
 //   meet                the Concierge suggests a time two people settled on for their calendars, and one it wrote wrong
 //   onereading          two people's asks for task-7k2.6 wait for one reading (red), and a card whose
 //                       second ask isn't in the chat
+//   nologin             nobody is signed in to Claude or Codex on this Mac, and no account is saved
 //   op=missing|off|one|two|slow|odd  Settings > 1Password (default two accounts)
 //   norelay             with mode=guest: the project can't be reached, so what the guest sends waits
 //   orchard=needs|working  the Orchard project's tasks: one working, plus one needs-you with needs
@@ -748,7 +751,9 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
           ]
         : []),
     ]
-  : [];
+  : params.has("nologin")
+    ? [mockAccount("claude-default", "claude", "This Mac's Claude login", { logged_in: false }), mockAccount("codex-default", "codex", "This Mac's Codex login", { logged_in: false })]
+    : [];
 // Updates: `?update=none` (default), `?update=ready` or `?update=error`; `?noauto=1` starts
 // with the launch check off. Checks take a second; "Restart to update" reloads at v0.2.0.
 const AUTO_KEY = "yoke-mock-auto-update";
@@ -3814,10 +3819,10 @@ mockIPC(async (cmd, args) => {
     }
     case "ai_status": {
       const enabled = localStorage.getItem("yoke-mock-ai") !== "off";
-      const unavailable = params.has("credits-unavailable");
+      const unavailable = params.has("credits-unavailable") || params.has("verify-email");
       const value = Number(localStorage.getItem("yoke-mock-credit-units") ?? (Number(params.get("credits") ?? 100) * 1_000_000));
       const balance = unavailable ? null : Math.max(0, value);
-      return { enabled, active: enabled && balance !== null && balance > 0, balance_units: balance, units_per_credit: 1_000_000, problem: unavailable ? "Credits are unavailable. Try again shortly." : null };
+      return { enabled, active: enabled && balance !== null && balance > 0, balance_units: balance, units_per_credit: 1_000_000, verify_email_url: params.has("verify-email") ? "https://yoke.is/sign-in/verify-email" : null, problem: params.has("verify-email") ? "To use credits, verify your email address in Settings, under Credits." : unavailable ? "Credits are unavailable. Try again shortly." : null };
     }
     case "set_ai_enabled":
       localStorage.setItem("yoke-mock-ai", a.on ? "on" : "off");
@@ -4008,7 +4013,11 @@ mockIPC(async (cmd, args) => {
       saveSparkle({ ...sparkle(), has_key: !!key });
       return null;
     }
+    // ?slowmemories: a first read of saved memories that takes 20 seconds, with an earlier copy kept.
+    case "memories_last":
+      return params.has("slowmemories") ? memories().slice(1) : null;
     case "memories_list":
+      if (params.has("slowmemories")) await new Promise((r) => setTimeout(r, 20_000));
       return [...memories()].sort((x, y) => (x.priority ?? 9) - (y.priority ?? 9) || x.key.localeCompare(y.key));
     case "memory_save": {
       const text = String(a.text).replace(/^\[P[0-4]\]\s*/, "").trim();

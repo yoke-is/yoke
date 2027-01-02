@@ -86,7 +86,7 @@ export function messageImage(src: string, alt: string, project: string | null, t
   button.addEventListener("click", () => {
     const step = stepTo(button);
     const open = () => {
-      if (shown !== null) openViewer({ name: alt || "Image", picture: shown }, button, undefined, step);
+      if (shown !== null) openViewer({ name: alt || "Image", picture: shown, ...(project ? { from: { project } } : {}) }, button, undefined, step);
       else if (step) stepFailed(step);
     };
     // Stepped to in the viewer before it came near the view.
