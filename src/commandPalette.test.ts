@@ -362,6 +362,19 @@ it("leaves the list where the person scrolled it when later tasks don't move the
     expect(list.scrollTop).toBe(500);
   } finally { scroll.mockRestore(); }
 });
+it("chooses the row the pointer moves to, and nothing when the page changes under a still one", () => {
+  openCommandPalette();
+  const move = (row: number, clientY: number) => document.querySelectorAll(".command-option")[row].dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 9, clientY }));
+  const chosen = () => [...document.querySelectorAll(".command-option")].findIndex((row) => row.getAttribute("aria-selected") === "true");
+  move(2, 50);
+  expect(chosen()).toBe(2);
+  key("ArrowUp");
+  // WebKit sends this one.
+  move(3, 50);
+  expect(chosen()).toBe(1);
+  move(3, 51);
+  expect(chosen()).toBe(3);
+});
 it("goes back to the top with the highlight when the chosen message is no longer listed", async () => {
   const thread = Array.from({ length: 50 }, (_, n) => ({ type: "sent", id: `m-old-${n}`, at: n, text: "repair notes", to: "local", label: "AD" }));
   chat.threads = new Map([["local", thread]]);

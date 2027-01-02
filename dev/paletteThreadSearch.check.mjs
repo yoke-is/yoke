@@ -1,8 +1,8 @@
 // Search a reply in a real rendered thread, including alongside many matching tasks.
-// python3 scripts/check-ui.py -- node dev/paletteThreadSearch.check.mjs [OUT_DIR]
+// python3 scripts/check-ui.py -- node dev/paletteThreadSearch.check.mjs [OUT_DIR] [chromium|webkit]
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
-import { chromium } from "playwright-core";
+import * as playwright from "playwright-core";
 
 const out = process.argv[2] ?? "/tmp/palette-thread-search";
 mkdirSync(out, { recursive: true });
@@ -13,7 +13,7 @@ const events = [
   { type: "sent", id: "search-child", at: 3, text: "capybaraonly follow-up", to: "01SEEDLOCAL", label: "AD", context: quote("search-root") },
   { type: "reply", id: "search-child", at: 4, file: "follow-up.md", seq: null, is_final: true, text: "A feature only in this thread reply." },
 ];
-const browser = await chromium.launch({ headless: true });
+const browser = await playwright[process.argv[3] ?? 'chromium'].launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
   await page.addInitScript((events) => localStorage.setItem("yoke-mock-thread-01SEEDLOCAL", JSON.stringify(events)), events);
@@ -75,7 +75,6 @@ try {
     await page.keyboard.press("Meta+k");
     await page.locator('.command-palette [role="combobox"]').fill("feature");
     await page.waitForFunction(() => document.querySelectorAll('[aria-label="Tasks"] .command-option, [aria-label="More tasks"] .command-option').length >= 60);
-    for (let n = 0; n < 2; n++) await page.keyboard.press("ArrowDown");
     // Shown to within a pixel: the browser rounds how far it scrolls.
     const look = () => page.evaluate(() => {
       const list = document.querySelector(".command-results");
@@ -84,11 +83,14 @@ try {
       const r = row.getBoundingClientRect(), l = list.getBoundingClientRect();
       return { top: Math.round(list.scrollTop), chosen: row.textContent, index: rows.indexOf(row), rows: rows.length, shown: r.top >= l.top - 1 && r.bottom <= l.bottom + 1 };
     });
+    // The second time, the pointer still rests over the list from the first.
+    await page.waitForTimeout(200);
+    assert.equal((await look()).index, 0, "a pointer at rest leaves the best match chosen");
     await page.locator(".command-results").hover();
-    // The pointer's move chooses the row under it, so choose again before the wheel.
-    await page.keyboard.press("ArrowDown");
-    // The last task shown before the messages, which a better match pushes down below them.
-    if (moves) await page.keyboard.press("ArrowUp");
+    // The pointer's move chooses the row under it, so walk from there, before the wheel, to the first message,
+    // or to the last task shown before the messages, which a better match pushes down below them.
+    const wanted = await page.locator('.command-results [aria-label="Tasks"] .command-option').count() - (moves ? 1 : 0);
+    for (let at; (at = (await look()).index) !== wanted;) await page.keyboard.press(at < wanted ? "ArrowDown" : "ArrowUp");
     await page.mouse.wheel(0, 1200);
     await page.waitForFunction(() => document.querySelector(".command-results").scrollTop > 900);
     await page.waitForTimeout(200);
