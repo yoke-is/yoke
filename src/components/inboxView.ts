@@ -15,7 +15,7 @@ import { isGuestIn, ownProjects, viewerIn } from "../role";
 import { blockedSupport, markSupportRead, openSupportConversation, unreadSupportMessages } from "../supportDm";
 import { clearForSupport } from "./supportDmPanel";
 import type { SupportInboxItem } from "../supportDmLogic";
-import { landOn, openBead } from "../board";
+import { landOn, landOnBlocked, openBead } from "../board";
 import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
 import { dmLists, dmName, openDm, refreshDms } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
@@ -392,10 +392,12 @@ export function inboxUnreadCount(): number {
 
 /** The projects with something that needs the person and no row of its own here, and what it is. A
  *  joined project's tasks and questions have none, so its whole light counts. */
-function projectRows(): { project: string; name: string; why: string }[] {
+function projectRows(): { project: string; name: string; why: string; blocked: number }[] {
   return state.projects.filter((p) => !isRemoteAgent(p)).flatMap((p) => {
-    const light = isGuestIn(p.id) ? lightOf(p) : lightBesidesInbox(p);
-    return light?.color === "red" ? [{ project: p.id, name: p.name, why: light.why }] : [];
+    const joined = isGuestIn(p.id);
+    // Its blocked tasks are counted on a button of their own, which lists them.
+    const light = joined ? lightOf(p, 0) : lightBesidesInbox(p);
+    return light?.color === "red" ? [{ project: p.id, name: p.name, why: light.why, blocked: joined ? (chat.blocked.get(p.id) ?? 0) : 0 }] : [];
   });
 }
 
@@ -411,18 +413,26 @@ function projectsSection(f: InboxFilter): HTMLElement | null {
   return h("section", { class: "inbox-section", "aria-label": title },
     h("h2", {}, title, h("span", { class: "inbox-count" }, String(items.length))),
     h("ul", { class: "inbox-items" }, ...items.map(({ item: i, p }) => {
+      const open = () => {
+        leaveInboxFor(i.project);
+        select(i.project);
+        setMode({ kind: "view" });
+      };
       const row = button([
         inboxKindIcon("chat"),
         priorityIcon(p),
         h("span", { class: "inbox-project" }, i.name),
         h("span", { class: "inbox-text" }, i.why),
-      ], () => {
-        leaveInboxFor(i.project);
-        select(i.project);
-        setMode({ kind: "view" });
-      }, "inbox-item");
+      ], open, "inbox-item");
       row.setAttribute("title", `Open ${i.name}`);
-      return h("li", {}, row);
+      if (!i.blocked) return h("li", {}, row);
+      const blocked = button(`${i.blocked} blocked`, () => {
+        landOnBlocked(i.project);
+        open();
+        setView("board");
+      }, "link");
+      blocked.title = `Show ${i.name}'s blocked tasks`;
+      return h("li", { class: "inbox-with-blocked" }, row, blocked);
     })));
 }
 
