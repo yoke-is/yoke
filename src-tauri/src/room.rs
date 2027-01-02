@@ -7974,10 +7974,14 @@ impl HostRoom {
             .filter(|(at, e)| {
                 (*at >= from || again.contains(at)) && !crate::chat::stays_on_this_mac(e)
             })
-            .filter_map(|(at, e)| crate::channels::private_at(&view, &written, at, e));
-        for s in lines {
+            .filter_map(|(at, e)| Some((e, crate::channels::private_at(&view, &written, at, e)?)));
+        for (e, s) in lines {
             let going = spells.entry((s.channel.id.clone(), s.nth)).or_default();
-            going.people = s.people.to_vec();
+            // The deletion of an old message goes without that time's keys: once that time is over,
+            // it gets a key of its own (`ChannelKeys::wider`).
+            if !written.is_old(e) {
+                going.people = s.people.to_vec();
+            }
             going.readers.insert(self.readers(&s));
         }
         let mut out = self.channel_keys(&view, &written, spells, events);
