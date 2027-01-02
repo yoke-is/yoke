@@ -277,6 +277,15 @@ fn message(from: &str, to: &str, text: &str, at: u64) -> Result<Message, String>
     })
 }
 
+/// What the id of a frame with a call's key starts with, which the relay reads too: it passes such a
+/// frame on and never keeps it.
+const CALL_KEY: &str = "dl-";
+
+/// Whether `f` carries a call's key: of no use once the connection it was for is gone.
+pub fn is_call_key(f: &Frame) -> bool {
+    f.kind == KIND && f.body.as_deref().is_some_and(|b| b.starts_with(CALL_KEY))
+}
+
 /// Where a person's notes to themselves are kept: `dm/self/<their account id>.jsonl`. Project ids
 /// are generated, so none is this word.
 const SELF: &str = "self";
@@ -289,7 +298,7 @@ pub fn seal(key: &RoomKey, sender: Sender, room: &str, s: &Sealed) -> Frame {
         Sealed::Moved { .. } => new_id("dv-"),
         Sealed::Channels { .. } => new_id("dk-"),
         Sealed::Reads { .. } => new_id("dc-"),
-        Sealed::CallKey(_) => new_id("dl-"),
+        Sealed::CallKey(_) => new_id(CALL_KEY),
         Sealed::Ask(_) => new_id("da-"),
         Sealed::Stands { .. } => new_id("ds-"),
         Sealed::Heard { .. } => new_id("dg-"),

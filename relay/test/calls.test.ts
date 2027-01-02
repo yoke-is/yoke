@@ -1,7 +1,8 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
 import { exportSPKI, generateKeyPair, importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readCallFrame, readCallPass, readCallRefusal, type CallPass } from "../../src/callFormats";
+import { readCallFrame, readCallKey, readCallPass, readCallRefusal, type CallPass } from "../../src/callFormats";
+import { AGAIN_MS, CallSeat, KEY_MISSING_MS, LOST_MS, type CallLink, type Heard } from "../../src/callKeys";
 import { CallServer } from "../src/callServer";
 import { Calls } from "../src/calls";
 import type { State } from "../src/callState";
@@ -138,8 +139,10 @@ async function calling(options?: Parameters<typeof project>[0]) {
   const p = await project(options);
   called.push(p);
   await set(p, SET);
+  /** From the one app each person has, unless `body` names another. */
   const ask = async (who: Someone | null, body: unknown) => {
-    const got = await call(who, "POST", `/api/rooms/${p.room}/call`, body);
+    const from = typeof body === "object" && body && !Array.isArray(body) ? { seat: `s_${who?.user}`, ...body } : body;
+    const got = await call(who, "POST", `/api/rooms/${p.room}/call`, from);
     if (got.status !== 200) return { ...got, pass: undefined };
     const pass = readCallPass(got.body)!;
     expect(pass, JSON.stringify(got.body)).toBeTruthy();
@@ -219,7 +222,7 @@ describe("a call", () => {
   it("gives the shared formats, and never an account's id or name to the call server", async () => {
     const p = await calling();
     const ann = await p.member("ann");
-    const res = await SELF.fetch(`${BASE}/api/rooms/${p.room}/call`, { method: "POST", headers: { authorization: `Bearer ${ann.token}` }, body: JSON.stringify({ op: "start" }) });
+    const res = await SELF.fetch(`${BASE}/api/rooms/${p.room}/call`, { method: "POST", headers: { authorization: `Bearer ${ann.token}` }, body: JSON.stringify({ op: "start", seat: "s_1" }) });
     expect(res.headers.get("cache-control")).toBe("no-store");
     const pass = readCallPass(await res.json())!;
     expect(pass).toMatchObject({ gen: 1, server: SET.LIVEKIT_URL, can: "speak", key: { from: "relay" } });
@@ -258,7 +261,7 @@ describe("a call", () => {
     const { sub, video } = await server.claims(pass!.pass);
     expect([sub, video.room, video.canPublish]).toEqual([(await calls(p)).call!.passes[vic.user].p, (await calls(p)).call!.room, false]);
     expect(await p.ask(ann, { op: "end", id, member: p.host.user, owner: true })).toMatchObject({ status: 403, body: { error: "not_yours" } });
-    for (const body of [{}, { op: "remove", id }, { op: "join" }, "start", null]) expect(await p.ask(ann, body)).toMatchObject({ status: 400 });
+    for (const body of [{}, { op: "remove", id }, { op: "join" }, { op: "start", seat: undefined }, { op: "join", id, seat: "s".repeat(65) }, { op: "leave", id, seat: "<b>" }, "start", null]) expect(await p.ask(ann, body)).toMatchObject({ status: 400 });
     expect((await call(ann, "GET", `/api/rooms/${p.room}/call`)).status).toBe(405);
   });
 
@@ -461,7 +464,7 @@ describe("replacing the call", () => {
     const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
     write = writable.getWriter();
     const answer = SELF.fetch(`${BASE}/api/rooms/${p.room}/call`, { method: "POST", headers: { authorization: `Bearer ${bo.token}` }, body: readable });
-    const text = new TextEncoder().encode(JSON.stringify({ op: "join", id }));
+    const text = new TextEncoder().encode(JSON.stringify({ op: "join", id, seat: "s_1" }));
     void write.write(text.slice(0, 5));
     await new Promise((r) => setTimeout(r, 100));
     gone.add(bo.user);
@@ -566,7 +569,7 @@ describe("replacing the call", () => {
       .setSubject(bo.user).setIssuer(env.CLERK_ISSUER).setIssuedAt().setExpirationTime(Math.floor(Date.now() / 1000) + 2).sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256")) });
     const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
     const write = writable.getWriter();
-    const text = new TextEncoder().encode(JSON.stringify({ op: "start" }));
+    const text = new TextEncoder().encode(JSON.stringify({ op: "start", seat: "s_1" }));
     const answer = SELF.fetch(`${BASE}/api/rooms/${p.room}/call`, { method: "POST", headers: { authorization: `Bearer ${(await brief()).token}` }, body: readable });
     void write.write(text.slice(0, 5));
     await new Promise((r) => setTimeout(r, 2100));
@@ -781,6 +784,8 @@ describe("who is in the call", () => {
     server.rooms.get(room)!.add(b.p);
     await later(p, 61_000);
     expect(await here()).toEqual([ada.user, bo.user]);
+    // From the app they have, so it doesn't take it that they joined from another one.
+    expect((await calls(p)).call!.seats[bo.user]).toBe(`s_${bo.user}`);
     expect((await p.ask(bo, { op: "leave", id: a.id })).status).toBe(204);
     server.rooms.get(room)!.clear();
     await later(p, 61_000);
@@ -1038,4 +1043,358 @@ it("the creator deleting their account ends it, and no one starts another", asyn
   await p.until((s) => !s.call && !s.closing.length);
   expect(await server.enter(pass)).toBeUndefined();
   expect(await p.ask(ada, { op: "start" })).toMatchObject({ status: 403, body: { error: "not_member" } });
+});
+
+/** The key frames people's apps sent, whoever they were for and whether or not the relay took them. */
+type Given = { from: string; to: string; id: string; gen: number; bytes: string };
+/** Stand-ins for people's Mac apps in one project: each runs the app's own `CallSeat` over this relay,
+ *  with the key written plainly in the frame where the app seals it. */
+function apps(p: Awaited<ReturnType<typeof calling>>) {
+  const given: Given[] = [];
+  /** Every key anyone was ready to send with, by generation. */
+  const used = new Map<number, Set<string>>();
+  const running = new Set<() => void>();
+  const app = async (who: Someone, link: Partial<CallLink> = {}) => {
+    let ws: Awaited<ReturnType<typeof socket>> | null = null;
+    const got: Given[] = [];
+    const heard: Heard = { me: who.user, frame: null, key: null, at: -Infinity };
+    let current = false;
+    const seat = new CallSeat({
+      async ask(ask) {
+        const { status, pass, body } = await p.ask(who, ask);
+        if (pass) await server.enter(pass);
+        if (status >= 500 || status === 401) throw new Error(String(status));
+        return pass ?? readCallRefusal(body) ?? null;
+      },
+      async give(key) {
+        const frame: Given = { from: who.user, ...key };
+        given.push(frame);
+        keys.add(key.bytes);
+        ws!.send({ type: "dm", to: key.to, body: `dl-1.${JSON.stringify({ kind: "callkey", ...frame })}` });
+      },
+      ...link,
+    }, undefined, () => Date.now());
+    const beat = () => {
+      if (current) heard.at = Date.now();
+      seat.hear({ ...heard });
+      const { use } = seat;
+      if (use) used.set(use.pass.gen, (used.get(use.pass.gen) ?? new Set()).add(use.key));
+    };
+    const timer = setInterval(beat, 10);
+    const connect = async () => {
+      ws = await socket(p.room, who, undefined, false);
+      ws.ws.addEventListener("message", (e) => {
+        const m = JSON.parse(e.data as string);
+        if (m.type === "call") { current = true; heard.frame = readCallFrame(m)!; }
+        if (m.type === "dm" && m.body.startsWith("dl-")) {
+          const key = JSON.parse(m.body.slice(m.body.indexOf(".") + 1));
+          expect(key.from).toBe(m.from);
+          got.push(key);
+          heard.key = readCallKey(key)!;
+        }
+        beat();
+      });
+      void ws.closed.then(() => { current = false; });
+      await ws.until((m) => m.type === "call");
+      ws.got.filter((m) => m.type === "call").slice(-1).forEach((m) => { current = true; heard.frame = readCallFrame(m)!; });
+    };
+    const drop = () => { current = false; ws?.ws.close(); ws = null; };
+    /** The app is gone, with everything it held. */
+    const quit = () => { clearInterval(timer); running.delete(quit); drop(); };
+    running.add(quit);
+    await connect();
+    return { who, seat, got, connect, drop, quit, send: (m: Msg) => ws!.send(m) };
+  };
+  type App = Awaited<ReturnType<typeof app>>;
+  const soon = (is: () => unknown) => vi.waitFor(() => { if (!is()) throw new Error("not yet"); }, { timeout: 5000, interval: 10 });
+  /** Waits until all of them may send in generation `gen`, with one key. */
+  const talking = async (gen: number, ...all: App[]) => {
+    await soon(() => all.every((a) => a.seat.use?.pass.gen === gen));
+    const key = new Set(all.map((a) => a.seat.use!.key));
+    expect(key.size).toBe(1);
+    return [...key][0];
+  };
+  const start = async (first: App, ...rest: App[]) => {
+    expect(await first.seat.start()).toBeNull();
+    for (const a of rest) {
+      await soon(() => a.seat.stage === "join");
+      a.seat.join();
+      await soon(() => a.seat.use);
+    }
+    return talking(1, first, ...rest);
+  };
+  const done = () => {
+    for (const quit of [...running]) quit();
+    for (const [gen, k] of used) expect(k.size, `keys in generation ${gen}`).toBe(1);
+  };
+  return { app, given, used, soon, talking, start, done };
+}
+
+describe("the key of a call in a project shared from a Mac", () => {
+  /** Three people's apps, in the project whose host isn't connected at all. */
+  async function three(links: Partial<CallLink>[] = []) {
+    const p = await calling({ moved: false });
+    const a = apps(p);
+    undo.push(a.done);
+    const people = [await p.member("ann"), await p.member("bo"), await p.member("cy")];
+    const [ann, bo, cy] = await Promise.all(people.map((who, i) => a.app(who, links[i])));
+    return { p, ...a, ann, bo, cy };
+  }
+
+  it("reaches everyone in it, and after a removal a new one reaches everyone but them, with the host offline", async () => {
+    const { p, ann, bo, cy, start, talking, given } = await three();
+    const first = await start(ann, bo, cy);
+    await p.rooms("DELETE", `/members/${bo.who.user}`);
+    const second = await talking(2, ann, cy);
+    expect(second).not.toBe(first);
+    // Whichever of them came in first is the keeper now.
+    const [{ from, to }, ...more] = given.filter((k) => k.gen === 2);
+    expect([[from, to].sort(), more]).toEqual([[ann.who.user, cy.who.user].sort(), []]);
+    expect(bo.got.map((k) => [k.gen, k.bytes])).toEqual([[1, first]]);
+    await later(p, LOST_MS);
+    expect(bo.seat.use).toBeNull();
+    // The relay passed the keys on and kept none, for them or anyone.
+    const kept = await runInDurableObject(p.stub, (_, s) => s.storage.sql.exec<{ frame: string }>("SELECT frame FROM frames").toArray().map((r) => r.frame).join("\n"));
+    for (const key of [first, second]) expect(kept).not.toContain(key);
+    expect(kept).not.toContain("dl-");
+  });
+
+  it("is a new one for someone who lost the relay: they stop within 15 seconds and send again only with it", async () => {
+    const { p, ann, bo, cy, start, talking } = await three();
+    const first = await start(ann, bo, cy);
+    cy.drop();
+    await p.rooms("DELETE", `/members/${bo.who.user}`);
+    const second = await talking(2, ann);
+    // Not told, so still sending with the old key, into a room that is gone.
+    expect(cy.seat.use?.key).toBe(first);
+    await later(p, LOST_MS);
+    expect([cy.seat.use, cy.seat.stage]).toEqual([null, "joining"]);
+    let sent = false;
+    const watch = setInterval(() => { if (cy.seat.use && cy.seat.use.key !== second) sent = true; }, 1);
+    await cy.connect();
+    expect(await talking(2, ann, cy)).toBe(second);
+    clearInterval(watch);
+    expect(sent).toBe(false);
+  });
+
+  it("is one key or a new generation's when the keeper quits before, during or after handing it out", async () => {
+    // Before: nobody else has it.
+    {
+      const { p, ann, bo, start, talking, soon, done } = await three([{ give: () => Promise.reject(new Error("quit first")) }]);
+      await start(ann);
+      bo.seat.join();
+      await soon(() => bo.seat.stage === "joining");
+      await p.until((s) => s.call?.people.length === 2);
+      ann.seat.leave();
+      ann.quit();
+      await talking(2, bo);
+      done();
+    }
+    // During: Bo has it and Cy doesn't yet, so Bo hands it on.
+    {
+      const { p, ann, bo, cy, given, start, talking, done } = await three([{}, {}, {}]);
+      const first = await start(ann, bo);
+      ann.quit();
+      cy.seat.join();
+      await p.until((s) => s.call?.people.length === 3);
+      expect(cy.seat.use).toBeNull();
+      await p.ask(ann.who, { op: "leave", id: (await calls(p)).call!.id, seat: ann.seat.seat });
+      expect(await talking(1, bo, cy)).toBe(first);
+      expect(given.at(-1)).toMatchObject({ from: bo.who.user, to: cy.who.user, gen: 1 });
+      done();
+    }
+    // After: nothing changes for the others.
+    {
+      const { ann, bo, cy, start, talking, soon, p } = await three();
+      const first = await start(ann, bo, cy);
+      ann.seat.leave();
+      ann.quit();
+      await p.until((s) => s.call?.keeper === bo.who.user);
+      await soon(() => bo.seat.use && cy.seat.use);
+      expect(await talking(1, bo, cy)).toBe(first);
+    }
+  });
+
+  it("isn't held by an app that restarts while the call changes: it shows Join and sends nothing", async () => {
+    const { p, app, ann, bo, cy, start, talking, soon, given } = await three();
+    await start(ann, bo, cy);
+    let release = () => {};
+    server.hold = { method: "DeleteRoom", until: new Promise((r) => { release = r; }) };
+    await p.rooms("DELETE", `/members/${bo.who.user}`);
+    await soon(() => ann.seat.stage === "joining");
+    cy.quit();
+    const again = await app(cy.who);
+    await soon(() => again.seat.stage === "join");
+    server.hold = null;
+    release();
+    await talking(2, ann);
+    await later(p, AGAIN_MS);
+    expect([again.seat.stage, again.seat.use]).toEqual(["join", null]);
+    expect(given.filter((k) => k.gen === 2)).toEqual([]);
+    again.seat.join();
+    await talking(2, ann, again);
+  });
+
+  it("is taken from the keeper alone", async () => {
+    const { p, ann, bo, cy, start, soon } = await three([{ give: () => Promise.reject(new Error("never arrives")) }]);
+    await start(ann);
+    cy.seat.join();
+    await p.until((s) => s.call?.people.length === 2);
+    const { id, gen } = (await calls(p)).call!;
+    const bytes = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA";
+    bo.send({ type: "dm", to: cy.who.user, body: `dl-1.${JSON.stringify({ kind: "callkey", from: bo.who.user, to: cy.who.user, id, gen, bytes })}` });
+    await soon(() => cy.got.length === 1);
+    expect([cy.seat.use, cy.seat.stage]).toEqual([null, "joining"]);
+  });
+
+  it("goes again to someone it didn't reach, and one app that can't take it leaves the others alone", async () => {
+    let tries = 0;
+    const { p, ann, bo, cy, start, talking, soon } = await three([{ give: () => (tries++, Promise.reject(new Error("lost"))) }]);
+    await start(ann);
+    bo.seat.join();
+    await soon(() => tries === 1);
+    await later(p, AGAIN_MS);
+    await soon(() => tries === 2);
+    // Only the keeper has it and another speaker waits: the relay asks someone else for a new one.
+    await later(p, KEY_MISSING_MS);
+    await soon(() => bo.seat.use?.pass.gen === 2);
+    const second = await talking(2, ann, bo);
+    cy.seat.join();
+    expect(await talking(2, ann, bo, cy)).toBe(second);
+  });
+
+  it("goes to the Mac someone joins from next, and the one they were on leaves, while others hold it", async () => {
+    // Whether or not the relay had named them its keeper.
+    for (const keeper of [true, false]) {
+      const { app, ann, bo, cy, start, talking, soon, done } = await three();
+      const [other, moving] = keeper ? [bo, ann] : [ann, bo];
+      const key = await start(ann, bo, cy);
+      const next = await app(moving.who);
+      await soon(() => next.seat.stage === "join");
+      next.seat.join();
+      expect(await talking(1, other, cy, next)).toBe(key);
+      await soon(() => moving.seat.over === "elsewhere");
+      expect(moving.seat.use).toBeNull();
+      done();
+    }
+  });
+
+  // Whether or not the Mac that was away had the key, and even once they have left on the other.
+  it.each([[true, false], [false, false], [true, true]])("isn't taken back by a Mac that was away while its person joined from another (had the key: %s, hung up there: %s)", async (had, hungUp) => {
+    {
+      const { app, ann, bo, start, talking, soon, done, p } = await three();
+      // On from the start, so a key sent to this person reaches it too.
+      const next = await app(bo.who);
+      const key = await start(ann);
+      bo.seat.join();
+      if (had) await soon(() => bo.seat.use);
+      else await p.until((s) => s.call?.people.length === 2);
+      bo.drop();
+      await soon(() => next.seat.stage === "join");
+      next.seat.join();
+      expect(await talking(1, ann, next)).toBe(key);
+      await p.until((s) => s.call!.people.every((x) => x.key));
+      if (hungUp) {
+        next.seat.leave();
+        await p.until((s) => s.call!.people.length === 1);
+      }
+      await bo.connect();
+      await later(p, AGAIN_MS);
+      await soon(() => bo.seat.over === "elsewhere");
+      expect([bo.seat.use, next.seat.stage, next.seat.over]).toEqual([null, hungUp ? "join" : "on", null]);
+      expect((await calls(p)).call).toMatchObject({ gen: 1, seats: { [bo.who.user]: next.seat.seat }, people: { length: hungUp ? 1 : 2 } });
+      done();
+    }
+  });
+
+  it("isn't joined by a Mac that was told to wait, and was away while its person joined from another and hung up", async () => {
+    const { p, app, ann, bo, start, talking, soon } = await three();
+    await start(ann);
+    let release = () => {};
+    server.hold = { method: "DeleteRoom", until: new Promise((r) => { release = r; }) };
+    await p.ask(ann.who, { op: "leave", id: (await calls(p)).call!.id, seat: ann.seat.seat });
+    await p.until((s) => s.call?.state === "changing");
+    // Its own word on that hasn't come, so it asks, and is told to wait.
+    await soon(() => bo.seat.stage === "join");
+    bo.seat.join();
+    await p.until((s) => s.call?.seats[bo.who.user] === bo.seat.seat);
+    bo.drop();
+    server.hold = null;
+    release();
+    await talking(2, ann);
+    const next = await app(bo.who);
+    await soon(() => next.seat.stage === "join");
+    next.seat.join();
+    await talking(2, ann, next);
+    next.seat.leave();
+    await p.until((s) => s.call!.people.length === 1);
+    await bo.connect();
+    await later(p, AGAIN_MS);
+    await soon(() => bo.seat.over === "elsewhere");
+    expect((await calls(p)).call!.people.map((x) => x.member)).toEqual([ann.who.user]);
+  });
+
+  it("isn't made any sooner by people asking for it while the call server fails", async () => {
+    const p = await calling({ moved: false });
+    const ann = await p.member("ann");
+    const { id } = await p.enter(ann);
+    server.fails.set("DeleteRoom", "refused");
+    await p.ask(ann, { op: "leave", id });
+    const saved = () => runInDurableObject(p.stub, (room) => (room as unknown as { calls: { now: { tries: number; retry_at: number } } }).calls.now);
+    await vi.waitFor(async () => expect((await saved()).retry_at).toBeGreaterThan(Date.now()));
+    const before = await saved(), asked = server.asked.length;
+    for (const seat of ["s_1", "s_1", "s_2", "s_2"]) expect((await p.ask(ann, { op: "join", id, seat })).body).toMatchObject({ error: "changing" });
+    expect(await saved()).toMatchObject({ tries: before.tries, retry_at: before.retry_at });
+    expect(server.asked.length).toBe(asked);
+  });
+
+  it("is said to be held, or missing, and the call left, only by the app its person joined from last", async () => {
+    const p = await calling({ moved: false });
+    const [ann, bo] = [await p.member("ann"), await p.member("bo")];
+    const { id, gen } = await p.enter(ann);
+    await p.ask(ann, { op: "key_held", id, gen });
+    await p.enter(bo);
+    const there = async () => (await calls(p)).call!.people.map((x) => [x.member, x.key]);
+    for (const op of ["key_held", "key_missing", "leave"]) {
+      await later(p, KEY_MISSING_MS);
+      expect((await p.ask(bo, { op, id, gen, seat: "s_old" })).status).toBe(204);
+      expect(await there()).toEqual([[ann.user, true], [bo.user, false]]);
+    }
+    await p.ask(bo, { op: "key_held", id, gen });
+    expect(await there()).toEqual([[ann.user, true], [bo.user, true]]);
+    await p.ask(bo, { op: "leave", id });
+    expect(await there()).toEqual([[ann.user, true]]);
+  });
+
+  it("settles on one of a person's two Macs when the call takes long to replace", async () => {
+    const { app, ann, start, soon, p } = await three();
+    await start(ann);
+    const other = await app(ann.who);
+    await soon(() => other.seat.stage === "join");
+    let release = () => {};
+    server.hold = { method: "DeleteRoom", until: new Promise((r) => { release = r; }) };
+    other.seat.join();
+    await soon(() => ann.seat.stage === "joining");
+    await new Promise((r) => setTimeout(r, 700));
+    server.hold = null;
+    release();
+    await soon(() => other.seat.use && ann.seat.over === "elsewhere");
+    expect((await calls(p)).call!.gen).toBe(2);
+  });
+
+  it("settles on one of a person's two Macs, without replacing the call over and over", async () => {
+    const { p, app, ann, start, soon } = await three();
+    await start(ann);
+    const other = await app(ann.who);
+    await soon(() => other.seat.stage === "join");
+    other.seat.join();
+    await soon(() => other.seat.use);
+    await soon(() => ann.seat.over === "elsewhere");
+    const { gen } = (await calls(p)).call!;
+    // Two when the second Mac's ask came in first, which it nearly always does.
+    expect(gen).toBeLessThanOrEqual(3);
+    await new Promise((r) => setTimeout(r, 800));
+    expect((await calls(p)).call!.gen).toBe(gen);
+    expect([ann.seat.use, ann.seat.stage, other.seat.stage]).toEqual([null, "join", "on"]);
+  });
 });

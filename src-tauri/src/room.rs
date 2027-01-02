@@ -2158,6 +2158,8 @@ pub struct HostRoom {
     name_refused: Option<String>,
     /// Reads of the requests to join that failed since the last one that went through.
     join_read_failures: u32,
+    /// The project's video call. Never kept.
+    pub(crate) calls: crate::calls::Desk,
 }
 
 /// How long the window has to answer a guest's Send to agents before it is offered again.
@@ -2405,6 +2407,7 @@ impl HostRoom {
             key_failed: None,
             name_refused: None,
             join_read_failures: 0,
+            calls: Default::default(),
         })
     }
 
@@ -5674,6 +5677,31 @@ impl HostRoom {
         ))
     }
 
+    /// The frame that hands `bytes`, the key of generation `gen` of call `id`, to `to`: someone in
+    /// the call this app has let in, while the host is the one to hand it out.
+    pub fn call_key(&self, to: &str, id: &str, gen: u64, bytes: &str) -> Result<Frame, String> {
+        use crate::dm;
+        let me = match (&self.me, self.dm_relay, self.closed || self.cut_off) {
+            (Some(me), true, false) => me.clone(),
+            _ => return Err(dm::NO_RELAY.into()),
+        };
+        if !self.let_in(to) {
+            return Err(dm::NOT_MEMBER.into());
+        }
+        let key = crate::calls::Key {
+            from: me,
+            to: to.into(),
+            id: id.into(),
+            gen,
+            bytes: bytes.into(),
+        };
+        if !self.calls.may_give(&key) {
+            return Err(crate::calls::NOT_YOURS_TO_GIVE.into());
+        }
+        let sealed = dm::Sealed::CallKey(key);
+        Ok(dm::seal(&self.key, Sender::Host, &self.room.room, &sealed))
+    }
+
     /// A direct message, or a receipt for one, from an invited person to the host.
     fn on_dm(&mut self, from: &str, body: &str, sous: &dyn Sous) -> Vec<Frame> {
         use crate::dm;
@@ -5737,8 +5765,10 @@ impl HostRoom {
                 | dm::Sealed::Heard { .. }
                 | dm::Sealed::Halt { .. },
             ) => Vec::new(),
-            // This app can't join a call yet.
-            Ok(dm::Sealed::CallKey(_)) => Vec::new(),
+            Ok(dm::Sealed::CallKey(k)) => {
+                self.calls.take(k);
+                Vec::new()
+            }
             Err(e) => {
                 eprintln!("yoke: a direct message from room member {from:?} was refused: {e}");
                 Vec::new()

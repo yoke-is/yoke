@@ -827,6 +827,8 @@ pub struct GuestRoom {
     dm_out: std::collections::VecDeque<Frame>,
     /// The connected relay said it carries direct messages.
     dm_relay: bool,
+    /// The project's video call. Never kept.
+    pub(crate) calls: crate::calls::Desk,
     /// When all the relay kept for this person has come on this connection, or is taken to have.
     /// Until then a message for one of their agents may be over already, with the word of that
     /// still to come.
@@ -1310,6 +1312,7 @@ impl GuestRoom {
             cancelled: Vec::new(),
             dir: dir.to_path_buf(),
             dm_out: Default::default(),
+            calls: Default::default(),
             dm_relay: false,
             caught_up: None,
             saved_until: Instant::now() + REPLAY_MOST,
@@ -2392,6 +2395,13 @@ impl GuestRoom {
             self.persist();
         }
         self.dm_relay = false;
+        // The call may have moved on; the window hands out its key again to whoever still lacks it.
+        self.dm_out.retain(|f| !crate::dm::is_call_key(f));
+        if self.j.removed || self.other_account || self.not_let_in {
+            self.calls.clear();
+        } else {
+            self.calls.offline();
+        }
         self.caught_up = None;
         self.j.asks.iter_mut().for_each(|a| a.untell());
         // The next socket starts from `last_seq` anyway: no second reconnect for the key.
@@ -2589,6 +2599,40 @@ impl GuestRoom {
         Ok(())
     }
 
+    /// Hands `bytes`, the key of generation `gen` of call `id`, to `to`: someone in the call, while
+    /// this person is the one to hand it out. Only the host's app and the relay know who is let in,
+    /// so here, as for a direct message, the relay says who that is.
+    pub fn queue_call_key(
+        &mut self,
+        to: &str,
+        id: &str,
+        gen: u64,
+        bytes: &str,
+    ) -> Result<(), String> {
+        use crate::dm;
+        if self.j.removed {
+            return Err(self.ended().into());
+        }
+        self.let_in().map_err(|_| dm::NOT_IN.to_string())?;
+        if !self.connected || !self.dm_relay {
+            return Err(dm::NO_RELAY.into());
+        }
+        let key = crate::calls::Key {
+            from: self.j.member.clone(),
+            to: to.into(),
+            id: id.into(),
+            gen,
+            bytes: bytes.into(),
+        };
+        if !self.calls.may_give(&key) {
+            return Err(crate::calls::NOT_YOURS_TO_GIVE.into());
+        }
+        let sealed = dm::Sealed::CallKey(key);
+        self.dm_out
+            .push_back(dm::seal(&self.key, Sender::Guest, &self.j.room, &sealed));
+        Ok(())
+    }
+
     /// Tell the host's app that this one can read private channels and takes messages for this
     /// person's own agents, at most every `READS_RESEND_MS`; at once if an older Yoke said only
     /// the first.
@@ -2700,8 +2744,7 @@ impl GuestRoom {
             }
             // Said to the host's app alone.
             Ok(dm::Sealed::Reads { .. } | dm::Sealed::Stands { .. }) => {}
-            // This app can't join a call yet.
-            Ok(dm::Sealed::CallKey(_)) => {}
+            Ok(dm::Sealed::CallKey(k)) => self.calls.take(k),
             Ok(dm::Sealed::Channels { .. }) => {
                 eprintln!("yoke: channel keys from {from:?}, who isn't the host, were refused")
             }
@@ -3766,6 +3809,9 @@ fn run_following(
         }
         let greeted = session(room, token, &url, stop, changed);
         lock().disconnected();
+        if stop.load(Ordering::Relaxed) {
+            lock().calls.clear();
+        }
         changed();
         backoff = if greeted {
             Duration::from_secs(1)
@@ -3836,7 +3882,12 @@ fn session(
             eprintln!("yoke: joined room: no word from the relay; reconnecting");
             return greeted;
         }
-        if pinged.elapsed() >= PING_EVERY {
+        let ping = if lock().calls.on() {
+            crate::relay::CALL_PING_EVERY
+        } else {
+            PING_EVERY
+        };
+        if pinged.elapsed() >= ping {
             pinged = Instant::now();
             if ws.send(Message::Ping(Default::default())).is_err() {
                 return greeted;
@@ -3845,6 +3896,7 @@ fn session(
         match ws.read() {
             Ok(m) => {
                 heard = Instant::now();
+                lock().calls.heard(heard);
                 match m {
                     Message::Text(t) => {
                         let Ok(f) = serde_json::from_str::<Frame>(&t) else {
@@ -3869,6 +3921,9 @@ fn session(
                                     return greeted;
                                 }
                             }
+                            changed();
+                        } else if f.kind == crate::calls::KIND {
+                            lock().calls.told(crate::calls::read_news(&t), heard);
                             changed();
                         } else {
                             // Presence changes nothing shown; a canvas part wakes only the canvas.
@@ -4707,6 +4762,39 @@ impl Guest {
     /// Send this person's message `message` to `to` again, for one not delivered.
     pub fn dm_again(&self, id: &str, to: &str, message: &str) -> Result<(), String> {
         self.with(id, |r| r.queue_dm_again(to, message))??;
+        self.wake(id);
+        Ok(())
+    }
+
+    /// The joined project's video call, as this Mac has heard of it.
+    pub fn call_seen(&self, id: &str) -> Result<crate::calls::Seen, String> {
+        self.with(id, |r| r.calls.seen(Some(&r.j.member), Instant::now()))
+    }
+
+    /// Ask the joined project's relay about its call. Without the room held: it can be slow.
+    pub fn call_ask(
+        &self,
+        id: &str,
+        ask: &crate::calls::Ask,
+    ) -> Result<Option<crate::calls::Answer>, String> {
+        let (relay, room) = self.with(id, |r| {
+            r.let_in()
+                .map(|()| (r.j.relay.clone(), r.j.room.clone()))
+                .map_err(|_| crate::dm::NOT_IN.to_string())
+        })??;
+        crate::relay::call(&relay, &crate::relay::clerk_token(), &room, ask)
+    }
+
+    /// Hand a call's key to `to`, someone in it.
+    pub fn call_give(
+        &self,
+        id: &str,
+        to: &str,
+        call: &str,
+        gen: u64,
+        bytes: &str,
+    ) -> Result<(), String> {
+        self.with(id, |r| r.queue_call_key(to, call, gen, bytes))??;
         self.wake(id);
         Ok(())
     }
@@ -6250,6 +6338,121 @@ pub(crate) mod tests {
         assert_eq!(g.view(Instant::now()).host_id, None);
         g.hello(true, Some("host-1"), None);
         assert_eq!(g.view(Instant::now()).host_id.as_deref(), Some("host-1"));
+    }
+
+    /// The relay's word that a call is on in generation `gen`, with `keeper` to hand out its key.
+    fn calling(gen: u64, keeper: &str) -> Option<crate::calls::News> {
+        let people: Vec<_> = (["host-1", "m1", "m2"].iter())
+            .map(|m| serde_json::json!({"member": m, "p": "p", "can": "speak", "seat": "s", "key": false}))
+            .collect();
+        let frame = serde_json::json!({"type": "call", "v": 1, "call": {
+            "id": "c_1", "gen": gen, "state": "live", "started_by": keeper, "started_at": 1,
+            "keeper": keeper, "people": people,
+        }});
+        crate::calls::read_news(&frame.to_string())
+    }
+
+    /// Every file under `dir`, read.
+    fn all_files(dir: &Path) -> String {
+        let mut out = String::new();
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            if e.path().is_dir() {
+                out += &all_files(&e.path());
+            } else {
+                out += &String::from_utf8_lossy(&std::fs::read(e.path()).unwrap());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_calls_key_goes_sealed_from_its_keeper_to_one_person_and_is_kept_nowhere() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = dm_pair(d.path(), RoomRole::Collaborator);
+        let (sous, members) = (FakeSous::default(), role(RoomRole::Collaborator));
+        let (now, mut seq) = (Instant::now(), 0);
+        let [one, two] = [(); 2].map(|_| RoomKey::random().encode());
+
+        // The host hands it to the guest.
+        h.calls.told(calling(1, "host-1"), now);
+        g.calls.told(calling(1, "host-1"), now);
+        let f = h.call_key("m1", "c_1", 1, &one).unwrap();
+        assert_eq!(f.to.as_deref(), Some("m1"));
+        assert!(f.body.as_deref().unwrap().starts_with("dl-"));
+        assert!(!f.body.as_deref().unwrap().contains(&one));
+        for f in relayed(vec![f], "host-1", &mut seq) {
+            g.on_frame(f, now);
+        }
+        assert_eq!(g.calls.seen(None, now).key.unwrap().bytes, one);
+        assert!(dms_out(&mut g).is_empty(), "no receipt, as for a message");
+
+        // The guest hands the next one to the host.
+        h.calls.told(calling(2, "m1"), now);
+        g.calls.told(calling(2, "m1"), now);
+        assert!(h.calls.seen(None, now).key.is_none());
+        g.queue_call_key("host-1", "c_1", 2, &two).unwrap();
+        for mut f in relayed(dms_out(&mut g), "m1", &mut seq) {
+            // The relay keeps none, so it has no place among the frames kept.
+            f.seq = None;
+            assert!(h.on_frame(f, &sous, &members).is_empty());
+        }
+        assert_eq!(h.calls.seen(None, now).key.unwrap().bytes, two);
+
+        g.persist();
+        assert!(h.dms().conversation("host-1", "m1").unwrap().is_empty());
+        assert!(g.dms().conversation("m1", "host-1").unwrap().is_empty());
+        let kept = all_files(d.path());
+        assert!(kept.contains("host-1"), "the rooms were saved");
+        assert!(!kept.contains(&one) && !kept.contains(&two));
+    }
+
+    #[test]
+    fn a_calls_key_goes_to_no_one_the_host_hasnt_let_in_nor_from_anyone_but_its_keeper() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = dm_pair(d.path(), RoomRole::Collaborator);
+        let now = Instant::now();
+        let bytes = RoomKey::random().encode();
+        h.calls.told(calling(1, "host-1"), now);
+        g.calls.told(calling(1, "host-1"), now);
+        // The relay lists m2 in the call; the host never let them in.
+        assert_eq!(
+            h.call_key("m2", "c_1", 1, &bytes),
+            Err(crate::dm::NOT_MEMBER.into())
+        );
+        assert!(g.queue_call_key("host-1", "c_1", 1, &bytes).is_err());
+        assert!(h.call_key("m1", "c_1", 2, &bytes).is_err());
+        assert!(h.call_key("m1", "c_1", 1, &bytes).is_ok());
+        h.room.revoked.push("m1".into());
+        assert_eq!(
+            h.call_key("m1", "c_1", 1, &bytes),
+            Err(crate::dm::NOT_MEMBER.into())
+        );
+    }
+
+    #[test]
+    fn a_calls_key_that_didnt_go_before_the_connection_dropped_never_goes() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut g) = dm_pair(d.path(), RoomRole::Collaborator);
+        let bytes = RoomKey::random().encode();
+        g.calls.told(calling(1, "m1"), Instant::now());
+        g.queue_call_key("m2", "c_1", 1, &bytes).unwrap();
+        g.queue_dm("host-1", "hi", None).unwrap();
+        g.disconnected();
+        assert!(g.queue_call_key("m2", "c_1", 1, &bytes).is_err());
+        assert!(g.calls.on(), "a moment without the relay ends no call");
+        g.hello(true, Some("host-1"), None);
+        g.set_dm_relay(true);
+        let out = dms_out(&mut g);
+        assert!(out
+            .iter()
+            .any(|f| f.body.as_deref().unwrap().starts_with("dm-")));
+        assert!(!out.iter().any(crate::dm::is_call_key));
+
+        // Removed: nothing of the call is left at all.
+        g.calls.told(calling(1, "m1"), Instant::now());
+        g.revoked();
+        g.disconnected();
+        assert!(!g.calls.on());
     }
 
     /// What the guest's socket would send now that is a direct message or receipt.

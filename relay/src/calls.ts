@@ -97,8 +97,9 @@ export class Calls {
       state: next.state,
       key: !of ? undefined : key?.of === of ? key : { of, bytes: base64url(crypto.getRandomValues(new Uint8Array(32))) },
       ...(call?.state === "live" && state.call?.state !== "live" && { looked_at: Date.now(), silent: 0 }),
-      // Whatever someone just did isn't held up by how earlier requests went.
-      ...(!["closed", "made", "unmade", "tick"].includes(event.is) && { retry_at: 0 }),
+      // What someone just did isn't held up by how earlier requests went, when it needs new ones.
+      ...(!["closed", "made", "unmade", "tick"].includes(event.is)
+        && (next.state.closing !== state.closing || call?.room !== state.call?.room) && { retry_at: 0 }),
     });
     const text = JSON.stringify(frame(next.state, next.ended));
     if (text !== JSON.stringify(frame(state))) this.room.tell(text);
@@ -282,27 +283,27 @@ export class Calls {
         if (next.refused) return refused(next.refused);
         const { id, state } = next.state.call!;
         if (state === "changing") await Promise.race([this.work(), new Promise((r) => setTimeout(r, START_WAIT_MS))]);
-        return this.join(server, member, id, access);
+        return this.join(server, member, { id, seat: ask.seat }, access);
       }
       case "join":
-        return this.join(server, member, ask.id, access);
+        return this.join(server, member, ask, access);
       case "end": {
         const next = this.act({ is: "end", member, owner: role === "owner", id: ask.id });
         return next.refused ? refused(next.refused) : { status: 204 };
       }
       case "leave":
-        this.act({ is: "leave", member, id: ask.id });
+        this.act({ is: "leave", member, id: ask.id, seat: ask.seat });
         return { status: 204 };
       default:
-        this.act({ is: ask.op, member, id: ask.id, gen: ask.gen });
+        this.act({ is: ask.op, member, id: ask.id, gen: ask.gen, seat: ask.seat });
         return { status: 204 };
     }
   }
 
-  private async join(server: CallServer, member: string, id: string, access: () => RoomRole | undefined): Promise<CallAnswer> {
+  private async join(server: CallServer, member: string, { id, seat, again }: { id: string; seat: string; again?: true }, access: () => RoomRole | undefined): Promise<CallAnswer> {
     const role = access();
     if (!role) return refused({ error: "not_member" });
-    const next = this.act({ is: "join", member, can: canOf(role), id });
+    const next = this.act({ is: "join", member, can: canOf(role), id, seat, ...(again && { again }) });
     if (next.refused) return refused(next.refused);
     const { gen, room, passes, key_from } = next.state.call!;
     const { p, can } = passes[member];

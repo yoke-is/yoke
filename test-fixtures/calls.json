@@ -10,8 +10,8 @@
       "started_at": 1797964000000,
       "keeper": "user_2a",
       "people": [
-        { "member": "user_2a", "p": "p_81xk", "can": "speak", "key": true },
-        { "member": "user_9c", "p": "p_t03b", "can": "watch", "key": false }
+        { "member": "user_2a", "p": "p_81xk", "can": "speak", "seat": "s_f41c", "key": true },
+        { "member": "user_9c", "p": "p_t03b", "can": "watch", "seat": "s_07be", "key": false }
       ]
     }
   },
@@ -32,11 +32,12 @@
   "ended": { "type": "call", "v": 1, "call": null, "ended": { "id": "c_7Qm2", "why": "empty" } },
   "ended_why": ["empty", "ended", "server_unreachable", "no_key"],
   "asks": [
-    { "op": "start" },
-    { "op": "join", "id": "c_7Qm2" },
-    { "op": "key_held", "id": "c_7Qm2", "gen": 3 },
-    { "op": "key_missing", "id": "c_7Qm2", "gen": 3 },
-    { "op": "leave", "id": "c_7Qm2" },
+    { "op": "start", "seat": "s_f41c" },
+    { "op": "join", "id": "c_7Qm2", "seat": "s_f41c" },
+    { "op": "join", "id": "c_7Qm2", "seat": "s_f41c", "again": true },
+    { "op": "key_held", "id": "c_7Qm2", "gen": 3, "seat": "s_f41c" },
+    { "op": "key_missing", "id": "c_7Qm2", "gen": 3, "seat": "s_f41c" },
+    { "op": "leave", "id": "c_7Qm2", "seat": "s_f41c" },
     { "op": "end", "id": "c_7Qm2" }
   ],
   "pass": {
@@ -68,6 +69,7 @@
     { "status": 403, "body": { "error": "not_yours" } },
     { "status": 409, "body": { "error": "call_ended" } },
     { "status": 409, "body": { "error": "changing", "retry_ms": 1000 } },
+    { "status": 409, "body": { "error": "elsewhere" } },
     { "status": 503, "body": { "error": "server_unreachable" } }
   ],
   "key": {

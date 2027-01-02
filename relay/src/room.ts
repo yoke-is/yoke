@@ -39,6 +39,9 @@ import {
 const LIBRARY_REPLY = "library-reply";
 /** One person's sealed message to one other admitted person in the project, the host included. */
 const DM = "dm";
+/** How the body of a direct message that carries a video call's key starts: the seal's id, which
+ *  src-tauri/src/dm.rs gives it. */
+const CALL_KEY = "dl-";
 /** The host's signed announcement of the room's current key epoch, to one member still sealing under an older one. */
 const EPOCH = "epoch";
 /** A thread event in a private channel, sealed with that channel's own key, which only its members hold.
@@ -3230,10 +3233,10 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 
-  /** Stores the frame (unless it is presence or an epoch announcement) and passes it to every socket that may see it. */
+  /** Stores the frame (unless it is presence, an epoch announcement or a call's key) and passes it to every socket that may see it. */
   private forward(frame: Frame, sender?: WebSocket) {
     if (frame.type === "registry") this.setMeta("registry", JSON.stringify(frame));
-    else if (frame.type !== "presence" && frame.type !== EPOCH) frame.seq = this.store(frame);
+    else if (frame.type !== "presence" && frame.type !== EPOCH && !(frame.type === DM && frame.body.startsWith(CALL_KEY))) frame.seq = this.store(frame);
     const { to: _to, ...wire } = frame;
     const text = JSON.stringify(wire);
     for (const other of this.ctx.getWebSockets()) {

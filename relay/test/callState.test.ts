@@ -21,6 +21,8 @@ class Project {
     return next;
   }
   start(member: string) { return this.do({ is: "start", member, can: "speak", key_from: this.key_from }); }
+  /** An app of `member`'s asks, by itself or because they pressed Join there. */
+  from(member: string, seat: string, again?: true) { return this.do({ is: "join", member, can: "speak", id: this.call.id, seat, ...(again && { again }) }); }
   join(member: string, can: Can = "speak", id = this.call.id) { return this.do({ is: "join", member, can, id }); }
   leave(member: string) { return this.do({ is: "leave", member, id: this.call.id }); }
   held(member: string, gen = this.gen) { return this.do({ is: "key_held", member, id: this.call.id, gen }); }
@@ -520,6 +522,65 @@ it("joining a call that ended says so, and doesn't start one", () => {
   expect(p.join("ada", "speak", id).refused).toEqual({ error: "call_ended" });
 });
 
+it("lets an app come back in by itself only while it is the one its person joined from last", () => {
+  const p = project("keeper");
+  p.start("ada");
+  p.serve();
+  p.from("ada", "s_ada");
+  p.held("ada");
+  p.from("bo", "s_old");
+  const seat = () => frame(p.state).call!.people.find((x) => x.member === "bo")?.seat;
+  expect(p.from("bo", "s_old", true).refused).toBeUndefined();
+  expect(seat()).toBe("s_old");
+  p.from("bo", "s_new");
+  expect(seat()).toBe("s_new");
+  const before = p.state;
+  expect(p.from("bo", "s_old", true).refused).toEqual({ error: "elsewhere" });
+  const from = { member: "bo", id: p.call.id, seat: "s_old" };
+  p.do({ is: "leave", ...from });
+  p.do({ is: "key_held", ...from, gen: 1 });
+  p.later(20_000);
+  p.do({ is: "key_missing", ...from, gen: 1 });
+  expect(p.state).toEqual(before);
+  // They hang up there, and then the call is replaced: the old one still can't bring them back.
+  p.do({ is: "leave", ...from, seat: "s_new" });
+  expect(p.here).toEqual(["ada"]);
+  expect(p.from("bo", "s_old", true).refused).toEqual({ error: "elsewhere" });
+  p.leave("ada");
+  expect(p.gen).toBe(2);
+  expect(p.from("bo", "s_old", true).refused).toEqual({ error: "elsewhere" });
+  p.serve();
+  expect(p.from("bo", "s_old", true).refused).toEqual({ error: "elsewhere" });
+  expect(p.from("bo", "s_new", true).refused).toBeUndefined();
+  // Pressing Join there is another matter.
+  expect(p.from("bo", "s_old").refused).toMatchObject({ error: "changing" });
+  p.serve();
+  expect(p.from("bo", "s_new", true).refused).toEqual({ error: "elsewhere" });
+  expect(p.from("bo", "s_old", true).refused).toBeUndefined();
+});
+
+it("remembers the app someone joins from even when it has to wait for the next generation", () => {
+  const p = project("keeper");
+  p.start("ada");
+  p.serve();
+  p.from("ada", "s_old");
+  p.held("ada");
+  // Only she has the key, so her second app's coming in replaces the call.
+  expect(p.from("ada", "s_new").refused).toMatchObject({ error: "changing" });
+  p.serve();
+  expect(p.from("ada", "s_old", true).refused).toEqual({ error: "elsewhere" });
+  expect(p.from("ada", "s_new").refused).toBeUndefined();
+  expect(p.gen).toBe(2);
+  // And when it was being replaced already.
+  p.leave("ada");
+  expect(p.from("ada", "s_third").refused).toMatchObject({ error: "changing" });
+  // Asking again until then is no change: the relay would save it, and ask the call server again.
+  const waiting = step(p.state, { is: "join", member: "ada", can: "speak", id: p.call.id, seat: "s_third", again: true }, p.at, String);
+  expect(waiting.refused).toMatchObject({ error: "changing" });
+  expect(waiting.state).toBe(p.state);
+  expect(p.from("ada", "s_new", true).refused).toEqual({ error: "elsewhere" });
+});
+
 it("tells everyone the state in the shared format", () => {
   const { call } = calls.on;
   const at = { since: 1, keeper_since: 1, not_keeper: null, key_misses: 0, changing_since: null, empty_since: null, key_from: "keeper" as const };
@@ -529,6 +590,7 @@ it("tells everyone the state in the shared format", () => {
     call: {
       ...at, ...rest, state: "live", room: "r_secret", made: true,
       people: people.map(({ member, key }) => ({ member, key, since: 1 })),
+      seats: Object.fromEntries(people.map(({ member, seat }) => [member, seat])),
       passes: Object.fromEntries(people.map(({ member, p, can }) => [member, { p, can: can as Can }])),
     },
   };
