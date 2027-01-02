@@ -167,6 +167,9 @@ pub struct LinkView {
     /// The address is given out, and the relay doesn't have the item yet.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sending: bool,
+    /// A thread's link that takes in what is written in the thread later.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    follows: bool,
 }
 
 impl LinkView {
@@ -264,6 +267,10 @@ struct Saved {
     /// here to seal it from again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     full: Option<String>,
+    /// A thread's link that takes in what is written in the thread later. One saved before links
+    /// did reads false: its host was told it holds only what was there when it was made.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    follows: bool,
 }
 
 impl Saved {
@@ -282,6 +289,26 @@ impl Saved {
         let host = self.host.clone();
         self.names.retain(|name| Some(name) != host.as_ref());
         before != (self.host.clone(), self.names.clone())
+    }
+
+    /// Takes in the names the project answers to now, and whether that changed anything. None are
+    /// given for a task or an epic, whose refresh reads the tracker and not the window. A person's
+    /// name once known stays theirs, so an agent given it later doesn't show it.
+    fn learn_who(&mut self, now: &[Mention]) -> bool {
+        if now.is_empty() {
+            return false;
+        }
+        let mut who: Vec<Mention> = now.to_vec();
+        for person in self.who.iter().filter(|m| m.agent.is_none()) {
+            let name = person.name.to_lowercase();
+            if !(who.iter()).any(|m| m.agent.is_none() && m.name.to_lowercase() == name) {
+                who.retain(|m| m.name.to_lowercase() != name);
+                who.push(person.clone());
+            }
+        }
+        let changed = self.who != who;
+        self.who = who;
+        changed
     }
 
     fn matches(&self, project: &str, target: &Target, room: &Room) -> bool {
@@ -344,6 +371,7 @@ impl Saved {
             made_before: self.made_before(),
             ids_shown: self.ids_shown(),
             sending,
+            follows: self.follows,
         })
     }
 
@@ -356,6 +384,7 @@ impl Saved {
             made_before: self.made_before(),
             ids_shown: self.ids_shown(),
             sending: false,
+            follows: self.follows,
         }
     }
 
@@ -456,6 +485,11 @@ pub fn open_reply(
 }
 
 impl Target {
+    /// Whether it is a whole thread, and not one message (`threadLinkId` in src/threadLogic.ts).
+    fn is_thread(&self) -> bool {
+        self.kind == Kind::Message && self.id.starts_with("thread-")
+    }
+
     /// What a reply from the item's shared page is about, ahead of its words in the chat.
     pub fn reply_context(&self) -> String {
         let kind = match self.kind {
@@ -918,6 +952,7 @@ fn sealed_link(
         half: None,
         full_pending: false,
         full: None,
+        follows: target.is_thread(),
     };
     if visibility == Visibility::Anyone && hide {
         share.half = Some(B64.encode(random::<32>()?));
@@ -1223,6 +1258,8 @@ impl Shares {
         first.map_or(Ok(()), Err)
     }
 
+    /// Seals the item again under its link's own key when what its page shows has changed. Of
+    /// messages, only a thread whose link `follows` it.
     #[allow(clippy::too_many_arguments)]
     pub fn refresh(
         &self,
@@ -1234,7 +1271,7 @@ impl Shares {
         api: &Api,
         may_send: &dyn Fn() -> bool,
     ) -> Result<bool, String> {
-        if target.kind == Kind::Message || !may_send() {
+        if !may_send() {
             return Ok(false);
         }
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
@@ -1243,16 +1280,15 @@ impl Shares {
         let Some(at) = live_at(&shares, project, target, room) else {
             return Ok(false);
         };
+        if target.kind == Kind::Message && !shares[at].follows {
+            return Ok(false);
+        }
         // Someone who joined since is hidden from this pass on, as Hide sensitive data promises.
-        if shares[at].learn(None, people) {
+        let learned = shares[at].learn(None, people);
+        if shares[at].learn_who(&snapshot.who) || learned {
             self.save(&shares)?;
         }
-        // The refresh loop reads the tracker, not the window: it keeps the table the link was made with.
-        let who = if snapshot.who.is_empty() {
-            shares[at].who.clone()
-        } else {
-            snapshot.who.clone()
-        };
+        let who = shares[at].who.clone();
         let redaction = shares[at].redaction();
         let (plain, level) = snapshot_bytes(target, snapshot, &who, &redaction)?;
         let digest = fingerprint(&plain);
@@ -1269,6 +1305,8 @@ impl Shares {
         // to its previously confirmed text before the next pass.
         if !shares[at].refresh_pending {
             shares[at].refresh_pending = true;
+            // One not sent yet opens only beside the hidden copy this takes the place of.
+            shares[at].full = None;
             self.save(&shares)?;
         }
         api.replace_item_share(&shares[at].id, &sealed, level, may_send)?;
@@ -1317,6 +1355,15 @@ impl Shares {
                     && matches!(share.publication, Publication::Live)
                     && share.pending_visibility.is_none()
             })
+            .map(|share| (share.project, share.target))
+            .collect())
+    }
+
+    /// The threads with a live link that takes in what is written in them later.
+    pub fn followed_threads(&self) -> Result<Vec<(String, Target)>, String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        Ok((self.load()?.into_iter())
+            .filter(|share| share.follows && matches!(share.publication, Publication::Live))
             .map(|share| (share.project, share.target))
             .collect())
     }
@@ -1616,6 +1663,7 @@ pub(crate) fn live_link(dir: &std::path::Path, room: &str, share: &str, target: 
         half: None,
         full_pending: false,
         full: None,
+        follows: false,
     });
     fs::write(dir.join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
     key.to_vec()
@@ -3551,6 +3599,7 @@ mod tests {
             made_before: false,
             ids_shown: false,
             sending: false,
+            follows: false,
         };
         let page = decrypt(&link, put["sealed"].as_str().unwrap());
         assert!(!strings(&page).contains("ghp_"), "{page}");
@@ -4406,5 +4455,128 @@ mod tests {
             before,
             "the table was saved with nothing new in it"
         );
+    }
+
+    fn thread(text: &str) -> (Target, Snapshot) {
+        let (mut target, mut snapshot) = item(Kind::Message, text);
+        target.id = "thread-ask".into();
+        snapshot.id.clone_from(&target.id);
+        (target, snapshot)
+    }
+
+    #[test]
+    fn a_threads_link_takes_in_later_replies_under_the_same_address_and_hides_what_it_did() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve_every(
+            4,
+            |at, _| match at {
+                0 => reply("201 Created", ""),
+                _ => reply("204 No Content", ""),
+            },
+            true,
+        );
+        let (target, mut snapshot) = thread("Which soup?");
+        snapshot.names = vec!["Dana Example".into()];
+        let store = Shares::new(dir.path().into());
+        let link = store
+            .create(
+                PROJECT,
+                &target,
+                &snapshot,
+                Visibility::Anyone,
+                true,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let _ = (incoming(&requests), incoming(&requests));
+        assert!(store.followed_threads().unwrap() == [(PROJECT.to_string(), target.clone())]);
+        let refresh = |snapshot: &Snapshot, people: &[String]| {
+            store
+                .refresh(PROJECT, &target, snapshot, people, &room, &api, &|| true)
+                .unwrap()
+        };
+        assert!(!refresh(&snapshot, &[]), "nothing new, so nothing is sent");
+
+        // Someone who joined since is hidden too.
+        let (_, mut later) = thread("Which soup?\n\n---\n\nPea, say Dana Example and Quill Latecomer. Write to quill@example.com.");
+        later.names = vec!["Quill Latecomer".into()];
+        assert!(refresh(&later, &later.names.clone()));
+        let put = incoming(&requests);
+        assert!(put.starts_with("PUT "), "{put}");
+        let page = decrypt(&link, body(&put)["sealed"].as_str().unwrap());
+        let text = page["text"].as_str().unwrap();
+        assert!(text.contains("Pea, say"), "{text}");
+        for hidden in ["Dana", "Example", "Quill", "Latecomer", "quill@"] {
+            assert!(!text.contains(hidden), "{hidden} in {text}");
+        }
+        assert!(incoming(&requests).contains("/full "), "and members' copy");
+        let now = store.get(PROJECT, &target, &room).unwrap().unwrap();
+        assert!(now.url == link.url && now.visibility == link.visibility && now.hide);
+
+        // While everything is stopped, nothing goes.
+        let (_, more) = thread("Which soup? Pea.");
+        assert!(!store
+            .refresh(PROJECT, &target, &more, &[], &room, &api, &|| false)
+            .unwrap());
+    }
+
+    #[test]
+    fn a_link_to_one_message_or_to_a_thread_from_before_links_followed_stays_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(2, |_, _| reply("201 Created", ""));
+        let store = Shares::new(dir.path().into());
+        for (target, snapshot) in [thread("Which soup?"), item(Kind::Message, "Which soup?")] {
+            store
+                .create(
+                    PROJECT,
+                    &target,
+                    &snapshot,
+                    Visibility::Members,
+                    false,
+                    &room,
+                    &api,
+                    &|| true,
+                )
+                .unwrap();
+            let _ = incoming(&requests);
+        }
+        // As a Yoke before this one saved it.
+        let file = dir.path().join(FILE);
+        let saved = fs::read_to_string(&file).unwrap();
+        assert!(saved.contains("\"follows\""));
+        let mut older: Vec<serde_json::Value> = serde_json::from_str(&saved).unwrap();
+        for share in &mut older {
+            share.as_object_mut().unwrap().remove("follows");
+        }
+        fs::write(&file, serde_json::to_vec(&older).unwrap()).unwrap();
+        assert!(store.followed_threads().unwrap().is_empty());
+        for (target, later) in [thread("Pea."), item(Kind::Message, "Pea.")] {
+            assert!(!store
+                .refresh(PROJECT, &target, &later, &[], &room, &api, &|| true)
+                .unwrap());
+        }
+    }
+
+    #[test]
+    fn a_name_once_a_persons_stays_hidden_when_an_agent_is_given_it() {
+        let person = |name: &str| Mention {
+            name: name.into(),
+            agent: None,
+            photo: None,
+        };
+        let agent = |name: &str| Mention {
+            agent: Some("claude".into()),
+            ..person(name)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        live_link(dir.path(), ROOM, "s", thread("").0);
+        let mut share = Shares::new(dir.path().into()).load().unwrap().remove(0);
+        share.who = vec![person("Mary"), agent("finch")];
+        assert!(!share.learn_who(&[]), "the tracker's refresh names no one");
+        assert!(share.learn_who(&[agent("mary"), person("Sam")]));
+        assert_eq!(share.who, [person("Sam"), person("Mary")]);
+        assert!(!share.learn_who(&[agent("mary"), person("Sam")]));
     }
 }

@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 
-mod answer_names;
+pub(crate) mod answer_names;
 mod check_ins;
 mod hires;
 mod key_change;

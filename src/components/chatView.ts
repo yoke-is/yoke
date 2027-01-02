@@ -31,7 +31,7 @@ import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChat
 import { isSelectionBlock } from "../drag/selection";
 import { newChatPage, openNewChat } from "./newChat";
 import { channelName, channelPeople, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel, threadNamed, type PinnedMessage } from "./channelsPanel";
-import { channelOf, splitChannelTags } from "../channelsLogic";
+import { channelOf, inChannel, splitChannelTags } from "../channelsLogic";
 import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
 import { hostOnlyLine } from "../channelsLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
@@ -1207,26 +1207,36 @@ export function threadTitle(p: Project, root: string, { groups, threads } = chan
 
 const mayShare = (p: Project, id: string) => read(() => !privateIds(chat.threads.get(p.id) ?? []).has(id));
 
-/** The secret link to the whole thread under `root`, as it is when pressed, without what only the
- *  host may see. None for a thread that hangs from such a message. */
+/** The secret link to the whole thread under `root`, without what only the host may see. None for a
+ *  thread that hangs from such a message. */
 export function threadSecretLink(p: Project, root: string): HTMLButtonElement | null {
-  return mayShare(p, root) ? secretLinkButton(p.id, () => {
-    const { groups, threads } = channelThreads(p);
-    const rows: { who: string; at: number; text: string }[] = [];
-    for (const group of [...groups.filter(([t]) => t.id === root), ...(threads.under.get(root) ?? [])]) {
-      const [first] = group;
-      if (!group.every((t) => mayShare(p, t.id)) || first.interrupted) continue;
-      if (!first.posted) rows.push({ who: authorName(first.author), at: first.at, text: stripMarkers(sentWithFiles(first.text)) });
-      for (const t of group) for (const r of t.steered ? [] : t.replies) {
-        if (!r.note) rows.push({ who: r.from || answererOf(p, t), at: r.at, text: withoutTicket(stripMarkers(r.text)) });
-      }
+  return mayShare(p, root) ? secretLinkButton(p.id, () =>
+    threadWords(p, root, channelThreads(p)) ?? { kind: "message", id: threadLinkId(root), title: "Thread", text: "" }) : null;
+}
+
+/** What the link to the thread under `root` holds now, whichever channel is on screen. Null when the
+ *  chat no longer has the thread, or it hangs from a message only the host may see. */
+export function threadLinkNow(p: Project, root: string): ReturnType<typeof threadWords> {
+  const view = channelsOf(p.id);
+  return mayShare(p, root) ? threadWords(p, root, channelThreads(p, inChannel(chatTurns(p), view, channelOf({ id: root }, view)))) : null;
+}
+
+function threadWords(p: Project, root: string, drawn: ReturnType<typeof channelThreads>) {
+  const { groups, threads } = drawn;
+  const rows: { who: string; at: number; text: string }[] = [];
+  for (const group of [...groups.filter(([t]) => t.id === root), ...(threads.under.get(root) ?? [])]) {
+    const [first] = group;
+    if (!group.every((t) => mayShare(p, t.id)) || first.interrupted) continue;
+    if (!first.posted) rows.push({ who: authorName(first.author), at: first.at, text: stripMarkers(sentWithFiles(first.text)) });
+    for (const t of group) for (const r of t.steered ? [] : t.replies) {
+      if (!r.note) rows.push({ who: r.from || answererOf(p, t), at: r.at, text: withoutTicket(stripMarkers(r.text)) });
     }
-    const title = threadTitle(p, root);
-    // The first stays first, whatever the clocks of those who answered it say.
-    const [top, ...rest] = rows;
-    if (!top) return { kind: "message", id: threadLinkId(root), title: "Thread", text: "" };
-    return { kind: "message", id: threadLinkId(root), title: `${title.named ? `${title.name} · ` : ""}Thread started by ${top.who}, ${threadTime(top.at)}`, author: top.who, text: threadText([top, ...rest.sort((a, b) => a.at - b.at)]) };
-  }) : null;
+  }
+  const title = threadTitle(p, root, drawn);
+  // The first stays first, whatever the clocks of those who answered it say.
+  const [top, ...rest] = rows;
+  if (!top) return null;
+  return { kind: "message" as const, id: threadLinkId(root), title: `${title.named ? `${title.name} · ` : ""}Thread started by ${top.who}, ${threadTime(top.at)}`, author: top.who, text: threadText([top, ...rest.sort((a, b) => a.at - b.at)]) };
 }
 
 /** Off rebuilds every turn on each draw, as before turns were kept: for benchmarks (dev/benchThread.mjs).

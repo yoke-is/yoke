@@ -41,7 +41,7 @@ function headersIn(text: string): string {
 
 /** The names the project answers to now, for the link's page to draw its @-mentions as pills, and
  *  the full names of its people other than this Mac's, for a message's card to hide. */
-function mentionTable(project: string): { who: ShareMention[]; names: string[] } {
+export function mentionTable(project: string): { who: ShareMention[]; names: string[] } {
   const p = state.projects.find((x) => x.id === project);
   if (!p) return { who: [], names: [] };
   const status = state.status.get(project);

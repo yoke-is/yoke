@@ -3924,10 +3924,38 @@ mod tests {
                 &|| true,
             )
             .unwrap();
-        let browser = |expected_task: Option<&str>| {
+        let thread = Target {
+            kind: Kind::Message,
+            id: "thread-ask".into(),
+        };
+        let mut talk = Snapshot {
+            kind: thread.kind,
+            id: thread.id.clone(),
+            title: "Spring menu · Thread started by Ana, Mar 3, 9:12 AM PST".into(),
+            text: "Which soup goes on the spring menu?\n\n---\n\n**Concierge** · Mar 3, 9:14 AM PST\n\nThe pea and mint one sold best last year.".into(),
+            who: Vec::new(),
+            preview: None,
+            host: Some("Ana".into()),
+            names: Vec::new(),
+            more: Default::default(),
+        };
+        let threaded = shares
+            .create(
+                "p",
+                &thread,
+                &talk,
+                Visibility::Anyone,
+                true,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let browser = |expected_task: Option<&str>, later: Option<bool>| {
             let manifest = d.path().join("browser-links.json");
             crate::setup::write_private(&manifest, &serde_json::json!({
                 "origin": base, "publicLink": public.url, "memberLink": private.url, "expectedTask": expected_task,
+                "threadLink": threaded.url, "laterReply": later,
             })).unwrap();
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
             assert!(
@@ -3942,7 +3970,11 @@ mod tests {
                 "Chromium read the expected state"
             );
         };
-        browser(Some(&snapshot.text));
+        browser(Some(&snapshot.text), Some(false));
+        talk.text += "\n\n---\n\n**Concierge** · Mar 3, 11:40 AM PST\n\nThe farm has peas from April 10, so the soup can start then.";
+        assert!(shares
+            .refresh("p", &thread, &talk, &[], &room, &api, &|| true)
+            .unwrap());
         snapshot.text = "Updated task sample.".into();
         assert!(shares
             .refresh("p", &task, &snapshot, &[], &room, &api, &|| true)
@@ -3951,10 +3983,11 @@ mod tests {
         assert!(!shares
             .refresh("p", &reply, &message, &[], &room, &api, &|| true)
             .unwrap());
-        browser(Some(&snapshot.text));
+        browser(Some(&snapshot.text), Some(true));
+        shares.revoke("p", &thread, &room, &api).unwrap();
         shares.revoke("p", &task, &room, &api).unwrap();
         shares.revoke("p", &reply, &room, &api).unwrap();
-        browser(None);
+        browser(None, None);
     }
 
     /// Use a fresh test-mode desktop session from scripts/clerk-sign-in-e2e.mjs.

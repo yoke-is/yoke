@@ -394,6 +394,27 @@ pub fn shared_message(
     }
 }
 
+/// Whether a thread's link may take in what the thread holds now: not once any of it was written
+/// in a private channel, whose people never chose to share it. Nothing it can't read counts as open.
+pub fn thread_open(dir: &std::path::Path, project: &str, target: &Target) -> Result<bool, String> {
+    let read = || -> crate::bridge::Result<bool> {
+        let events = crate::chat::Threads::new(dir).load(project)?;
+        // Read after the thread: a message is in its channel before it is in the thread.
+        let view = crate::channels::view(dir, project)?;
+        // Without the room's keys, a lost record can't tell what was private.
+        crate::room::keyed(dir, project)?;
+        let written = crate::channels::written(dir, project)?.through(&view, &events);
+        let message = crate::chat::shared_id(&target.id);
+        Ok(crate::room::answer_names::all_open(
+            &events, &view, &written, message,
+        ))
+    };
+    read().map_err(|e| {
+        eprintln!("yoke: couldn't read the thread to bring its link up to date ({e})");
+        MESSAGE_UNREAD.into()
+    })
+}
+
 fn snapshot_from_beads(beads: &[Bead], target: &Target) -> Option<Snapshot> {
     let bead = beads.iter().find(|bead| {
         bead.id == target.id
@@ -638,6 +659,64 @@ impl Halt for Refresh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thread_with_anything_written_in_private_is_never_open_to_its_link() {
+        use crate::channels;
+        let d = tempfile::tempdir().unwrap();
+        let (c, _) = channels::add(d.path(), "P", "Plans", None, None, "Ana").unwrap();
+        let people = |to: Option<Vec<String>>| {
+            channels::set_people(d.path(), "P", &c.id, to, "Ana").unwrap()
+        };
+        let line = |e: serde_json::Value| {
+            let e = [serde_json::from_value(e).unwrap()];
+            (crate::chat::Threads::new(d.path()).add_from_server("P", &e)).unwrap();
+        };
+        let ask = |id: &str, at: u64, to: Option<&str>| {
+            channels::place(d.path(), "P", id, &c.id).unwrap();
+            let quote = |to| {
+                format!("[Quoted Yoke message]\n{{\"source\":\"reply\",\"id\":\"{to}\",\"created_at\":1,\"text\":\"\"}}")
+            };
+            line(
+                serde_json::json!({"type": "sent", "id": id, "at": at, "text": "?", "to": "P", "label": "C", "context": to.map(quote)}),
+            );
+        };
+        let answer = |id: &str, at: u64| {
+            line(
+                serde_json::json!({"type": "reply", "id": id, "at": at, "file": format!("{id}-{at}.md"), "seq": null, "is_final": true, "text": "Done."}),
+            );
+        };
+        let open = |root: &str| {
+            let target = Target {
+                kind: Kind::Message,
+                id: format!("thread-{root}"),
+            };
+            thread_open(d.path(), "P", &target)
+        };
+        ask("A", 1, None);
+        answer("A", 2);
+        ask("X", 3, None);
+        assert_eq!((open("A"), open("X")), (Ok(true), Ok(true)));
+        assert_eq!(open("gone"), Ok(false));
+
+        people(Some(vec!["m1".into()]));
+        assert_eq!(open("A"), Ok(false), "its channel is private now");
+        ask("B", 4, Some("A"));
+        people(None);
+        assert_eq!(open("A"), Ok(false), "a reply was written in private");
+        assert_eq!(
+            open("X"),
+            Ok(true),
+            "another thread there is as open as before"
+        );
+        answer("B", 5);
+        assert_eq!(open("A"), Ok(false));
+
+        let thread = d.path().join("threads/P.jsonl");
+        std::fs::remove_file(&thread).unwrap();
+        std::fs::create_dir(&thread).unwrap();
+        assert!(open("X").is_err(), "unread is never open");
+    }
 
     #[test]
     fn a_message_that_stays_with_the_host_is_never_shared_by_link() {

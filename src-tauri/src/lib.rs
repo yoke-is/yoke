@@ -446,7 +446,9 @@ const HOST_ONLY: &[&str] = &[
     "item_share_get",
     "item_share_members_apart",
     "item_share_revoke",
+    "item_share_update",
     "item_share_visibility",
+    "item_shares_followed",
     "item_shares_made_before",
     "jobs_accept",
     "jobs_start_over",
@@ -9204,6 +9206,64 @@ async fn item_share_create(
     .await
 }
 
+/// The threads whose link takes in what is written in them later, each with its project, for the
+/// window to send as they are now. Reads only this Mac's saved links.
+#[tauri::command]
+async fn item_shares_followed(
+    r: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
+) -> R<Vec<(String, item_shares::Target)>> {
+    let shares = Arc::clone(shares.inner());
+    on_rooms(r, move |_| shares.followed_threads()).await
+}
+
+/// Bring a thread's link up to date with the thread as the window shows it now, and say whether
+/// that changed what its page shows. Its address, who can open it and what it hides stay.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn item_share_update(
+    r: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    id: String,
+    target: item_shares::Target,
+    title: String,
+    text: String,
+    who: Vec<item_shares::Mention>,
+    people: Vec<String>,
+) -> R<bool> {
+    let (shares, bridge) = (Arc::clone(shares.inner()), Arc::clone(b.inner()));
+    let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
+    on_rooms(r, move |r| {
+        let may_send = || !stop.is_stopped() && guest.hosts(&id);
+        if !may_send() {
+            return Err("Resume Yoke on the owner's Mac to share this item.".into());
+        }
+        let words = ItemShareWords {
+            title,
+            text,
+            who: Some(who),
+            author: None,
+            people: Some(people.clone()),
+        };
+        let snapshot = item_share_snapshot(&bridge, &id, &target, words)?;
+        // Read after the window's words, so a line of theirs written in private is always seen.
+        if !item_share_snapshots::thread_open(bridge.store().dir(), &id, &target)? {
+            return Ok(false);
+        }
+        let rooms = (r.item_share_room(&id, false, &may_send)?.into_iter())
+            .chain(r.earlier_item_share_room(&id));
+        let mut changed = false;
+        for (room, api) in rooms {
+            changed |= shares.refresh(&id, &target, &snapshot, &people, &room, &api, &may_send)?;
+        }
+        Ok(changed)
+    })
+    .await
+}
+
 /// Makes the secret links agents ask for through the outbox as the Share dialog makes the host's:
 /// same room, same sealing, same record on this Mac, so the dialog shows and revokes them.
 struct AgentLinks {
@@ -12607,6 +12667,8 @@ pub fn run() {
             item_share_visibility,
             item_share_revoke,
             item_shares_made_before,
+            item_shares_followed,
+            item_share_update,
             room_owned,
             room_delete,
             room_invite,
