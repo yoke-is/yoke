@@ -314,3 +314,19 @@ it("keeps a filter chosen while a rename is being saved, and starts no second ch
   expect([$(".lib-chosen").textContent, titles(), labelsOn("b")]).toEqual(["LabelledQ1", ["Shot"], ["Image", "Release", "Q1"]]);
   call.mockImplementation(answer);
 });
+
+
+it("opens past sketches with only Sketch chosen, clearing a stale text search", async () => {
+  shelf.push(file("d", "Layout sketch", { labels: ["Sketch"], mime: "image/png", file: "d.png" }));
+  view.keptInLibrary("p", shelf.at(-1)!);
+  draw();
+  await vi.waitFor(() => expect(titles()).toHaveLength(4));
+  $('[data-item="a"] .lib-label').click();
+  const search = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+  search.value = "Plan";
+  search.dispatchEvent(new Event("input"));
+  view.openSketchLibrary("p");
+  draw();
+  expect(app.setView).toHaveBeenCalledWith("library");
+  expect(titles()).toEqual(["Layout sketch"]);
+});

@@ -9,7 +9,7 @@ import { agents, keepAgent } from "../agents";
 import { linearForm } from "./linearDialog";
 import { stopBoard } from "../board";
 import { loadBots, resetTracker } from "../chat";
-import { button, focusAgain, h } from "../dom";
+import { button, focusAgain, focusKeyed, h, keepingFocus, onLeave } from "../dom";
 import { holdForPress } from "../pressHold";
 import { noAgentsYet } from "./noAgents";
 import { isRemote, isRemoteAgent, withoutAgents, type KitchenStatus, type Project, type UiError } from "../logic";
@@ -460,7 +460,7 @@ function askForAgentForm(p: Project): { form: HTMLElement; held: HTMLElement } {
       name.value = nextCookName(taken);
       say(callOwner(guestHireText(r), p.id));
       // The request the host keeps is listed below at once, not only at the room's next change.
-      if (r.state === "waiting") {
+      if (r.state !== "added") {
         const v = await call<GuestView | null>("guest_view", { id: p.id }).catch(() => null);
         const room = joinedIn(p.id);
         if (v && room) room.hires = v.hires;
@@ -472,7 +472,7 @@ function askForAgentForm(p: Project): { form: HTMLElement; held: HTMLElement } {
       busy = add.disabled = false;
     }
   });
-  // The new agents the host kept for their Approve, kept current while the dialog is open: the
+  // The new agents the host kept until they start, kept current while the dialog is open: the
   // host may answer at any time.
   const held = h("ul", { class: "held-agents", "aria-label": callOwner("Waiting for the owner", p.id) });
   const drawHeld = () => {
@@ -483,7 +483,7 @@ function askForAgentForm(p: Project): { form: HTMLElement; held: HTMLElement } {
         if (room) room.hires = (room.hires ?? []).filter((y) => y.id !== x.id);
         drawHeld();
       };
-      const waits = x.state === "waiting" || x.state === "room";
+      const waits = x.state === "waiting" || x.state === "starting" || x.state === "room";
       return h(
         "li",
         {},
@@ -928,6 +928,8 @@ function botsForm(): HTMLElement {
   let listed: Listed = null;
   let showManual = false;
   let renaming = "";
+  /** The field for `renaming`, the same one through every redraw so it keeps what is typed. */
+  let field: HTMLElement | null = null;
   let saving = false;
   let note = "";
   /** The "Other chats" section is open, and the chat with people awaiting a yes. */
@@ -936,7 +938,7 @@ function botsForm(): HTMLElement {
 
   const chatOf = (uid: string) => (listed?.state === "ready" ? listed.chats.find((c) => c.uid === uid) : undefined);
   const addedRow = ([alias, uid]: [string, string]) => {
-    const label = renaming === alias ? renameField(alias) : button(`@${alias}`, () => ((renaming = alias), draw()), "alias");
+    const label = renaming === alias ? (field ??= renameField(alias)) : button(`@${alias}`, () => ((renaming = alias), (field = null), draw()), "alias");
     if (renaming !== alias) label.title = "Rename";
     const c = chatOf(uid);
     const reach = c?.kind === "people" ? h("span", { class: "reaches" }, `Reaches ${andList(c.people)}`) : "";
@@ -971,7 +973,7 @@ function botsForm(): HTMLElement {
       }
     });
     // A field taken away with the dialog saves nothing.
-    input.addEventListener("blur", () => input.isConnected && commit());
+    onLeave(focusKeyed(input, `rename-agent:${alias}`), () => input.isConnected && commit());
     queueMicrotask(() => input.isConnected && (input.focus(), input.select()));
     return input;
   };
@@ -1034,7 +1036,7 @@ function botsForm(): HTMLElement {
     const byChat = new Map(added.map(([a, c]) => [c, a]));
     const problem = listed && listProblem(listed);
     const ready = listed?.state === "ready" ? listed.chats : [];
-    box.replaceChildren(
+    keepingFocus(() => box.replaceChildren(
       h("p", { class: "help" }, "Pick a Plow chat that has an agent in it. You can then talk to it in any chat by typing @name."),
       !listed
         ? h("p", { class: "muted" }, "Looking for your Plow chats…")
@@ -1059,7 +1061,7 @@ function botsForm(): HTMLElement {
             manual,
           )
         : button("Enter a chat ID manually", () => ((showManual = true), draw()), "link"),
-    );
+    ));
   };
   const load = async () => {
     try {

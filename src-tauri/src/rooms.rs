@@ -1331,10 +1331,18 @@ impl Rooms {
         if waits {
             let all = crate::channels::view(&self.dir, project)?.channels;
             let name = all.into_iter().find(|c| c.id == id).map(|c| c.name);
-            return Err(crate::bridge::BridgeError::Invalid(format!(
-                "A message sent in {} is waiting in your Inbox, so it stays for now.",
-                name.as_deref().unwrap_or("it")
-            )));
+            let name = name.as_deref().unwrap_or("it");
+            return Err(crate::bridge::BridgeError::Invalid(if room.is_some() {
+                format!("A message sent in {name} is waiting in your Inbox, so it stays for now.")
+            } else {
+                // The Inbox lists what waits only in a room that is connected, and one on a relay
+                // this app doesn't trust never is.
+                format!(
+                    "A message someone sent in {name} is waiting for you, so it stays for now. \
+                     Sharing isn't connected, so the message isn't in your Inbox: it shows there \
+                     once sharing connects."
+                )
+            }));
         }
         // Held until the channel is gone, so none comes to wait in it meanwhile. Not over a
         // server's answer: one held meanwhile is refused as moved, and one delivered puts the
@@ -2550,7 +2558,13 @@ mod tests {
         // As after a restart, before the saved rooms are connected.
         let again = rooms(d.path());
         assert!(again.view("P").is_none());
-        again.remove_channel("P", None, &ideas, "Ada").unwrap_err();
+        let why = again.remove_channel("P", None, &ideas, "Ada").unwrap_err();
+        assert_eq!(
+            why.to_string(),
+            "A message someone sent in ideas is waiting for you, so it stays for now. Sharing \
+             isn't connected, so the message isn't in your Inbox: it shows there once sharing \
+             connects."
+        );
         // Nor is it removed when what waits can't be read.
         std::fs::write(d.path().join("rooms").join("P.json"), "{").unwrap();
         let why = again.remove_channel("P", None, &ideas, "Ada").unwrap_err();
@@ -2584,6 +2598,28 @@ mod tests {
             drop(h);
             removal.join().unwrap().unwrap_err();
         });
+    }
+
+    #[test]
+    fn nothing_comes_to_wait_in_a_channel_until_it_is_gone() {
+        let d = tempfile::tempdir().unwrap();
+        let (r, live, ideas) = room_with_ideas(d.path());
+        std::thread::scope(|s| {
+            let changing = crate::channels::hold_changes();
+            let removal = s.spawn(|| r.remove_channel("P", None, &ideas, "Ada"));
+            // The removal has the room, and waits to take the channel out.
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while live.try_lock().is_ok() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            for _ in 0..40 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                assert!(live.try_lock().is_err(), "the room was let go too soon");
+            }
+            drop(changing);
+            removal.join().unwrap().unwrap();
+        });
+        assert!(live.try_lock().is_ok());
     }
 
     #[test]

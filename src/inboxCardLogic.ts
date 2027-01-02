@@ -2,8 +2,10 @@
  *  sentence, the recommended action, and whether one Approve answers it. Built from an agent's
  *  question in the chat, or from a blocked task's Unblock note on the Board. */
 import { APPROVED, type UnblockPlan } from "./boardLogic";
+import { MESSAGE_CITATION } from "./messageIdLogic";
 import { prReferences } from "./prReferenceLogic";
-import { NEEDS_ANSWER_MARKER } from "./thread";
+import { parseMarkdown, readImageLine } from "./markdown";
+import { stripMarkers } from "./thread";
 
 export interface InboxCard {
   needs: string;
@@ -44,7 +46,12 @@ const plain = (s: string) => s.replace(/\s+/g, " ").trim();
  *  recommends is the recommendation. `below` when the question was asked inside another card, whose
  *  conversation holds it: the chat leaves those out. */
 export function askCard(text: string, below = false): InboxCard {
-  const body = text.replace(NEEDS_ANSWER_MARKER, "").replace(/```[\s\S]*?```/g, "").replace(/!\[[^\]]*\]\([^)]*\)/g, "");
+  const said = stripMarkers(text);
+  // The pictures the card draws; `unshown` when the message has one it can't.
+  const drawn = parseMarkdown(said).filter((b) => b.kind === "image").length;
+  const words = said.split("\n").filter((l) => !readImageLine(l)).join("\n");
+  const unshown = IMAGE.test(words) || (!drawn && words !== said);
+  const body = words.replace(/```[\s\S]*?```/g, "").replace(/!\[[^\]]*\]\([^)]*\)/g, "");
   let why = "", recommend = "", recommends = 0, list = false;
   const prose: string[] = [];
   for (const raw of body.split(/\n/)) {
@@ -65,12 +72,12 @@ export function askCard(text: string, below = false): InboxCard {
   // Approve answers one ask the card shows in full: never a list of asks, more than one question or
   // recommendation, or options in pictures the card leaves out.
   const several = list || questions > 1;
-  const single = !several && !IMAGE.test(text) && recommends <= 1;
+  const single = !several && !drawn && !unshown && recommends <= 1;
   if (several) {
     // One line of several asks would misstate what's needed: the whole message says it.
     return {
       needs: below
-        ? `More than one answer. The whole message is in the conversation below${IMAGE.test(text) ? ", except its pictures, which this card can't show" : ""}.`
+        ? `More than one answer. The whole message is in the conversation below${unshown ? ", except its pictures, which this card can't show" : ""}.`
         : "More than one answer. The whole message is in the chat.",
       why: why || "The agent can't go on without your answers.",
       recommend: `Answer each one ${below ? "below" : "in the chat"}.`,
@@ -82,7 +89,7 @@ export function askCard(text: string, below = false): InboxCard {
   if (!why) why = rest.find((s) => s !== needs && !QUESTION.test(s)) ?? "";
   const empty = !!recommend && EMPTY_RECOMMEND.test(plain(recommend));
   // Say why Approve is missing: what the card leaves out is in the message.
-  const pictured = !IMAGE.test(text) ? "" : below ? " It has a picture, which this card can't show." : " It has a picture, which the chat shows.";
+  const pictured = !drawn && !unshown ? "" : !unshown ? ` It has ${drawn > 1 ? "pictures" : "a picture"}, shown below.` : below ? " It has a picture, which this card can't show." : " It has a picture, which the chat shows.";
   return {
     needs: (plain(needs) || "An answer from you.") + pictured,
     why: plain(why) || "The agent can't go on without your answer.",
@@ -108,16 +115,16 @@ export function taskCard(plan: UnblockPlan | null): InboxCard | null {
 /** Where an item's step is done: a message in the project's chat, or a pull request. */
 export type StepPlace = { kind: "message"; id: string } | { kind: "pr"; repo: string | null; number: number };
 
-const MESSAGE_ID = /(?<![\w./:-])(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})(?![\w-])/g;
+const CITED = new RegExp(MESSAGE_CITATION, "g");
 
 /** The chat messages `text` cites, in order. */
-export const citedMessages = (text: string): string[] => [...text.matchAll(MESSAGE_ID)].map((m) => m[1]);
+export const citedMessages = (text: string): string[] => [...text.matchAll(CITED)].map((m) => m[1]);
 
 /** The first place a step names. Only the step's own words are read: a pull request that explains why
  *  it waits isn't where it is done. A message counts only when `inThread` says this project's chat
  *  holds it, as there is nothing to show otherwise. */
 export function stepPlace(step: string, inThread: (id: string) => boolean): StepPlace | null {
-  const message = [...step.matchAll(MESSAGE_ID)].find((m) => inThread(m[1]));
+  const message = [...step.matchAll(CITED)].find((m) => inThread(m[1]));
   let at = 0;
   for (const run of prReferences(step)) {
     if (run.kind === "pr" && !(message && message.index! < at)) return { kind: "pr", repo: run.repo, number: run.number };
@@ -140,15 +147,18 @@ export function approvalMessage(asker: string | undefined, card: Pick<InboxCard,
  *  a merge commit, a merge request and the like. */
 const MERGE_VERB = /\bmerg(?:e|es|ing)\b(?![\s-]+(?:queue|commits?|conflicts?|button|method|base|requests?|train|window|strategy|settings|rules)\b)/i;
 
+/** The words of a card that can ask for a merge. */
+const askWords = (card: InboxCard) => [card.needs, card.recommend, card.why];
+export const asksMerge = (card: InboxCard): boolean => askWords(card).some((t) => MERGE_VERB.test(t));
+
 /** Every pull request a merge approval names, in what it needs from the person, the recommendation
  *  and why it waits, each once, when the card asks about merging; null when it doesn't, or names
  *  none. `repo` is null for a bare number, which is the project's own repository's. Which of them is
  *  the one to merge isn't guessed from the words: the card shows them all. */
 export function mergePrs(card: InboxCard): { repo: string | null; number: number }[] | null {
-  const fields = [card.needs, card.recommend, card.why];
-  if (!fields.some((t) => MERGE_VERB.test(t))) return null;
+  if (!asksMerge(card)) return null;
   const named = new Map<string, { repo: string | null; number: number }>();
-  for (const text of fields)
+  for (const text of askWords(card))
     for (const ref of prReferences(text, true)) {
       if (ref.kind !== "pr") continue;
       // A repository is the same whatever its case.
@@ -156,4 +166,17 @@ export function mergePrs(card: InboxCard): { repo: string | null; number: number
       if (!named.has(key)) named.set(key, { repo: ref.repo, number: ref.number });
     }
   return named.size ? [...named.values()] : null;
+}
+
+/** A merge of the pull requests named (each a `#` here) and nothing else, which may say what it waits
+ *  for and go on to say what it does. */
+const ONLY_MERGE = /^(?:(?:the )?merg(?:e|ing)(?: of)? )?(?:the )?(?:(?:PRs?|pull requests?) )?(?:it|this|#(?:(?:,? and|,) #)*)(?: (?:once|when|if) (?:(?!\b(?:and|then)\b)[^.,;:&+])*)?(?:[.;] (?:it|this|a revert)\b.*)?[.!]?$/is;
+
+/** Whether a card whose words speak of merging (`mergePrs`) asks for nothing but that merge. Only words
+ *  known to say just that count: any other request may be for something else too, so it isn't one. */
+export function mergeOnly(card: Pick<InboxCard, "needs" | "recommend">): boolean {
+  const [needs, recommend] = [card.needs, card.recommend].map((text) =>
+    prReferences(text, true).map((r) => (r.kind === "pr" ? "#" : r.text)).join("").trim().replace(/^approve\b[\s:,]*/i, ""));
+  const silent = (text: string) => /^(?:the (?:proposed fix|recommendation)|No recommendation was given)?\.?$/i.test(text);
+  return (ONLY_MERGE.test(needs) && (silent(recommend) || ONLY_MERGE.test(recommend))) || (silent(needs) && ONLY_MERGE.test(recommend));
 }

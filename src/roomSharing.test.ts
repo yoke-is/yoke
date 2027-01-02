@@ -24,7 +24,7 @@ const { roomFacts, prepareInvite, shareAs, watchRooms, COPIED_MS } = await impor
 const { controlContext } = await import("./context");
 const { called, onCalled, onUsed } = await import("./called");
 const { featureOf } = await import("./usageLogic");
-const { letIn, waitingCards } = await import("./room");
+const { letIn, mayBeShared, waitingCards } = await import("./room");
 
 const message = "Sharing is busy right now. Wait a minute, then try again.";
 const throttle = { kind: "sharing_throttled", message };
@@ -199,6 +199,24 @@ it("opens on the role a button asks for, for the link and the email alike, and o
   pickRole("viewer");
   shareAs(p.id, null);
   app.render();
+  expect(picked()).toBe("viewer");
+});
+
+it("keeps the role the person picked when a button opens Share on its own and it closes untouched", async () => {
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : null));
+  const p = project("sharing-picked-before");
+  const open = (role: "owner" | null) => { shareAs(p.id, role); app.render(); };
+  shareAs(p.id, null);
+  mount(p);
+  await vi.waitFor(() => expect(find("Copy secret link")?.disabled).toBe(false));
+  pickRole("viewer");
+  // Pressed twice, the button's own role isn't taken for the person's.
+  open("owner");
+  open("owner");
+  expect(picked()).toBe("owner");
+  open(null);
+  expect(picked()).toBe("viewer");
+  open(null);
   expect(picked()).toBe("viewer");
 });
 
@@ -1853,4 +1871,16 @@ describe("what sharing counts as", () => {
     find("Admit Vera")!.click();
     await vi.waitFor(() => expect(seen).toEqual(["person_invited", "project_shared"]));
   });
+});
+
+it("takes a project for shared until its room is read, unless the relay doesn't answer", async () => {
+  const [open, alone] = [project("maybe-shared"), project("maybe-alone")];
+  answers.mockImplementation(async (cmd: string, a: { id: string }) => (cmd === "room_view" && a.id === open.id ? openRoom : null));
+  expect(mayBeShared(open.id)).toBe(true);
+  app.state.relayUp = false;
+  expect(mayBeShared(open.id)).toBe(false);
+  await Promise.all([prepareInvite(open), prepareInvite(alone)]);
+  expect(mayBeShared(open.id)).toBe(true);
+  app.state.relayUp = true;
+  expect([mayBeShared(open.id), mayBeShared(alone.id)]).toEqual([true, false]);
 });
