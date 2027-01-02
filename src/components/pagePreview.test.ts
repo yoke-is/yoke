@@ -198,6 +198,19 @@ it("stops the previous frame before a delayed reload",async()=>{
  stopped();finish("/isolated-preview-token");await flush();
 });
 
+it("puts a thread's live page inside the thread's panel, and it goes when the panel does",async()=>{
+ const panel=document.createElement("aside");panel.className="thread-panel";
+ const inThread=pagePreview(page,{...access(),scope:"thread"}),inChannel=pagePreview(page,{...access(),scope:"channel"});
+ panel.append(inThread);document.body.append(inChannel,panel);
+ action(inThread,"Load live page").click();action(inChannel,"Load live page").click();await flush();
+ const layers=[...document.querySelectorAll(".page-live-layer")];
+ expect(layers.map(l=>l.parentElement)).toEqual([panel,document.body]);
+ // The thread opened again, before the next frame, in a panel of its own.
+ panel.remove();const again=document.createElement("aside");again.className="thread-panel";again.append(inThread);document.body.append(again);
+ await vi.waitFor(()=>expect(inThread.querySelector(".page-live")).toBeNull());
+ expect([...document.querySelectorAll(".page-live-layer")]).toEqual([layers[1]]);
+});
+
 it("returns a task's page to its exact source message",()=>{
  const show=vi.fn();const root=pagePreview({...page,source:{task:"task-1",message:"m1#2",author:"Sam"}},{...access(),show});document.body.append(root);
  expect(root.textContent).toContain("From Sam");

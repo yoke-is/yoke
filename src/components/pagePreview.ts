@@ -90,7 +90,8 @@ class Viewer {
       h("header",{},h("strong",{},page.alt),h("span",{},new URL(page.src).origin)),
       pressOnce(h("div",{class:"page-live-tools"},this.start,this.reload,still,expand,external,deploymentButton(page,access,this.status),this.close)),this.surface,this.status);
     this.viewer.addEventListener("cancel",event=>{event.preventDefault();this.collapse();});
-    live.set(key,this);document.body.append(this.viewer);watch();
+    // In a thread it goes inside the panel: over the panel's messages, under its menus, and gone when it closes.
+    live.set(key,this);(surfaces(key)[0]?.closest(".thread-panel")??document.body).append(this.viewer);watch();
     if(typeof ResizeObserver!=="undefined")this.observer=new ResizeObserver(schedule);
   }
 
@@ -147,7 +148,7 @@ class Viewer {
 
   sync() {
     const source=surfaces(this.key)[0];
-    if(!source){this.destroy();return;}
+    if(!source||!this.viewer.isConnected){this.destroy();return;}
     const card=source.closest(".page-preview")!;
     const tools=card.querySelector<HTMLElement>(".page-tools")!;
     const held=tools.contains(document.activeElement)?document.activeElement:null;
