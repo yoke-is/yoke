@@ -1,0 +1,18 @@
+/* The agents' latest pictures, one card for each agent. */
+.pictures { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 20px; }
+.picture { min-width: 0; }
+.picture-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.picture-head .agent-pill { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; padding: 0 7px; border: 1px solid var(--agent-status); border-radius: var(--radius-chip); background: var(--side); color: var(--ink); font: 500 12px/1.7 var(--text); white-space: nowrap; --agent-status: var(--idle); }
+.picture-head button.agent-pill:hover { background: var(--side-sel); }
+.picture-head .agent-pill .kind { flex: none; display: inline-flex; width: 12px; height: 12px; color: var(--agent-status); }
+.picture-head .agent-pill .kind svg { width: 100%; height: 100%; }
+.picture-head .agent-pill.mark-green { --agent-status: var(--ok); }
+.picture-head .agent-pill.mark-amber { --agent-status: var(--warn-mark); }
+.picture-head .agent-pill.mark-red { --agent-status: var(--bad); }
+.picture-head .muted { flex: none; font-size: 12px; }
+.picture-open { display: block; width: 100%; padding: 0; border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; background: var(--screen); cursor: zoom-in; }
+.picture-open img { display: block; width: 100%; height: auto; max-height: 420px; object-fit: contain; }
+.picture-words { margin: 6px 0 0; overflow-wrap: anywhere; }
+.picture-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 6px; font-size: 12px; }
+.pictures-note { margin: 0 0 12px; }
+.pictures-without { margin: 16px 0 0; font-size: 12px; overflow-wrap: anywhere; }

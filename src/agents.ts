@@ -3,7 +3,7 @@
 
 import { call, refreshProject, render, showNotice, state, statusWriter } from "./app";
 import { SOON } from "./renderSoon";
-import { agentName, unknownTickets } from "./agentLogic";
+import { agentName, unknownTickets, type RestartEnd } from "./agentLogic";
 import { clockKey, keptUnsent, loadAutoRetire, observe, optIn, retires, saveAutoRetire, setKeptUnsent, shortTime, standBy } from "./autoRetire";
 import type { AgentState, KitchenStatus, Project, UiError } from "./logic";
 import { shownStatus } from "./statusLights";
@@ -12,6 +12,8 @@ import { ownProjects } from "./role";
 export interface Brief {
   tickets: Record<string, string>;
   last_reports: Record<string, string>;
+  /** Agents that read idle while a turn they were released from still runs. */
+  released?: string[];
 }
 
 export const agents = {
@@ -92,6 +94,36 @@ export async function retireAgent(project: string, cook: string, warned: boolean
     return e as UiError;
   } finally {
     void refreshProject(project);
+  }
+}
+
+/** Whether a turn `cook` was released from still runs; false when Yoke can't tell. */
+export async function releasedRuns(project: string, cook: string): Promise<boolean> {
+  try {
+    return !!(await call<Brief>("agent_brief", { id: project })).released?.includes(cook);
+  } catch {
+    return false;
+  }
+}
+
+/** Agents a Restart is under way for, as `project:cook`. */
+const restarting = new Set<string>();
+export const isRestarting = (project: string, cook: string) => restarting.has(`${project}:${cook}`);
+
+/** Restart an agent held for a turn that was never seen to end; it keeps its conversation. */
+export async function restartAgent(project: string, cook: string): Promise<RestartEnd | UiError> {
+  const key = `${project}:${cook}`;
+  restarting.add(key);
+  render();
+  try {
+    return await call<RestartEnd>("agent_restart", { id: project, cook });
+  } catch (e) {
+    return e as UiError;
+  } finally {
+    // Until the status is read again its row still says it is held, and would offer Restart once more.
+    await refreshProject(project);
+    restarting.delete(key);
+    render();
   }
 }
 

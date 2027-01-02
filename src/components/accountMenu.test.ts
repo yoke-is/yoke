@@ -1,5 +1,9 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { installControlKeys } from "./controlKeys";
+
+// The arrow keys are the app's shared handling of every menu.
+installControlKeys();
 
 const app = vi.hoisted(() => ({ render: vi.fn(), setMode: vi.fn(), state: { role: "host" } }));
 vi.mock("../app", () => app);
@@ -28,6 +32,8 @@ vi.mock("./versionLabel", () => ({
   updateReady: () => updates.ready,
 }));
 
+const usage = vi.hoisted(() => ({ view: null as null | { available: boolean }, openUsage: vi.fn() }));
+vi.mock("../usage", () => ({ usageView: () => usage.view, openUsage: usage.openUsage }));
 const platform = vi.hoisted(() => ({ browserGuest: false }));
 vi.mock("../platform", () => ({ get browserGuest() { return platform.browserGuest; } }));
 
@@ -90,6 +96,25 @@ describe("account menu", () => {
     expect(draw().querySelector(".account-menu")).toBeNull();
   });
 
+  it("a guest, who has no Settings, gets Anonymous usage in a copy of Yoke that shares it", () => {
+    app.state.role = "guest";
+    try {
+      draw().querySelector<HTMLButtonElement>(".account-more")!.click();
+      usage.view = { available: false };
+      expect(labels(draw())).toEqual(["Send messages with ⌘Return", "Drag to capture"]);
+      usage.view = { available: true };
+      expect(labels(draw())).toEqual(["Send messages with ⌘Return", "Drag to capture", "Anonymous usage"]);
+      press(draw(), "Anonymous usage");
+      expect(usage.openUsage).toHaveBeenCalledOnce();
+      expect(draw().querySelector(".account-menu")).toBeNull();
+      app.state.role = "host";
+      draw().querySelector<HTMLButtonElement>(".account-more")!.click();
+      expect(labels(draw())).toEqual(["Settings"]);
+    } finally {
+      usage.view = null;
+    }
+  });
+
   it("Edit profile closes the menu and opens the dialog, for a guest too; the photo takes the letter's place in the row and the menu", () => {
     signin.person = { user_id: "u1", name: "DROdio", email: "d@example.com", org: null, org_name: null };
     for (const role of ["host", "guest"]) {
@@ -111,14 +136,19 @@ describe("account menu", () => {
     const browser = { permission: "default", requestPermission: vi.fn(async () => (browser.permission = "granted")) };
     vi.stubGlobal("Notification", browser);
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
-    expect(labels(draw())).toEqual([]);
+    expect(labels(draw())).toEqual(["Send messages with ⌘Return", "Drag to capture"]);
     platform.browserGuest = true;
-    expect(labels(draw())).toEqual(["Turn on notifications"]);
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    expect(labels(draw())).toEqual(["Send messages with Ctrl+Return", "Turn on notifications"]);
+    // Before a project is open the web app is no one's guest yet, and has no Settings either.
+    app.state.role = "host";
+    expect(labels(draw())).toEqual(["Send messages with Ctrl+Return", "Turn on notifications"]);
+    app.state.role = "guest";
     expect(draw().querySelector(".account-more")!.getAttribute("aria-label")).toBe("More");
     press(draw(), "Turn on notifications");
     expect(browser.requestPermission).toHaveBeenCalledOnce();
     await vi.waitFor(() => expect(app.render).toHaveBeenCalled());
-    // Nothing is left to choose, so no caret opens an empty menu.
+    // Signed out there, the key that sends is no reason for a menu: there is no box to send from.
     expect(draw().querySelector(".account-more")).toBeNull();
     browser.permission = "denied";
     expect(draw().querySelector(".account-more")).toBeNull();
@@ -158,10 +188,16 @@ describe("account menu", () => {
     }
   });
 
-  it("a guest gets no Settings", () => {
+  it("a guest gets no Settings, and picks the key that sends here", () => {
     app.state.role = "guest";
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
-    expect(labels(draw())).toEqual([]);
+    expect(labels(draw())).toEqual(["Send messages with ⌘Return", "Drag to capture"]);
+    const tick = () => draw().querySelector<HTMLElement>("[role=menuitemcheckbox]")!;
+    expect(tick().getAttribute("aria-checked")).toBe("false");
+    tick().click();
+    expect(tick().getAttribute("aria-checked")).toBe("true");
+    tick().click();
+    expect(tick().getAttribute("aria-checked")).toBe("false");
     expect(draw().querySelector(".menu-version")).not.toBeNull();
   });
 
@@ -340,5 +376,25 @@ describe("account menu", () => {
     expect(draw().querySelector(".update-dot")).toBeNull();
     updates.ready = true;
     expect(draw().querySelector(".update-dot")!.getAttribute("aria-label")).toBe("Update ready");
+  });
+
+  it("a guest's window can turn drag to capture off and on, since it has no Settings; a host's and the web app's don't offer it", async () => {
+    const { dragCaptureOn } = await import("../drag/capturePreference");
+    const open = () => { resetAccountMenu(); draw().querySelector<HTMLElement>(".account-more, .account-row[aria-haspopup]")!.click(); return draw(); };
+    const drags = (el: ParentNode) => [...el.querySelectorAll(".account-menu .item")].filter((b) => /drag to capture/i.test(b.textContent!));
+    const shown = () => drags(document).map((b) => [b.textContent, b.getAttribute("role"), b.getAttribute("aria-checked"), !!b.querySelector(".tick svg")]);
+    signin.person = { user_id: "u", name: "Ana", email: "a@example.com", org: null, org_name: null };
+    expect(drags(open())).toEqual([]);
+    app.state.role = "guest";
+    open();
+    // Each press leaves the menu open.
+    for (const on of [true, false, true]) {
+      expect(shown()).toEqual([["Drag to capture", "menuitemcheckbox", String(on), on]]);
+      expect(dragCaptureOn()).toBe(on);
+      press(document, "Drag to capture");
+      draw();
+    }
+    platform.browserGuest = true;
+    expect(drags(open())).toEqual([]);
   });
 });

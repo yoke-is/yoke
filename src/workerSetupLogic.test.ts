@@ -102,6 +102,12 @@ it("says why a Mac Yoke won't send the password to has its key set up by the per
   expect(contactStep(own({ cant_check: "/etc/ssh/ssh_known_hosts" }), "Studio")?.say).toBe(
     "Yoke can't read /etc/ssh/ssh_known_hosts, one of the files ssh uses on this Mac, so it can't tell whether Studio's key was revoked, and won't send your password there. Make that file readable and check this Mac again. Or make sure of the key yourself, put this Mac's SSH key on Studio (ssh-copy-id in Terminal does it), then go on.",
   );
+  expect(contactStep(own({ folder: "/etc/ssh/ssh_known_hosts" }), "Studio")?.say).toBe(
+    "/etc/ssh/ssh_known_hosts is a folder, but ssh on this Mac expects a file of host keys there, so Yoke can't tell whether Studio's key was revoked, and won't send your password there. Move that folder or change your ssh config, and check this Mac again. Or make sure of the key yourself, put this Mac's SSH key on Studio (ssh-copy-id in Terminal does it), then go on.",
+  );
+  expect(contactStep(own("keys_unread"), "Studio")?.say).toBe(
+    "Yoke couldn't read every key Studio offers, so it can't tell whether one was revoked, and won't send your password there. Check this Mac again. Or make sure of Studio's key yourself, put this Mac's SSH key on Studio (ssh-copy-id in Terminal does it), then go on.",
+  );
   expect(contactStep(own("lists_apart"), "Studio")?.say).toBe(
     "Your ssh config names several lists of revoked keys (RevokedHostKeys) for Studio that Yoke can't check together, so it won't send your password there. Make sure of Studio's key yourself, put this Mac's SSH key on Studio (ssh-copy-id in Terminal does it), then go on.",
   );

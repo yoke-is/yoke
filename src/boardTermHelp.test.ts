@@ -17,7 +17,7 @@ async function setup(labels: string[] = [], id = "demo-1") {
   const call = vi.fn(async (cmd: string) => {
     if (cmd === "beads_list") return [bead];
     if (cmd === "bead_show") return { bead, comments: [] };
-    if (cmd === "host_name") return "DROdio";
+    if (cmd === "host_name") return "Marlow";
     if (cmd === "room_view") return { online: true, members, member_names: {}, held: [] };
     if (cmd === "accountable_list") return { [id]: "Ana" };
     if (cmd === "arci_lists") return { [id]: { consulted: ["fern"], informed: [] } };
@@ -41,6 +41,10 @@ it("ARCI's rows have no ? buttons: each letter's tooltip explains its role", asy
   expect(el.querySelectorAll(".drawer .arci-rows .term-help, .drawer .arci-rows .term-help-text")).toHaveLength(0);
   expect([...el.querySelectorAll<HTMLElement>(".drawer .arci-row > .arci")].map((n) => [n.textContent, n.title.split(":")[0]]))
     .toEqual([["A", "Accountable"], ["R", "Responsible"], ["C", "Consulted"], ["I", "Informed"]]);
+  // The words are off the screen, and still name each row to a screen reader.
+  const named = [...el.querySelectorAll<HTMLElement>(".drawer .arci-row-value")].map((v) => document.getElementById(v.getAttribute("aria-labelledby")!)!);
+  expect(named.map((n) => n.textContent)).toEqual(["Accountable", "Responsible", "Consult", "Inform"]);
+  expect(named.every((n) => n.classList.contains("visually-hidden"))).toBe(true);
 });
 
 it("an opened explanation stays open when the board redraws", async () => {

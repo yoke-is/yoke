@@ -257,6 +257,7 @@ pub fn read(
     Ok(lookup(repo, number, destination_only, github_state))
 }
 
+pub(crate) mod out;
 pub mod ship_board;
 
 /// How far a pull request has shipped: its GitHub state and, once merged, where it is live.
@@ -330,6 +331,15 @@ fn is_sha(s: &str) -> bool {
 /// alone keeps a run of staging deployments from pushing it out of the 30.
 const DEPLOYMENTS: &str = r#"query($owner:String!,$name:String!){repository(owner:$owner,name:$name){any:deployments{totalCount} production:deployments(environments:["production"],first:30,orderBy:{field:CREATED_AT,direction:DESC}){nodes{commitOid latestStatus{state}}}}}"#;
 
+/// Of deployments listed newest first, the place and commit of the newest that works.
+fn live_deployment(deployments: &[serde_json::Value]) -> Option<(usize, &str)> {
+    let live = deployments
+        .iter()
+        .position(|d| d["latestStatus"]["state"] == "SUCCESS")?;
+    let sha = deployments[live]["commitOid"].as_str()?;
+    is_sha(sha).then_some((live, sha))
+}
+
 /// What a repository shipped last: its newest production deployment that GitHub still marks a
 /// success, since a failed or unfinished one leaves the one before it live, and one that was
 /// replaced or rolled back is marked inactive. Only a repository with no deployment anywhere is
@@ -353,15 +363,12 @@ fn shipped_point(repo: &str, gh: Gh) -> Option<Point> {
     let found = &answer["data"]["repository"];
     let production = found["production"]["nodes"].as_array()?;
     if found["any"]["totalCount"].as_u64()? > 0 {
-        let live = production
-            .iter()
-            .position(|d| d["latestStatus"]["state"] == "SUCCESS")?;
-        let sha = production[live]["commitOid"].as_str()?;
+        let (live, sha) = live_deployment(production)?;
         let words = match live {
             0 => "the latest production deployment",
             _ => "the latest successful production deployment",
         };
-        return is_sha(sha).then(|| Point {
+        return Some(Point {
             at: sha.into(),
             words: words.into(),
         });
@@ -418,9 +425,19 @@ fn stage_with(
 }
 
 /// How many pull requests wait in the merge queue of project `id`'s repository, and its latest
-/// published release. None when GitHub couldn't be read.
-pub(crate) fn shipping(bridge: &KitchenBridge, id: &str) -> Option<crate::front_facts::Shipping> {
-    shipping_with(&repo_in_project(bridge, Some(id), None).ok()?, &gh)
+/// published release. None when GitHub couldn't be read, or wasn't asked because `stopped` by the
+/// time the repository was found, which can take a while on another Mac.
+pub(crate) fn shipping(
+    bridge: &KitchenBridge,
+    id: &str,
+    stopped: &dyn Fn() -> bool,
+    gh: Gh,
+) -> Option<crate::front_facts::Shipping> {
+    let repo = repo_in_project(bridge, Some(id), None).ok()?;
+    if stopped() {
+        return None;
+    }
+    shipping_with(&repo, gh)
 }
 
 fn shipping_with(repo: &str, gh: Gh) -> Option<crate::front_facts::Shipping> {
@@ -447,7 +464,7 @@ fn shipping_with(repo: &str, gh: Gh) -> Option<crate::front_facts::Shipping> {
     })
 }
 
-fn gh(args: &[String]) -> Option<String> {
+pub(crate) fn gh(args: &[String]) -> Option<String> {
     run_gh("gh", args).filter(|o| o.success()).map(|o| o.stdout)
 }
 
@@ -592,6 +609,22 @@ mod tests {
             ("clone", "https://github.com/someone/app.git"),
         ]);
         assert_eq!(found(LOCAL, &dir, Some("app")), own("someone/app"));
+    }
+
+    #[test]
+    fn github_isnt_asked_what_shipped_once_everything_is_stopped() {
+        let dir = folder_with(&[("", "https://github.com/team/app.git")]);
+        let rig = Rig::new();
+        let p = rig.project("box", "k", dir.path().join("yoke").to_str().unwrap());
+        let asked = std::cell::Cell::new(0);
+        let gh = |_: &[String]| {
+            asked.set(asked.get() + 1);
+            Some(r#"{"data":{"repository":{}}}"#.to_string())
+        };
+        assert!(shipping(&rig.bridge, &p.id, &|| true, &gh).is_none());
+        assert_eq!(asked.get(), 0);
+        assert!(shipping(&rig.bridge, &p.id, &|| false, &gh).is_some());
+        assert_eq!(asked.get(), 1);
     }
 
     #[test]

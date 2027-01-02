@@ -78,6 +78,25 @@ it("says only the owner can open a members-only link when the project's links ar
   expect(apart.textContent).toContain("share the project again");
 });
 
+it.each(["Close", "Escape"])("gives the keyboard back on %s to the button a redraw put in place of the one that opened it", async (how) => {
+  const { focusKeyed } = await import("../dom");
+  const draw = () => {
+    const control = focusKeyed(document.createElement("button"), "task-secret-link:p:t-1");
+    document.querySelector("main")!.replaceChildren(control);
+    return control;
+  };
+  document.body.append(document.createElement("main"));
+  const from = draw();
+  from.focus();
+  const dialog = open(item, service(), { from });
+  button(dialog, "Close").focus();
+  const redrawn = draw();
+  if (how === "Close") button(dialog, "Close").click();
+  else dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+  expect(dialog.isConnected).toBe(false);
+  expect(document.activeElement).toBe(redrawn);
+});
+
 it("remembers a draft choice without publishing and uses each existing link's own visibility", async () => {
   const actions = service();
   const draft = open(item, actions);

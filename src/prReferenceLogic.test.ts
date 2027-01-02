@@ -62,3 +62,9 @@ it("in an agent's message, reads a bare number after another repository's name a
   // An ordinary word before it names no repository.
   expect(prs("Review #955")).toEqual([[null, 955, true]]);
 });
+
+it.each(["01M9R1DFEHMFYJGSZP7BT3DPGM", "s-01M9R1DFEHMFYJGSZP7BT3DPGM", "s-3f2b9c1a-7d4e-4b8a-9c2f-1a2b3c4d5e6f"])("reads no pull request in a reply of chat message %s", (id) => {
+  for (const cited of [`msg-${id}#1`, `Yoke msg ${id}#1`]) {
+    expect(prReferences(`PR #7 from ${cited}`).map((r) => [r.kind, r.text])).toEqual([["pr", "PR #7"], ["text", ` from ${cited}`]]);
+  }
+});
