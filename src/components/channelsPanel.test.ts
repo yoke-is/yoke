@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { keepingFocus } from "../dom";
 import { encodeReply } from "../replyLogic";
 
 const launch = { id: "c-launch", name: "launch", at: 2 };
@@ -316,6 +317,74 @@ describe("the Channels panel", () => {
     panel.sendingIn("p", "c-design");
     expect(undo()).toBeNull();
     panel.dropChannelSettings();
+  });
+
+  it("makes a group or a channel from the + on its heading, which says which and gets focus back", () => {
+    const heads = () => [...document.querySelectorAll(".channels-head")].map((head) => {
+      const add = head.querySelector("button");
+      return [head.textContent, add?.title, add?.getAttribute("aria-label"), add?.getAttribute("aria-expanded")];
+    });
+    draw();
+    // No group yet, and its heading is there.
+    expect(heads()).toEqual([["Groups", "New group", "New group", "false"], ["Channels", "New channel", "New channel", "false"]]);
+    expect(document.querySelector("nav.channels ul button[title^='New']")).toBeNull();
+    for (const [cls, field] of [["group-add", "Group name"], ["channel-add", "Channel name"]]) {
+      const plus = () => document.querySelector<HTMLElement>(`.${cls}`)!;
+      plus().click();
+      draw();
+      expect(plus().getAttribute("aria-expanded")).toBe("true");
+      const form = plus().parentElement!.nextElementSibling!;
+      expect(form.querySelector("input")!.getAttribute("aria-label"), "right under its heading").toBe(field);
+      form.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(document.activeElement).toBe(plus());
+      draw();
+      expect([plus().getAttribute("aria-expanded"), document.querySelector(".channel-form")]).toEqual(["false", null]);
+    }
+  });
+
+  it("keeps focus on a box as ticking it redraws the form, so Escape still closes it", async () => {
+    const drawIt = () => keepingFocus(() => document.body.replaceChildren(panel.channelsPanel(p, [], new Set(), [{ name: "app", label: "App" }], [{ id: "m1", label: "Bo" }])));
+    for (const [cls, box] of [["channel-add", ".channel-every"], ["channel-add", ".channel-everyone"], ["group-add", ".channel-person"]]) {
+      drawIt();
+      document.querySelector<HTMLElement>(`.${cls}`)!.click();
+      drawIt();
+      await Promise.resolve();
+      document.querySelector<HTMLElement>(box)!.click();
+      drawIt();
+      expect(document.activeElement, box).toBe(document.querySelector(box));
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      drawIt();
+      expect(document.querySelector(".channel-form"), box).toBeNull();
+    }
+  });
+
+  it("puts the caret back in the name when Add is pressed without one", async () => {
+    draw();
+    document.querySelector<HTMLElement>(".channel-add")!.click();
+    draw();
+    await Promise.resolve();
+    (document.activeElement as HTMLElement).blur();
+    document.querySelector<HTMLElement>(".channel-form .btn.primary")!.click();
+    draw();
+    await Promise.resolve();
+    expect([document.querySelector(".channel-form [role=alert]")?.textContent, document.activeElement?.getAttribute("aria-label")]).toEqual(["Give the channel a name.", "Channel name"]);
+    document.querySelector<HTMLElement>(".channel-add")!.click();
+    draw();
+  });
+
+  it("puts the caret in the form's name once, and leaves it where the person has it after", async () => {
+    draw();
+    document.querySelector<HTMLElement>(".channel-add")!.click();
+    draw();
+    await Promise.resolve();
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Channel name");
+    draw();
+    const box = document.body.appendChild(document.createElement("textarea"));
+    box.focus();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(box);
+    document.querySelector<HTMLElement>(".channel-add")!.click();
+    draw();
   });
 
   it("adds a channel holding only the agents ticked, and says so on its row", async () => {

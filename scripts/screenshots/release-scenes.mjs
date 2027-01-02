@@ -2167,7 +2167,7 @@ export const SCENES = {
     alt: 'The chat’s Channels panel, adding a channel for one agent and two people',
     query: 'members=3&relay=up',
     steps: [
-      { text: 'Choose New channel under the list.', at: '.channels .channel-add' },
+      { text: 'Point at Channels and press the + to add one.', at: '.channels .channel-add' },
       { text: 'Choose which agents can be asked there.', at: '.channels .channel-agent' },
       { text: 'Choose who it’s meant for. Everyone invited can still read it.', at: '.channels .channel-person' },
     ],
@@ -3265,7 +3265,7 @@ export const SCENES = {
     alt: 'The Groups list with a group called Engineering, and its name offered after typing @ in the message box',
     query: 'signedin=1&silent=1&update=none&relay=up&members=3&dms',
     steps: [
-      { text: 'Groups sit above your channels. Press New group to make one.', at: 'nav.channels .group-list .group-add' },
+      { text: 'Groups sit above your channels. Point at Groups and press the + to make one.', at: 'nav.channels .group-list .group-add' },
       { text: 'Type @ and the group’s name to mention everyone in it.', at: '.mentions [role="option"]:has-text("Everyone in Engineering")' },
     ],
     run: async ({ page }) => {
@@ -3280,6 +3280,8 @@ export const SCENES = {
       await page.locator('.vc-text').click();
       await page.keyboard.type('@eng');
       await page.getByText('Everyone in Engineering').waitFor();
+      // The + shows while its heading is pointed at.
+      await nav.locator('.group-list .channels-head').hover();
       return { selector: '.window', pad: 0 };
     },
   },

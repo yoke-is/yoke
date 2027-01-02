@@ -564,8 +564,11 @@ main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box >
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels .channel-row-actions { flex: 0 0 auto; padding: 0 4px 0 0; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels .channels-head { margin: 0; padding: 0 2px 0 4px; }
 .channels-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 8px; margin-bottom: 4px; color: var(--muted); font-weight: 600; font-size: 12px; }
-:is(.channel-add, .group-add) { width: 100%; display: flex; align-items: center; gap: 6px; margin-top: 6px; padding: 5px 8px; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); font: inherit; text-align: left; white-space: nowrap; cursor: pointer; }
-:is(.channel-add, .group-add):is(:hover, [aria-expanded="true"]) { background: var(--side-hover); color: var(--ink); }
+/* The + that makes a new one, shown while the heading's line is pointed at, it has keyboard focus or its form is open,
+   its place kept; always where nothing can hover. The margin keeps the line as tall as its words. */
+.heading-add { flex: none; display: inline-flex; margin-block: -5px; padding: 5px; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); cursor: pointer; }
+.heading-add:is(:hover, [aria-expanded="true"]) { background: var(--side-hover); color: var(--ink); }
+@media (hover: hover) { .channels-head:not(:hover) > .heading-add:not(:focus-visible, [aria-expanded="true"]) { opacity: 0; } }
 .channels ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .dm-list, .group-list { margin-bottom: 14px; }
 /* Many pins scroll in a box of their own, so the channels stay near. */
@@ -605,8 +608,8 @@ main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box >
 .threads-row .icon { flex: none; color: var(--muted); }
 /* As wide as its words in the one line the channels run in, so they show beside it: in a small window
    while sketching, and in the host's with the terminal open. */
-main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) :is(.threads-row, .channel-add, .group-add),
-.window:not(.compact-guest) > main.chat.narrow:has(> .term-drawer) :is(.threads-row, .channel-add, .group-add) { width: auto; margin-block: 0; padding-block: 1px; }
+main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threads-row,
+.window:not(.compact-guest) > main.chat.narrow:has(> .term-drawer) .threads-row { width: auto; margin-block: 0; padding-block: 1px; }
 .compact-guest .threads-row { margin-bottom: 4px; }
 @media (pointer: coarse) { .compact-guest :is(.threads-row, .threads-picks button, .threads-owed) { min-height: 44px; } }
 .threads-unread { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--ink); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
@@ -650,7 +653,7 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .channel-name, .dm-row-name, .threads-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .channel-mentions { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--mention); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
 .channel-waiting, .dm-row-unread { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--danger); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; }
-.channel-form { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 4px 0; }
+.channel-form { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 4px 8px; }
 .channel-input { flex: 1 1 100%; min-width: 0; padding: 5px 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); font: inherit; }
 .channel-agents { flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 11px; font-weight: 400; }
 .channel-agents-choice, .channel-people-choice { flex: 1 1 100%; display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 4px 0; border: 0; font-size: 12px; }

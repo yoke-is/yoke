@@ -1,5 +1,6 @@
 // Someone new starts a message in a channel: one click on its name puts the caret in the message
-// box, which says where the words go, also when a thread was open. Adding a channel says so in words.
+// box, which says where the words go, also when a thread was open. The + that adds a channel is on
+// the Channels heading, never beside a channel.
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 
@@ -24,9 +25,7 @@ try {
     if (out) await page.screenshot({ path: `${out}/start-message-${size}.png` });
 
     const add = panel.getByRole("button", { name: "New channel", exact: true });
-    assert.equal((await add.innerText()).replace(/\s+/g, " ").trim(), "+ New channel", "the + says what it adds");
-    // Measured in one step: a redraw replaces the column.
-    assert.ok(await page.evaluate(() => { const b = document.querySelector(".channel-add"); return b.scrollWidth <= b.clientWidth && b.getBoundingClientRect().right <= b.closest(".channels").getBoundingClientRect().right; }), "its words fit the column");
+    assert.ok(await add.evaluate((b) => b.title === "New channel" && b.parentElement.matches(".channels-head") && b.parentElement.textContent === "Channels"), "the + is on the heading, and says what it adds");
 
     // A thread open beside the chat has the message box; a click on General takes it back.
     await page.locator(".thread .thread-bar").first().click();
@@ -44,11 +43,9 @@ try {
     await page.keyboard.press("Enter");
     await page.locator(".thread .msg", { hasText: words }).first().waitFor();
     if (size === "narrow") {
-      // With the terminal open the column is one line, where the button is only as wide as its words.
+      // With the terminal open the column is one line.
       await page.locator(".composer-wrap").getByRole("button", { name: /terminal/i }).first().click();
       await page.locator("main.chat.narrow > .term-drawer").waitFor();
-      const { width } = await add.boundingBox();
-      assert.ok(width < 150, `New channel takes ${width}px of the line`);
       await add.click();
       await panel.getByRole("textbox", { name: "Channel name" }).waitFor();
       if (out) await page.screenshot({ path: `${out}/start-message-terminal.png` });
