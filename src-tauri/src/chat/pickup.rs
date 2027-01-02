@@ -393,9 +393,10 @@ pub(super) fn lead_took_last(
     let Some(ours) = given.tickets.iter().find(|t| t.id == ticket) else {
         return Ok(false);
     };
-    let took = |t: &GivenTicket| matches!(t.state.as_str(), "delivered" | "completed");
+    // In any other state, one being delivered included, it may have reached the lead.
+    let waits = |t: &GivenTicket| t.state == "queued";
     let later = |t: &GivenTicket| t.id != ticket && t.to == lead && t.first_seen >= ours.first_seen;
-    Ok(!given.tickets.iter().any(|t| later(t) && took(t))
+    Ok(!given.tickets.iter().any(|t| later(t) && !waits(t))
         && !(given.reports.iter()).any(|r| r.to == lead && r.first_seen >= ours.first_seen))
 }
 

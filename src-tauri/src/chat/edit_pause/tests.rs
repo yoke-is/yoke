@@ -351,6 +351,8 @@ fn the_lead_isnt_stopped_when_it_may_be_on_something_later() {
     for (tickets, reports) in [
         (vec![("completed", 101)], vec![]),
         (vec![("delivered", 100)], vec![]),
+        (vec![("delivering", 101)], vec![]),
+        (vec![("interrupted", 101)], vec![]),
         (vec![], vec![101]),
     ] {
         c.given(&tickets, &reports);
