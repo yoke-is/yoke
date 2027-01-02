@@ -1,8 +1,8 @@
 // Headless check of the sidebar's projects list at the default and the smallest window: counts stay
 // inside the sidebar, names stay whole, the list ends above People, and agent conversations are not in
 // it (they open from the agents panel).
-//   python3 scripts/check-ui.py -- node dev/sidebarSections.check.mjs OUT_DIR
-import { chromium } from 'playwright-core';
+//   python3 scripts/check-ui.py -- node dev/sidebarSections.check.mjs OUT_DIR [chromium|webkit]
+import * as browsers from 'playwright-core';
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 
@@ -54,7 +54,8 @@ const measure = () => {
   };
 };
 
-const browser = await chromium.launch({ headless: true });
+const engine = process.argv[3] ?? 'chromium';
+const browser = await browsers[engine].launch({ headless: true });
 const failures = [];
 try {
   for (const [width, height] of [[1280, 820], [760, 520]]) try {
@@ -74,7 +75,7 @@ try {
     await rows.locator('.unread-badge').nth(names.length - 2).waitFor({ state: 'attached' });
     await page.screenshot({ path: `${out}/${tag}-${width}-lists.png` });
     const first = await page.evaluate(measure);
-    console.log(tag, `${width}x${height}`, JSON.stringify(first));
+    console.log(tag, engine, `${width}x${height}`, JSON.stringify(first));
     assert.equal(first.talk, 0, 'agent conversations are not listed in the sidebar');
     assert.deepEqual(first.outside, [], 'every count stays inside the sidebar');
     assert.deepEqual(first.cut, [], 'every count shows whole');
@@ -84,6 +85,20 @@ try {
     assert(first.accountInView, 'the rows below the list stay on screen');
     assert(first.menuInView, 'the open dropdown ends on screen');
     assert(first.projectsInView > 0, 'at least one whole project shows');
+
+    // A redraw, as when a message comes in another project, builds the list anew and leaves it where it was scrolled.
+    const places = await page.evaluate(async () => {
+      const { render } = await import('/src/app.ts');
+      const menu = () => document.querySelector('nav.side .project-menu');
+      const was = menu();
+      was.scrollTop = was.scrollHeight;
+      const before = was.scrollTop;
+      render();
+      while (was.isConnected) await new Promise(requestAnimationFrame);
+      return { before, after: menu().scrollTop };
+    });
+    assert(places.before > 0, 'the list is long enough to scroll');
+    assert.equal(places.after, places.before, 'a redraw leaves the list where it was scrolled');
 
     // The last project scrolls into view inside the dropdown, and picking it switches to it.
     const last = rows.last();
