@@ -1,14 +1,26 @@
-//! Open the system share sheet for an image the person chose in this window, with its caption.
+//! Open the system share sheet for an image or saved video, with its caption.
 
 use crate::{bridge::BridgeError, selection_image::Rect};
 
 #[cfg(target_os = "macos")]
-pub(crate) use mac::show;
+pub(crate) use mac::{show, show_file};
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) async fn show(
     _window: tauri::WebviewWindow,
     _picture: String,
+    _caption: String,
+    _rect: Rect,
+) -> Result<(), BridgeError> {
+    Err(BridgeError::Failed(
+        "The Mac share sheet is unavailable on this platform.".into(),
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) async fn show_file(
+    _window: tauri::WebviewWindow,
+    _path: std::path::PathBuf,
     _caption: String,
     _rect: Rect,
 ) -> Result<(), BridgeError> {
@@ -66,7 +78,7 @@ mod mac {
     use super::*;
     use objc2::{rc::Retained, runtime::AnyObject, AnyThread, MainThreadMarker};
     use objc2_app_kit::{NSImage, NSPreviewRepresentingActivityItem, NSSharingServicePicker};
-    use objc2_foundation::{NSArray, NSData, NSRectEdge, NSString};
+    use objc2_foundation::{NSArray, NSData, NSRectEdge, NSString, NSURL};
     use objc2_web_kit::WKWebView;
     use std::cell::RefCell;
 
@@ -102,6 +114,31 @@ mod mac {
         result.recv().await.ok_or_else(unavailable)?
     }
 
+    pub(crate) async fn show_file(
+        window: tauri::WebviewWindow,
+        path: std::path::PathBuf,
+        caption: String,
+        rect: Rect,
+    ) -> Result<(), BridgeError> {
+        let (reply, mut result) = tauri::async_runtime::channel(1);
+        window
+            .with_webview(move |platform| {
+                let shown = if let Some(main) = MainThreadMarker::new() {
+                    let view: &WKWebView = unsafe { &*platform.inner().cast() };
+                    let path = NSString::from_str(&path.to_string_lossy());
+                    let file = NSURL::fileURLWithPath_isDirectory(&path, false);
+                    let caption = NSString::from_str(&caption);
+                    let items = NSArray::<AnyObject>::from_slice(&[&file, &caption]);
+                    present(view, rect, &items, main)
+                } else {
+                    Err(unavailable())
+                };
+                let _ = reply.try_send(shown);
+            })
+            .map_err(|_| unavailable())?;
+        result.recv().await.ok_or_else(unavailable)?
+    }
+
     fn open(
         view: &WKWebView,
         rect: Rect,
@@ -109,11 +146,6 @@ mod mac {
         caption: &str,
         _main: MainThreadMarker,
     ) -> Result<(), BridgeError> {
-        if view.window().is_none() {
-            return Err(unavailable());
-        }
-        let rect = crate::selection_image::clipped(rect, view.bounds(), unsafe { view.pageZoom() })
-            .ok_or_else(unavailable)?;
         let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes))
             .ok_or_else(|| {
                 BridgeError::Invalid("This picture couldn’t be opened for sharing.".into())
@@ -136,9 +168,23 @@ mod mac {
             items.push(&caption);
         }
         let items = NSArray::from_slice(&items);
-        // The picker takes a preview item for what it holds, and NSString as it is.
+        present(view, rect, &items, _main)
+    }
+
+    fn present(
+        view: &WKWebView,
+        rect: Rect,
+        items: &NSArray<AnyObject>,
+        _main: MainThreadMarker,
+    ) -> Result<(), BridgeError> {
+        if view.window().is_none() {
+            return Err(unavailable());
+        }
+        let rect = crate::selection_image::clipped(rect, view.bounds(), unsafe { view.pageZoom() })
+            .ok_or_else(unavailable)?;
+        // The picker takes the prepared image preview or file, and its caption.
         let picker = unsafe {
-            NSSharingServicePicker::initWithItems(NSSharingServicePicker::alloc(), &items)
+            NSSharingServicePicker::initWithItems(NSSharingServicePicker::alloc(), items)
         };
         if let Some(previous) = PICKER.with(|slot| slot.replace(Some(picker.clone()))) {
             previous.close();

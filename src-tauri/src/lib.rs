@@ -161,6 +161,7 @@ pub mod roundtrip;
 pub mod rule_check;
 pub mod said;
 mod saved_last;
+mod saved_video;
 mod screen_video;
 pub mod seal;
 mod secrets;
@@ -207,6 +208,7 @@ pub mod unblock_replacement;
 pub mod unblocker;
 pub mod updater;
 pub mod urgent;
+mod video_links;
 #[cfg(feature = "voice")]
 pub mod voice;
 pub mod voices;
@@ -305,6 +307,7 @@ const HOST_ONLY: &[&str] = &[
     "pull_request_stage",
     "repair_answer",
     "repair_asks",
+    "screen_video_frame",
     "set_agent_sessions",
     "set_autonomy_instructions",
     "set_backlog_sweep",
@@ -334,6 +337,10 @@ const HOST_ONLY: &[&str] = &[
     "stream_stop",
     "thread_move",
     "thread_rename",
+    "video_link_revoke",
+    "video_link_share",
+    "video_link_visibility",
+    "video_links",
     "worker_authorize",
     "worker_contact",
     "worker_contact_undo",
@@ -712,9 +719,12 @@ const GUEST_SAFE: &[&str] = &[
     // Saves pictures a message shows to the person's own Downloads.
     "picture_download",
     // Reads pixels already visible in the person's own Yoke window.
+    "screen_video_copy",
     "screen_video_prepare",
+    "screen_video_preview",
     "screen_video_recording",
     "screen_video_reveal",
+    "screen_video_share",
     "screen_video_start",
     "screen_video_stop",
     "selection_capture",
@@ -8737,13 +8747,15 @@ async fn room_owned(r: RoomsState<'_>) -> R<rooms::OwnedRoomsView> {
 async fn room_delete(
     r: RoomsState<'_>,
     streams: StreamsState<'_>,
+    shares: ItemSharesState<'_>,
     s: State<'_, Arc<stop::Stop>>,
     room: String,
     relay: String,
 ) -> R<bool> {
     let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
+    let videos = Arc::clone(&shares.videos);
     on_rooms(r, move |r| {
-        Ok(r.delete(&room, &relay).map(|ended| {
+        Ok(r.delete_with_videos(&room, &relay, &videos).map(|ended| {
             for room in ended.rooms {
                 // The relay deleted the room's streams with it; ending them here forgets their keys.
                 end_streams(&streams, &stop, streams.end_in_room(&room));
@@ -9583,6 +9595,115 @@ async fn item_share_revoke(
             None => Ok(()),
         });
         current.and(earlier)
+    })
+    .await
+}
+
+/// The screen videos shared from project `id`, from this Mac's file. With `check`, the relay is
+/// first asked whether their links still open, or only that of the video at `path`, so one that ran
+/// out isn't offered.
+#[tauri::command]
+async fn video_links(
+    r: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    check: Option<bool>,
+    path: Option<String>,
+) -> R<Vec<video_links::VideoLink>> {
+    let (videos, stop) = (Arc::clone(&shares.videos), Arc::clone(s.inner()));
+    on_rooms(r, move |_| {
+        if check == Some(true) && !stop.is_stopped() {
+            // Without an answer the link is shown as this Mac knows it.
+            let token = relay::clerk_token();
+            let going = || !stop.is_stopped();
+            if let Err(e) = videos.check(&id, path.as_deref(), &relay::base(), &token, &going) {
+                eprintln!("yoke: checking a video link: {e}");
+            }
+        }
+        videos.list(&id)
+    })
+    .await
+}
+
+/// Share the saved screen video at `path` by secret link: its upload goes on in the background,
+/// and `video_links` says how far it is and, once it is whole, its link.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn video_link_share(
+    r: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    id: String,
+    path: String,
+    title: String,
+    visibility: item_shares::Visibility,
+) -> R<()> {
+    let (videos, bridge) = (Arc::clone(&shares.videos), Arc::clone(b.inner()));
+    let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
+    on_rooms(r, move |r| {
+        let may_send = || !stop.is_stopped() && guest.hosts(&id);
+        if !may_send() {
+            return Err("Resume Yoke on the owner's Mac to share this video.".into());
+        }
+        let project = bridge.store().get_project(&id).map_err(|e| e.to_string())?;
+        let (room, api) = r
+            .item_share_room(&id, true, &may_send)?
+            .ok_or("This project’s sharing is unavailable.")?;
+        let (base, token) = (relay::base(), relay::clerk_token());
+        videos.share(
+            &id,
+            &project.name,
+            &path,
+            &title,
+            visibility,
+            &room,
+            &api,
+            &base,
+            &token,
+            &may_send,
+        )?;
+        let stopped = Arc::clone(&stop);
+        videos.go_on(&base, &token, Arc::new(move || stopped.is_stopped()))
+    })
+    .await
+}
+
+/// Change who can open a shared video's link.
+#[tauri::command]
+async fn video_link_visibility(
+    r: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    id: String,
+    path: String,
+    visibility: item_shares::Visibility,
+) -> R<()> {
+    let videos = Arc::clone(&shares.videos);
+    let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
+    on_rooms(r, move |_| {
+        let may_send = || !stop.is_stopped() && guest.hosts(&id);
+        let (base, token) = (relay::base(), relay::clerk_token());
+        videos.set_visibility(&id, &path, visibility, &base, &token, &may_send)
+    })
+    .await
+}
+
+/// End a shared video's link, or its upload, or dismiss why it couldn't be shared. It only ends
+/// exposure, so it goes while everything is stopped.
+#[tauri::command]
+async fn video_link_revoke(
+    r: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
+    id: String,
+    path: String,
+) -> R<()> {
+    let videos = Arc::clone(&shares.videos);
+    on_rooms(r, move |_| {
+        videos.revoke(&id, &path, &relay::base(), &relay::clerk_token())
     })
     .await
 }
@@ -11092,6 +11213,79 @@ async fn screen_video_reveal(b: State<'_, Bridge>, path: String) -> R<()> {
     .await
 }
 
+/// Approve only this recording for local playback; no folder-wide file access is granted.
+#[tauri::command]
+async fn screen_video_preview(
+    app: tauri::AppHandle,
+    b: State<'_, Bridge>,
+    path: String,
+) -> R<String> {
+    blocking(&b, move |b| {
+        let path = saved_video::file(
+            &b.store().dir().join("screen-videos"),
+            std::path::Path::new(&path),
+        )?;
+        #[cfg(target_os = "macos")]
+        {
+            use tauri::Manager;
+            app.asset_protocol_scope()
+                .allow_file(&path)
+                .map_err(|_| BridgeError::Failed("Couldn't prepare the video preview.".into()))?;
+            Ok(path.to_string_lossy().into_owned())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (app, path);
+            Err(BridgeError::Invalid("Playing a saved video needs macOS.".into()).into())
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn screen_video_copy(b: State<'_, Bridge>, path: String, caption: String) -> R<()> {
+    blocking(&b, move |b| {
+        let path = saved_video::file(
+            &b.store().dir().join("screen-videos"),
+            std::path::Path::new(&path),
+        )?;
+        Ok(saved_video::copy(&path, &caption)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn screen_video_share(
+    window: tauri::WebviewWindow,
+    b: State<'_, Bridge>,
+    path: String,
+    caption: String,
+    rect: selection_image::Rect,
+) -> R<()> {
+    let path = blocking(&b, move |b| {
+        Ok(saved_video::file(
+            &b.store().dir().join("screen-videos"),
+            std::path::Path::new(&path),
+        )?)
+    })
+    .await?;
+    saved_video::caption(&caption)?;
+    Ok(share_image::show_file(window, path, caption, rect).await?)
+}
+
+/// The first frame of a saved screen video, as a picture for its Share dialog.
+#[tauri::command]
+async fn screen_video_frame(b: State<'_, Bridge>, path: String) -> R<String> {
+    blocking(&b, move |b| {
+        let path = std::path::Path::new(&path);
+        if !screen_video::is_video_in(&b.store().dir().join("screen-videos"), path) {
+            return Err(BridgeError::Invalid("That isn't a saved screen video.".into()).into());
+        }
+        Ok(screen_video::first_frame(path)?)
+    })
+    .await
+}
+
 /// End the video: the saved file, or None when everything was stopped and nothing kept.
 #[tauri::command]
 async fn screen_video_stop(
@@ -11550,8 +11744,15 @@ fn ui_line(line: &str) -> String {
     )
 }
 
+/// Construct once so startup and configuration tests use the same embedded resources.
+fn app_context() -> tauri::Context<tauri::Wry> {
+    let mut context = tauri::generate_context!();
+    saved_video::configure(&mut context);
+    context
+}
+
 pub fn run() {
-    let context = tauri::generate_context!();
+    let context = app_context();
     // Before anything opens a window or touches the app's data.
     if tauri::is_dev() {
         if let Some(why) = context.config().build.dev_url.as_ref().and_then(|u| {
@@ -12337,6 +12538,17 @@ pub fn run() {
                 {
                     eprintln!("yoke: revoking removed projects' shared links: {e}");
                 }
+                let (base, token) = (relay::base(), relay::clerk_token());
+                if !forgetting_stop.is_stopped() {
+                    if let Err(e) = forgetting.videos.finish_revokes(&base, &token) {
+                        eprintln!("yoke: revoking shared videos' links: {e}");
+                    }
+                }
+                // Uploads that were under way when Yoke quit go on, once nothing is stopped.
+                let stopped = Arc::new(move || forgetting_stop.is_stopped());
+                if let Err(e) = forgetting.videos.go_on(&base, &token, stopped) {
+                    eprintln!("yoke: going on with shared videos' uploads: {e}");
+                }
             });
             Ok(())
         });
@@ -12762,6 +12974,10 @@ pub fn run() {
             stream_stop,
             item_share_visibility,
             item_share_revoke,
+            video_link_revoke,
+            video_link_share,
+            video_link_visibility,
+            video_links,
             item_shares_made_before,
             room_owned,
             room_delete,
@@ -12826,6 +13042,10 @@ pub fn run() {
             share_image,
             short_clip_record,
             screen_video_prepare,
+            screen_video_copy,
+            screen_video_preview,
+            screen_video_share,
+            screen_video_frame,
             screen_video_recording,
             screen_video_reveal,
             screen_video_start,

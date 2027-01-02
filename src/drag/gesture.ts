@@ -12,6 +12,7 @@ import { openViewer } from "../components/attachmentViewer";
 import { pngViewerActions } from "../components/pngViewerActions";
 import { startSelectionVideo } from "../components/selectionVideo";
 import { toast } from "../components/toast";
+import { openVideoShare } from "../components/videoShare";
 import { CONTEXT_ATTR, readContext, type YokeContext } from "../context";
 import { topLayer } from "../components/modal";
 import { h } from "../dom";
@@ -322,7 +323,8 @@ export function installDragToChat(): void {
       };
       const report = bugReport();
       openViewer({ name: "Selection", picture, extra: captureNote }, opener, {
-        ...pngViewerActions(name, (shown) => ask(shown, "concierge"), block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))),
+        ...pngViewerActions(name, (shown) => ask(shown, "concierge"), block === null, () => void startSelectionVideo(call, rect, (text) => toast(text), roleIn(p.id) === "host" ? (path) =>
+          new Promise<void>((resolve, reject) => openVideoShare(p.id, path, (error) => error ? reject(error) : resolve())) : undefined)),
         // Help is the Concierge's to answer: with none running, there is no one to ask.
         ...(conciergeUp(p, roleIn(p.id), state.status.get(p.id)) && { help: (shown: string) => ask(shown, "help") }),
         ...(report && { bug: (shown: string) => {

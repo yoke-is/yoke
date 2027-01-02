@@ -1,0 +1,13 @@
+.saved-video-dialog { box-sizing: border-box; width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; padding: 20px; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-control); box-shadow: 0 12px 48px rgb(var(--shade) / 0.2); }
+.saved-video-dialog::backdrop { background: rgb(var(--shade) / 0.3); }
+.saved-video-dialog h2 { margin: 0 0 6px; font-size: 20px; }
+.saved-video-filename { overflow-wrap: anywhere; margin: 0 0 12px; }
+.saved-video-dialog video { display: block; width: 100%; max-height: min(48vh, 420px); object-fit: contain; border-radius: var(--radius-control); }
+.saved-video-caption { display: grid; gap: 6px; margin: 12px 0; }
+.saved-video-caption textarea { box-sizing: border-box; width: 100%; min-height: 80px; resize: vertical; padding: 8px 10px; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-control); font: inherit; }
+.saved-video-actions, .saved-video-targets { display: flex; flex-wrap: wrap; gap: 8px; }
+.saved-video-targets { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.saved-video-targets[hidden] { display: none; }
+.saved-video-targets p { flex-basis: 100%; margin: 4px 0 0; }
+.saved-video-note, .saved-video-preview-note { margin: 8px 0 0; font-size: 13px; }
+.saved-video-note:empty, .saved-video-preview-note:empty { display: none; }

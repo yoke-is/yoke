@@ -18,6 +18,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   await page.addInitScript(() => {
     window.recorded = [];
+    window.positionReads = 0;
     // No camera here: headless WebKit would leave the request unanswered.
     MediaDevices.prototype.getUserMedia = async () => { throw new DOMException("", "NotAllowedError"); };
     let internals;
@@ -26,11 +27,15 @@ try {
       get: () => internals,
       set(v) {
         internals = v;
+        v.metadata = { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } };
         let invoke = v.invoke;
         Object.defineProperty(v, "invoke", {
           configurable: true,
           get: () => (cmd, args, ...rest) => {
             if (cmd === "screen_video_start") window.recorded.push(args.rect);
+            // The browser mock has no desktop window; keep its page at the recorder's origin.
+            if (cmd === "plugin:window|inner_position") { window.positionReads++; return { x: 0, y: 0 }; }
+            if (cmd === "plugin:window|scale_factor") return 1;
             return invoke(cmd, args, ...rest);
           },
           set: (next) => { invoke = next; },
@@ -43,7 +48,12 @@ try {
   const surrounds = async () => {
     const rect = await page.evaluate(() => window.recorded.at(-1));
     assert(rect, "the recording's area was seen");
-    const box = await outline.boundingBox();
+    // Resizing can hide the line between separate visibility and geometry reads.
+    const box = await (await page.waitForFunction(() => {
+      const line = document.querySelector(".recording-outline");
+      const rect = line?.getBoundingClientRect();
+      return rect?.width && rect.height ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null;
+    })).jsonValue();
     const near = (a, b, what) => assert(Math.abs(a - b) < 0.1, `${what}: ${a}, not ${b}`);
     near(box.x, rect.left - 3, "left");
     near(box.y, rect.top - 3, "top");
@@ -90,12 +100,32 @@ try {
 
   await bar.getByRole("button", { name: "Stop", exact: true }).click();
   await outline.waitFor({ state: "detached" });
-  await bar.getByRole("button", { name: "Show in Finder", exact: true }).waitFor();
-  assert.match(await bar.textContent(), /Video saved: Yoke-video-\d+\.mp4/);
-  await bar.screenshot({ path: `${out}/selection-video-saved${tag}.png` });
-  await bar.getByRole("button", { name: "Close", exact: true }).click();
-  await bar.waitFor({ state: "detached" });
+  const saved = page.getByRole("dialog", { name: "Saved video", exact: true });
+  await saved.waitFor();
+  await saved.getByRole("button", { name: "Show in Finder", exact: true }).waitFor();
+  await page.waitForFunction(() => { const video = document.querySelector(".saved-video-dialog video"); return video && video.readyState >= 1 && video.duration > 0; });
+  await saved.locator("video").evaluate((video) => video.play());
+  await page.waitForFunction(() => document.querySelector(".saved-video-dialog video").currentTime > 0);
+  await saved.locator("video").evaluate((video) => video.pause());
+  assert.match(await saved.textContent(), /Video saved: Yoke-video-\d+\.mp4/);
+  await saved.screenshot({ path: `${out}/selection-video-saved${tag}.png` });
+  await saved.getByLabel("Caption", { exact: true }).fill("A walkthrough for the team");
+  await saved.getByRole("button", { name: "Copy", exact: true }).click();
+  await saved.getByRole("status").filter({ hasText: "Video and caption copied." }).waitFor();
+  await saved.getByRole("button", { name: "Show in Finder", exact: true }).click();
+  await saved.getByRole("button", { name: "Share", exact: true }).click();
+  await saved.getByRole("button", { name: "Open X", exact: true }).click();
+  await saved.getByRole("status").filter({ hasText: "finish your post in X" }).waitFor();
+  await saved.getByRole("button", { name: "Share via macOS", exact: true }).click();
+  await saved.getByRole("status").filter({ hasText: "Choose an app" }).waitFor();
+  await page.setViewportSize({ width: 360, height: 640 });
+  assert.ok(await saved.evaluate((d) => d.scrollWidth <= d.clientWidth), "saved video fits a narrow window");
+  await saved.getByRole("button", { name: "Share via macOS", exact: true }).scrollIntoViewIfNeeded();
+  await saved.screenshot({ path: `${out}/selection-video-narrow${tag}.png` });
+  await saved.getByRole("button", { name: "Close", exact: true }).click();
+  await saved.waitFor({ state: "detached" });
 
+  await page.setViewportSize({ width: 1024, height: 900 });
   // Part of the window, then all of it: every side of the line stays in view, in both themes.
   for (const colorScheme of ["light", "dark"]) {
     await page.emulateMedia({ colorScheme });
@@ -108,23 +138,26 @@ try {
       assert(box.x >= 0 && box.y >= 0 && box.x + box.width <= 1024 && box.y + box.height <= 900, `${name}: all in view`);
       await page.screenshot({ path: `${out}/selection-video-${name}-${colorScheme}${tag}.png` });
       // An image opened while recording shades the app, not the line.
-      const shaded = await page.evaluate(() => {
+      const shaded = await (await page.waitForFunction(() => {
         const line = document.querySelector(".recording-outline");
+        if (!line || line.hidden || !line.getBoundingClientRect().width) return null;
         const scrim = document.body.appendChild(Object.assign(document.createElement("div"), { className: "image-scrim" }));
         line.style.pointerEvents = "auto";
         const { left, top, height } = line.getBoundingClientRect();
         const hit = document.elementFromPoint(left + 1, top + height / 2);
         line.style.pointerEvents = "";
         scrim.remove();
-        return hit !== line;
-      });
-      assert.equal(shaded, false, `${name}: the line stays over an opened image`);
+        return { covered: hit !== line, hit: hit?.tagName, className: hit?.className };
+      })).jsonValue();
+      assert.equal(shaded.covered, false, `${name}: the line stays over an opened image (${JSON.stringify(shaded)})`);
       await bar.getByRole("button", { name: "Stop", exact: true }).click();
       await outline.waitFor({ state: "detached" });
-      await bar.getByRole("button", { name: "Close", exact: true }).click();
-      await bar.waitFor({ state: "detached" });
+      await saved.waitFor();
+      await saved.getByRole("button", { name: "Close", exact: true }).click();
+      await saved.waitFor({ state: "detached" });
     }
   }
+  assert.ok(await page.evaluate(() => window.positionReads > 0), "the outline read the stand-in window position");
   assert.deepEqual(errors, []);
   console.log(`Screenshots in ${out}`);
 } finally {

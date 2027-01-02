@@ -27,9 +27,11 @@ import { threadLinked } from "./threadLogic";
 import { heldWords } from "./components/heldWords";
 import { oldLinks } from "./components/oldLinks";
 import { domainShare, domainsTitle } from "./components/domainShare";
+import { videoLinkRows } from "./components/videoLinks";
+import { VIDEO_LINKS_CHANGED } from "./components/videoShare";
 import { ROLE_NAMES, roleName } from "./roleNames";
 import { spelled } from "./spelledName";
-import { Check, Globe, History, Link, Trash2, UserPlus, Users, X } from "lucide";
+import { Check, Globe, History, Link, Trash2, UserPlus, Users, Video, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: below an
  *  Owner, above a Collaborator. */
@@ -365,7 +367,10 @@ const act = (p: Project, act: string, args: Record<string, unknown> = {}) =>
   run(p, async () => {
     const v = await call<RoomView | null>("room_act", { id: p.id, act, ...args });
     // Its canvases stop being shared; a room opened later starts again from the files.
-    if (act === "close") void import("./canvas/live").then((m) => m.hostClosed(p.id));
+    if (act === "close") {
+      void import("./canvas/live").then((m) => m.hostClosed(p.id));
+      window.dispatchEvent(new CustomEvent(VIDEO_LINKS_CHANGED, { detail: p.id }));
+    }
     return v;
   });
 
@@ -1137,6 +1142,8 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     void runSignedIn(p, retry);
   }), "link") : null;
   const retryControl = retryButton ? tag(retryButton, "Retry sharing this project") : null;
+  const videos = videoLinkRows(p);
+  const videoCard = videos && h("section", { class: "share-card" }, h("h3", {}, icon(Video), "Shared videos"), ...videos);
   const missed = unsent.get(p.id);
   const copyInvite = missed
     ? tag(button("Copy invite link", () => copyUnsent(p, missed), "link"), `Copy a new single-use ${roleLabel(missed.role)} invite link to send to ${missed.email} yourself`)
@@ -1162,7 +1169,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
             button("Keep it", () => (closing.delete(p.id), render()), "link"),
           )
         : button("Forget saved sharing…", () => (closing.add(p.id), render()), "link");
-    return h("div", { class: "room" }, tag(start, "Share this project so the people you invite can join it"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
+    return h("div", { class: "room" }, tag(start, "Share this project so the people you invite can join it"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null, videoCard);
   }
   // Share owns the refreshes: it reads the invites when it has none yet, or when they may have
   // changed (a failed read waits for Try again).
@@ -1242,6 +1249,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
           ),
         )
       : null,
+    videoCard,
     fold(p, "settings", Link, `Link settings: new links ${lastsWords(newLasts.get(p.id) ?? null)}`, lastsPicker(p)),
     domain ? fold(p, "domains", Globe, domainsTitle(p), ...domain) : null,
     inviteHistory(p, r.members, bead, canvas),

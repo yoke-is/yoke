@@ -704,6 +704,7 @@ it("says an invite couldn't be emailed, and copies a new one's link for the host
   let fail: unknown = notEmailed;
   answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view") return openRoom;
+    if (cmd === "video_links") return [{ path: "/recording.mp4", title: "A saved walkthrough", status: "live", visibility: "members", unconfirmed: false, url: "https://example.test/video", sent: 1, total: 1, problem: null }];
     if (cmd === "room_invite_email") throw fail;
     if (cmd === "room_invite") return { id: "i2", link: "https://example.test/join/r#i=once" };
     if (cmd === "room_link_revoke") return false;
@@ -717,6 +718,9 @@ it("says an invite couldn't be emailed, and copies a new one's link for the host
   sendButton().click();
   await vi.waitFor(() => expect(note()?.textContent).toBe("Yoke couldn't email the invite, so its link was turned off. You can send a new one yourself. Copy invite link"));
   expect(note()?.getAttribute("role")).toBe("alert");
+  const videos = [...document.querySelectorAll(".share-card")].find((card) => card.querySelector("h3")?.textContent === "Shared videos");
+  expect(videos?.textContent).toContain("A saved walkthrough");
+  expect(videos?.querySelector("button")?.textContent).toBe("Manage");
   expect(sendButton().textContent).toBe("Email invite");
   expect(sendButton().getAttribute("aria-disabled")).toBe("false");
   expect(document.querySelector(".share-sent")).toBeNull();

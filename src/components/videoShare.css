@@ -1,0 +1,6 @@
+.video-share-frame { display: block; max-width: 100%; max-height: 220px; margin: 0 auto; border: 1px solid var(--line); border-radius: var(--radius-control); }
+.video-share-title { display: grid; gap: 4px; }
+.video-share-title input { min-width: 0; padding: 6px 9px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--paper); }
+.video-share-warning { margin: 0; font-size: 13px; }
+.video-share progress { width: 100%; accent-color: var(--ink); }
+.video-share [hidden] { display: none; }
