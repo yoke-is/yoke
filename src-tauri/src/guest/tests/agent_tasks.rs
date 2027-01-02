@@ -75,8 +75,8 @@ fn calls_in(
     } = two;
     let g = &*g;
     let node = node.clone();
+    // one-shot: one call, joined below.
     std::thread::scope(|s| {
-        // one-shot: one call, joined below.
         let t = s.spawn(move || {
             let stop = AtomicBool::new(false);
             answer(g, projects, &node, &call, &stop, wait)
