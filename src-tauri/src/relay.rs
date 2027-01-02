@@ -357,7 +357,7 @@ pub const ROOM_UNAVAILABLE: &str =
 
 /// Shown when the relay refuses a new room for the quota without saying why.
 pub const ROOM_QUOTA: &str =
-    "You've reached the most shared projects you can have. Stop sharing one you no longer use to share another.";
+    "You've reached the most shared projects one account can have. To free a place, stop sharing one in Yoke for Mac: Settings → Shared projects. A project kept on Yoke's server, such as one made in the browser, can't be deleted and keeps its place.";
 
 /// A room the signed-in person created on the relay and hasn't deleted.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]

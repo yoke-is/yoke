@@ -368,6 +368,7 @@ import { decodeReply } from "../src/replyLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
 import type { LinkPerson, ProductLink } from "../src/components/shippedLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
+import { ROOM_QUOTA_MESSAGE } from "../relay/src/quota";
 import { mockMergeQueue } from "./mockMergeQueue";
 import { pictureFiles } from "../src/web/pictureFiles";
 
@@ -3542,7 +3543,7 @@ mockIPC(async (cmd, args) => {
     }
     case "room_create": {
       if (params.get("quota") === "full")
-        throw { kind: "failed", message: "You've reached 50 shared projects. Stop sharing one you no longer use to share another." };
+        throw { kind: "failed", message: ROOM_QUOTA_MESSAGE };
       const r = { online: !cutOff, cut_off: cutOff, movable: params.has("testserver"), members: [{ id: "m1", name: "Sam", admitted: false, role: "collaborator" }, { id: "m2", name: "Ada", admitted: true, role: "viewer" }], held: [] };
       rooms.set(a.id, r);
       return r;

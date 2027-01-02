@@ -8,6 +8,7 @@ import type { GuestView, Pending as Waiting } from '../app';
 import type { RoomRole } from '../room';
 import type { Holder, ServerPerson as Person, StopOutcome, TaskLease } from '../serverProjectLogic';
 import { spelled } from '../spelledName';
+import { ROOM_QUOTA_MESSAGE } from '../../relay/src/quota';
 import type { GuestEnv } from './guest';
 
 /** `onServer: false`: still kept on its creator's Mac, so it can't open in the browser yet. */
@@ -49,7 +50,7 @@ const REFUSED: Record<string, string> = {
   rate_limited: 'Too many tries just now. Wait a minute and try again.', identity_unavailable: "Yoke couldn't check your account just now. Try again.",
   not_stopped: "This task isn't stopped any more.", joined_again: JOINED_AGAIN,
   bad_text: 'That is empty, or too long to send in one message.',
-  room_quota: "You've reached 50 projects, the most one account can make. Delete one you no longer use to make another.",
+  room_quota: ROOM_QUOTA_MESSAGE,
   org_refused: "Yoke can't make projects for this account. Ask for help at yoke.is/support.", bad_name: 'Give the project a name.',
 };
 /** Why a request didn't go through. `refused`: the server said no, so sending it again won't help. `lost`: no answer

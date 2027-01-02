@@ -660,14 +660,14 @@ describe('projects on the server', () => {
     let person = 'A';
     const store = shared ?? await BrowserStore.open(new IDBFactory());
     await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
-    const net = { membership: undefined as string | undefined, token: async (): Promise<void> => {}, list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201, refusal: 'not_invited', asked: [] as unknown[], finish: 200, org: 200, leave: 200, left: async (): Promise<void> => {}, socket: null as WebSocket | null, calls: [] as string[] };
+    const net = { membership: undefined as string | undefined, token: async (): Promise<void> => {}, list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201, refusal: 'not_invited', asked: [] as unknown[], finish: 200, org: 200, made: 201, leave: 200, left: async (): Promise<void> => {}, socket: null as WebSocket | null, calls: [] as string[] };
     const bridge = createGuestBridge(store, {
       token: async () => { await net.token(); return person; }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => Date.now(),
       socket: () => (net.socket = { send() {}, close() {} } as unknown as WebSocket),
       fetch: (async (url: string, init?: RequestInit) => {
         net.calls.push(`${init?.method ?? 'GET'} ${url.slice('https://yoke.is'.length)} ${init?.body ?? ''}`.trim());
         if (url === 'https://yoke.is/api/orgs/own') return net.org === 200 ? Response.json({ org: 'org_a', name: 'Alice' }) : Response.json({ error: 'org_refused' }, { status: net.org });
-        if (url === 'https://yoke.is/api/rooms') return Response.json({ room: 'n'.repeat(32), org: 'org_a', kind: 'project' }, { status: 201 });
+        if (url === 'https://yoke.is/api/rooms') return net.made !== 201 ? Response.json({ error: 'room_quota' }, { status: net.made }) : Response.json({ room: 'n'.repeat(32), org: 'org_a', kind: 'project' }, { status: 201 });
         if (url.endsWith('/import/finish')) {
           const status = net.finish;
           net.finish = 200;
@@ -796,6 +796,15 @@ describe('projects on the server', () => {
     try {
       await expect(f.bridge.invoke('web_create_project', { name: 'Garden' })).rejects.toThrow("Yoke can't make projects for this account. Ask for help at yoke.is/support.");
       expect(f.net.calls.filter(c => c.startsWith('POST'))).toEqual(['POST /api/orgs/own {}']);
+    } finally { f.end(); }
+  });
+
+  it('at the most projects an account can have, names only what frees a place', async () => {
+    const f = await serverBridge();
+    f.net.made = 403;
+    try {
+      await expect(f.bridge.invoke('web_create_project', { name: 'Garden' })).rejects.toMatchObject({ message: "You've reached 50 shared projects, the most one account can have. To free a place, stop sharing one in Yoke for Mac: Settings → Shared projects. A project kept on Yoke's server, such as one made in the browser, can't be deleted and keeps its place." });
+      expect(f.net.calls.filter(c => c.startsWith('POST')).map(c => c.split(' {')[0])).toEqual(['POST /api/orgs/own', 'POST /api/rooms']);
     } finally { f.end(); }
   });
 

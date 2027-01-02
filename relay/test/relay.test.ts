@@ -3391,7 +3391,9 @@ describe("room quota", () => {
     const refused = await make(tok, org);
     expect(refused.status).toBe(403);
     expect(await refused.json()).toEqual({ error: "room_quota", message: ROOM_QUOTA_MESSAGE });
-    expect(ROOM_QUOTA_MESSAGE).toBe("You've reached 50 shared projects. Stop sharing one you no longer use to share another.");
+    expect(ROOM_QUOTA_MESSAGE).toBe("You've reached 50 shared projects, the most one account can have. To free a place, stop sharing one in Yoke for Mac: Settings → Shared projects. A project kept on Yoke's server, such as one made in the browser, can't be deleted and keeps its place.");
+    // A Mac shows its own words in place of any longer than this.
+    expect(new TextEncoder().encode(ROOM_QUOTA_MESSAGE).length).toBeLessThanOrEqual(300);
   });
 
   it("counts rooms per account across orgs, and never counts control rooms", async () => {
