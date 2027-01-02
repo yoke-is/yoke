@@ -224,9 +224,10 @@ struct Private {
     /// The lists of people it had before that one in the time it is private now.
     #[serde(default, skip_serializing_if = "Earlier::is_empty")]
     earlier: Earlier,
-    /// The channel's messages the host deleted, in a `Written` that has read the thread.
+    /// The channel's messages the host deleted, each with where in the thread its first line is, in
+    /// a `Written` that has read the thread.
     #[serde(skip)]
-    deleted: BTreeSet<String>,
+    deleted: BTreeMap<String, usize>,
 }
 
 /// The lists of people a channel had in one time it was private, before the last of them.
@@ -437,13 +438,14 @@ impl Private {
         };
     }
 
-    /// Everyone it was for from when `e`, line `at` of the thread, was written in the `nth` time it
-    /// was private, until that time ended, or until now. Those added after `e` could read it then.
-    fn meant(&self, nth: usize, at: usize, e: &crate::chat::Event) -> BTreeSet<&str> {
+    /// Everyone it was for from when line `at` of the thread, the words of `message` if it is any's,
+    /// was written in the `nth` time it was private, until that time ended, or until now. Those
+    /// added after it could read it then.
+    fn meant(&self, nth: usize, at: usize, message: Option<&str>) -> BTreeSet<&str> {
         let Some(earlier) = self.earlier(nth) else {
             return BTreeSet::new();
         };
-        let list = (says(e).and_then(|m| earlier.late.get(m)).copied())
+        let list = (message.and_then(|m| earlier.late.get(m)).copied())
             .unwrap_or_else(|| earlier.before.iter().filter(|(to, _)| *to <= at).count());
         self.people_from(nth, list)
     }
@@ -859,7 +861,7 @@ pub struct Spell<'a> {
     /// now: some may have been taken out since.
     pub meant: BTreeSet<&'a str>,
     /// Whether the line asked about was in the thread before then, while the channel was open: it
-    /// is everyone's again once that time is over.
+    /// is everyone's again once that time is over. Of a deletion, whether its message was.
     pub was_open: bool,
 }
 
@@ -883,7 +885,7 @@ impl Written {
             }
             _ => says(e),
         };
-        message.is_some_and(|m| self.0.values().any(|p| p.deleted.contains(m)))
+        message.is_some_and(|m| self.0.values().any(|p| p.deleted.contains_key(m)))
     }
 
     /// With the messages of the whole thread `events` that were written in private, so what
@@ -893,16 +895,17 @@ impl Written {
         if self.0.is_empty() {
             return self;
         }
-        let mut seen = BTreeSet::new();
+        let mut firsts = BTreeMap::new();
         for (at, e) in events.iter().enumerate() {
             let Some(m) = message_of(e) else { continue };
             let Some(p) = view.placed.get(m).and_then(|c| self.0.get_mut(c)) else {
                 continue;
             };
+            let first = *firsts.entry(m).or_insert(at);
             if matches!(e, crate::chat::Event::Cancelled { deleted: true, .. }) {
-                p.deleted.insert(m.into());
+                p.deleted.insert(m.into(), first);
             }
-            if seen.insert(m) && p.wrote(m).is_none() {
+            if first == at && p.wrote(m).is_none() {
                 if let Some(nth) = p.spanned(at) {
                     p.note(nth, m.into());
                 }
@@ -2319,7 +2322,9 @@ fn place_in(
 
 /// The time its channel was private that `e`, line `at` of the thread, belongs to, whose people
 /// alone may read it: the one its message was written in, else the one it was written in itself.
-/// None when it is everyone's. Needs a `written` that has been `through` the thread.
+/// The deletion of a message, which holds only its id, is for all that message was for, whoever the
+/// channel is for by then. None when it is everyone's. Needs a `written` that has been `through`
+/// the thread.
 pub fn private_at<'a>(
     view: &'a View,
     written: &'a Written,
@@ -2327,19 +2332,28 @@ pub fn private_at<'a>(
     e: &crate::chat::Event,
 ) -> Option<Spell<'a>> {
     let channel = added_of(view, e)?;
+    let noted = written.0.get(&channel.id);
+    // Of a deletion, where its message is in the thread.
+    let deletes = match e {
+        crate::chat::Event::Cancelled {
+            id, deleted: true, ..
+        } => noted.and_then(|p| Some((id.as_str(), *p.deleted.get(id)?))),
+        _ => None,
+    };
     let of = |p: &'a Private| {
+        let (message, at) = deletes.map_or((says(e), at), |(m, first)| (Some(m), first));
         let mut nth = p.wrote(message_of(e)?).or_else(|| p.spanned(at))?;
         // Whose own time isn't known may be of the one that was on when that was found, which goes on
         // from line 0. An answer to it is for those of both, and of the time it was written in: under
         // the one whose people were all in the others, or for no one.
-        if p.ended.get(nth).is_some_and(|t| t.unsure.is_some()) && says(e).is_none() {
+        if p.ended.get(nth).is_some_and(|t| t.unsure.is_some()) && message.is_none() {
             let next = (p.ended.get(nth + 1)).map_or(p.since, |t| Some(t.from));
             let on = next.filter(|from| *from == 0).map(|_| nth + 1);
             for other in on.into_iter().chain(p.spanned(at)) {
-                let theirs = p.meant(nth, at, e);
+                let theirs = p.meant(nth, at, message);
                 let in_other = |m: &&str| p.people(other).iter().any(|o| o == m);
                 if !theirs.iter().all(in_other) {
-                    let fewer = p.meant(other, at, e).is_subset(&theirs);
+                    let fewer = p.meant(other, at, message).is_subset(&theirs);
                     nth = if fewer { other } else { UNKNOWN };
                 }
             }
@@ -2353,16 +2367,15 @@ pub fn private_at<'a>(
             // Deleted, it goes to no one who was taken out before they were sent it.
             meant: match written.deleted(e) {
                 true => p.people(nth).iter().map(String::as_str).collect(),
-                false => p.meant(nth, at, e),
+                false => p.meant(nth, at, message),
             },
             was_open: false,
         })
     };
-    let kept = written.0.get(&channel.id);
-    kept.and_then(of).or_else(|| {
+    noted.and_then(of).or_else(|| {
         let now = written.now(channel)?;
         // With nothing kept of when it became private, no line is known to be from before.
-        let was_open = kept.is_some();
+        let was_open = noted.is_some();
         Some(Spell { was_open, ..now })
     })
 }

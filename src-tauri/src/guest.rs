@@ -17751,6 +17751,123 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_deletion_reaches_everyone_its_message_went_to() {
+        // Who the channel is for: when the message is written, when it is deleted, and after, each
+        // no one named for everyone; whether the room shared the message before it changed hands;
+        // and who has the deletion then.
+        type People = &'static [&'static str];
+        type Case = (People, &'static [People], &'static [People], bool, People);
+        const BOTH: People = &["m1", "m2"];
+        const ALL: People = &["m1", "m2", "m3"];
+        let cases: [Case; 11] = [
+            // Taken out before it was deleted, then opened, added back, or never.
+            (BOTH, &[&["m2"]], &[&[]], true, BOTH),
+            (BOTH, &[&["m2"]], &[BOTH], true, BOTH),
+            (BOTH, &[&["m2"]], &[], true, &["m2"]),
+            // Over by then, or private for others since.
+            (BOTH, &[&["m2"], &[]], &[], true, BOTH),
+            (BOTH, &[&["m2"], &[], &["m3"]], &[], true, BOTH),
+            // Someone added after it was written could read it.
+            (&["m1"], &[BOTH, &["m2"]], &[&[]], true, BOTH),
+            // Written with the channel open, and shared then, or only once it is open again.
+            (&[], &[&["m2"]], &[&[]], true, ALL),
+            (&[], &[&["m2"]], &[&[]], false, ALL),
+            (&[], &[&["m2"]], &[&["m1", "m2"]], true, BOTH),
+            (&[], &[&["m2"]], &[], true, &["m2"]),
+            (&[], &[], &[], true, ALL),
+        ];
+        for (when, before, after, shared, has) in cases {
+            for looks in [true, false] {
+                let mut t = Trio::new(&["m1", "m2"]);
+                if when != BOTH {
+                    t.make_for(&[when]);
+                }
+                t.placed("first");
+                t.arrives("first");
+                if shared {
+                    t.round();
+                }
+                t.make_for(before);
+                let deleted = t.deleted("first");
+                // Whether the room looks before the channel changes hands again.
+                if looks && shared {
+                    t.round();
+                }
+                t.make_for(after);
+                t.look();
+                t.look();
+                let had: Vec<&str> = (t.guests.iter())
+                    .filter(|(_, g, _)| g.j.events.values().any(|e| *e == deleted))
+                    .map(|(m, ..)| *m)
+                    .collect();
+                assert_eq!(
+                    had, has,
+                    "{when:?} {before:?} {after:?} shared {shared}, looks {looks}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_deletion_reaches_someone_taken_out_before_its_message_was_in_the_thread() {
+        let mut t = Trio::new(&["m1", "m2"]);
+        t.placed("first");
+        t.make_for(&[&["m2"]]);
+        t.arrives("first");
+        t.make_for(&[&[]]);
+        t.round();
+        assert_eq!(t.readers("first"), ["m1", "m2"]);
+        // Private for Cy alone when it is deleted.
+        t.make_for(&[&["m3"]]);
+        let deleted = t.deleted("first");
+        t.round();
+        t.make_for(&[&[]]);
+        t.round();
+        let had = |who: usize| t.guests[who].1.j.events.values().any(|e| *e == deleted);
+        assert_eq!([had(0), had(1), had(2)], [true, true, false]);
+    }
+
+    #[test]
+    fn a_deletion_goes_where_its_message_did_when_which_private_time_that_was_isnt_known() {
+        let mut t = Trio::new(&["m1", "m2"]);
+        t.placed("first");
+        t.arrives("first");
+        t.round();
+        assert_eq!(t.readers("first"), ["m1", "m2"]);
+        t.make_for(&[&[], &["m1", "m2"]]);
+        forget_private(&t.dir());
+        t.make_for(&[&["m2", "m3"]]);
+        let deleted = t.deleted("first");
+        t.round();
+        t.make_for(&[&[]]);
+        t.round();
+        let unsure = crate::channels::view(&t.dir(), "P").unwrap().unsure;
+        assert_eq!(unsure, [t.plans.clone()]);
+        let had = |who: usize| t.guests[who].1.j.events.values().any(|e| *e == deleted);
+        assert_eq!([had(0), had(1), had(2)], [true, true, false]);
+    }
+
+    #[test]
+    fn a_deletion_is_owed_to_no_one_who_left_the_project() {
+        for removed in [true, false] {
+            let mut t = Trio::new(&["m1", "m2"]);
+            t.placed("first");
+            t.arrives("first");
+            t.round();
+            t.make_for(&[&["m2"]]);
+            let deleted = t.deleted("first");
+            t.round();
+            t.sam_is_out(removed);
+            t.sam_is_back(removed);
+            t.admit_sam();
+            t.make_for(&[&[]]);
+            t.round();
+            let had = |who: usize| t.guests[who].1.j.events.values().any(|e| *e == deleted);
+            assert_eq!([had(0), had(1), had(2)], [false, true, false]);
+        }
+    }
+
+    #[test]
     fn an_answer_to_a_deleted_message_goes_to_no_one_taken_out_since() {
         let mut t = Trio::new(&["m1", "m2"]);
         t.placed("first");
@@ -17827,7 +17944,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_deleted_message_someone_missed_doesnt_go_again() {
-        for (deleted, readers) in [(false, &["m1", "m2", "m3"][..]), (true, &["m2"])] {
+        for (deleted, readers) in [(false, &["m1", "m2", "m3"][..]), (true, &[])] {
             let mut t = Trio::new(&["m1", "m2"]);
             t.make_for(&[&[]]);
             t.placed("first");
@@ -17837,7 +17954,7 @@ pub(crate) mod tests {
                 let bo = t.h.room.members.iter_mut().find(|m| m.id == "m2");
                 bo.unwrap().admitted = admitted;
             };
-            // Bo is sent it, with no key to open it yet.
+            // Bo is sent it, with no key to open it yet. Deleted, no key for it follows.
             bos(&mut t, false);
             t.round();
             assert!(t.readers("first").is_empty());
