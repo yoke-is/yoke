@@ -1239,7 +1239,7 @@ export function threadMessages(p: Project, root: string): { top: Node[]; replies
   return {
     top: replies.length ? [...top, ...notes] : top,
     replies: rows.sort((a, b) => a.at - b.at).map((r) => r.node),
-    notes: [...(replies.length ? [] : notes), ...pendingTurns(p, mine), ...sendingTurns(p, mine)],
+    notes: [...(replies.length ? [] : notes), ...pendingTurns(p, mine), ...sendingTurns(p, mine, THREAD)],
     sum: summarize(first, replies, (t) => isMine(t, viewer), p.id),
   };
 }
@@ -1315,6 +1315,8 @@ function quotesItsThread(p: Project, t: Turn): boolean {
 
 /** The threads of the messages being drawn, and whether they go in the thread panel rather than the chat. */
 let drawing: { project: string; threads: Threads; panel?: boolean } | null = null;
+const THREAD = "thread:";
+const scopeOf = (p: Project, key: string) => `${p.id}:${drawing?.panel ? THREAD : ""}${key}`;
 
 /** What a turn's build did besides making nodes, done again each draw it is kept. */
 type Replay = (prompts: RailPrompt[]) => void;
@@ -2176,7 +2178,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         "div",
         { class: "bubble" },
         imessageNote(t),
-        ...sentWords(p, body, roster, `${p.id}:${t.id}`, mine ? pictureTools(p.id, t.id, beside) : imageTools(p, t.id, drawing?.panel), sourceOfPart(t)),
+        ...sentWords(p, body, roster, scopeOf(p, t.id), mine ? pictureTools(p.id, t.id, beside) : imageTools(p, t.id, drawing?.panel), sourceOfPart(t)),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(
           files.files, p.id, hostFiles, t.id,
@@ -2242,7 +2244,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
             move: t.posted && n === 0 ? moveOf(p, t.id) : null,
           }))),
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
-      h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey, drawing?.panel), sourceOfPart(r))),
+      h("div", { class: "reply-body" }, ...paragraphs(p, display, scopeOf(p, replyKey), imageTools(p, replyKey, drawing?.panel), sourceOfPart(r))),
       who === HELP && isGreeting(r.text) ? helpOffers(p) : null,
       ...(r.isFinal && !t.bot ? meetingsIn(r.text).map((m) => meetingCard(m, t.id, r.at)) : []),
       reactionRow(p, replyKey),

@@ -13,7 +13,7 @@ import { knownMentions, sentWords, showInChat, time } from "./chatView";
 
 /** The words, pictures and files of a message on its way, drawn as the thread's own copy will be.
  *  `role` is who the viewer is in `p`: only the host's own files can be shown in Finder. */
-export function sendingBubble(p: Project, m: { id: string; text: string }, role: "host" | "guest"): HTMLElement {
+export function sendingBubble(p: Project, m: { id: string; text: string }, role: "host" | "guest", place = ""): HTMLElement {
   const files = sentAttachments(m.text);
   const body = files ? files.body : m.text;
   const attached = attachedButtons(p.id, m.id, files?.files ?? [], messagePictures(body, files?.files));
@@ -23,14 +23,14 @@ export function sendingBubble(p: Project, m: { id: string; text: string }, role:
   return h(
     "div",
     { class: "bubble" },
-    ...sentWords(p, body, knownMentions(p, role), `${p.id}:${m.id}`, pictureTools(p.id, m.id)),
+    ...sentWords(p, body, knownMentions(p, role), `${p.id}:${place}${m.id}`, pictureTools(p.id, m.id)),
     files ? sentAttachmentStrip(files.files, p.id, role === "host", m.id, buttons) : null,
   );
 }
 
 /** The host's messages on their way to an agent, placed as the thread's own copy will be, so
- *  nothing moves when it takes over. */
-export function sendingTurns(p: Project, here: (context: string | undefined) => boolean = () => true): HTMLElement[] {
+ *  nothing moves when it takes over. `place` starts its scope, as it will that copy's. */
+export function sendingTurns(p: Project, here: (context: string | undefined) => boolean = () => true, place = ""): HTMLElement[] {
   const channel = currentChannel(p.id);
   return stillSending(p).filter((m) => m.channel === channel && here(m.context)).flatMap((m) => [
     h(
@@ -40,7 +40,7 @@ export function sendingTurns(p: Project, here: (context: string | undefined) => 
       m.context
         ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
         : null,
-      sendingBubble(p, m, "host"),
+      sendingBubble(p, m, "host", place),
     ),
     h("div", { class: "working", role: "status" }, h("span", { class: "dots" }, h("i", {}), h("i", {}), h("i", {})), h("span", {}, "Sending…")),
   ]);

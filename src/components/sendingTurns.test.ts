@@ -61,3 +61,10 @@ it("offers Copy and Download on a picture on its way, and only Copy on an attach
   const labels = (sel: string) => [...message.querySelectorAll(`${sel} button`)].map((b) => b.getAttribute("aria-label")).filter((l) => /picture/.test(l ?? ""));
   expect([labels(".message-media"), labels(".attach-sent")]).toEqual([["Copy picture", "Download picture"], ["Copy picture"]]);
 });
+
+it("gives a message on its way from the open thread that thread's own page card", () => {
+  const card = "```preview\n" + JSON.stringify({ id: "landing", url: "https://example.test/work", title: "Landing page" }) + "\n```";
+  chat.sending.set("p", [{ id: "01E", at: 1, text: card, channel: "general" }]);
+  const scope = (place?: string) => JSON.parse(sendingTurns(p as never, undefined, place)[0].querySelector<HTMLElement>(".page-surface")!.dataset.pageKey!)[0];
+  expect([scope(), scope("thread:")]).toEqual(["p:01E:0", "p:thread:01E:0"]);
+});
