@@ -10,10 +10,10 @@ export interface RoomRecord {
   /** A link with no room key: the one-time token from its `&w=`, and this browser's one-time
    * X25519 secret for the host's app to wrap the key to, and when it last asked. All go once the key comes. */
   key_token?: string; key_ask?: string; key_asked?: number;
-  /** A newer invite opened while this join was pending. It is redeemed only if the relay has no
-   * membership from the first one. */
+  /** A newer invite opened while this join was pending, redeemed only if the relay has no membership
+   * from the first one, or while this person, already in, waits for the room key. */
   fallback?: Invite;
-  /** How often this browser has asked to join with the saved invite, in any tab. */
+  /** How often this browser has asked to join with the saved invite, or once in with the newer one, in any tab. */
   tries?: number;
   /** The channels the host's app says this person can read, the keys of their private ones (oldest
    * first), private messages no key has opened yet, and when this browser last said it reads them. */
@@ -23,11 +23,14 @@ export type Invite = Pick<RoomRecord, 'secret' | 'key' | 'key_token' | 'key_ask'
 /** Swap a pending join over to its newer invite, keeping its history and outbox. */
 export function takeFallback(room: RoomRecord) {
   const next = room.fallback;
-  if (!next) return;
+  if (!next || !room.secret || room.member) return;
   delete room.fallback;
   delete room.tries;
-  if (!room.secret || room.member) return;
-  room.secret = next.secret; room.key = next.key ?? room.key;
+  room.secret = next.secret;
+  takeKey(room, next);
+}
+function takeKey(room: RoomRecord, next: Invite) {
+  room.key = next.key ?? room.key;
   delete room.key_token; delete room.key_ask; delete room.key_asked;
   if (next.key_token && next.key_ask) { room.key_token = next.key_token; room.key_ask = next.key_ask; }
 }
@@ -35,6 +38,18 @@ export interface Pending { id: string; text: string; at: number; context?: unkno
 export const sameJoin = (a: RoomRecord, b: RoomRecord) => a.room === b.room && a.relay === b.relay && a.join_id === b.join_id;
 export class RoomChangedError extends Error {
   constructor() { super('This browser no longer has this project open. Open it again or ask the owner for a new link.'); }
+}
+/** The newer invite of someone who is in and still waits for the room key. */
+export const newerInvite = (room: RoomRecord) => (room.member && !room.secret && room.key_ask ? room.fallback : undefined);
+export function dropNewer(room: RoomRecord, next: Invite) {
+  if (room.fallback?.secret === next.secret) { delete room.fallback; delete room.tries; }
+}
+/** Whether the room needs nothing more from `next`: the key came, or another tab put its ask in place. */
+export const hasTaken = (room: RoomRecord, next: Invite) => !room.key_ask || (!!next.key_token && room.key_token === next.key_token);
+/** The relay took `next`: the key is asked for with it from now on, and all else in the room stays. */
+export function takeNewer(room: RoomRecord, next: Invite) {
+  dropNewer(room, next);
+  if (!hasTaken(room, next)) takeKey(room, next);
 }
 /** `to`: its channel was private when it was written, as the host's app is told (`toPeople`), so it
  *  stays that channel's people's though the channel is opened, or is for others, before it gets there. Empty
@@ -136,7 +151,9 @@ export class BrowserStore {
       if (typeof room === 'string') tx.objectStore('rooms').delete(room); else tx.objectStore('rooms').put(room);
     });
   }
-  async stageJoin(sub: string, pending: RoomRecord) {
+  /** `newer`, for someone who is in and waits for the room key: which invite is to be redeemed now, this
+   *  one, or first an `earlier` one that an answer which never came may have used. */
+  async stageJoin(sub: string, pending: RoomRecord): Promise<{ record: RoomRecord; existing: boolean; newer?: 'this' | 'earlier' }> {
     return this.transaction(async (r, rooms, tx) => {
       signedIn(r, sub);
       // A repeated link must never replace a working room with an unredeemed invite.
@@ -147,6 +164,14 @@ export class BrowserStore {
           const { secret, key, key_token, key_ask } = pending;
           existing.fallback = { secret, key, ...(key_token && key_ask ? { key_token, key_ask } : {}) };
           tx.objectStore('rooms').put(existing);
+        }
+        if (existing.member && !existing.secret && existing.relay === pending.relay && !hasTaken(existing, pending)) {
+          if (existing.fallback?.secret === pending.secret) return { record: existing, existing: true, newer: 'this' };
+          if (existing.fallback && existing.tries) return { record: existing, existing: true, newer: 'earlier' };
+          const { secret, key, key_token, key_ask } = pending;
+          existing.fallback = { secret, key, ...(key_token && key_ask ? { key_token, key_ask } : {}) };
+          tx.objectStore('rooms').put(existing);
+          return { record: existing, existing: true, newer: 'this' };
         }
         return { record: existing, existing: true };
       }
@@ -202,8 +227,8 @@ export class BrowserStore {
       if (forget) { tx.objectStore('rooms').clear(); tx.objectStore('browser').delete('person'); return true; }
       tx.objectStore('browser').put({ ...r, signedIn: false }, 'person');
       for (const room of rooms) {
-        const { room: id, relay, key, member, name, secret, projectName, key_token, key_ask, key_asked, fallback, membership } = room;
-        tx.objectStore('rooms').put({ room: id, relay, key, member, name, membership, join_id: crypto.randomUUID(), ...(secret ? { secret } : {}), ...(secret && fallback ? { fallback } : {}), ...(projectName ? { projectName } : {}), ...(key_ask ? { key_token, key_ask, key_asked } : {}) });
+        const { room: id, relay, key, member, name, secret, projectName, key_token, key_ask, key_asked, fallback, tries, membership } = room;
+        tx.objectStore('rooms').put({ room: id, relay, key, member, name, membership, join_id: crypto.randomUUID(), ...(secret ? { secret } : {}), ...(secret && fallback ? { fallback } : {}), ...(projectName ? { projectName } : {}), ...(key_ask ? { key_token, key_ask, key_asked } : {}), ...(newerInvite(room) ? { fallback, tries } : {}) });
       }
       return true;
     });
