@@ -1965,10 +1965,10 @@ describe("the thread panel", () => {
     expect(listed!("p")).toBeNull();
   });
 
-  it("shows the front line's own answer in the channel, wherever it is looked for", async () => {
+  it("shows the front line's own answer in the message's thread, wherever it is looked for", async () => {
     const attention = await import("../attention");
     const from = vi.spyOn(attention, "channelsFrom");
-    const { chat, draw, openThread } = await start();
+    const { chat, draw, to, openThread } = await start();
     const { folded } = from.mock.calls.at(-1)![0];
     const at = Date.now();
     chat.threads.set("p", [
@@ -1977,14 +1977,16 @@ describe("the thread panel", () => {
       { ...answer("f", at + 2, "Fixed."), file: "f.md" },
     ] as never);
     draw();
-    // Not hidden: a mention in it counts as seen.
-    expect([folded!("p")("f", "reply|f|front-f"), folded!("p")("f", "reply|f|f.md")]).toEqual([false, true]);
-    expect(document.querySelector(".thread")!.textContent).toContain("It is the badge.");
-    expect(document.querySelector(".thread-bar")!.textContent).toContain("1 reply");
-    // Opened from elsewhere, it needs no panel; the agent's answer does.
+    // Hidden until the thread is open: a mention in it isn't seen yet.
+    expect([folded!("p")("f", "reply|f|front-f"), folded!("p")("f", "reply|f|f.md")]).toEqual([true, true]);
+    expect(document.querySelector(".thread")!.textContent).not.toContain("It is the badge.");
+    expect(document.querySelector(".thread-bar")!.textContent).toContain("2 replies");
+    // Opened from elsewhere, each opens the thread.
     attention.bringIntoView("p", "f#0");
     draw();
-    expect(openThread("p")).toBeNull();
+    expect(openThread("p")?.root).toBe("f");
+    expect(inPanel()).toEqual(["f", "f#0", "f#1"]);
+    await to(null);
     attention.bringIntoView("p", "f#1");
     draw();
     expect(openThread("p")?.root).toBe("f");

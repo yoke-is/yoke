@@ -1,6 +1,6 @@
 // A message is marked Received soon after it is saved (the goal is 0.1 s, 95 times in 100; LIMIT_MS
-// is what fails here); the front line's reply shows as it is written and is replaced by the thread's
-// own copy; and one line under the message says where its handoff stands, changed in place. In the
+// is what fails here); the front line's reply shows in that message's thread as it is written, never
+// in the channel, and is replaced by the thread's own copy; and one line under the message says where its handoff stands, changed in place. In the
 // Mac's window and an invited person's.
 //   python3 scripts/check-ui.py --timeout 400 -- node dev/frontLine.check.mjs [OUT_DIR]
 import assert from 'node:assert/strict';
@@ -86,7 +86,10 @@ for (const [engine, type] of engines) {
     await shot(page, 'mac-1-received');
 
     await step('writes', HERE, id, SAID.slice(0, 52));
-    const partial = page.locator('.thread .being-written');
+    const channel = page.locator('.thread');
+    const partial = page.locator('.thread-panel .being-written');
+    await channel.locator(`[data-msg="${id}"]`).getByRole('button', { name: 'Reply in thread' }).first().click({ force: true });
+    await page.locator('.thread-panel').waitFor();
     await partial.waitFor({ timeout: 1500 });
     assert.equal((await partial.locator('.reply-body').innerText()).trim(), SAID.slice(0, 52).trim());
     await shot(page, 'mac-2-writing');
@@ -98,13 +101,16 @@ for (const [engine, type] of engines) {
     // From the last piece to the saved copy, the words are always there, once.
     await page.evaluate((said) => {
       window.counts = new Set();
-      const look = () => { window.counts.add(document.querySelector('.thread').textContent.split(said).length - 1); window.looking = requestAnimationFrame(look); };
+      const times = (where) => document.querySelector(where).textContent.split(said).length - 1;
+      const look = () => { window.counts.add(`${times('.thread-panel')} in the thread, ${times('.thread')} in the channel`); window.looking = requestAnimationFrame(look); };
       look();
     }, SAID);
     await step('replies', HERE, id, SAID);
     await partial.waitFor({ state: 'detached', timeout: 1500 });
     await page.waitForTimeout(200);
-    assert.deepEqual(await page.evaluate(() => { cancelAnimationFrame(window.looking); return [...window.counts]; }), [1], 'the reply never blinks or doubles');
+    assert.deepEqual(await page.evaluate(() => { cancelAnimationFrame(window.looking); return [...window.counts]; }), ['1 in the thread, 0 in the channel'], 'the reply never blinks or doubles');
+    const bar = channel.locator('.thread-bar');
+    assert.match((await bar.innerText()).replace(/\s+/g, ' '), /1 reply/);
 
     await step('stands', HERE, id, { stage: 'sent', to: 'researcher-1' });
     await says('Sent to Researcher 1 · not picked up yet');
@@ -115,8 +121,8 @@ for (const [engine, type] of engines) {
     assert.equal(await line.count(), 1);
     assert.equal(await page.locator('.thread .working').filter({ hasText: /has it|Waiting for|Sending to/ }).count(), 0, 'no second waiting line');
     assert.equal(await mine.locator('.received').count(), 1);
-    const [a, b, c] = await Promise.all([mine.boundingBox(), page.getByText(SAID.slice(0, 40)).first().boundingBox(), line.boundingBox()]);
-    assert.ok(a.y < b.y && b.y < c.y, 'the message, then the reply, then the line');
+    const [a, b, c] = await Promise.all([mine.boundingBox(), bar.boundingBox(), line.boundingBox()]);
+    assert.ok(a.y < b.y && b.y < c.y, 'the message, then its count of replies, then the line');
     await shot(page, 'mac-3-with-researcher');
     await step('stands', HERE, id, { stage: 'findings_in', to: 'researcher-1', lead_ticket: 't9' });
     await says('Findings are in, waiting for AD');
@@ -161,10 +167,17 @@ for (const [engine, type] of engines) {
       window.__frontLine.stands(here, 'left', { stage: 'sent', to: 'fern', unseen: true, since });
       window.__frontLine.writes(here, 'named', said);
     }, [HERE, now - 10_000, 'When did it start?']);
-    await named.locator('.thread .being-written.needs-person').waitFor({ timeout: 1500 });
     await named.waitForFunction(() => document.querySelectorAll('.thread .working.handoff').length === 2, null, { timeout: 1500 });
-    assert.deepEqual(await named.locator('.thread .msg.under-ask .who b').allInnerTexts(), ['AD', 'AD']);
+    assert.equal(await named.locator('.thread .msg.under-ask').count(), 0);
     assert.match((await named.locator('.thread .working.handoff').last().innerText()).replace(/\s+/g, ' ').trim(), /^fern isn't in this project's swarm any more Cancel$/);
+    const panel = named.locator('.thread-panel');
+    await named.locator('.thread .thread-bar').click();
+    assert.deepEqual(await panel.locator('.msg.under-ask .who b').allInnerTexts(), ['AD']);
+    await panel.getByRole('button', { name: 'Close thread' }).click();
+    await panel.waitFor({ state: 'detached' });
+    await named.locator('.thread [data-msg="named"]').getByRole('button', { name: 'Reply in thread' }).first().click({ force: true });
+    await panel.locator('.being-written.needs-person').waitFor({ timeout: 1500 });
+    assert.deepEqual(await panel.locator('.msg.under-ask .who b').allInnerTexts(), ['AD']);
     await shot(named, 'mac-8-named-and-left');
     await named.close();
 
@@ -185,10 +198,12 @@ for (const [engine, type] of engines) {
       { type: 'reply', id: 'h1', at: Date.now() - 80_000, file: 'front-h1', seq: null, is_final: false, text: SAID },
       { type: 'sent', id: 's1', at: Date.now() - 30_000, to: HERE, label: 'AD', text: 'It started on Monday.', author: { id: 'user_sam', name: 'Sam', role: 'guest' } },
     ]);
-    await guest.getByText(SAID).waitFor();
+    await guest.locator('.thread .thread-bar').click();
+    await guest.locator('.thread-panel').getByText(SAID).waitFor();
+    assert.equal(await guest.locator('.thread').getByText(SAID).count(), 0);
     assert.equal(await guest.locator('.thread .msg.me .received').count(), 1);
     assert.equal(await guest.locator('.thread .msg.them .received').count(), 0, "not under someone else's");
-    assert.equal(await guest.locator('.thread .msg.progress').count(), 0);
+    assert.equal(await guest.locator('.thread-panel .msg.progress').count(), 0);
     await shot(guest, 'web');
   } finally {
     await browser.close();

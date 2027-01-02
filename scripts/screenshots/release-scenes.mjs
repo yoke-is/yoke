@@ -3513,10 +3513,10 @@ export const SCENES = {
     },
   },
   'instant-replies': {
-    alt: 'A chat where Yoke answers one question at once and names the agent that has the next one',
+    alt: 'A chat where one question already has its reply in its thread, and the next one says which agent has it',
     query: 'frontline&researchers&calm&silent=1&signedin=1&update=none',
     steps: [
-      { text: 'A question Yoke can answer gets its reply at once.', at: '.thread [data-msg="instant-hours"]' },
+      { text: 'A question Yoke can answer gets its reply at once, in its thread.', at: '.thread .thread-bar' },
       { text: 'For real work, it says who has it.', at: '.thread .working.handoff' },
     ],
     run: async ({ page }) => {
@@ -3537,6 +3537,7 @@ export const SCENES = {
         window.__frontLine.stands(state.selected, 'instant-slow', { stage: 'picked_up', to: 'researcher-1', at: since, since });
       }, asked(1) + 4_000);
       await page.locator('.thread .working.handoff').filter({ hasText: 'picked up' }).waitFor();
+      await page.locator('.thread .thread-bar').nth(1).waitFor();
       await settled(page, '.thread .working.handoff');
       return { selector: '.window', pad: 0 };
     },
