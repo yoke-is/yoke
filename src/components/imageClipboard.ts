@@ -1,3 +1,5 @@
+import { blobToBase64 } from "../base64";
+
 export const PNG_URL = "data:image/png;base64,";
 
 export function isShareableImage(picture: string) {
@@ -14,12 +16,18 @@ export function copyPng(png: string): Promise<void> {
  *  clipboard takes. The write starts on the click that asked for it. */
 export function copyPicture(picture: string | Promise<string>): Promise<void> {
   if (typeof picture === "string" && picture.startsWith(PNG_URL)) return copyPng(picture.slice(PNG_URL.length));
-  return writePng(Promise.resolve(picture).then((data) => {
-    if (data.startsWith(PNG_URL)) return pngBlob(data.slice(PNG_URL.length));
-    const image = new Image();
-    image.src = data;
-    return drawnPng(image, data);
-  }));
+  return writePng(Promise.resolve(picture).then((data) => (data.startsWith(PNG_URL) ? pngBlob(data.slice(PNG_URL.length)) : converted(data))));
+}
+
+/** `picture`, a data URL of any kind, as a PNG's base64. */
+export async function asPngBase64(picture: string): Promise<string> {
+  return picture.startsWith(PNG_URL) ? picture.slice(PNG_URL.length) : blobToBase64(await converted(picture));
+}
+
+function converted(picture: string): Promise<Blob> {
+  const image = new Image();
+  image.src = picture;
+  return drawnPng(image, picture);
 }
 
 /** Start the write on the click that asked for it, even if the displayed image needs decoding. */

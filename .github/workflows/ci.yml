@@ -308,7 +308,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.capture == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Room for the release scenes' 15 minutes after the other steps, which take up to 7.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -349,7 +350,7 @@ jobs:
       - name: An open thread follows its replies, or says how many came in below
         run: python3 scripts/check-ui.py --timeout 120 -- node dev/threadNewReplies.check.mjs
       - name: Every release scene captures
-        run: python3 scripts/check-ui.py --timeout 480 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
+        run: python3 scripts/check-ui.py --timeout 900 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

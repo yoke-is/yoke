@@ -4,12 +4,13 @@ import { Copy, Download, LifeBuoy, MessageCircleQuestionMark, MessageSquare, Not
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
 import { callOwner } from "../role";
+import { NAMED } from "../web/pictureFiles";
 import { cameraToggle } from "./cameraBubble";
 import { writeClipboard } from "./copyButton";
 import { blogShare } from "./blogShare";
 import { FacebookLogo, icon, iconButton, LinkedInLogo, ScreenRecordIcon, ShareBoxIcon, SketchPencilIcon, XLogo, type Icon } from "./icons";
 import { markedAs, topLayer } from "./modal";
-import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
+import { asPngBase64, copyDisplayedImage, copyPicture, isShareableImage } from "./imageClipboard";
 import { zoomable } from "./viewerZoom";
 import { createViewerAnnotation } from "./viewerAnnotation";
 import { cancelStep, endSteps, focusArrow, joinSteps, wanted, type Step } from "./viewerSteps";
@@ -23,6 +24,9 @@ export interface Viewed {
   extra?: (close: () => void) => HTMLElement | null;
   /** A PDF, and where it is on this Mac when it is. */
   pdf?: { path?: string };
+  /** The chat it is in, and the file on this Mac it was attached from: Download then saves the picture
+   *  itself, as the button on it does, until it is sketched on. */
+  from?: { project: string; msg?: string; path?: string };
   /** For a sketch: opens its drawing in the sketch editor, once the viewer has closed. */
   edit?: () => void;
 }
@@ -30,10 +34,10 @@ export interface Viewed {
 export interface ViewerActions {
   /** Each action receives the image currently displayed in the viewer. */
   copy: (picture: string) => Promise<void>;
-  /** True after saving the image, false when the person dismisses the picker. */
-  download: (picture: string) => Promise<boolean>;
+  /** True after saving the image, or words saying where; false when the person dismisses the picker. */
+  download: (picture: string) => Promise<boolean | string>;
   /** Opens Chat after the image viewer closes. */
-  chat: (picture: string) => void;
+  chat?: (picture: string) => void;
   /** Asks Help about the image, and files a support ticket about it. Each closes the viewer first, as Chat does. */
   help?: (picture: string) => void;
   bug?: (picture: string) => void;
@@ -68,11 +72,30 @@ export function useViewerBackend(b: typeof backend) {
   backend = b;
 }
 
+/** What a picture opened without actions of its own offers: Copy and Download, beside Sketch and Share. */
+function plainActions({ name, picture: original, from }: Viewed): ViewerActions {
+  // A caption can hold what a file name can't, or be longer than one may be.
+  const file = [...name.replace(NAMED, "").replace(/[/\\:\s]+/g, " ").trim()].slice(0, 60).join("") || "Image";
+  return {
+    copy: copyPicture,
+    async download(picture) {
+      if (from && picture === original) {
+        const { project, ...kept } = from;
+        const { call } = await backend();
+        const [saved] = await call<string[]>("picture_download", { id: project, pictures: [{ name: name.trim() || "Image", data: picture, ...kept }] });
+        return `Saved ${saved} to Downloads.`;
+      }
+      const [{ call }, png] = await Promise.all([backend(), asPngBase64(picture)]);
+      return (await call<string | null>("canvas_export", { name: `${file}.png`, png })) !== null;
+    },
+  };
+}
+
 /** Show `v` large; Escape, Close or a click outside it closes it and gives focus back to `opener`
  *  (or to what it returns then, for an opener a redraw may have replaced). When the opener's message
  *  has more pictures, arrows and the Left and Right keys go to them. `step`: opened by one of those,
  *  so it takes the place of the picture on screen, unless the step is no longer wanted. */
-export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLElement | null), actions?: ViewerActions, step: Step | null = null): HTMLElement | null {
+export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLElement | null), actions: ViewerActions = plainActions(v), step: Step | null = null): HTMLElement | null {
   if (step ? !wanted(step) : document.querySelector(".image-scrim")) return null;
   const label = v.pdf ? "Close PDF" : "Close image";
   const close = h("button", { type: "button", class: "btn viewer-close", "aria-label": label }, "Close");
@@ -85,8 +108,8 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     : first;
   const note = h("p", { class: "viewer-note", role: "status" });
   const share = !v.pdf && !browserGuest && isShareableImage(v.picture) ? shareActions(first, note) : null;
-  const tools = !v.pdf && actions ? imageActions(actions, first, note, startAnnotation, () => shut(), share?.trigger) : null;
-  const bar = tools?.bar ?? (share && h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, share.trigger));
+  const tools = !v.pdf ? imageActions(actions, first, note, startAnnotation, () => shut(), share?.trigger) : null;
+  const bar = tools?.bar;
   note.hidden = !bar;
   const under = v.extra?.(() => shut());
   const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, bar, share?.panel, under, note);
@@ -94,7 +117,9 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   markedAs(from, dialog, close);
   const scrim = h("div", { class: "image-scrim" }, dialog);
   const zoom = v.pdf ? null : zoomable(first, dialog, scrim, () => {
-    if (share && !share.panel.hidden) share.dismiss(share.panel.contains(document.activeElement));
+    if (!share || share.panel.hidden) return false;
+    share.dismiss(share.panel.contains(document.activeElement));
+    return true;
   });
   let watcher: IntersectionObserver | null = null;
   let annotation: ReturnType<typeof createViewerAnnotation> | null = null;
@@ -190,7 +215,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     if (pressed && !pressed.matches(".viewer-step")) cancelStep();
   }, true);
   // Focus stays in the viewer, including the active editor, Share options or PDF pages.
-  const buttons = [...(tools?.buttons ?? (share ? [share.trigger] : [])), ...(zoom?.buttons ?? [])];
+  const buttons = [...(tools?.buttons ?? []), ...(zoom?.buttons ?? [])];
   dialog.addEventListener("keydown", (e) => {
     if (e.key !== "Tab" || e.defaultPrevented) return;
     e.preventDefault();
@@ -218,14 +243,15 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
 
 function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTMLElement, startAnnotation: () => void, close: () => void, share?: HTMLButtonElement) {
   let busy = false;
-  const run = async (act: () => Promise<boolean>, success: string, failure: string) => {
+  const run = async (act: () => Promise<boolean | string>, success: string, failure: string) => {
     if (busy) return;
     busy = true;
     const controls = [copy, download, annotate];
     for (const button of controls) button.setAttribute("aria-disabled", "true");
     note.textContent = "";
     try {
-      if (await act()) note.textContent = success;
+      const done = await act();
+      if (done) note.textContent = done === true ? success : done;
     } catch {
       note.textContent = failure;
     } finally {
@@ -250,8 +276,7 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
     close();
     act(picture);
   }, "viewer-action");
-  const chat = leaving(MessageSquare, "Chat", actions.chat);
-  const asks = [chat, ...(actions.help ? [leaving(MessageCircleQuestionMark, "Ask Help", actions.help)] : [])];
+  const asks = [...(actions.chat ? [leaving(MessageSquare, "Chat", actions.chat)] : []), ...(actions.help ? [leaving(MessageCircleQuestionMark, "Ask Help", actions.help)] : [])];
   // Apart from the rest, since one press sends the picture to Yoke. It needs no words in the image: the picture is the report.
   const support = actions.bug && leaving(LifeBuoy, "Get support", actions.bug, () => !busy);
   if (support) support.title = SUPPORT_TITLE;
@@ -378,8 +403,7 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
     open(LinkedInLogo, "LinkedIn", "https://www.linkedin.com/feed/?shareActive=true", true),
     open(FacebookLogo, "Facebook", "https://www.facebook.com/post/create", false),
   ];
-  const help = h("p", { class: "viewer-share-help", id: "viewer-share-help" }, "X, LinkedIn and Facebook copy the picture too.");
-  for (const destination of destinations) destination.setAttribute("aria-describedby", help.id);
+  for (const destination of destinations) destination.title = "Copies the picture too";
   native.title = "Share via macOS";
   const copyImage = button([icon(Copy), "Copy image"], () => void run(async (picture) => {
     await copyDisplayedImage(image, picture);
@@ -396,7 +420,7 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
   blog.setAttribute("aria-expanded", "false");
   panel.append(
     h("div", { class: "viewer-share-quick" }, copyImage, native),
-    h("div", { class: "viewer-share-sites" }, ...destinations, blog, help),
+    h("div", { class: "viewer-share-sites" }, ...destinations, blog),
     blogs.section, captionField,
     h("div", { class: "viewer-share-foot" }, copyCaption, h("span", {}, "Optional")),
   );
