@@ -46,6 +46,7 @@ mod outbox_index;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
 pub(crate) use pickup::{is_pickup_note, phone_text};
+mod linked_read;
 mod memory;
 mod people;
 pub(crate) use people::{asked_no_agent, context_for_agents, given_to_no_agent};
@@ -2736,6 +2737,11 @@ impl Threads {
                     why.unwrap_or_default()
                 );
             }
+        } else if let Ok(Some(all)) = bridge.store().load_projects() {
+            let links = crate::project_links::ProjectLinks::new(bridge);
+            if let Err(e) = links.clear_left(thread, &all) {
+                eprintln!("yoke: forgetting whose answers were left to delete: {e}");
+            }
         }
         errors
     }
@@ -3032,6 +3038,18 @@ impl Threads {
                         continue;
                     }
                     match self.agent_link(bridge, project, &post, deliver) {
+                        Ok(true) => files.push(post.file),
+                        Ok(false) => claimed.waits(&post.file, HOLD),
+                        Err(error) => {
+                            claimed.waits(&post.file, unfinished(&error));
+                            failed.get_or_insert(error);
+                        }
+                    }
+                    continue;
+                }
+                if post.text.starts_with(linked_read::MARKER) {
+                    let links = crate::project_links::ProjectLinks::new(bridge);
+                    match self.linked_read(bridge, &links, project, &post, deliver) {
                         Ok(true) => files.push(post.file),
                         Ok(false) => claimed.waits(&post.file, HOLD),
                         Err(error) => {

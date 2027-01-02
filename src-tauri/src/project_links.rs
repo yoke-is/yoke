@@ -57,6 +57,10 @@ struct Saved {
     settings: BTreeMap<String, String>,
     #[serde(default)]
     links: Vec<Link>,
+    /// The Mac whose outbox may hold answers for a project's agents, by project id: from before the
+    /// first one is given until the project is gone and they are deleted.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    answered: BTreeMap<String, String>,
     /// Whatever else the file holds, written back as it was.
     #[serde(flatten)]
     rest: serde_json::Map<String, Value>,
@@ -105,6 +109,14 @@ impl Saved {
             self.save(dir)?;
         }
         done
+    }
+
+    /// Remember that `project`'s outbox on `host` may hold answers.
+    fn keep(&mut self, dir: &Path, project: &str, host: &str) -> io::Result<()> {
+        if (self.answered.insert(project.into(), host.into())).as_deref() == Some(host) {
+            return Ok(());
+        }
+        self.save(dir)
     }
 
     fn save(&self, dir: &Path) -> io::Result<()> {
@@ -252,6 +264,11 @@ impl<'a> ProjectLinks<'a> {
         ProjectLinks { bridge, on: on() }
     }
 
+    #[cfg(test)]
+    pub(crate) fn switched(bridge: &'a KitchenBridge, on: bool) -> Self {
+        ProjectLinks { bridge, on }
+    }
+
     fn dir(&self) -> &'a Path {
         self.bridge.store().dir()
     }
@@ -311,7 +328,7 @@ impl<'a> ProjectLinks<'a> {
                 self.add(project, source, by, name)?;
             }
             OwnerAsk::LinkProject { .. } => return Err(Refused::Off),
-            OwnerAsk::UnlinkProject { id } => self.remove(project, id, name)?,
+            OwnerAsk::UnlinkProject { id } => self.change(|l| l.remove(project, id, name))?,
             _ => {}
         }
         self.view(project, by, false)
@@ -364,6 +381,66 @@ impl<'a> ProjectLinks<'a> {
             "offers": offers.collect::<Vec<_>>(),
             "left_out": elsewhere.then_some("elsewhere"),
         }))
+    }
+
+    /// Each link that lets a project read another now, as the reader and its source. Empty when
+    /// that can't be told.
+    fn holding(&self) -> Vec<(Project, Project)> {
+        let _writing = writing();
+        let Ok((saved, all)) = self.load() else {
+            return Vec::new();
+        };
+        let find = |id: &str| all.iter().find(|p| p.id == id).cloned();
+        (saved.links.iter())
+            .filter(|l| self.holds(&saved, &all, &l.reader, &l.source, &l.by))
+            .filter_map(|l| Some((find(&l.reader)?, find(&l.source)?)))
+            .collect()
+    }
+
+    /// The projects `reader`'s agents may read now.
+    pub fn sources(&self, reader: &str) -> Vec<Project> {
+        let links = self.holding().into_iter();
+        links
+            .filter_map(|(r, s)| (r.id == reader).then_some(s))
+            .collect()
+    }
+
+    /// Make `change` to the links or to a project, then delete at once the answers lying with agents
+    /// who may no longer read the project they came from. A link that ends another way has them
+    /// deleted when Yoke next looks in that project's outbox, as do those that couldn't be deleted,
+    /// also once the project is gone.
+    pub fn change<T, E>(&self, change: impl FnOnce(&Self) -> Result<T, E>) -> Result<T, E> {
+        let before = self.holding();
+        let done = change(self)?;
+        for (reader, source) in before {
+            let now = self.sources(&reader.id);
+            if !now.iter().any(|s| s.id == source.id) {
+                (self.bridge).clear_linked(&reader.id, &reader.kitchen.host, &now);
+            }
+        }
+        Ok(done)
+    }
+
+    /// The projects that aren't among `all` any more whose answers are still to be deleted, each
+    /// with its Mac. None while the file can't be read: the next look asks again.
+    pub fn left(&self, all: &[Project]) -> BTreeMap<String, String> {
+        let saved = read_json::<Saved>(&self.dir().join(FILE)).ok().flatten();
+        let mut left = saved.unwrap_or_default().answered;
+        left.retain(|id, _| !all.iter().any(|p| p.id == *id));
+        left
+    }
+
+    /// Delete what is `left` of `reader`'s answers, and forget them once that worked. Called only as
+    /// the one look at its outbox, so none is still being written.
+    pub fn clear_left(&self, reader: &str, all: &[Project]) -> io::Result<()> {
+        let host = self.left(all).remove(reader);
+        if !host.is_some_and(|host| self.bridge.clear_linked(reader, &host, &[])) {
+            return Ok(());
+        }
+        let _writing = writing();
+        let (mut saved, _) = load(self.dir())?;
+        saved.answered.remove(reader);
+        saved.save(self.dir())
     }
 
     /// Set who may share `project`'s data, as the Owner, named `by`.
@@ -494,6 +571,9 @@ impl Grant<'_> {
         }
         let _writing = writing();
         let reader = links.check(&self.reader.id, &self.source)?;
+        (links.load()?.0)
+            .keep(links.dir(), &reader.id, &reader.kitchen.host)
+            .map_err(or(Refused::Unsaved))?;
         let kind = match kind {
             Kind::Task => "tasks",
             Kind::Memory => "saved memories",
