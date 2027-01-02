@@ -5,6 +5,7 @@ import "../library.css";
 import { AudioLines, ClipboardPaste, Copy, Download, ExternalLink, File, FileImage, FileText, Globe, Link, MessageSquarePlus, Mic, Pencil, Search, Square, Tag, Trash2, Upload } from "lucide";
 import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64, toBase64 } from "../base64";
+import { countSearches } from "../called";
 import { button, focusKeyed, h } from "../dom";
 import { plainWords, type Project, type UiError } from "../logic";
 import { browserGuest } from "../platform";
@@ -562,6 +563,7 @@ function inputs(p: Project) {
   let f = fields.get(p.id);
   if (f) return f;
   const search = h("input", { type: "search", class: "lib-search", placeholder: "Search the Library", "aria-label": "Search the Library" });
+  countSearches(search);
   search.addEventListener("input", () => render());
   const paste = h("textarea", { class: "lib-paste", rows: "6", placeholder: "Paste or type the content", "aria-label": "Content to add" });
   const pasteTitle = h("input", { class: "lib-title", placeholder: "Title (optional)", "aria-label": "Title", maxlength: "200" });

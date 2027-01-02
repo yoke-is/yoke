@@ -5,7 +5,7 @@ import type { AgentAsk } from "../ownerAgentsLogic";
 const p = { id: "r", name: "Garden", folder: "", kitchen: { host: "x", name: "k" } } as never;
 const ask = (id: string, over: Partial<AgentAsk> = {}): AgentAsk => ({ id, agent: "finch", text: `@finch ${id}`, name: "Kim", at: 1, waiting: true, ...over });
 const view = (room: string, ...agent_asks: AgentAsk[]) => ({ room, agent_asks });
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "host", projects: [], joined: [] as unknown[] } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), inboxShown: vi.fn(() => false), state: { role: "host", projects: [], joined: [] as unknown[] } }));
 vi.mock("../app", () => app);
 const tell = vi.hoisted(() => vi.fn());
 vi.mock("../attention", () => ({ tellAboutRequest: tell }));
@@ -76,6 +76,26 @@ describe("a message to one of this person's own agents", () => {
       expect(app.state.joined[0]).toEqual(view("s", ask("b1")));
     });
   }
+
+  it("counts as an Inbox item answered only once it went, and only from the Inbox", async () => {
+    const { onUsed } = await import("../called");
+    const counted: string[] = [];
+    onUsed((f) => counted.push(f));
+    now = app.state.joined[1];
+    const answer = async (inbox: boolean, end: () => void) => {
+      app.inboxShown.mockReturnValue(inbox);
+      press((await cards())[1], "Deny").click();
+      app.inboxShown.mockReturnValue(false);
+      end();
+      await vi.waitFor(async () => expect((await cards()).map(off)).toEqual([[false, false], [false, false]]));
+      answered = deferred();
+    };
+    await answer(false, () => answered.resolve(null));
+    await answer(true, () => answered.reject({ message: "No." }));
+    expect(counted).toEqual([]);
+    await answer(true, () => answered.resolve(null));
+    expect(counted).toEqual(["inbox_item_answered"]);
+  });
 
   it("says why on its card when the answer didn't go, and can be pressed again", async () => {
     now = app.state.joined[1];

@@ -62,6 +62,27 @@ describe("Settings section navigation", () => {
     } finally { s.done(); }
   });
 
+  it("counts a section the person picks, searches out or follows a link to, not one scrolled past", async () => {
+    const s = await held();
+    const { onUsed } = await import("./called");
+    const counted: string[] = [];
+    onUsed((f) => counted.push(f));
+    try {
+      await s.answer();
+      s.el.dispatchEvent(new Event("scroll", { bubbles: true }));
+      expect(counted).toEqual([]);
+      [...s.el.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find((b) => b.textContent === "Risk levels")!.click();
+      const input = s.el.querySelector<HTMLInputElement>('input[type="search"]')!;
+      input.value = "Text replacements";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      s.el.querySelector<HTMLButtonElement>(".settings-search-results button")!.click();
+      const { focusSettingsSection } = await import("./settings");
+      focusSettingsSection("Updates");
+      await flush();
+      expect(counted).toEqual(["settings_risk_levels", "search", "settings_text_replacements", "settings_updates"]);
+    } finally { onUsed(null); s.done(); }
+  });
+
   it("opens on Keep improving for the project behind it, above Autonomy", async () => {
     const { state } = (await import("./app")) as unknown as { state: { selected?: string | null } };
     state.selected = "p2";

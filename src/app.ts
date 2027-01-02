@@ -4,7 +4,7 @@
 import { forgetCardDrafts } from "./cardDrafts";
 import { holdForPress, pressInProgress } from "./pressHold";
 import { invoke } from "@tauri-apps/api/core";
-import { called } from "./called";
+import { called, failed } from "./called";
 import { rememberRemote } from "./remoteStatus";
 import { forgetProjectDrafts } from "./settingsDrafts";
 import type { View } from "./context";
@@ -259,6 +259,7 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
     called(cmd, result);
     return result;
   } catch (e) {
+    if (cmd === "site_deploy") failed("deploy_failed");
     const error = kitchenWorded(toUiError(e));
     if (error.details) logLeftOut(invoke, error.kind, error.details);
     // Joining and opening are about a project other than the one on screen.

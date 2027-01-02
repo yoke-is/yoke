@@ -1,13 +1,14 @@
 // Anonymous usage in the window: the note that asks once, the switch in Settings, and telling the
 // Mac which feature was used. The Mac decides whether anything is counted (src-tauri/src/usage.rs).
 import { call, render, selectedProject, state } from "./app";
-import { onCalled, onUsed } from "./called";
+import { onCalled, onFailed, onUsed, type Problem } from "./called";
 import { closeX } from "./components/closeX";
 import { modal } from "./components/modal";
 import { button, h } from "./dom";
 import { guestWindow, isGuestIn } from "./role";
 import { signedInYet } from "./signin";
-import { agentsSeen, featureOf, pageOf, type Page } from "./usageLogic";
+import { agentsSeen, featureOf, pageOf, problemOf, type Page } from "./usageLogic";
+import { voiceOn } from "./voicePrefs";
 
 interface UsageView { available: boolean; on: boolean; ask: boolean; sent: boolean }
 
@@ -60,8 +61,15 @@ export async function startUsage(): Promise<void> {
   const count = (feature: string | null) => {
     if (feature && counting()) quietly("usage_count", { feature });
   };
-  onCalled((cmd, result) => count(featureOf(cmd, result)));
+  const wrong = (kind: Problem | null) => {
+    if (kind && counting()) quietly("usage_problem", { kind });
+  };
+  onCalled((cmd, result) => {
+    count(featureOf(cmd, result));
+    wrong(problemOf(cmd, result));
+  });
   onUsed(count);
+  onFailed(wrong);
   since = Date.now();
   timer = setInterval(inUse, IN_USE_MS);
   if (view.ask) looking = setInterval(look, LOOK_MS);
@@ -116,7 +124,7 @@ function inUse() {
   if (Date.now() - since < LOADING_MS && state.projects.some((p) => (state.status.get(p.id) ?? "loading") === "loading")) return;
   told = true;
   const host = (id: string) => state.projects.find((p) => p.id === id)?.kitchen?.host;
-  quietly("usage_day", { ...agentsSeen([...state.status].flatMap(([id, s]) => (isGuestIn(id) ? [] : [[host(id), s] as const]))), signedIn });
+  quietly("usage_day", { ...agentsSeen([...state.status].flatMap(([id, s]) => (isGuestIn(id) ? [] : [[host(id), s] as const]))), signedIn, voice: voiceOn() });
 }
 
 /** Counts a page once each time the window turns to it. Called by every draw. */
@@ -168,7 +176,7 @@ async function answer(on: boolean) {
   render();
 }
 
-export const USAGE_SENT = "Yoke sends which features you use and how often, how many projects, agents and people you have (as ranges, such as 2-5), which kinds of agents, whether you're signed in and have AI on, when Yoke is installed, opened or updated, your Yoke and macOS versions and your Mac's chip. It goes with a random id for this install.";
+export const USAGE_SENT = "Yoke sends which features and sections of Settings you use and how often, including how often you search, answer something in your Inbox or make a page public (never what), how many hours a day Yoke is in front, how many projects, agents and people you have (as ranges, such as 2-5), which kinds of agents, whether you're signed in and have AI and voice on, that an update, a sign-in or a deploy failed (never the error), when Yoke is installed, opened or updated, your Yoke and macOS versions and your Mac's chip. It goes with a random id for this install.";
 export const USAGE_NEVER = "It never sends messages, names, files, tasks, project names, links or your account.";
 
 /** The note that asks, until it is answered. `covered`: another notice has the window. */
@@ -295,6 +303,7 @@ export function resetUsage(): void {
   window.removeEventListener("focus", inUse);
   onCalled(null);
   onUsed(null);
+  onFailed(null);
   view = null;
   page = null;
   telling = seen = told = saving = closed = drawn = false;

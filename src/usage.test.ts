@@ -11,6 +11,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
 import { call, onRender, setMode, setView, state } from "./app";
+import { failed } from "./called";
 import { modal } from "./components/modal";
 import { loadPerson } from "./signin";
 import { openUsage, pageDrawn, resetUsage, setUsage, startUsage, usageNote, usageSection } from "./usage";
@@ -83,7 +84,39 @@ describe("counting", () => {
     await flush();
     await call("memory_save", { text: "secret" });
     expect(sent("usage_count")).toEqual([{ feature: "chat" }, { feature: "board" }, { feature: "memory_saved" }]);
-    expect(sent("usage_day")).toEqual([{ agents: 0, agentKinds: [], signedIn: false }]);
+    expect(sent("usage_day")).toEqual([{ agents: 0, agentKinds: [], signedIn: false, voice: false }]);
+  });
+
+  it("says voice is on when Speak or Push to talk is picked", async () => {
+    mac = { ...mac, on: true, ask: false };
+    await loadPerson();
+    for (const [mode, on] of [["speak", true], ["ptt", true], ["send", false]] as const) {
+      localStorage.setItem("yoke.voice.mode", mode);
+      invoke.mockClear();
+      resetUsage();
+      await startUsage();
+      pageDrawn();
+      expect(sent("usage_day").at(-1), mode).toMatchObject({ voice: on });
+    }
+    localStorage.removeItem("yoke.voice.mode");
+  });
+
+  it("tells which kind of thing failed and nothing of why, and nothing at all once it is off", async () => {
+    mac = { ...mac, on: true, ask: false };
+    await startUsage();
+    const mocked = invoke.getMockImplementation()!;
+    let answer: () => unknown = () => ({ ok: false, reason: "secret" });
+    invoke.mockImplementation(async (cmd: string, a?: { on?: boolean }) => (cmd === "site_deploy" ? answer() : mocked(cmd, a)));
+    await call("site_deploy", { id: "p" });
+    answer = () => { throw { kind: "failed", message: "secret" }; };
+    await call("site_deploy", { id: "p" }).catch(() => {});
+    failed("sign_in_failed");
+    answer = () => ({ ok: true });
+    await call("site_deploy", { id: "p" });
+    expect(sent("usage_problem")).toEqual([{ kind: "deploy_failed" }, { kind: "deploy_failed" }, { kind: "sign_in_failed" }]);
+    await setUsage(false);
+    failed("update_failed");
+    expect(sent("usage_problem")).toHaveLength(3);
   });
 
   it("counts only the page it ends on when going there takes several draws", async () => {
@@ -121,7 +154,7 @@ describe("counting", () => {
     await loadPerson();
     await startUsage();
     pageDrawn();
-    expect(sent("usage_day")).toEqual([{ agents: 3, agentKinds: ["claude"], signedIn: false }]);
+    expect(sent("usage_day")).toEqual([{ agents: 3, agentKinds: ["claude"], signedIn: false, voice: false }]);
   });
 
   it("says how the Mac is set up only once every project's agents have loaded", async () => {
@@ -136,7 +169,7 @@ describe("counting", () => {
     state.status.set("b", { kind: "failed", message: "x" });
     pageDrawn();
     pageDrawn();
-    expect(sent("usage_day")).toEqual([{ agents: 1, agentKinds: ["claude"], signedIn: false }]);
+    expect(sent("usage_day")).toEqual([{ agents: 1, agentKinds: ["claude"], signedIn: false, voice: false }]);
   });
 
   it("doesn't wait for good on a project that never gets a status", async () => {
@@ -151,7 +184,7 @@ describe("counting", () => {
     expect(sent("usage_day")).toEqual([]);
     now.mockReturnValue(1_061_000);
     pageDrawn();
-    expect(sent("usage_day")).toEqual([{ agents: 1, agentKinds: ["codex"], signedIn: false }]);
+    expect(sent("usage_day")).toEqual([{ agents: 1, agentKinds: ["codex"], signedIn: false, voice: false }]);
   });
 
   it("leaves out the agents of a project someone else hosts", async () => {
@@ -164,7 +197,7 @@ describe("counting", () => {
     await startUsage();
     pageDrawn();
     state.joined = before;
-    expect(sent("usage_day")[0]).toEqual({ agents: 1, agentKinds: ["claude"], signedIn: false });
+    expect(sent("usage_day")[0]).toEqual({ agents: 1, agentKinds: ["claude"], signedIn: false, voice: false });
   });
 
   it("says nothing of a day while another app is in front, or before it knows who is signed in", async () => {

@@ -786,6 +786,9 @@ it("a message from someone you invited waits under Requests to your agents, coun
   // Someone not let in yet can be denied, not approved.
   expect([press(rows[1], "Approve").disabled, press(rows[1], "Deny").disabled]).toEqual([true, false]);
   expect(rows[1].textContent).toContain("Admit them first");
+  const { onUsed } = await import("../called");
+  const counted: string[] = [];
+  onUsed((f) => counted.push(f));
   press(rows[0], "Approve").click();
   // A second press while the first is out sends nothing more.
   press(rows[0], "Deny").click();
@@ -795,6 +798,8 @@ it("a message from someone you invited waits under Requests to your agents, coun
   press(inboxView().querySelectorAll<HTMLElement>(".inbox-request")[1], "Deny").click();
   expect(room.answerHeld.mock.calls[1]).toEqual([wren, false]);
   await vi.waitFor(() => expect(inboxView().querySelector(".inbox-request [role=alert]")?.textContent).toBe("admit them first"));
+  expect(counted, "the one that went").toEqual(["inbox_item_answered"]);
+  onUsed(null);
 });
 
 it("a request with a picture shows it between its words, never its data, and keeps the keyboard's place on it", async () => {

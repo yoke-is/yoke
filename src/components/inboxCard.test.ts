@@ -109,8 +109,12 @@ it("approves a question in the channel it was asked in, and sends nothing when t
   const { openInboxCard, closeInboxCard, approve } = await import("./inboxCard");
   const a = { kind: "ask" as const, item: { project: "p", projectName: "Yoke", key: "q1#2", at: 1, who: "vale", asker: "vale", text: "Shall I offer the secret price?" }, discuss: vi.fn() };
   channels.channelOfMessage.mockResolvedValueOnce("c1");
+  const { onUsed } = await import("../called");
+  const counted: string[] = [];
+  onUsed((f) => counted.push(f));
   openInboxCard(a);
   expect(await approve(a)).toBe(true);
+  expect(counted).toEqual(["inbox_item_answered"]);
   expect(channels.channelOfMessage).toHaveBeenCalledWith("p", "q1#2");
   expect(chat.sendMessage.mock.calls[0].at(-1)).toBe("c1");
   closeInboxCard();
@@ -118,6 +122,8 @@ it("approves a question in the channel it was asked in, and sends nothing when t
   channels.channelOfMessage.mockResolvedValueOnce(null);
   openInboxCard(a);
   expect(await approve(a)).toBe(false);
+  expect(counted, "one that didn't go").toHaveLength(1);
+  onUsed(null);
   expect(chat.sendMessage).not.toHaveBeenCalled();
   expect((await shown()).textContent).toContain("The approval wasn't sent.");
   closeInboxCard();
@@ -277,6 +283,9 @@ it.each<[string, boolean | Error]>([["says no", false], ["throws", new Error("ou
   const source = { kind: "task" as const, news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn(), approved };
   openInboxCard(source);
   await vi.waitFor(async () => expect((await shown()).textContent).toContain("What it needs from you"));
+  const { onUsed } = await import("../called");
+  const counted: string[] = [];
+  onUsed((f) => counted.push(f));
   expect(await approve(source)).toBe(true);
   expect(approved).not.toHaveBeenCalled();
   expect((await shown()).textContent).toContain("the Concierge wasn't told");
@@ -287,6 +296,8 @@ it.each<[string, boolean | Error]>([["says no", false], ["throws", new Error("ou
   expect(await approve(source)).toBe(true);
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "bead_write")).toHaveLength(1);
   expect(chat.tellConcierge.mock.calls.at(-1)![1]).toContain("Approved. Go ahead.");
+  expect(counted, "one answer, however often the Concierge is told").toEqual(["inbox_item_answered"]);
+  onUsed(null);
   expect(approved).toHaveBeenCalledOnce();
   closeInboxCard();
 });

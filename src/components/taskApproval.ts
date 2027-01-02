@@ -3,6 +3,7 @@
  *  can't answer one note twice. */
 import { call, state } from "../app";
 import { APPROVED, UNBLOCK, WITHDRAWN, commentTicket, type Bead, type Comment } from "../boardLogic";
+import { used } from "../called";
 import { tellConcierge } from "../chat";
 import { isUnconfirmed, peopleOnly, type Project } from "../logic";
 
@@ -51,6 +52,7 @@ export function approveTask(p: Project, bead: Bead, comments: readonly Comment[]
         ? "Yoke can't tell whether the approval was saved. Look at the task's comments before approving again."
         : "The approval wasn't saved. Try again." };
     }
+    if (!untold.has(key)) used("inbox_item_answered");
     here.set(key, actor);
     untold.add(key);
     const reached = await tell(p, bead, actor, APPROVED);

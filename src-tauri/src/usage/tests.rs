@@ -24,6 +24,7 @@ fn setup() -> Setup {
         agent_kinds: vec![AgentKind::Claude, AgentKind::Codex],
         signed_in: true,
         ai: false,
+        voice: Some(true),
     }
 }
 
@@ -56,8 +57,29 @@ fn a_whole_request_holds_only_what_the_list_says() {
     u.launch(&day, false);
     u.set(true, &day, false).unwrap();
     u.used(setup(), &day, false);
+    // The same hour again, then two later ones.
+    for later in [60, 3600, 7200] {
+        u.used(setup(), &now(T + 1234 + later, "2027-03-01"), false);
+    }
     u.count(Feature::MessageSent, &day, false);
     u.count(Feature::MessageSent, &day, false);
+    for feature in [
+        Feature::PageMadePublic,
+        Feature::Search,
+        Feature::InboxItemAnswered,
+        Feature::SettingsOnePassword,
+        Feature::SettingsToolPathsOnThisMac,
+    ] {
+        u.count(feature, &day, false);
+    }
+    for kind in [
+        Problem::DeployFailed,
+        Problem::UpdateFailed,
+        Problem::SignInFailed,
+        Problem::UpdateFailed,
+    ] {
+        u.problem(kind, &day, false);
+    }
     let body = RefCell::new(Value::Null);
     u.send_once(&now(T + 86_400, "2027-03-02"), &|| false, &|b| {
         *body.borrow_mut() = b.clone();
@@ -73,9 +95,23 @@ fn a_whole_request_holds_only_what_the_list_says() {
             {"event": "app_launched", "at": "2027-03-01T09:00:00Z"},
             {"event": "app_day", "at": "2027-03-01T12:00:00Z",
                 "projects": "2-5", "agents": "6-20", "people": "1",
-                "agent_kinds": ["claude", "codex"], "signed_in": true, "ai": false},
+                "agent_kinds": ["claude", "codex"], "signed_in": true, "ai": false,
+                "voice": true, "hours": 3},
+            {"event": "app_problem", "at": "2027-03-01T12:00:00Z", "kind": "update_failed"},
+            {"event": "app_problem", "at": "2027-03-01T12:00:00Z", "kind": "sign_in_failed"},
+            {"event": "app_problem", "at": "2027-03-01T12:00:00Z", "kind": "deploy_failed"},
             {"event": "app_feature_used", "at": "2027-03-01T12:00:00Z",
                 "feature": "message_sent", "count": 2},
+            {"event": "app_feature_used", "at": "2027-03-01T12:00:00Z",
+                "feature": "page_made_public", "count": 1},
+            {"event": "app_feature_used", "at": "2027-03-01T12:00:00Z",
+                "feature": "search", "count": 1},
+            {"event": "app_feature_used", "at": "2027-03-01T12:00:00Z",
+                "feature": "inbox_item_answered", "count": 1},
+            {"event": "app_feature_used", "at": "2027-03-01T12:00:00Z",
+                "feature": "settings_1password", "count": 1},
+            {"event": "app_feature_used", "at": "2027-03-01T12:00:00Z",
+                "feature": "settings_tool_paths_on_this_mac", "count": 1},
         ]})
     );
 }
@@ -104,8 +140,7 @@ fn written<T: serde::de::DeserializeOwned + Serialize>() -> Vec<String> {
 }
 
 /// Written out from the Mac's lists in yoke.is's src/app-events.js (yoke-is/yoke-website), which
-/// refuses a whole batch for one word that isn't on them. It has some the app doesn't send yet;
-/// those for the sections of Settings (`settings_…`, 32 of them) are left out here.
+/// refuses a whole batch for one word that isn't on them. It has some the app doesn't send yet.
 #[test]
 fn every_word_the_app_can_send_is_one_yoke_is_takes() {
     let on = |sent: Vec<String>, taken: &[&str], least: usize| {
@@ -122,7 +157,13 @@ fn every_word_the_app_can_send_is_one_yoke_is_takes() {
         What::Updated {
             from: Version(0, 1, 36)
         },
-        What::Day { setup: setup() },
+        What::Day {
+            setup: setup(),
+            hours: Some(3)
+        },
+        What::Problem {
+            kind: Problem::UpdateFailed
+        },
         What::FeatureUsed {
             feature: Feature::Chat,
             count: 1
@@ -208,8 +249,54 @@ fn every_word_the_app_can_send_is_one_yoke_is_takes() {
             "preview_deployed",
             "page_made_public",
             "stop_used",
+            "settings_accounts",
+            "settings_accounts_on_your_other_macs",
+            "settings_agents",
+            "settings_anonymous_usage",
+            "settings_appearance",
+            "settings_automatic_staffing",
+            "settings_autonomy",
+            "settings_blogs",
+            "settings_concierge",
+            "settings_credits",
+            "settings_disk_space",
+            "settings_drag_to_capture",
+            "settings_guidelines",
+            "settings_help",
+            "settings_idle_agents",
+            "settings_integrations",
+            "settings_keep_improving",
+            "settings_keyboard_shortcuts",
+            "settings_knightwatch_reviews",
+            "settings_macs",
+            "settings_memory",
+            "settings_1password",
+            "settings_plow",
+            "settings_previews_from_removed_projects",
+            "settings_pull_requests",
+            "settings_push_to_talk",
+            "settings_read_aloud",
+            "settings_risk_levels",
+            "settings_sending_messages",
+            "settings_shared_projects",
+            "settings_shipped_chart",
+            "settings_stop_everything",
+            "settings_text_replacements",
+            "settings_tool_paths_on_this_mac",
+            "settings_try_a_bot",
+            "settings_updates",
+            "settings_usage_limits",
+            "settings_what_leaves_the_mac",
+            "settings_your_macs",
+            "settings_your_phone",
+            "settings_your_voice",
         ],
-        29,
+        72,
+    );
+    on(
+        written::<Problem>(),
+        &["update_failed", "sign_in_failed", "deploy_failed"],
+        3,
     );
     on(
         written::<AgentKind>(),
@@ -239,6 +326,7 @@ fn nothing_is_counted_without_a_choice_an_address_or_while_stopped() {
         u.noted(true, &day, stopped).unwrap();
         u.count(Feature::Chat, &day, stopped);
         u.used(setup(), &day, stopped);
+        u.problem(Problem::DeployFailed, &day, stopped);
         let s = u.saved().clone();
         assert_eq!((s.id, s.days.len(), s.waiting.len()), (None, 0, 0));
         assert_eq!(send(u, &later), None);
@@ -585,6 +673,57 @@ fn off_that_cannot_be_saved_still_holds_and_says_so() {
 }
 
 #[test]
+fn a_day_an_older_version_kept_is_still_sent_without_what_it_did_not_know() {
+    let dir = tempfile::tempdir().unwrap();
+    let u = open(dir.path(), false, "0.1.36");
+    let day = now(T, "2027-03-01");
+    u.set(true, &day, false).unwrap();
+    u.used(setup(), &day, false);
+    let file = dir.path().join(FILE);
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let of_day = &mut kept["days"]["2027-03-01"];
+    assert_eq!(of_day["hours"], json!([9]));
+    of_day.as_object_mut().unwrap().remove("hours");
+    of_day["setup"].as_object_mut().unwrap().remove("voice");
+    std::fs::write(&file, kept.to_string()).unwrap();
+    let u = open(dir.path(), false, "0.1.36");
+    u.count(Feature::Chat, &now(T + 86_400, "2027-03-02"), false);
+    let s = u.saved().clone();
+    let days: Vec<Value> = (s.waiting.iter().map(event))
+        .filter(|e| e["event"] == "app_day")
+        .collect();
+    assert_eq!(
+        days,
+        [
+            json!({"event": "app_day", "at": "2027-03-01T12:00:00Z", "projects": "2-5",
+            "agents": "6-20", "people": "1", "agent_kinds": ["claude", "codex"],
+            "signed_in": true, "ai": false})
+        ]
+    );
+}
+
+#[test]
+fn hours_and_failures_kept_through_a_restart_are_only_ones_there_can_be() {
+    let dir = tempfile::tempdir().unwrap();
+    let u = open(dir.path(), false, "0.1.36");
+    let day = now(T, "2027-03-01");
+    u.set(true, &day, false).unwrap();
+    u.used(setup(), &day, false);
+    u.problem(Problem::SignInFailed, &day, false);
+    let file = dir.path().join(FILE);
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let of_day = &mut kept["days"]["2027-03-01"];
+    of_day["hours"] = json!([9, 23, 24, "Dana"]);
+    of_day["problems"] = json!(["sign_in_failed", "couldn't open /Users/dana"]);
+    std::fs::write(&file, kept.to_string()).unwrap();
+    let u = open(dir.path(), false, "0.1.36");
+    let s = u.saved().clone();
+    let day = &s.days["2027-03-01"];
+    assert_eq!(day.hours, BTreeSet::from([9, 23]));
+    assert_eq!(day.problems, BTreeSet::from([Problem::SignInFailed]));
+}
+
+#[test]
 fn an_unreadable_choice_counts_as_off() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(FILE), "{").unwrap();
@@ -728,12 +867,17 @@ fn a_batch_stays_within_what_yoke_is_takes() {
         s.waiting.clear();
         // Counted while the Mac's clock was a month ahead.
         u.add(&mut s, T + 30 * 86_400, What::Launched);
-        let long = What::Day { setup: setup() };
+        let long = What::Day {
+            setup: setup(),
+            hours: Some(24),
+        };
         (0..450).for_each(|_| u.add(&mut s, T, long.clone()));
         let chat = BTreeMap::from([(Feature::Chat, 2_000_000)]);
         let over = Day {
             version: None,
             setup: None,
+            hours: BTreeSet::new(),
+            problems: BTreeSet::new(),
             features: chat,
         };
         s.days.insert("2027-02-28".into(), over);

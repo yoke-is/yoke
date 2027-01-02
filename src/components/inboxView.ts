@@ -1,6 +1,7 @@
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { conciergeName } from "../agentLogic";
 import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
+import { countSearches, used } from "../called";
 import { button, focusKeyed, h } from "../dom";
 import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
@@ -452,6 +453,7 @@ function answerRequest(x: HeldRequest, approve: boolean) {
   void answerHeld(x, approve).then((why) => {
     answering.delete(key);
     if (why) requestErrors.set(key, why);
+    else used("inbox_item_answered");
     render();
   });
 }
@@ -894,6 +896,7 @@ function searchField(): HTMLInputElement {
   if (field) return field;
   const input = h("input", { type: "search", class: "inbox-search", "aria-label": "Search the Inbox", placeholder: "Search the Inbox", autocomplete: "off", spellcheck: "false" });
   input.value = query;
+  countSearches(input);
   input.addEventListener("input", () => { query = input.value; render(); });
   input.addEventListener("keydown", (e) => {
     // Escape clears a search first; an empty field lets it close the Inbox as usual.

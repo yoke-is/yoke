@@ -304,6 +304,8 @@ export async function approve(source: CardSource): Promise<boolean> {
       : "The approval wasn't saved. Try again.";
   }
   posting = null;
+  // An approval on a task is counted where it is posted (taskApproval.ts).
+  if (ok && source.kind === "ask") used("inbox_item_answered");
   // Until the agent can know, the item stays listed: a failure on a card since closed shows there.
   if (reached) source.approved?.();
   // A card closed or replaced meanwhile keeps its own state.

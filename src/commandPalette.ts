@@ -4,6 +4,7 @@ import { browserGuest } from "./platform";
 import "./commandPalette.css";
 import { call, select, selectedProject, setMode, setView, state } from "./app";
 import { agents } from "./agents";
+import { countSearches } from "./called";
 import { oneKeyOn } from "./oneKey";
 import { shortcut } from "./shortcutsLogic";
 import { agentName, stateWord } from "./agentLogic";
@@ -130,6 +131,7 @@ export function openCommandPalette(beforeActivate = beforeAny, messagesOnly = fa
     h("footer", { class: "command-footer" }, h("span", {}, h("kbd", {}, "↑ ↓"), " navigate"), h("span", {}, h("kbd", {}, "↵"), " open"), h("span", {}, h("kbd", {}, "esc"), " close"), h("span", { class: "command-hint" }, "Narrow messages with ", h("code", {}, "is:thread"), " or ", h("code", {}, "with:@name")))));
   const current: Palette = { el, input, list, status, entries: messagesOnly ? [] : destinations(), results: [], selected: 0, explicitSelection: false, returnTo: document.activeElement instanceof HTMLElement ? document.activeElement : null, pending: new Set(messagesOnly ? [] : state.projects.map((p) => p.id)), failed: new Map(), beforeActivate, on: new Set(), filters, messagesOnly };
   palette = current;
+  countSearches(input);
   input.addEventListener("input", () => searchAgain(current));
   el.addEventListener("click", (e) => { if (e.target === el) closeCommandPalette(); });
   document.body.append(el);

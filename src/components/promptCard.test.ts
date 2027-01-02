@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = { call: vi.fn(async (..._a: unknown[]): Promise<unknown> => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async (..._a: unknown[]): Promise<unknown> => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), inboxShown: vi.fn(() => false), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 // Each test's `app.call` answers agent_prompts with the prompts alone: every screen was read.
 const call = async (cmd: string, args: unknown) => {
   const r = await app.call(cmd, args);
@@ -150,6 +150,22 @@ describe("an agent waiting at a prompt", () => {
     expect(placed()).toEqual([["pops", 3], ["p2", 0]]);
     await read([ops, willows("p3", "escalated")]);
     expect(placed()).toEqual([["pops", 3], ["p3", 3]]);
+  });
+
+  it("counts as an Inbox item answered when it was pressed there", async () => {
+    const { prompts, answerPrompt } = await import("../agentPrompts");
+    const { onUsed } = await import("../called");
+    const counted: string[] = [];
+    onUsed((f) => counted.push(f));
+    for (const [inbox, answer, total] of [[false, "pressed", 0], [true, "gone", 0], [true, "pressed", 1]] as const) {
+      app.inboxShown.mockReturnValue(inbox);
+      prompts.open.set("p", [ask]);
+      app.call.mockImplementation(async () => answer);
+      await answerPrompt(p as never, ask as never, 1);
+      expect(counted, `${inbox} ${answer}`).toHaveLength(total);
+    }
+    app.inboxShown.mockReturnValue(false);
+    onUsed(null);
   });
 
   it("keeps a prompt the lead has out of its agent's live view, and shows one the lead escalates there in the lead's words", async () => {

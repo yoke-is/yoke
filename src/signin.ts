@@ -3,6 +3,7 @@
 // Hosting projects on this Mac never asks for it.
 
 import { call, render, showNotice } from "./app";
+import { failed } from "./called";
 import { button, focusAgain, focusKeyed, h, mount } from "./dom";
 import type { UiError } from "./logic";
 import { closeX } from "./components/closeX";
@@ -209,7 +210,10 @@ async function signIn(logIn = false, again = false) {
   } catch (e) {
     if ((e as UiError).kind === "not_configured") available = false;
     // A page opened again replaced this one, or Cancel ended it: nothing to say.
-    else if (mine === attempt && pending) error = signInFailure(e);
+    else if (mine === attempt && pending) {
+      error = signInFailure(e);
+      failed("sign_in_failed");
+    }
   } finally {
     if (mine === attempt) waiting = false;
     render();

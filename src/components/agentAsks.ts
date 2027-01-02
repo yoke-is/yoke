@@ -1,7 +1,8 @@
 // Messages from a joined project to this person's own agents, which wait on their Mac for their
 // Approve: a card at the end of the project's chat for each, and a row in the Inbox. The one who
 // runs the project approves none of these; the agent's own person does.
-import { call, render, type GuestView } from "../app";
+import { call, inboxShown, render, type GuestView } from "../app";
+import { used } from "../called";
 import { tellAboutRequest } from "../attention";
 import { readJoined } from "../chat";
 import { controlContext, withContext } from "../context";
@@ -31,9 +32,11 @@ async function answer(p: Project, a: AgentAsk, yes: boolean) {
   if (answering.has(key)) return;
   answering.add(key);
   errors.delete(key);
+  const inInbox = inboxShown();
   render();
   try {
     await call("guest_answer_agent_ask", { id: p.id, ask: a.id, yes });
+    if (inInbox) used("inbox_item_answered");
   } catch (e) {
     errors.set(key, (e as UiError)?.message || "That didn't go through. Try again.");
   }

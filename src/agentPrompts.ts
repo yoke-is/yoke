@@ -1,7 +1,8 @@
 // Agents stopped at a numbered choice on their screen, per project, read with
 // each status light, and answering one from the thread.
 
-import { call, render, state } from "./app";
+import { call, inboxShown, render, state } from "./app";
+import { used } from "./called";
 import { agentName } from "./agentLogic";
 import { agents } from "./agents";
 import { answerFailed, answerPressed, forPerson, pressedTooLate, promptCandidates, withLead, type AgentPrompt, type PromptRead } from "./promptLogic";
@@ -240,6 +241,7 @@ function takeOff(id: string, ask: AgentPrompt): boolean {
 export async function answerPrompt(p: Project, ask: AgentPrompt, n: number) {
   if (prompts.sending.has(ask.id)) return;
   prompts.sending.add(ask.id);
+  const inInbox = inboxShown();
   bump(p.id);
   prompts.note.delete(p.id);
   prompts.pressed.delete(p.id);
@@ -250,6 +252,7 @@ export async function answerPrompt(p: Project, ask: AgentPrompt, n: number) {
     const r = await call<"pressed" | "gone">("agent_answer", { id: p.id, cook: ask.agent, ask: ask.id, option: n });
     bump(p.id);
     if (r === "pressed") {
+      if (inInbox) used("inbox_item_answered");
       prompts.answered.set(ask.id, { at: Date.now(), project: p.id, agent: ask.agent });
       const done = { agent: ask.agent, text: answerPressed(shownName(p, ask.agent), ask.options?.[n - 1] ?? String(n)) };
       prompts.pressed.set(p.id, done);

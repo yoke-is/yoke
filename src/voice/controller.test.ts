@@ -1669,6 +1669,27 @@ describe("one send at a time", () => {
 describe("Speak in the background", () => {
   const starts = (calls: string[]) => calls.filter((x) => x === "start").length;
 
+  it("counts voice as used once a day when someone speaks to a mic Yoke opened by itself", async () => {
+    const counted: string[] = [];
+    onUsed((f) => counted.push(f));
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2031, 0, 5, 9) });
+    try {
+      const { fb } = await setup("speak");
+      expect(counted, "not for the mic alone").toEqual([]);
+      fb.emit({ type: "partial", text: "good morning" });
+      fb.emit({ type: "partial", text: "again" });
+      const other = await setup("speak");
+      other.fb.emit({ type: "partial", text: "in another box" });
+      expect(counted).toEqual(["voice_used"]);
+      vi.setSystemTime(new Date(2031, 0, 6, 9));
+      fb.emit({ type: "partial", text: "the next day" });
+      expect(counted).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+      onUsed(null);
+    }
+  });
+
   it("counts voice as used once for each time the person asks for it, not each time the mic opens", async () => {
     const counted: string[] = [];
     onUsed((f) => counted.push(f));

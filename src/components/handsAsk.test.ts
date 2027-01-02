@@ -169,6 +169,9 @@ it("says when a task has no blocker written down, keeps its steps, and offers no
 });
 
 it("tells only the Concierge on the next press when it wasn't told, as while everything is stopped", async () => {
+  const { onUsed } = await import("../called");
+  const counted: string[] = [];
+  onUsed((f) => counted.push(f));
   tellConcierge.mockResolvedValue(false);
   const draw = await inbox();
   named("Approve")!.click();
@@ -178,6 +181,8 @@ it("tells only the Concierge on the next press when it wasn't told, as while eve
   named("Tell the Concierge")!.click();
   await settle(); await settle(); await draw();
   expect([written().length, tellConcierge.mock.calls.length, status()]).toEqual([1, 2, "Approved on the task."]);
+  expect(counted, "one answer, however often the Concierge is told").toEqual(["inbox_item_answered"]);
+  onUsed(null);
 });
 
 it("says so when the approval wasn't saved, and keeps Approve", async () => {

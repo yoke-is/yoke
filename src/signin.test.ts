@@ -799,6 +799,23 @@ describe("waiting for the browser", () => {
     expect(then).not.toHaveBeenCalled();
   });
 
+  it("counts a sign-in that failed, not one that was cancelled", async () => {
+    const { onFailed } = await import("./called");
+    const wrong: string[] = [];
+    onFailed((kind) => wrong.push(kind));
+    click(step(), "Sign up");
+    click(step(), "Cancel");
+    pages[0].fail({ kind: "cancelled", message: "sign-in cancelled" });
+    await settle();
+    expect(wrong).toEqual([]);
+    signedIn("share the Site project", then);
+    click(step(), "Sign up");
+    pages[1].fail({ kind: "auth", message: "sign-in refused: access_denied" });
+    await settle();
+    expect(wrong).toEqual(["sign_in_failed"]);
+    onFailed(null);
+  });
+
   it("a cancelled page that ends later says nothing on the next step", async () => {
     click(step(), "Sign up");
     click(step(), "Cancel");
