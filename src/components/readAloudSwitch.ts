@@ -1,5 +1,5 @@
 // Speak reads new replies in the visible chat, one metered reply at a time.
-import { automaticReplyAllowed, onSpeakEligibility, onSpeakMode, onSpeakPicked, prepareAutomaticReply, repliesMuted, setReplyAudioNotice } from "../speech/playback";
+import { automaticReplyAllowed, onSpeakEligibility, onSpeakMode, onSpeakPicked, onSpokenReplies, prepareAutomaticReply, setReplyAudioNotice, spokenReplies } from "../speech/playback";
 import { setMode } from "../app";
 import { isGuestIn } from "../role";
 import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE, type AiStatus } from "../aiSettings";
@@ -38,7 +38,7 @@ let lastStatus = "idle";
  *  say credits or AI Enabled came back. */
 let refusedAtRead = 0;
 /** Whether Speak reads replies now. Reading is charged to this Mac's credits, so never in someone else's project. */
-const automatic = () => speakMode && !!drawn && !isGuestIn(drawn.project) && automaticReplyAllowed() && !blockedByStop && !blockedByError &&
+const automatic = () => speakMode && spokenReplies() && !!drawn && !isGuestIn(drawn.project) && automaticReplyAllowed() && !blockedByStop && !blockedByError &&
   (!blockedByAi || (aiStatusNow()?.enabled === true && aiStatusNow()?.balance_units === 0));
 onSpeakMode(active => {
   speakMode = active;
@@ -55,6 +55,21 @@ onSpeakPicked(() => {
   blockedByStop = false;
   blockedByError = null;
   if (notice?.held) say(null);
+});
+
+// Turned off in Settings, the reply Speak is reading stops and no other is made or charged. Turned
+// on, Speak reads what finishes from now on, whatever had paused it.
+onSpokenReplies(on => {
+  queue.length = 0;
+  say(null);
+  if (on) {
+    blockedByStop = blockedByAi = false;
+    blockedByError = null;
+    since = Date.now();
+  } else if (reading) {
+    reading = false;
+    shared().stop();
+  }
 });
 
 const HELD_NOTICE = "Speak paused. Select Speak to resume.";
@@ -75,7 +90,7 @@ function hold() {
 /** Draws the notice; `spoken` the first time, when the hold begins. Not in someone else's project,
  *  where Speak never reads. */
 function showHeld(spoken: boolean) {
-  if (notice?.held || heldDismissed || (drawn && isGuestIn(drawn.project))) return;
+  if (notice?.held || heldDismissed || !spokenReplies() || (drawn && isGuestIn(drawn.project))) return;
   const text = blockedByStop || !blockedByError ? HELD_NOTICE : blockedByError;
   notice = { fromStatus: false, held: true };
   if (spoken) announce(text);
@@ -145,7 +160,7 @@ async function next() {
     lease = ready;
     mine = item.key;
     reading = true;
-    void shared().play(item.key, root, { voice: item.voice, knownNoCredits: aiStatusNow()?.balance_units === 0, muted: speakMode && repliesMuted(), redact: true });
+    void shared().play(item.key, root, { voice: item.voice, knownNoCredits: aiStatusNow()?.balance_units === 0, redact: true });
     return;
   }
 }
