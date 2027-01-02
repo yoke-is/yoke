@@ -206,7 +206,7 @@ describe("the attachment viewer", () => {
 
   it("gives a picture opened without actions Copy, Download, Sketch and Share, and saves it under its name", async () => {
     call.mockResolvedValue("/picked.png");
-    for (const [name, file] of [["Plan v2.jpeg", "Plan v2.png"], ["Before/after: the\nbar", "Before after the bar.png"], ["IMG_0421.HEIC", "IMG_0421.png"], ["Plan v2.1", "Plan v2.1.png"], ["", "Image.png"], ["a".repeat(300), `${"a".repeat(80)}.png`]]) {
+    for (const [name, file] of [["Plan v2.jpeg", "Plan v2.png"], ["Before/after: the\nbar", "Before after the bar.png"], ["IMG_0421.HEIC", "IMG_0421.png"], ["Plan v2.1", "Plan v2.1.png"], ["", "Image.png"], ["a".repeat(300), `${"a".repeat(60)}.png`], [`${"a".repeat(59)}🌱 beds`, `${"a".repeat(59)}🌱.png`]]) {
       const viewer = openViewer({ name, picture: page(0) })!;
       expect([...viewer.querySelectorAll(".viewer-actions button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Sketch", "Share"]);
       viewer.querySelector<HTMLElement>('[aria-label="Download"]')!.click();
