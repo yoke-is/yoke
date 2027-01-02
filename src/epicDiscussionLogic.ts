@@ -5,7 +5,7 @@ import type { AgentChat } from "./agentChatLogic";
 import { beadLabel, type Comment } from "./boardLogic";
 import { afterPrefix } from "./markdown";
 import { spelled } from "./spelledName";
-import { authoredMentions, authorName, beadMentions, isMine, leadingMention, mentionKey, namesBead, onlyRoomMarker, stripMarkers, withoutStatusLine, type Author, type Turn } from "./thread";
+import { authoredMentions, authorName, beadMentions, cookMentionables, isMine, leadingCook, leadingName, mentionKey, nameKey, namesBead, onlyRoomMarker, stripMarkers, withoutStatusLine, type Author, type Mentionable, type Turn } from "./thread";
 
 export interface DiscussionLine {
   /** The turn's id for the message sent, `turn#n` for its nth reply: what a msg pill opens. */
@@ -102,24 +102,34 @@ export function discussionSignature(lines: DiscussionLine[]): string {
  * The chat message a post in card `id`'s discussion sends: "re: epic-…" (or "re: task-…") ahead of
  * the words, so it is part of the discussion, after a leading @agent so that agent still gets it.
  * Words that open with no @-mention go to `holder`, the agent that has the card, when there is one,
- * unless they name someone in `reaches` (handles a message goes to wherever they stand in it): then
+ * unless they name someone in `reaches` (names a message goes to wherever they stand in it): then
  * they go to whoever they name alone. An invited person's message (`oneAgent`) goes to the one agent
  * it starts with, so the first agent named further in is put ahead of their words.
- * `recipient` is the words, which choose who it goes to. A bare "@agent" goes as written, for the
- * chat to turn away as it does there.
+ * An agent named by the name it was given is written by its own, as `holder` is.
+ * `recipient` is the words as typed, which choose who it goes to, or the message when an agent was
+ * put ahead of them. A bare "@agent" goes as written, for the chat to turn away as it does there.
  */
-export function discussionMessage(id: string, words: string, cooks: readonly { name: string }[], epic = true, holder?: string | null, reaches: readonly string[] = [], oneAgent = false): { message: string; recipient: string } {
+export function discussionMessage(id: string, words: string, cooks: readonly { name: string; label?: string }[], epic = true, holder?: string | null, reaches: readonly Mentionable[] = [], oneAgent = false): { message: string; recipient: string } {
   const typed = words.trim();
-  const cook = (name: string | undefined | null) => cooks.find((c) => c.name.toLowerCase() === name?.trim().toLowerCase());
-  const keys = new Set(reaches.map(mentionKey));
-  const named = authoredMentions(typed, (k) => keys.has(k)).find((k) => keys.has(k));
-  const opens = leadingMention(typed);
-  const held = named === undefined ? (opens ? undefined : cook(holder))
-    : oneAgent && (!opens || mentionKey(opens[1]) !== named) ? cook(named) : undefined;
-  const text = held ? `@${held.name} ${typed}` : typed;
-  const lead = leadingMention(text);
-  const split = lead && cook(lead[1]) ? lead[0].length : 0;
-  const rest = text.slice(split).trim();
-  if (split && !rest) return { message: text, recipient: text };
-  return { message: afterPrefix([text.slice(0, split).trim(), `re: ${beadLabel(id, epic)}`].filter(Boolean).join(" "), rest), recipient: text };
+  const keys = new Set(reaches.map((m) => nameKey(m.handle)));
+  const shared = new Set(reaches.filter((m) => m.shared).map((m) => nameKey(m.handle)));
+  const names = authoredMentions(typed, (k) => keys.has(k), reaches).filter((k) => keys.has(k));
+  // A name two agents share says neither, so one that names an agent comes before it.
+  const named = names.find((k) => !shared.has(k)) ?? names[0];
+  const opens = leadingName(typed, reaches);
+  const led = leadingCook(typed, cooks, reaches);
+  const held = named === undefined ? (led || opens ? undefined : cooks.find((c) => c.name.toLowerCase() === holder?.trim().toLowerCase()))
+    : oneAgent && opens?.key !== named ? cookNamed(named, cooks) : undefined;
+  const rest = typed.slice(held ? 0 : led?.after ?? 0).trim();
+  if (led && !held && !rest) return { message: typed, recipient: typed };
+  const byGiven = !!led && mentionKey(typed.slice(1, led.end)) !== mentionKey(led.cook.name);
+  const lead = held ? `@${held.name}` : !led ? "" : byGiven ? `@${led.cook.name}${typed.slice(led.end, led.after)}` : typed.slice(0, led.after);
+  const message = afterPrefix([lead, `re: ${beadLabel(id, epic)}`].filter(Boolean).join(" "), rest);
+  return { message, recipient: held ? message : typed };
+}
+
+/** The one of `cooks` whose name, its own or the one it was given, is `key`; none when two share it. */
+function cookNamed<C extends { name: string; label?: string }>(key: string, cooks: readonly C[]): C | undefined {
+  const hit = cookMentionables("", cooks.map(({ name, label }) => ({ name, label: label ?? name }))).find((m) => !m.shared && nameKey(m.handle) === key);
+  return hit && cooks.find((c) => c.name === hit.cook);
 }

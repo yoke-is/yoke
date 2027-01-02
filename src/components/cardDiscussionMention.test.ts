@@ -183,6 +183,29 @@ it("offers the host an Owner's own agent anywhere in a card's message, which goe
   }
 });
 
+it.each(["host", "guest"] as const)("asks the agent a %s names in a card by the name it was given, spaces and all, and draws it as that agent", async (role) => {
+  const { agents } = await import("../agents");
+  const { withMentions } = await import("./chatView");
+  agents.aliases.p = { Dragon: "Fern Helper" };
+  const card = await cardWithOwnerAgents(role);
+  const lead = role === "guest" ? "@Dragon " : "";
+  try {
+    card.send("Could @Fern Helper look?");
+    await vi.waitFor(() => expect(card.sends).toEqual([["Dragon", `${lead}re: task-1 Could @Fern Helper look?`]]));
+    // An Owner's own agent beside it is only spoken of.
+    card.send("Could @Fern Helper ask @drake?");
+    await vi.waitFor(() => expect(card.sends.slice(1)).toEqual([["Dragon", `${lead}re: task-1 Could @Fern Helper ask @drake?`]]));
+    card.send("@Fern Helper done?");
+    await vi.waitFor(() => expect(card.sends.slice(2)).toEqual([["Dragon", "@Dragon re: task-1 done?"]]));
+    const drawn = document.createElement("div");
+    drawn.append(...withMentions(p as never, "Could @Fern Helper look?", (text) => [text]));
+    expect(drawn.querySelector(".agent-pill")?.textContent).toBe("@Fern Helper");
+  } finally {
+    card.close();
+    delete agents.aliases.p;
+  }
+});
+
 it("offers an invited person an Owner's own agent at the start of a card's message, and keeps one that names it further in", async () => {
   const card = await cardWithOwnerAgents("guest");
   try {

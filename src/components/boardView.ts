@@ -3,7 +3,7 @@ import { used } from "../called";
 import { cardFiles, cardFilesKey, cardTiles } from "./cardFiles";
 import { agents } from "../agents";
 import { agentName, taskBead } from "../agentLogic";
-import { chat, lightFactsChange, messageAuthor, noteBeads, ownerAgentFor, projectCooks, sendMessage, stillSending, tellConcierge, threadTurns } from "../chat";
+import { chat, lightFactsChange, messageAuthor, noteBeads, ownerAgentFor, projectCooks, reachable, sendMessage, stillSending, tellConcierge, threadTurns } from "../chat";
 import { AGENT_LINE, discussionMessage, discussionOf, sendingLines } from "../epicDiscussionLogic";
 import { agentChatLog } from "../agentChatLogic";
 import { openAgentChatLog } from "./agentChatLogPanel";
@@ -17,7 +17,7 @@ import { peopleOnly, type Project, type UiError } from "../logic";
 import { callOwner, accessIn, isGuestIn, joinedIn, onServer, roleIn, viewerIn } from "../role";
 import { newMessageId } from "../messageIdLogic";
 import { listedOwnerAgents } from "./ownerAgents";
-import { authoredMentions, beadMentions, mentionKey } from "../thread";
+import { authoredMentions, beadMentions, mentionKey, nameKey } from "../thread";
 import { isPersonMention } from "../peopleMentionLogic";
 import { isGroupMention, reachesAgents } from "../groupMentionLogic";
 import { isOwnerAgentMention } from "../ownerAgentsLogic";
@@ -78,14 +78,14 @@ function informedAgents(p: Project): string[] | null {
 /** The @-names that choose who a message here goes to, wherever they stand in it: agents, Concierges
  *  and, for the host, the groups that hold agents. */
 const reached = (p: Project) =>
-  knownMentions(p).filter((m) => (isGroupMention(m) ? !isGuestIn(p.id) && reachesAgents(m.group) : !isPersonMention(m) && !!m.project)).map((m) => m.handle);
+  knownMentions(p).filter((m) => (isGroupMention(m) ? !isGuestIn(p.id) && reachesAgents(m.group) : !isPersonMention(m) && !!m.project));
 
 /** Why a message that names an Owner's own agent asks no one: it isn't one `ownerAgentFor` sends to
  *  them, and names no one else who would get it. Null for any other words. */
 function ownerAgentUnasked(p: Project, words: string): string | null {
   const owners = new Map(knownMentions(p).filter(isOwnerAgentMention).map((m) => [mentionKey(m.handle), m.handle]));
-  const others = new Set(reached(p).map(mentionKey));
-  const named = authoredMentions(words, (k) => owners.has(k) || others.has(k));
+  const others = new Set(reached(p).map((m) => nameKey(m.handle)));
+  const named = authoredMentions(words, (k) => owners.has(k) || others.has(k), reachable(p));
   const first = named.find((k) => owners.has(k));
   return first && !named.some((k) => others.has(k)) ? `To ask @${owners.get(first)}, start your message with its name.` : null;
 }

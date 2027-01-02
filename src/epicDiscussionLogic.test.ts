@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { discussionMessage, discussionOf, discussionSignature, sendingLines, withComments } from "./epicDiscussionLogic";
 import { parseMarkdown } from "./markdown";
-import { HOST, turns, type ChatEvent } from "./thread";
+import { cookMentionables, HOST, turns, type ChatEvent } from "./thread";
 import type { AgentChat } from "./agentChatLogic";
 
 const sent = (id: string, at: number, text: string, extra: object = {}): ChatEvent => ({ type: "sent", id, at, text, to: "Y", label: "AD", author: HOST, ...extra });
@@ -132,13 +132,15 @@ describe("withComments", () => {
 });
 
 describe("discussionMessage", () => {
+  const reach = (...names: string[]) => names.map((handle) => ({ handle, project: "H", label: handle }));
+
   it("names a task as a task", () => {
     expect(discussionMessage("yoke-7k2", "done yet?", [], false).message).toBe("re: task-7k2 done yet?");
   });
 
   it("sends words that name no agent to the agent that has the card", () => {
     const cooks = [{ name: "otter" }, { name: "ash" }];
-    expect(discussionMessage("yoke-7k2", "done yet?", cooks, false, "Otter")).toEqual({ message: "@otter re: task-7k2 done yet?", recipient: "@otter done yet?" });
+    expect(discussionMessage("yoke-7k2", "done yet?", cooks, false, "Otter")).toEqual({ message: "@otter re: task-7k2 done yet?", recipient: "@otter re: task-7k2 done yet?" });
     // Naming an agent first still picks it; a holder who isn't one of the project's agents adds nothing.
     expect(discussionMessage("yoke-7k2", "@ash done yet?", cooks, false, "otter").message).toBe("@ash re: task-7k2 done yet?");
     expect(discussionMessage("yoke-7k2", "done yet?", cooks, false, "Dana").message).toBe("re: task-7k2 done yet?");
@@ -151,17 +153,33 @@ describe("discussionMessage", () => {
     expect(discussionMessage("yoke-ep1", "what's left?", cooks, true, "ash").message).toBe("@ash re: epic-ep1 what's left?");
   });
 
+  it("names an agent written by its given name by its own, so the message still opens with it", () => {
+    const cooks = [{ name: "Fern", label: "Fern" }, { name: "cx-9", label: "Fern Helper" }];
+    expect(discussionMessage("yoke-7k2", "@Fern Helper, done yet?", cooks, false, "Fern")).toEqual({ message: "@cx-9, re: task-7k2 done yet?", recipient: "@Fern Helper, done yet?" });
+    expect(discussionMessage("yoke-7k2", "@Fern done yet?", cooks, false).message).toBe("@Fern re: task-7k2 done yet?");
+  });
+
+  it("keeps the agent the words name, whatever longer name its own would start", () => {
+    const cooks = [{ name: "ranker", label: "Hazel" }, { name: "tests", label: "ranker Helper" }];
+    expect(discussionMessage("yoke-7k2", "@Hazel Helper status?", cooks, false)).toEqual({ message: "@ranker re: task-7k2 Helper status?", recipient: "@Hazel Helper status?" });
+    // The card's holder, put ahead of words that would go on with its name.
+    expect(discussionMessage("yoke-7k2", "Helper status?", cooks, false, "ranker")).toEqual({ message: "@ranker re: task-7k2 Helper status?", recipient: "@ranker re: task-7k2 Helper status?" });
+    // An agent of another project whose name starts with one here's.
+    const elsewhere = [{ handle: "ranker Lead", project: "I", label: "ranker Lead", given: true as const }];
+    expect(discussionMessage("yoke-7k2", "@ranker Lead status?", cooks, false, null, elsewhere)).toEqual({ message: "re: task-7k2 @ranker Lead status?", recipient: "@ranker Lead status?" });
+  });
+
   it("leaves the holder out when the words name another agent further in", () => {
     const team = [{ name: "otter" }, { name: "Dragon" }];
-    expect(discussionMessage("yoke-7k2", "Could @dragon look?", team, false, "otter", ["otter", "Dragon"])).toEqual({ message: "re: task-7k2 Could @dragon look?", recipient: "Could @dragon look?" });
+    expect(discussionMessage("yoke-7k2", "Could @dragon look?", team, false, "otter", reach("otter", "Dragon"))).toEqual({ message: "re: task-7k2 Could @dragon look?", recipient: "Could @dragon look?" });
     // A name in code asks no one, and one the message doesn't reach leaves it with the holder.
-    expect(discussionMessage("yoke-7k2", "What is `@Dragon`?", team, false, "otter", ["Dragon"]).message).toBe("@otter re: task-7k2 What is `@Dragon`?");
-    expect(discussionMessage("yoke-7k2", "Tell @Dana too", team, false, "otter", ["Dragon"]).message).toBe("@otter re: task-7k2 Tell @Dana too");
+    expect(discussionMessage("yoke-7k2", "What is `@Dragon`?", team, false, "otter", reach("Dragon")).message).toBe("@otter re: task-7k2 What is `@Dragon`?");
+    expect(discussionMessage("yoke-7k2", "Tell @Dana too", team, false, "otter", reach("Dragon")).message).toBe("@otter re: task-7k2 Tell @Dana too");
   });
 
   it("puts the agent an invited person names ahead of their words, which go to the one agent they start with", () => {
     const team = [{ name: "otter" }, { name: "Dragon" }];
-    const guest = (words: string) => discussionMessage("yoke-7k2", words, team, false, "otter", ["AD", "otter", "Dragon"], true).message;
+    const guest = (words: string) => discussionMessage("yoke-7k2", words, team, false, "otter", reach("AD", "otter", "Dragon"), true).message;
     expect(guest("Could @dragon look?")).toBe("@Dragon re: task-7k2 Could @dragon look?");
     expect(guest("@Dana could @Dragon look?")).toBe("@Dragon re: task-7k2 @Dana could @Dragon look?");
     // Already in front, or the first of two: that one alone.
@@ -170,6 +188,21 @@ describe("discussionMessage", () => {
     // The Concierge is reached by name anywhere; no name leaves it with the holder.
     expect(guest("Could @AD look?")).toBe("re: task-7k2 Could @AD look?");
     expect(guest("Could you look?")).toBe("@otter re: task-7k2 Could you look?");
+  });
+
+  it("reads the name an agent was given wherever it stands in the words", () => {
+    const team = [{ name: "otter" }, { name: "Fern" }, { name: "cx-9", label: "Fern Helper" }, { name: "cx-4", label: "Sage" }, { name: "cx-5", label: "Sage" }];
+    const known = cookMentionables("H", team.map((c) => ({ label: c.name, ...c })));
+    const post = (words: string, guest = false) => discussionMessage("yoke-7k2", words, team, false, "otter", known, guest).message;
+    expect(post("Could @Fern Helper look?")).toBe("re: task-7k2 Could @Fern Helper look?");
+    // An invited person's goes to that agent alone, not the one its name starts with.
+    expect(post("Could @Fern Helper look?", true)).toBe("@cx-9 re: task-7k2 Could @Fern Helper look?");
+    expect(post("@Fern Helper look with @otter", true)).toBe("@cx-9 re: task-7k2 look with @otter");
+    // A name two agents share asks neither of them, nor the holder in their place.
+    expect(post("Could @Sage look?")).toBe("re: task-7k2 Could @Sage look?");
+    expect(post("Could @Sage look?", true)).toBe("re: task-7k2 Could @Sage look?");
+    // Beside one that names an agent, it is passed over.
+    expect(post("Could @Sage and @otter look?", true)).toBe("@otter re: task-7k2 Could @Sage and @otter look?");
   });
 
   const cooks = [{ name: "otter" }];
