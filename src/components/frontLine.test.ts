@@ -4,7 +4,7 @@ import { chat } from "../chat";
 import { state } from "../app";
 import { tookFrontText, tookHandoffs } from "../frontLine";
 import type { HandoffLine } from "../handoffLogic";
-import { chatView } from "./chatView";
+import { chatView, threadMessages } from "./chatView";
 
 const p = { id: "p", name: "P", folder: "/p", kitchen: { host: "local", name: "k" }, chief: "Dragon" };
 const at = Date.now() - 5_000;
@@ -14,6 +14,14 @@ const reply = (file: string, is_final: boolean, text: string, extra: object = {}
 const draw = (...events: object[]) => {
   chat.threads.set("p", [sent, ...events] as never);
   return chatView(p as never);
+};
+/** The message's thread, as its panel draws it. */
+const thread = (...events: object[]) => {
+  draw(...events);
+  const el = document.createElement("div");
+  const { top, replies, notes } = threadMessages(p as never, "m1")!;
+  el.append(...top, ...replies, ...notes);
+  return el;
 };
 const lines = (el: HTMLElement) => [...el.querySelectorAll(".working")].map((w) => w.textContent);
 const stands = (line: Partial<HandoffLine> | null) => tookHandoffs("p", line ? [{ id: "m1", stage: "sent", ask: false, ...line }] : []);
@@ -38,13 +46,27 @@ it("shows one line on the handoff in place of every other waiting line", () => {
   const el = draw(reply("front-m1", false, "Passing it on."));
   expect(lines(el)).toEqual(["Sent to Researcher 1 · not picked up yet"]);
   expect(el.querySelector(".msg.me .received")?.textContent).toBe("Received");
-  // In the channel, as an ordinary message: not a progress update in a thread.
-  expect(el.querySelector(".msg.under-ask:not(.progress) .reply-body")?.textContent).toBe("Passing it on.");
-  expect(el.querySelector(".thread-bar")).toBeNull();
   stands({ stage: "findings_in", to: "researcher-1", lead_ticket: "t2" });
   expect(lines(draw(reply("front-m1", false, "Passing it on.")))).toEqual(["Dragon is finishing the answer"]);
   stands({ stage: "sent", to: "sous" });
   expect(lines(draw())).toEqual(["Sent to Dragon · not picked up yet"]);
+});
+
+it("shows a reply only in its message's thread, counted under the message, and the lead's answer after it", () => {
+  const said = (el: HTMLElement) => [...el.querySelectorAll(".msg.under-ask .reply-body")].map((x) => x.textContent);
+  for (const whole of [false, true]) {
+    const quick = reply("front-m1", whole, "Passing it on.");
+    const channel = draw(quick);
+    expect(said(channel)).toEqual([]);
+    expect(channel.querySelectorAll(".msg")).toHaveLength(1);
+    expect(channel.querySelector(".thread-bar b")?.textContent).toBe("1 reply");
+    const answered = [quick, reply("m1.md", true, "It was the badge.", { at: at + 2_000 })];
+    expect(said(draw(...answered))).toEqual([]);
+    expect(draw(...answered).querySelector(".thread-bar b")?.textContent).toBe("2 replies");
+    expect(said(thread(...answered))).toEqual(["Passing it on.", "It was the badge."]);
+    // An ordinary message there, not an update on the work.
+    expect(thread(quick).querySelector(".msg.under-ask")!.classList.contains("progress")).toBe(false);
+  }
 });
 
 it("goes once the answer is in, whatever the last read said of the handoff", () => {
@@ -57,18 +79,22 @@ it("goes once the answer is in, whatever the last read said of the handoff", () 
 it("shows a reply as it is written until the thread has its own copy or it is taken back", () => {
   const partial = (el: HTMLElement) => el.querySelector(".being-written .reply-body")?.textContent;
   const said = (text: string | null) => tookFrontText({ thread: "p", id: "m1", text });
+  // Last in the thread, and never in the channel.
+  const written = () => [...thread(reply("m1.1.md", false, "Looking.")).querySelectorAll(".msg")].at(-1)!;
   expect(said("Passing")).toBe(true);
-  expect(partial(draw())).toBe("Passing");
-  expect(said("Passing it")).toBe(true);
-  expect(partial(draw())).toBe("Passing it");
-  expect(said(null)).toBe(true);
+  expect(partial(thread())).toBe("Passing");
   expect(partial(draw())).toBeUndefined();
+  expect(written().classList.contains("being-written")).toBe(true);
+  expect(said("Passing it")).toBe(true);
+  expect(partial(thread())).toBe("Passing it");
+  expect(said(null)).toBe(true);
+  expect(partial(thread())).toBeUndefined();
   said("Passing it");
   // An agent's own progress doesn't take its place; the front line's whole reply does.
-  expect(partial(draw(reply("m1.1.md", false, "Looking.")))).toBe("Passing it");
-  expect(partial(draw(reply("front-m1", false, "Passing it on.")))).toBeUndefined();
+  expect(partial(thread(reply("m1.1.md", false, "Looking.")))).toBe("Passing it");
+  expect(partial(thread(reply("front-m1", false, "Passing it on.")))).toBeUndefined();
   said("Passing it");
-  expect(partial(draw({ type: "cancelled", id: "m1", at: at + 1 }))).toBeUndefined();
+  expect(partial(thread({ type: "cancelled", id: "m1", at: at + 1 }))).toBeUndefined();
 });
 
 it("offers Ask again when Yoke does no more by itself, and Cancel beside it on one that never went", () => {
@@ -134,18 +160,18 @@ it("heads the front line's reply with the lead, who it speaks as, on a message t
     Object.assign((state.status.get("p") as { agents: object[] }).agents[0], { backend: "claude" });
     const face = (el: HTMLElement) => el.querySelector(".msg.under-ask .who [aria-label]")?.getAttribute("aria-label");
     tookFrontText({ thread: "p", id: "m1", text: "Passing" });
-    expect(by(draw())).toEqual(["Dragon"]);
-    expect(face(draw())).toMatch(/Claude/);
+    expect(by(thread())).toEqual(["Dragon"]);
+    expect(face(thread())).toMatch(/Claude/);
     // As the Mac saves it, with who wrote it. It is no researcher's findings.
     stands({ stage: "sent", to: "eng1", since: at });
-    const el = draw(reply("front-m1", false, "Passing it on.", { from: "Dragon" }));
+    const el = thread(reply("front-m1", false, "Passing it on.", { from: "Dragon" }));
     expect(by(el)).toEqual(["Dragon"]);
     expect(face(el)).toMatch(/Claude/);
     // So does the lead's own answer under its name, once it has the findings.
     const answer = draw(reply("m1.2.md", true, "It was the relay.", { from: "Dragon" }));
     expect(answer.querySelector(".thread-bar .kind")?.getAttribute("aria-label")).toBe("Dragon");
     // The lead's face stays on what it wrote under an earlier name.
-    expect(face(draw(reply("front-m1", false, "Passing it on.", { from: "Phoenix" })))).toMatch(/Claude/);
+    expect(face(thread(reply("front-m1", false, "Passing it on.", { from: "Phoenix" })))).toMatch(/Claude/);
     expect(lines(el)).toEqual(["eng1 isn't in this project's swarm any more"]);
     // It doesn't say that whoever the lead gave the message on to has found the answer.
     stands({ stage: "sent", to: "sous", given: { to: "researcher-1", since: at } });
@@ -160,10 +186,10 @@ it("draws the reply being written as it will be once saved: dark when it speaks 
   const loud = (el: HTMLElement) => ["needs-person", "names-you"].filter((c) => el.querySelector(".msg.under-ask")!.classList.contains(c));
   for (const [text, marks] of [["When did it start?", ["needs-person"]], ["Passing it on.", []], ["@all it is down.", ["needs-person", "names-you"]]] as const) {
     tookFrontText({ thread: "p", id: "m1", text });
-    const written = draw();
+    const written = thread();
     expect(written.querySelector(".being-written")).not.toBeNull();
     expect(loud(written), text).toEqual(marks);
-    expect(loud(draw(reply("front-m1", false, text))), text).toEqual(marks);
+    expect(loud(thread(reply("front-m1", false, text))), text).toEqual(marks);
   }
 });
 

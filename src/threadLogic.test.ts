@@ -193,11 +193,11 @@ describe("a thread's line", () => {
     expect([0, 1, 2].map(repliesLabel)).toEqual(["See progress", "1 reply", "2 replies"]);
   });
 
-  it("leaves out the front line's reply to the first message, which shows in the channel", () => {
+  it("counts the front line's reply, also one that only says who has it now", () => {
     const front = (id: string, at: number, is_final: boolean) => ({ type: "reply", id, at, file: `front-${id}`, seq: null, is_final, text: "Passing it on." });
-    expect(line(sent("a", 1), front("a", 2, false))).toBeNull();
-    expect(line(sent("a", 1), front("a", 2, true), said("a", 3))).toMatchObject({ count: 1, last: 3 });
-    // A reply in the thread has its own there.
+    expect(line(sent("a", 1), front("a", 2, false))).toMatchObject({ count: 1, progress: false, lastOther: 2 });
+    expect(line(sent("a", 1), front("a", 2, true), said("a", 3))).toMatchObject({ count: 2, last: 3 });
+    // So is one to a reply in the thread.
     expect(line(sent("a", 1), said("a", 2), sent("b", 3, of("a")), front("b", 4, true))).toMatchObject({ count: 3, last: 4 });
   });
 });

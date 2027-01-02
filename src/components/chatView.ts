@@ -88,7 +88,7 @@ import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
 import { beingWritten, handoffOf } from "../frontLine";
 import { followed, handoffWords, isLate, isReceived, waitsOn, type HandoffLine } from "../handoffLogic";
-import { replyInThread, rootInThread } from "../threadLogic";
+import { replyInThread } from "../threadLogic";
 import { folded, imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
 import { isReaction, takenBack } from "../imageFeedbackLogic";
@@ -1161,7 +1161,7 @@ function threadPreviewRows(p: Project, root: string, turns?: Turn[]): { rows: Pr
   const { groups, threads } = channelThreads(p, turns);
   const top = groups.find(([t]) => t.id === root);
   if (!top) return { rows: [], count: 0 };
-  return previewRows(p, root, rootInThread(top), threads);
+  return previewRows(p, root, top, threads);
 }
 
 function previewRows(p: Project, root: string, top: TurnGroup, threads: Threads): { rows: PreviewRow[]; count: number } {
@@ -1176,7 +1176,7 @@ function previewRows(p: Project, root: string, top: TurnGroup, threads: Threads)
     for (const t of group) {
       const said = underRoot(t, root) ? t.replies.filter((r) => !r.note && !onlyRoomMarker(r.text)) : [];
       const answered = said.some((r) => r.isFinal);
-      for (const r of said) if (r.isFinal || (!answered && r === said.at(-1))) add(r.key, r.from || answerName(p, t, group), r.at, () => quoteText(withoutTicket(r.text)), !r.isFinal);
+      for (const r of said) if (r.isFinal || r.front || (!answered && r === said.at(-1))) add(r.key, r.from || answerName(p, t, group), r.at, () => quoteText(withoutTicket(r.text)), !r.isFinal && !r.front);
     }
   }
   rows.sort((a, b) => a.at - b.at);
@@ -1230,6 +1230,8 @@ export function threadMessages(p: Project, root: string): { top: Node[]; replies
       if (group === first && !inThread.has(node)) (msgKey ? top : notes).push(node);
       else {
         if (msgKey?.startsWith(`${t.id}#`)) at = t.replies[Number(msgKey.slice(t.id.length + 1))]?.at ?? at;
+        // What is being written comes after all that was said.
+        else if (node instanceof Element && node.classList.contains("being-written")) at = Infinity;
         rows.push({ at, node });
       }
     }
@@ -2316,13 +2318,17 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     // for its person, or why it didn't answer) stays under the message until something follows it.
     const stands = !!t.bot && piece.kind === "reply" && piece.at === t.replies.length - 1 && !!t.replies[piece.at].note;
     const front = piece.kind === "reply" && !!t.replies[piece.at].front;
-    if (answersInThread(t) && !stands && !front) for (const node of nodes) inThread.add(node);
+    if (answersInThread(t) && !stands) for (const node of nodes) inThread.add(node);
     // An ordinary message there, not an update on the work.
     if (front) for (const node of nodes) if (node instanceof Element) node.classList.remove("progress");
     f.append(...nodes);
   }
   const partial = beingWritten(t);
-  if (partial !== undefined) f.append(writingNow(p, t, target ?? p, partial));
+  if (partial !== undefined) {
+    const el = writingNow(p, t, target ?? p, partial);
+    if (answersInThread(t)) inThread.add(el);
+    f.append(el);
+  }
   const ticket = pendingTicket(t);
   // Help is the host's, so filing its ticket is theirs.
   if (ticket && !isGuestIn(p.id) && !filedUnsaid(t)) f.append(helpCard(p, t, ticket));
