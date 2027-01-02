@@ -1065,7 +1065,10 @@ export class VoiceController {
     const now = this.o.now();
     // Something attached with no words counts down as a finished sentence would.
     const saying = this.s.draft.trim() ? this.s.draft : this.o.canSendEmpty?.() ? "Attached." : "";
-    this.timer = noteSpeechEnd(noteTranscript(this.timer, saying, now), now);
+    this.timer = noteTranscript(this.timer, saying, now);
+    // Under a reply read aloud the countdown doesn't show: it starts once that ends.
+    if (this.s.outputPlaying) this.resumeAfterPlayback = true;
+    else this.timer = noteSpeechEnd(this.timer, now);
     this.updateCountdown();
     this.changed();
   }

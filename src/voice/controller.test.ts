@@ -1352,6 +1352,49 @@ describe("Push to talk", () => {
     expect(sent).toEqual([]);
   });
 
+  it.each(["its last words come", "the key is released over a typed draft"])("reply audio already playing when %s holds the send too, and the key stops it", async (when) => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    const playInto = async () => {
+      if (when.startsWith("its")) {
+        c.pttDown();
+        await flush();
+        fb.emit({ type: "partial", text: "Ship the memo to Bob." });
+        c.pttUp();
+        await flush();
+        c.setPlayback(true);
+        fb.emit({ type: "final", text: "Ship the memo to Bob." });
+      } else {
+        c.typed("Ship the memo to Bob.");
+        c.setPlayback(true);
+        c.pttDown();
+        c.pttUp();
+      }
+      await flush();
+      await flush();
+      advance(20_000);
+      expect(sent).toEqual([]);
+      expect(c.view().countdown).toBeNull();
+    };
+    await playInto();
+    // Pressed while it waits: the words stay, and nothing counts down once the reply ends.
+    c.pttDown();
+    c.pttUp();
+    await flush();
+    await flush();
+    c.setPlayback(false);
+    advance(60_000);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("Ship the memo to Bob.");
+    c.typed("");
+    await playInto();
+    c.setPlayback(false);
+    expect(barState(c.view()).caption).toBe("Sending in 3s");
+    advance(2_900);
+    expect(sent).toEqual([]);
+    advance(200);
+    expect(sent).toEqual(["Ship the memo to Bob."]);
+  });
+
   it("a hold whose stream dies keeps the words heard so far in the box, unsent", async () => {
     const { c, fb, sent } = await setup("ptt");
     c.pttDown();
