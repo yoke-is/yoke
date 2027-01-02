@@ -140,7 +140,7 @@ gate_case() { # want (pass or fail), name, the step's conclusion (or none, or fa
   if [ "$3" = fail ]; then JOBS=fail; else JOBS=$(jobs_json "$3"); fi
   if env JOBS="$JOBS" GITHUB_REPOSITORY=yoke-is/yoke GITHUB_RUN_ID=42 CHANGES=success WEB=success \
       RELAY=success RUST_FMT=success RUST_CLIPPY_LINUX=success MACOS="$macos" WANT_MACOS="$6" \
-      APP_BAR_FIT="$4" WANT_APP_BAR_FIT="$5" CAPTURE=skipped WANT_CAPTURE=false \
+      APP_BAR_FIT="$4" WANT_APP_BAR_FIT="$5" CAPTURE=skipped SKETCH=skipped WANT_CAPTURE=false \
       WEB_PROJECT=skipped WANT_WEB_PROJECT=false bash -e -c "$gate" > /dev/null 2>&1; then
     got=pass
   else

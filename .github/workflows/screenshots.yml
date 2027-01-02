@@ -74,6 +74,32 @@ jobs:
           path: ${{ runner.temp }}/release-scenes
           retention-days: 7
           if-no-files-found: ignore
+  # Its own job: capture takes up to 13 of its 15 minutes. ci.yml's sketch job runs the same checks in the merge queue.
+  sketch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: bash scripts/screenshots/install-chromium.sh webkit
+      - name: Sketch keeps its keys, and dialogs and notices open in front of it
+        run: python3 scripts/check-ui.py --timeout 240 -- node dev/sketchCardKeys.check.mjs "$RUNNER_TEMP/sketch/keys"
+      - name: Sketch fills the window and every way out returns to its card
+        run: python3 scripts/check-ui.py --timeout 360 -- node dev/sketchCards.check.mjs "$RUNNER_TEMP/sketch/cards"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sketch-${{ github.sha }}
+          path: ${{ runner.temp }}/sketch
+          retention-days: 7
+          if-no-files-found: ignore
   publish:
     needs: capture
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

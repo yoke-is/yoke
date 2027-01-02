@@ -361,6 +361,38 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # The App screenshots workflow runs these on the pull request without blocking it; here the group waits for them.
+  # Apart from capture, which is close to its own limit.
+  sketch:
+    needs: changes
+    if: needs.changes.outputs.capture == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Restore the npm cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
+      - run: npm ci
+      - run: bash scripts/screenshots/install-chromium.sh webkit
+      - name: Sketch keeps its keys, and dialogs and notices open in front of it
+        run: python3 scripts/check-ui.py --timeout 240 -- node dev/sketchCardKeys.check.mjs "$RUNNER_TEMP/sketch/keys"
+      - name: Sketch fills the window and every way out returns to its card
+        run: python3 scripts/check-ui.py --timeout 360 -- node dev/sketchCards.check.mjs "$RUNNER_TEMP/sketch/cards"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: queue-sketch-${{ github.sha }}
+          path: ${{ runner.temp }}/sketch
+          retention-days: 7
+          if-no-files-found: ignore
+
   # The built web app in a real browser: its first page, the Mac banner, touch sizes and an invite
   # followed through sign-in, then someone invited by email, end to end in the built web app
   # against the real relay under `wrangler dev`, in Chromium and WebKit. Nothing else runs that
@@ -724,7 +756,7 @@ jobs:
   # macOS legs always wait for the queue) or a merge group that changed nothing they check.
   ci-gate:
     if: always()
-    needs: [changes, web, relay, rust-fmt, rust-clippy-linux, build-and-test, app-bar-fit, capture, web-project]
+    needs: [changes, web, relay, rust-fmt, rust-clippy-linux, build-and-test, app-bar-fit, capture, sketch, web-project]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -749,6 +781,7 @@ jobs:
           APP_BAR_FIT: ${{ needs.app-bar-fit.result }}
           WANT_APP_BAR_FIT: ${{ needs.changes.outputs.app_bar_fit }}
           CAPTURE: ${{ needs.capture.result }}
+          SKETCH: ${{ needs.sketch.result }}
           WANT_CAPTURE: ${{ needs.changes.outputs.capture }}
           WEB_PROJECT: ${{ needs.web-project.result }}
           WANT_WEB_PROJECT: ${{ needs.changes.outputs.web_project }}
@@ -775,8 +808,10 @@ jobs:
           printf '%s' "$jobs" | bash scripts/ci/app-bar-fit-gate.sh "$WANT_APP_BAR_FIT" "$WANT_MACOS" "$APP_BAR_FIT" || exit 1
           if [ "$WANT_CAPTURE" = true ]; then
             [ "$CAPTURE" = success ] || { echo "the screenshot captures did not pass"; exit 1; }
+            [ "$SKETCH" = success ] || { echo "the Sketch checks did not pass"; exit 1; }
           else
             [ "$CAPTURE" = skipped ] || { echo "the screenshot captures should have been skipped"; exit 1; }
+            [ "$SKETCH" = skipped ] || { echo "the Sketch checks should have been skipped"; exit 1; }
           fi
           if [ "$WANT_WEB_PROJECT" = true ]; then
             [ "$WEB_PROJECT" = success ] || { echo "the web project check did not pass"; exit 1; }
