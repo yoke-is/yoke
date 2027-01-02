@@ -49,6 +49,18 @@ pub(super) struct Asked {
     state: Option<AskState>,
 }
 
+/// How the thread names `person`'s own agent `agent`.
+fn agent_of(agent: &str, person: &str) -> String {
+    format!("{agent} ({person}'s agent)")
+}
+
+/// The person in what [`agent_of`] made for `agent`; None for any other name.
+pub(crate) fn person_in<'a>(from: &'a str, agent: &str) -> Option<&'a str> {
+    from.strip_prefix(agent)?
+        .strip_prefix(" (")?
+        .strip_suffix("'s agent)")
+}
+
 impl HostRoom {
     /// The messages an Owner's own agent hasn't answered yet.
     pub fn asked_ids(&self) -> Vec<String> {
@@ -357,7 +369,7 @@ impl HostRoom {
             at: crate::chat::now_ms(),
             alias: agent.clone(),
             role: role.into(),
-            from: format!("{agent} ({person}'s agent)"),
+            from: agent_of(agent, person),
             text,
             author: Author::default(),
         })

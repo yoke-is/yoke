@@ -394,6 +394,29 @@ pub fn shared_message(
     }
 }
 
+/// The people a line of the chat names itself: the guest whose line it is, and the person whose
+/// own agent it is from or about.
+fn names_in(e: &crate::chat::Event) -> Vec<String> {
+    use crate::chat::Event;
+    let author = match e {
+        Event::Sent { author, .. }
+        | Event::Bot { author, .. }
+        | Event::Steered { author, .. }
+        | Event::Interrupted { author, .. }
+        | Event::Reaction { author, .. }
+        | Event::AskedAgain { author, .. } => Some(author),
+        _ => None,
+    };
+    let guest = author
+        .filter(|a| a.role == crate::chat::Role::Guest)
+        .map(|a| a.name.as_str());
+    let agents = match e {
+        Event::Bot { alias, from, .. } => crate::room::person_in(from, alias),
+        _ => None,
+    };
+    guest.into_iter().chain(agents).map(Into::into).collect()
+}
+
 /// Everyone in the project whose name a thread may hold, for Hide sensitive data to hide: those the
 /// `window` names, who may not be read yet, those the room lists, and those who wrote in the chat,
 /// who may have left since. An error when this Mac can't read who they are.
@@ -410,12 +433,7 @@ pub fn people_known(
     let events = crate::chat::Threads::new(dir)
         .load(project)
         .map_err(|e| unread(e.to_string()))?;
-    let wrote = events.into_iter().filter_map(|e| match e {
-        crate::chat::Event::Sent { author, .. } if author.role == crate::chat::Role::Guest => {
-            Some(author.name)
-        }
-        _ => None,
-    });
+    let wrote = events.iter().flat_map(names_in);
     let listed = rooms.listed(project).map_err(unread)?;
     let mut people = window;
     for name in listed.into_iter().map(|m| m.name).chain(wrote) {
