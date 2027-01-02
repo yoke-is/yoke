@@ -67,6 +67,6 @@ it("makes a calendar file of the event, its long lines folded", () => {
 });
 
 it("reads the example agents are given", () => {
-  const lines = readFileSync("src-tauri/preamble/v2.md", "utf8").split("\n").filter((l) => l.includes("yoke:meet"));
+  const lines = readFileSync("src-tauri/preamble/meeting-time.md", "utf8").split("\n").filter((l) => l.includes("yoke:meet"));
   expect(meetingsIn(lines.join("\n"))).toEqual([{ title: "Talk again", start: Date.UTC(2026, 0, 30, 20), minutes: 30 }]);
 });

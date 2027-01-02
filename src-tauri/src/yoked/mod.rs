@@ -22,6 +22,7 @@ pub mod front;
 pub mod key;
 pub mod kitchen;
 pub mod log;
+pub mod outgoing;
 pub mod pairing;
 pub mod quarantine;
 mod raise;

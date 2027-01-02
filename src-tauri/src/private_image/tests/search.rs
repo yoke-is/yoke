@@ -320,7 +320,7 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("owners.rs", "deploys.jsonl", Words(&["data/deploys.jsonl"])),
     ("owners.rs", "memory-removals.jsonl node-pairing.jsonl owner-claims.jsonl owners.json", NoWords("ids and names")),
     ("pinned.rs", "-", NoWords("downloads")),
-    ("preamble.rs", "../agent-names.txt ../preamble/v2.md", NoWords("in the app itself")),
+    ("preamble.rs", "../agent-names.txt ../preamble/agent-thread.md ../preamble/meeting-time.md ../preamble/secret-link.md ../preamble/v2.md agent-thread.md meeting-time.md secret-link.md", NoWords("in the app itself")),
     ("presence.rs", "presence-actions.jsonl presence.json {}.jsonl", NoWords("copies sent to the person's phone, by the message's id")),
     ("presence_media.rs", "-", NoWords("pictures on their way to the person's phone, deleted once sent")),
     ("products.rs", "{}.png", Words(&["data/thumbnails/p-1/100.png"])),

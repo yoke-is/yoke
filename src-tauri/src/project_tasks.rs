@@ -264,7 +264,7 @@ pub struct Bd {
 }
 
 impl Bd {
-    fn run(&self, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
+    pub(crate) fn run(&self, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
         // Either would point bd at some other project's tracker, whatever folder it runs in.
         let here = ["-u", "BEADS_DIR", "-u", "BEADS_DB", "bd"];
         let args: Vec<String> = here.iter().chain(args).map(|s| s.to_string()).collect();
