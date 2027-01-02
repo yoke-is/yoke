@@ -313,6 +313,19 @@ const GITHUB = 'yoke-sign-in-github', CONNECT = 'yoke-connect-github';
 const mark = (key) => { try { sessionStorage.setItem(key, String(Date.now())); } catch { /* storage off: they press once more */ } };
 const marked = (key) => { try { return Date.now() - Number(sessionStorage.getItem(key)) < 600000; } catch { return false; } };
 const takeMark = (key) => { const was = marked(key); try { sessionStorage.removeItem(key); } catch { /* storage off */ } return was; };
+/** The invite's name, kept in this tab while the person is at GitHub: the address given to Clerk leaves
+ *  it out, as the name goes to no server. */
+const INVITED = 'yoke-sign-in-invited';
+const keepInvite = () => {
+  const said = marksIn(location.hash).find((part) => part.startsWith('invited='));
+  try { if (said) sessionStorage.setItem(INVITED, said); else sessionStorage.removeItem(INVITED); } catch { /* storage off: the page they come back to doesn't name it */ }
+};
+/** Put it back in the address, or only forget it on the page that connects GitHub, which joins nothing. */
+const restoreInvite = (connecting) => {
+  let said = null;
+  try { said = sessionStorage.getItem(INVITED); sessionStorage.removeItem(INVITED); } catch { /* storage off */ }
+  if (said && !connecting && invitedTo(location.hash) === null) history.replaceState(history.state, '', `${location.pathname}${location.search}#${said}`);
+};
 export function backFromGithub() { return marked(GITHUB); }
 
 /** Whether Clerk has GitHub sign-in on. A self-hosted relay's may not, and Clerk's SDK says so only here. */
@@ -391,18 +404,19 @@ function labelled(root, text, name, attrs = {}) {
 const codeField = (root) => labelled(root, 'Verification code', 'code', { inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: '6' });
 
 export function mountEmailPage(clerk, config, root = document) {
+  // Before the page that connects GitHub (`mountConnectGithub`).
+  const connecting = config.back !== undefined;
   const returned = takeMark(GITHUB);
-  if (!returned) settle(root);
+  if (returned) restoreInvite(connecting); else settle(root);
   const form = root.querySelector('form'), heading = root.querySelector('h1');
   const toggle = root.querySelector('.switch'), error = root.querySelector('[role="alert"]');
   const protect = { container: root.querySelector('#clerk-protect-check') };
-  // Before the page that connects GitHub (`mountConnectGithub`).
-  const connecting = config.back !== undefined;
   // A link that says #log-in opens on Log in; the page opens on Sign up otherwise. The mark is read
   // once, so the toggle's reload opens on Sign up, as its label says.
   const marks = marksIn(location.hash);
   let flow = null, result = null, busy = false, signingUp = !marks.includes('log-in') && !connecting, names = false;
-  if (!connecting) sayInvited(root, 'Sign up or log in to join: use your email address, whether or not you have an account.');
+  const invite = () => connecting || sayInvited(root, `Sign up or log in to join: use your email address${githubOn(clerk) ? ' or GitHub' : ''}, whether or not you have an account.`);
+  if (!returned) invite();
   if (marks.includes('log-in')) {
     const rest = marks.filter((part) => part !== 'log-in').join('&');
     history.replaceState(history.state, '', location.pathname + location.search + (rest && `#${rest}`));
@@ -434,6 +448,7 @@ export function mountEmailPage(clerk, config, root = document) {
     flow = null; heading.textContent = 'What\u2019s your email address?';
     error.textContent = 'We\u2019ll send it a code. If it already has a Yoke account, you\u2019ll log in to that one, without GitHub.';
     form.replaceChildren(field('Email address', 'email', { type: 'email', autocomplete: 'email' }), submit('Continue'));
+    sayInvited(root, 'Add your email address to join.');
     toggle.textContent = 'Start over'; form.querySelector('input')?.focus();
   };
   const finish = async (value) => {
@@ -473,7 +488,7 @@ export function mountEmailPage(clerk, config, root = document) {
       const here = location.origin + location.pathname + location.search;
       try {
         const attempt = await passProtectCheck(await clerk.client.signIn.create({ strategy: 'oauth_github', redirectUrl: clerk.buildUrlWithAuth(here), actionCompleteRedirectUrl: here }), protect.container, protect.load);
-        mark(GITHUB);
+        mark(GITHUB); keepInvite();
         goToGithub(attempt.firstFactorVerification);
       } catch (failure) { takeMark(GITHUB); githubFailed(failure, 'Could not open GitHub. Try again, or use your email.'); }
       finally { busy = false; github.disabled = false; }
@@ -493,7 +508,7 @@ export function mountEmailPage(clerk, config, root = document) {
       } else if (signIn.status === 'complete') await finish(signIn);
       else throw new Error(seen?.error?.code ?? 'github_unfinished');
     } catch (failure) {
-      flow = null; settle(root); showMode();
+      flow = null; settle(root); showMode(); invite();
       githubFailed(failure, 'Could not sign in with GitHub. Try again, or use your email.');
     } finally { busy = false; }
   };

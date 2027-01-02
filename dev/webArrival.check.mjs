@@ -15,6 +15,7 @@ import { collectErrors, noNetwork, webBuild } from './webBuild.mjs';
 const dist = webBuild(), proxy = await noNetwork();
 const { relay, issuer } = WEB_ORIGINS.production;
 const app = 'https://app.yoke.is';
+const github = 'https://github.com/login/oauth/authorize';
 const person = { sub: 'user_arrival', name: 'Sam Rivera' };
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.json': 'application/json' };
 
@@ -38,11 +39,24 @@ const clerk = `window.Clerk = {
   async redirectWithAuth(url) { location.href = url; },
 };`;
 
+/** Nobody signed in, with GitHub on. The first trip there is refused; the next brings no email address. */
+const clerkWithGithub = trips => `window.Clerk = {
+  async load() {}, buildUrlWithAuth: url => url,
+  __internal_environment: { userSettings: { social: { oauth_github: { enabled: true } } } },
+  client: {
+    signIn: {
+      firstFactorVerification: ${JSON.stringify([null, { error: { code: 'oauth_access_denied' } }, { status: 'transferable' }][trips])},
+      async create({ redirectUrl }) { return { firstFactorVerification: { externalVerificationRedirectURL: '${github}?back=' + encodeURIComponent(redirectUrl) } }; },
+    },
+    signUp: { async create() { return { status: 'missing_requirements', missingFields: ['email_address'] }; } },
+  },
+};`;
+
 /** A browser profile whose yoke.is sign-in is `uat` old (0 is signed out, null never visited). */
-async function profile(browser, viewport, uat, { refuse = false, projects = [], invites = [], decline = false, listed = 200, redeem = null, down = false, nobody = false } = {}) {
+async function profile(browser, viewport, uat, { refuse = false, projects = [], invites = [], decline = false, listed = 200, redeem = null, down = false, nobody = false, withGithub = false } = {}) {
   const context = await browser.newContext({ viewport });
   if (uat !== null) await context.addCookies([{ name: '__client_uat', value: String(uat), domain: '.yoke.is', path: '/', secure: true, sameSite: 'Lax' }]);
-  const seen = { signIn: 0, authorize: 0, token: 0, unexpected: [], errors: [], sent: [], redeem: [], decline };
+  const seen = { signIn: 0, authorize: 0, token: 0, unexpected: [], errors: [], sent: [], redeem: [], github: 0, staying: false, decline };
   const cors = { 'access-control-allow-origin': app, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS' };
   const send = async (route, response) => route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
   await context.route('**/*', async (route) => {
@@ -66,7 +80,12 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
         : route.fulfill({ status: 403, headers: cors, json: { error: 'invite_used_or_unknown' } });
     }
     if (url.origin === relay && url.pathname === '/api/health') return route.fulfill({ headers: cors, json: { protocol: 2 } });
-    if (url.origin === issuer && url.pathname.startsWith('/npm/')) return route.fulfill({ headers: { 'access-control-allow-origin': '*' }, contentType: 'text/javascript', body: nobody ? clerk.replace(/user: \{[^}]*\},/, '') : clerk });
+    if (url.origin === issuer && url.pathname.startsWith('/npm/')) return route.fulfill({ headers: { 'access-control-allow-origin': '*' }, contentType: 'text/javascript', body: withGithub ? clerkWithGithub(seen.github) : nobody ? clerk.replace(/user: \{[^}]*\},/, '') : clerk });
+    if (withGithub && url.origin + url.pathname === github) {
+      if (seen.staying) return route.fulfill({ status: 204 });
+      seen.github++;
+      return route.fulfill({ contentType: 'text/html', body: `<script>location.replace(${JSON.stringify(url.searchParams.get('back'))})</script>` });
+    }
     if (url.origin === issuer && url.pathname === '/oauth/authorize') {
       seen.authorize++;
       const back = new URL(url.searchParams.get('redirect_uri'));
@@ -478,6 +497,39 @@ async function check(name, browser, viewport) {
       await page.goto(`${relay}/sign-in`);
       await page.getByRole('heading', { name: 'Sign up or log in' }).waitFor();
       assert.equal(await invited(page).isVisible(), false, 'a sign-in with no invite says nothing of one');
+      await done();
+    }
+    {
+      // A trip to GitHub and back still names the project, and GitHub isn't told of it.
+      const when = 'invite, by way of GitHub';
+      const { open, seen, done } = await profile(browser, viewport, null, { withGithub: true });
+      const page = await open();
+      const byGithub = async () => {
+        const press = page.getByRole('button', { name: 'Continue with GitHub' });
+        // GitHub doesn't answer the first press, so the page stays as it was when it left.
+        seen.staying = true;
+        const asked = page.waitForResponse(response => response.url().startsWith(github));
+        await press.click();
+        assert.doesNotMatch(decodeURIComponent(decodeURIComponent((await asked).url())), /Garden|invited/, `${when}: GitHub isn't told`);
+        assert.equal(await page.evaluate(() => sessionStorage.getItem('yoke-sign-in-invited')), `invited=${encodeURIComponent("Dana's Garden")}`, `${when}: kept as the page is left`);
+        seen.staying = false;
+        await press.click();
+      };
+      const line = "You're invited to Dana's Garden. Sign up or log in to join: use your email address or GitHub, whether or not you have an account.";
+      await page.goto(invite);
+      await page.getByRole('heading', { name: 'Sign up or log in' }).waitFor({ timeout: 15_000 });
+      assert.equal(await invited(page).innerText(), line);
+      await byGithub();
+      await page.getByText('Could not sign in with GitHub').waitFor({ timeout: 15_000 });
+      assert.equal(await invited(page).innerText(), line, `${when}, refused there`);
+      await fits(page, invited(page), `${when}, refused there`);
+      await page.screenshot({ path: `${out}/${name}-${size}-invite-github-refused.png` });
+      await byGithub();
+      await page.getByRole('heading', { name: 'What’s your email address?' }).waitFor({ timeout: 15_000 });
+      assert.equal(await invited(page).innerText(), "You're invited to Dana's Garden. Add your email address to join.", `${when}, no address from there`);
+      await fits(page, invited(page), `${when}, no address from there`);
+      await page.screenshot({ path: `${out}/${name}-${size}-invite-github-address.png` });
+      assert.equal(await page.evaluate(() => sessionStorage.getItem('yoke-sign-in-invited')), null, `${when}: nothing stays in the tab`);
       await done();
     }
     {
