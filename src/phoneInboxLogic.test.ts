@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { phoneInbox, type PhoneInboxEntry } from "./phoneInboxLogic";
+import { fitsRow, phoneInbox, type PhoneInboxEntry } from "./phoneInboxLogic";
 
 describe("the paired phone's Inbox capabilities", () => {
   const entry = (run = vi.fn(async () => {})): PhoneInboxEntry => ({
@@ -48,6 +48,25 @@ describe("the paired phone's Inbox capabilities", () => {
     expect(release).not.toHaveBeenCalled();
     await inbox.act({ item: item.id, revision: item.revision, action: "close", view: "second" });
     expect(release).toHaveBeenCalledExactlyOnceWith(item.id);
+  });
+  it("marks a listed item read from its row, with no view opened, and refuses one that left or was closed", async () => {
+    const seen = vi.fn(async () => {});
+    const row = { ...entry(), section: "Mentions", actions: [{ id: "seen", label: "Mark read", run: seen }] };
+    let rows = [row];
+    const inbox = phoneInbox(() => rows);
+    const item = inbox.items()[0];
+    const request = { item: item.id, revision: item.revision, action: "seen" };
+    await expect(inbox.act({ ...request, view: "closed" })).rejects.toThrow("view is closed");
+    await expect(inbox.act({ ...request, revision: "old" })).rejects.toThrow("changed");
+    expect(seen).not.toHaveBeenCalled();
+    await inbox.act(request);
+    expect(seen).toHaveBeenCalledOnce();
+    rows = [];
+    await expect(inbox.act(request)).rejects.toThrow("changed");
+  });
+  it("lets a row be answered only when it can show all the words", () => {
+    expect(fitsRow("Take same-day orders?")).toBe(true);
+    for (const text of ["First line\nSecond line", "See ![the plan](yoke-image:a.png)", "a".repeat(201)]) expect(fitsRow(text)).toBe(false);
   });
   it("blocks a second press until the first completes, and keeps comment text", async () => {
     let finish!: () => void;

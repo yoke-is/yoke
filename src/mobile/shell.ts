@@ -3,14 +3,17 @@
 import { button, h } from "../dom";
 import { accountView, type Account, type Pending } from "./accountLogic";
 import { inboxFor, projectLine, type Mirror } from "./controlLogic";
-import { inboxView, type InboxActions } from "./inbox";
-import { newInbox, pendingInbox, type InboxState } from "./inboxLogic";
+import type { PhoneInboxItem } from "../phoneInboxLogic";
+import { inboxHead, inboxView, type InboxActions, type InboxList } from "./inbox";
+import { inboxCount, newInbox, pendingInbox, type InboxFilter, type InboxState } from "./inboxLogic";
 import { emptyState, linkLine, PAIR_HINT, TABS, type Link, type Tab } from "./shellLogic";
 import { stopView, type Stop, type StopAction } from "./stopLogic";
 
 export interface ShellState {
   inbox?: InboxState;
   inboxPending?: InboxState[];
+  /** What the Inbox is narrowed to. */
+  inboxFilter?: InboxFilter;
   tab: Tab;
   link: Link;
   version: string | null;
@@ -56,14 +59,20 @@ export interface UsageParts {
 export function shellView(s: ShellState, act: ShellActions, usage: UsageParts = {}): HTMLElement {
   if (s.scanning) return scanView(act);
   const title = TABS.find((t) => t.id === s.tab)!.label;
+  const items = pendingInbox(inboxFor(s.account, s.control), s.inboxPending ?? []);
+  const count = reaches(s.link) ? inboxCount(items, s.inboxPending) : 0;
+  const open = openItem(s, items);
+  const head = open && items ? inboxHead(items, open, act) : null;
   return h(
     "div",
     { class: "phone" },
     h(
       "header",
-      { class: "phone-head" },
-      h("div", { class: "head-row" }, h("h1", {}, title), ...stopButtons(s, act, "ask")),
-      h("p", { class: `link ${s.link.kind}` }, linkLine(s.link)),
+      { class: head ? "phone-head chat-head" : "phone-head" },
+      h("div", { class: "head-row" }, head?.back ?? null, h("h1", {}, head?.title ?? title), ...stopButtons(s, act, "ask")),
+      head ? h("p", { class: "inbox-where" }, head.where) : null,
+      // An open item leaves this line out only while the Mac is there to answer.
+      head && s.link.kind === "connected" ? null : h("p", { class: `link ${s.link.kind}` }, linkLine(s.link)),
       stopBar(s, act),
       s.opening ? h("p", { class: "opening", role: "status" }, s.opening) : null,
     ),
@@ -73,7 +82,8 @@ export function shellView(s: ShellState, act: ShellActions, usage: UsageParts = 
       "nav",
       { class: "tabs", "aria-label": "Tabs" },
       ...TABS.map((t) => {
-        const b = button(t.label, () => act.go(t.id), t.id === s.tab ? "tab on" : "tab");
+        const badge = t.id === "waiting" && count ? [" ", h("span", { class: "tab-count" }, String(count))] : [];
+        const b = button([t.label, ...badge], () => act.go(t.id), t.id === s.tab ? "tab on" : "tab");
         if (t.id === s.tab) b.setAttribute("aria-current", "page");
         return b;
       }),
@@ -118,8 +128,16 @@ function scanView(act: ShellActions): HTMLElement {
   );
 }
 
+/** The Mac is there, or this phone is on its way back to it: what it last had still shows. */
+const reaches = (l: Link) => l.kind === "connected" || l.kind === "connecting" || l.kind === "away" || l.kind === "offline";
+
+/** The Inbox item on screen, if one is. */
+function openItem(s: ShellState, items: readonly PhoneInboxItem[] | null): PhoneInboxItem | null {
+  return s.tab === "waiting" && items && reaches(s.link) ? s.inbox?.selected ?? null : null;
+}
+
 function page(s: ShellState, act: ShellActions): HTMLElement {
-  if (s.tab === "waiting" && (s.link.kind === "connected" || s.link.kind === "connecting" || s.link.kind === "away" || s.link.kind === "offline") && s.account?.kind !== "signed_in") {
+  if (s.tab === "waiting" && reaches(s.link) && s.account?.kind !== "signed_in") {
     return h("section", { class: "empty" }, h("h2", {}, !s.account ? "Checking your account…" : "Check your sign-in"),
       h("p", {}, "In Settings, log in as the person who paired this phone to see their Inbox."));
   }
@@ -128,9 +146,8 @@ function page(s: ShellState, act: ShellActions): HTMLElement {
     return h("section", { class: "empty" }, h("h2", {}, "Signed in as someone else"),
       h("p", {}, "In Settings, log in as the person who paired this phone to see their Inbox."));
   }
-  if (s.tab === "waiting" && items && s.inbox?.selected && (s.link.kind === "connected" || s.link.kind === "connecting" || s.link.kind === "away" || s.link.kind === "offline")) {
-    return inboxView(items, s.inbox, act);
-  }
+  const list: InboxList = { filter: s.inboxFilter, states: s.inboxPending, projects: s.control?.projects?.map((p) => p.id) };
+  if (openItem(s, items)) return inboxView(items!, s.inbox!, act, list);
   const empty = emptyState(s.tab, s.link, s.control ? { ...s.control, inbox: items } : null);
   const unpaired = s.link.kind === "unpaired";
   if (empty) {
@@ -148,7 +165,7 @@ function page(s: ShellState, act: ShellActions): HTMLElement {
     );
   }
   if (s.tab === "waiting") {
-    return inboxView(items ?? [], s.inbox ?? newInbox(), act);
+    return inboxView(items ?? [], s.inbox ?? newInbox(), act, list);
   }
   return h(
     "section",

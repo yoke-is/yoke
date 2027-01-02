@@ -5,7 +5,7 @@ import { chat, savedThread, sendMessage, sendToLead, tellConcierge, threadTurns 
 import { channelOfMessage, forChosenPeople } from "./components/channelsPanel";
 import { askCard, approvalMessage, mergePrs, taskCard } from "./inboxCardLogic";
 import type { InboxItem } from "./inboxLogic";
-import { phoneInboxText, type PhoneInboxEntry } from "./phoneInboxLogic";
+import { fitsRow, phoneInboxText, type PhoneInboxEntry } from "./phoneInboxLogic";
 import { approveTaskDetail } from "./components/inboxCard";
 import { peopleOnly } from "./logic";
 import { hostOnlyIds } from "./imessageLogic";
@@ -87,7 +87,7 @@ async function namedChecks(project: string, value: BeadDetail): Promise<PrChecks
 
 const canApprove = (checks: PrChecks | undefined) => checks === null || (Array.isArray(checks) && checks.every((c) => c.state) && (checks.length !== 1 || checks[0].state === "open"));
 
-export function phoneTask(project: string, id: string, title: string, section: string, approved?: () => void): PhoneInboxEntry {
+export function phoneTask(project: string, id: string, title: string, section: string, approved?: () => void, at?: number): PhoneInboxEntry {
   const key = `${project}:${id}`;
   const read = details.get(key);
   const detail = read?.value;
@@ -141,13 +141,15 @@ export function phoneTask(project: string, id: string, title: string, section: s
   return {
     id: `task:${project}:${id}`, project: state.projects.find((p) => p.id === project)?.name ?? project,
     source: { kind: "task", project, key: id } satisfies Source,
-    section, title: detail?.bead.title ?? title, body: detail
+    section, from: section === "Merge approvals" ? "Approval" : "Task", ...(at === undefined ? {} : { at }),
+    ...(card?.recommended ? { line: card.recommend } : {}),
+    title: detail?.bead.title ?? title, body: detail
       ? [detail.bead.description, ...detail.comments.map((c) => `${c.author}: ${c.text}`), read?.checks === "many" ? "More than 5 pull requests, too many to check here. Discuss them before approving." : Array.isArray(read?.checks) ? "Pull requests it names:\n" + read.checks.map((c) => `${c.repo ?? "PR"} #${c.number} · ${c.state ?? "GitHub didn't confirm it for this project"}`).join("\n") : "", read?.error].filter(Boolean).join("\n\n")
       : read?.error ?? (read?.loading ? "Reading the task and its comments from the Mac…" : "Open this item to read the task and its comments from the Mac."),
     actions,
     canMarkRead: !!detail && !card?.approve && !read?.loading && !read?.error,
     version: detail ? JSON.stringify([detail, read?.checks]) : undefined,
-    refresh: () => state.projects.some((p) => p.id === project) ? phoneTask(project, id, title, section, approved) : null,
+    refresh: () => state.projects.some((p) => p.id === project) ? phoneTask(project, id, title, section, approved, at) : null,
   };
 }
 
@@ -161,6 +163,10 @@ export function phoneChat(item: InboxItem, section: string, discussion: CardChat
   const conversation = discussion ?? { card: `ask:${item.project}:${item.key}`, about: `${item.who} asks: ${stripMarkers(item.text).slice(0, 400)}` };
   const origin = [...(savedThread(item.project) ?? [])].reverse().find((e) => "id" in e && e.id === item.key && "text" in e && e.text === item.text);
   const history = (section === "Needs you" || origin?.type === "agent_chat") ? cardLines(cardTurns(threadTurns(item.project), conversation.card).filter((turn) => !hidden.has(turn.id))).map((line) => `${line.who}: ${line.text}`).join("\n\n") : "";
+  const asks = section === "Needs you";
+  // The card leaves code out, so a question with some is read in full first.
+  const quick = asks && !discussion && !item.text.includes("```") && card.approve && fitsRow(card.needs) && (!card.recommended || fitsRow(card.recommend));
+  const words = firstLine(phoneInboxText(stripMarkers(item.text)), 160);
   const send = async (text: string, approve = false) => {
     if (isPrivate()) throw new Error("This item is available only on the Mac.");
     const p = state.projects.find((p) => p.id === item.project);
@@ -186,12 +192,15 @@ export function phoneChat(item: InboxItem, section: string, discussion: CardChat
     }
   };
   return {
-    id: `${section === "Needs you" ? "card" : "chat"}:${item.project}:${item.key}`, project: item.projectName, section, title: `${item.who}: ${firstLine(phoneInboxText(stripMarkers(item.text)), 160)}`,
+    id: `${section === "Needs you" ? "card" : "chat"}:${item.project}:${item.key}`, project: item.projectName, section, title: `${item.who}: ${words}`,
+    ...(asks ? { from: `${item.who} asks`, ask: quick ? card.needs : words, ...(card.recommended ? { line: card.recommend } : {}) } : { ask: item.who, line: words }),
+    at: item.at,
+    ...(origin && origin.type !== "agent_chat" ? { chat: { project: item.project, message: item.key.split("#")[0]! } } : {}),
     source: origin ? { kind: "chat", item: metadata, event: eventKey(origin), section, ...(discussion ? { card: discussion.card } : {}) } satisfies Source : undefined,
     body: [stripMarkers(item.text), history ? `Discussion:\n${history}` : ""].filter(Boolean).join("\n\n"),
     version: JSON.stringify([item.at, origin ? eventKey(origin) : null]),
     actions: [
-      ...(section === "Needs you" && !discussion && card.approve ? [{ id: "approve", label: "Approve", run: () => send(approvalMessage(item.asker, card), true) }] : []),
+      ...(section === "Needs you" && !discussion && card.approve ? [{ id: "approve", label: "Approve", ...(quick ? { quick: true as const } : {}), run: () => send(approvalMessage(item.asker, card), true) }] : []),
       { id: "comment", label: "Comment", text: true, run: (text) => send(text) },
     ],
     refresh: () => {
@@ -230,6 +239,7 @@ export function phoneDm(item: DmInboxItem, watch = false): PhoneInboxEntry {
   const at = thread ? readUpTo(thread.messages, thread.me) : null;
   return {
     id: `dm:${item.project}:${item.with}`, project: item.projectName, section: "Direct messages", title: `${item.who}: ${firstLine(phoneInboxText(item.text), 160)}`,
+    ask: item.who, line: firstLine(phoneInboxText(item.text), 160), at: item.at,
     source: { kind: "dm", project: item.project, with: item.with } satisfies Source,
     body: [thread ? thread.messages.map((m) => {
       const who = thread.me && m.from === thread.me ? "You" : m.from === item.with ? item.who : "Message";
