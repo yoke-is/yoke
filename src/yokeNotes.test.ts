@@ -33,6 +33,11 @@ it("says what came of the message once its note ends", () => {
   expect(after(reply("m0", true))).toEqual({ kind: "finished_other" });
   // Writing to someone else meanwhile changes nothing.
   expect(after(sent("m2", 7, "basil"), reply("m1", true))).toEqual({ kind: "answered", key: "m1#0" });
+  // Nor does writing to the agent it moved to, as the note waits on.
+  const moved = note(`${MARK}\nNot picked up: basil-2 is busy and hasn't started on your message “Fix it”. Check basil-2's live screen.`);
+  const log = [sent("m1", 2, "basil"), moved, sent("m2", 7, "basil-2"), reply("m1", true)];
+  expect(noteOutcome(log, moved, HOST as never)).toEqual({ kind: "answered", key: "m1#0" });
+  expect(noteOutcome([...log, sent("m3", 11, "basil")], moved, HOST as never)).toBeNull();
   // What the person did themselves needs no word.
   expect(after({ type: "cancelled", id: "m1", at: 8 } as ChatEvent)).toBeNull();
   expect(after(reply("m1", true), sent("m2", 10))).toBeNull();

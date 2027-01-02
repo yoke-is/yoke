@@ -1238,7 +1238,8 @@ export function noteOutcome(events: ChatEvent[], note: ChatEvent, viewer: Author
   const at = events.indexOf(note);
   if (about === undefined || at < 0 || !note.id.startsWith(NOT_PICKED_UP)) return null;
   const later = events.slice(at + 1);
-  const cook = noteRecipient(events, note)?.cook;
+  // As findWaitingAsks closes it: by whom the message was sent to, also once it has moved.
+  const cook = recipientsOf(events).get(about);
   if (later.some((e) => (e.type === "cancelled" && e.id === about) || ((e.type === "sent" || e.type === "steered") && (e.cook === undefined || e.cook === cook) && sameAuthor(e.author ?? HOST, viewer)))) return null;
   const own = later.filter((e) => e.type === "reply" && e.id === about && !e.text.startsWith(RECEIPT) && !isFrontReply(e));
   if (own.some((e) => e.type === "reply" && e.is_final)) {
