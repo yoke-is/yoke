@@ -431,9 +431,7 @@ function showTo(b: Built) {
 /** Names who the draft will reach when that isn't the Concierge, worked out as the send will. */
 function nameRecipients(b: Built) {
   const p = current;
-  const reply = p ? answering(p) : null;
-  const text = b.text.value;
-  const names = p ? draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text, !!placeOf(p.id)) : [];
+  const names = p ? reaches(p, b.text.value) : [];
   const said = names.length ? `Goes to ${andList(names)}` : "";
   if (b.to.textContent !== said) b.to.textContent = said;
   b.to.hidden = !said;
