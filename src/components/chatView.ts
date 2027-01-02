@@ -1342,6 +1342,7 @@ function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Tu
     const fresh = turn(p, t, known, after, group);
     // The channel can show this message too: the buttons of its page cards and pasted texts are told apart by place.
     if (place !== p.id) for (const b of fresh.querySelectorAll<HTMLElement>(":is(.page-preview, .paste-sent) [data-focus-key]")) b.dataset.focusKey = `${place} ${b.dataset.focusKey}`;
+    keyPictures(fresh, place);
     return fresh;
   };
   return {
@@ -1376,6 +1377,19 @@ function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Tu
       for (const id of kept.keys()) if (!state.projects.some((x) => x.id === id.split("|")[0])) kept.delete(id);
     },
   };
+}
+
+/** Key the button of each picture in the messages of `drawn`, so a redraw that replaces one, even
+ *  while the image viewer it opened is up, gives focus to the new one. `place` tells apart the
+ *  copies of a message in the channel, in its thread and in the agent-to-agent log. */
+function keyPictures(drawn: ParentNode, place: string) {
+  const count = new Map<string, number>();
+  for (const b of drawn.querySelectorAll<HTMLElement>(".message-image, .attach-open")) {
+    const of = `${place} ${b.closest<HTMLElement>("[data-msg]")?.dataset.msg}`;
+    const n = count.get(of) ?? 0;
+    count.set(of, n + 1);
+    focusKeyed(b, `picture:${of} ${n}`);
+  }
 }
 
 /** `nodes` with each new element that the column already shows drawn the same (the project's
@@ -1588,7 +1602,10 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   }
   const body = row.querySelector<HTMLElement>(".agent-chat-body")!;
   const controls = row;
-  const draw = () => body.replaceChildren(h("div", { class: "who" }, where ? h("span", {}, where) : null, ...tools()), ...paragraphs(p, text, `${p.id}:${place}${e.id}`, pictureTools(p.id, e.id, drawnIn)), ...[agentRequestControls(p, e, controls)].filter((n): n is HTMLElement => n !== null));
+  const draw = () => {
+    body.replaceChildren(h("div", { class: "who" }, where ? h("span", {}, where) : null, ...tools()), ...paragraphs(p, text, `${p.id}:${place}${e.id}`, pictureTools(p.id, e.id, drawnIn)), ...[agentRequestControls(p, e, controls)].filter((n): n is HTMLElement => n !== null));
+    keyPictures(row!, `${p.id}|log`);
+  };
   row.ontoggle = () => { stops(); if (row!.open) draw(); else body.replaceChildren(); };
   if (row.open) draw(); else body.replaceChildren();
   return withContext(row, context);

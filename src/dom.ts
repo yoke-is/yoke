@@ -110,15 +110,16 @@ const behindModal = (el: HTMLElement) =>
   appModals('[aria-modal="true"], dialog[open]:not([aria-modal="false"])').some((m) => !m.contains(el));
 
 /** Focus `el`, or, once a redraw replaced it, the element keyed as it was (see focusKeyed).
- *  The element that took focus, if one did. */
-export function focusAgain(el: HTMLElement): HTMLElement | null {
+ *  The element that took focus, if one did. `scroll`: bring it into view, when focus comes back
+ *  from somewhere else. */
+export function focusAgain(el: HTMLElement, scroll = false): HTMLElement | null {
   const tries = el.isConnected ? [el] : [el.dataset.focusKey, ...(el.dataset.focusFallback?.split("\n") ?? [])].map(keyed);
   for (const to of tries) {
     if (!to) continue;
-    // It had focus where it is now: don't scroll to it. WebKit forgets preventScroll for a field not yet
-    // laid out where the redraw put it, and scrolls to it in the next frame, so lay it out first.
+    // After a redraw it had focus where it is now: don't scroll to it. WebKit forgets preventScroll for a field
+    // not yet laid out where the redraw put it, and scrolls to it in the next frame, so lay it out first.
     to.getBoundingClientRect();
-    to.focus({ preventScroll: true });
+    to.focus({ preventScroll: !scroll });
     if (document.activeElement === to) return to;
   }
   return null;
