@@ -1,3 +1,4 @@
+import { appModals } from "./components/modal";
 import { Search, X } from "lucide";
 import { icon } from "./components/icons";
 import { button, h } from "./dom";
@@ -91,7 +92,7 @@ export function settingsSearch(nav: HTMLElement, sections: () => HTMLElement[], 
   }
 
   /** A dialog, menu or sheet on screen over Settings (they leave the keyboard where it was). */
-  const overlaid = () => [...document.querySelectorAll('[role=dialog], [role=menu], [aria-modal="true"], dialog[open]')]
+  const overlaid = () => appModals('[role=dialog], [role=menu], [aria-modal="true"], dialog[open]')
     .some((el) => !el.contains(input) && !el.closest("[hidden], details:not([open])") && !el.matches(".update-prompt"));
   input.addEventListener("input", refresh);
   input.addEventListener("keydown", (event) => {

@@ -37,6 +37,8 @@ const fits = (page, where) => page.evaluate(() => {
   for (const card of cards) {
     const c = card.getBoundingClientRect();
     for (const el of card.querySelectorAll('*')) {
+      // What a closed fold holds is laid out but not drawn.
+      if (!el.checkVisibility()) continue;
       const r = el.getBoundingClientRect();
       if (r.width && (r.left < c.left || r.right > c.right || r.top < c.top || r.bottom > c.bottom)) bad.push(`${el.tagName}.${el.className?.baseVal ?? el.className} leaves its card`);
     }

@@ -346,6 +346,17 @@ impl GuestRoom {
             && (self.offer_at(name)).is_ok_and(|at| added(&self.j.offers[at]))
     }
 
+    /// Whether message `id` may be a private channel's: its line in the thread is in one, or in a
+    /// channel this person isn't shown now, or isn't here to tell by.
+    fn maybe_private(&self, id: &str) -> bool {
+        let is = |e: &Event| crate::channels::message_of(e) == Some(id);
+        let open = |c: &String| {
+            let mut shared = self.j.shared.iter().flat_map(|s| &s.channels);
+            !self.j.channel_keys.contains_key(c) && shared.any(|s| s.id == *c && s.people.is_none())
+        };
+        !self.j.events.values().any(is) || self.placed().get(id).is_some_and(|c| !open(c))
+    }
+
     fn stands(&self, id: &str, agent: &str, state: AskState) -> Frame {
         let said = Sealed::Stands {
             from: self.j.member.clone(),
@@ -573,11 +584,20 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
     let ids: Vec<String> = {
         let r = lock();
         let caught_up = r.caught_up.is_some_and(|at| at <= Instant::now());
-        let ready = |a: &&HeldAsk| a.step != Step::New || caught_up;
+        let waited = r.let_in().is_ok() && Instant::now() >= r.saved_until;
+        let ready = |a: &&HeldAsk| match a.step {
+            Step::New => caught_up,
+            Step::Running { taken: true } => true,
+            // The node may have it and may not: ending it never waits, asking again does.
+            Step::Running { .. } if a.halt || !r.offered(&a.ask.agent) => true,
+            _ => waited || !r.maybe_private(&a.ask.id),
+        };
         let open = || (r.j.asks.iter()).filter(|a| !a.step.ended()).filter(ready);
         let running = |a: &&HeldAsk| matches!(a.step, Step::Running { .. });
         busy.extend(open().filter(running).map(|a| a.ask.agent.clone()));
-        asking = open().find(|a| a.unanswered).map(|a| a.ask.id.clone());
+        // One that waits again after Admit still has its prompt up.
+        let prompt = (r.j.asks.iter()).find(|a| a.unanswered && !a.step.ended());
+        asking = prompt.map(|a| a.ask.id.clone());
         open().map(|a| a.ask.id.clone()).collect()
     };
     for id in ids {

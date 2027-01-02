@@ -34,11 +34,13 @@ function fake(devices = [PHONE], paired = devices.length > 0) {
 const unpairAll = (el: HTMLElement) =>
   [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Unpair all phones");
 
-function mount(call: unknown, now = () => Date.now()) {
-  const el = phoneSection(call as never, now);
-  document.body.append(el);
-  return el;
+const ANA = { user_id: "user_ana", email: "ana@example.com" };
+function mountAs(call: unknown, who: () => typeof ANA | null, now = () => Date.now()) {
+  const s = phoneSection(call as never, who, now);
+  document.body.append(s.element);
+  return s;
 }
+const mount = (call: unknown, now = () => Date.now()) => mountAs(call, () => ANA, now).element;
 const pairButton = (el: HTMLElement) => el.querySelector<HTMLButtonElement>("button.primary")!;
 
 // Fake timers throughout, so no section's watch outlives its test.
@@ -72,6 +74,118 @@ describe("Your phone", () => {
     pairButton(el).click();
     await flush();
     expect(state.pairs).toBe(1);
+  });
+
+  const whose = (el: HTMLElement) => el.querySelector(".phone-account")!.textContent;
+  const SAME = "To connect your iPhone to this Mac, log in on the phone with the same Yoke account as this Mac.";
+  const AS_ANA = "To connect your iPhone to this Mac, log in on the phone with the same Yoke account as this Mac: ana@example.com.";
+  const AS_SAM = "To connect your iPhone to this Mac, log in on the phone with the same Yoke account as this Mac: sam@example.com.";
+  const AS_PAIRED = "To connect your iPhone to this Mac, log in on the phone with the Yoke account that paired it. If that isn't the account signed in here, unpair all phones, then pair again.";
+  const BOTH = "To connect your iPhone to this Mac, sign in on both with the same Yoke account.";
+  const SAM = { user_id: "user_sam", email: "sam@example.com" };
+
+  it("says which account the phone needs, before a code, beside it and once paired", async () => {
+    const { call, state } = fake([]);
+    const el = mount(call);
+    expect(whose(el)).toBe(SAME);
+    await flush();
+    expect(whose(el)).toBe(AS_ANA);
+    pairButton(el).click();
+    await flush();
+    expect([!!el.querySelector("img.phone-qr"), whose(el)]).toEqual([true, AS_ANA]);
+    state.devices = [PHONE];
+    await vi.advanceTimersByTimeAsync(WATCH_MS);
+    expect([!!el.querySelector("img.phone-qr"), whose(el)]).toEqual([false, AS_ANA]);
+  });
+
+  it("names no address while signed out or with none on the account", async () => {
+    const { element } = mountAs(fake([]).call, () => ({ user_id: "user_ana", email: "" }));
+    await flush();
+    expect(whose(element)).toBe(SAME);
+    // Signed out, the phones of a pairing can't be listed either: that is no reason to unpair.
+    for (const phones of [[], [PHONE]]) {
+      const { call, state } = fake(phones);
+      state.listError = phones.length ? "signed out; sign in again" : null;
+      const { element } = mountAs(call, () => null);
+      await flush();
+      expect(whose(element)).toBe(BOTH);
+    }
+  });
+
+  it("names no address when the paired phones can't be listed, and says how to get out of another account's pairing", async () => {
+    const { call, state } = fake();
+    state.listError = "you don't have access to it";
+    const el = mount(call);
+    await flush();
+    expect(whose(el)).toBe(AS_PAIRED);
+    // Unpaired, the next code is this account's own.
+    state.listError = null;
+    unpairAll(el)!.click();
+    await flush();
+    expect(whose(el)).toBe(AS_ANA);
+  });
+
+  it("follows a sign-out and another account at once, and takes down the code made before", async () => {
+    const { call } = fake([]);
+    let who: typeof ANA | null = ANA;
+    const { element: el, redraw } = mountAs(call, () => who);
+    await flush();
+    pairButton(el).click();
+    await flush();
+    const code = el.querySelector("img.phone-qr");
+    // The app draws often: the same account leaves the code alone.
+    redraw();
+    expect([el.querySelector("img.phone-qr") === code, whose(el)]).toEqual([true, AS_ANA]);
+    who = null;
+    redraw();
+    expect([el.querySelector("img.phone-qr"), whose(el)]).toEqual([null, BOTH]);
+    await flush();
+    who = SAM;
+    redraw();
+    expect(whose(el)).toBe(SAME);
+    await flush();
+    expect(whose(el)).toBe(AS_SAM);
+  });
+
+  it("doesn't name the new account by a list read for the one before", async () => {
+    const { call, state } = fake();
+    let who = ANA;
+    let answer!: () => void;
+    let held = true;
+    const slow = vi.fn((cmd: string) => cmd === "phone_devices" && held
+      ? new Promise((r) => (answer = () => r({ paired: true, devices: [PHONE], error: null })))
+      : call(cmd));
+    const { element: el, redraw } = mountAs(slow, () => who);
+    who = SAM;
+    redraw();
+    held = false;
+    // Ana's pairing: Sam can't list its phones.
+    state.listError = "you don't have access to it";
+    const seen: (string | null)[] = [];
+    const watch = new MutationObserver(() => seen.push(whose(el)));
+    watch.observe(el, { childList: true });
+    answer();
+    await flush();
+    await flush();
+    watch.disconnect();
+    expect(whose(el)).toBe(AS_PAIRED);
+    expect(seen).not.toContain(AS_SAM);
+  });
+
+  it("takes down a code that comes after another account signed in", async () => {
+    const { call } = fake([]);
+    let who = ANA;
+    let give!: (p: unknown) => void;
+    const slow = vi.fn((cmd: string) => cmd === "phone_pair" ? new Promise((r) => (give = r)) : call(cmd));
+    const { element: el, redraw } = mountAs(slow, () => who);
+    await flush();
+    pairButton(el).click();
+    who = SAM;
+    redraw();
+    give({ link: LINK, svg: SVG });
+    await flush();
+    expect(el.querySelector("img.phone-qr")).toBeNull();
+    expect(pairButton(el).disabled).toBe(false);
   });
 
   it("hides the code and says so once the phone pairs", async () => {

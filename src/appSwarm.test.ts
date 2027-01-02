@@ -262,12 +262,15 @@ it("hands the window Kitchen's error as plain words, with Kitchen's own apart",a
 });
 
 it("leaves a project without agents usable, and checks it again only once it has a swarm",async()=>{
+ // A copy made after a reset isn't the one this file loaded, so all of it comes from one import.
+ vi.resetModules();
+ const {state,loadProjects,call}=await import("./app");
  const bare={...projects[0],id:"bare",kitchen:{host:"local",name:"no-swarm:bare"}}, led={...bare,kitchen:{host:"local",name:"p"}};
  let rows=[bare];
  invoke.mockImplementation(async(cmd:string)=>cmd==="list_projects"?rows:cmd==="ensure_project_swarms"?{projects:rows,ready:rows,failed:[],blocked:[],message:null}:cmd==="has_beads"?true:{kitchen_id:"",agents:[]});
  state.role="host";state.selected="bare";await loadProjects();
  expect(state.swarmFailures.has("bare")).toBe(false);expect(state.notice).toBeNull();
- await expect((await import("./app")).call("chat_send",{id:"bare"})).resolves.toBeTruthy();
+ await expect(call("chat_send",{id:"bare"})).resolves.toBeTruthy();
  const checks=()=>invoke.mock.calls.filter(([cmd])=>cmd==="ensure_project_swarms").length;
  const before=checks();await loadProjects();expect(checks()).toBe(before);
  rows=[led];await loadProjects();

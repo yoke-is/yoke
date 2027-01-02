@@ -255,9 +255,8 @@ fn name_key(name: &str) -> String {
     crate::mention::mention_key(&words.join(" "))
 }
 
-/// Whether a name can end between `before` and `after`: at a closing "_", as Markdown writes, and
-/// where the letters change script, as a handle does in src/thread.ts (`SCRIPTS`): "Fernさん".
-fn ends_name(before: &str, after: &str) -> bool {
+/// Whether `letters` are all of one script, as a handle's are in src/thread.ts (`SCRIPTS`).
+pub(super) fn one_script(letters: &str) -> bool {
     static ONE_SCRIPT: LazyLock<Regex> = LazyLock::new(|| {
         let scripts = "Latin Cyrillic Greek Armenian Georgian Hebrew Arabic Thaana Devanagari \
             Bengali Gurmukhi Gujarati Oriya Tamil Telugu Kannada Malayalam Sinhala Thai Lao \
@@ -265,6 +264,12 @@ fn ends_name(before: &str, after: &str) -> bool {
         let runs = scripts.replace(' ', r"}+|\p{scx=");
         Regex::new(&format!(r"^(?:\p{{scx={runs}}}+)$")).unwrap()
     });
+    ONE_SCRIPT.is_match(letters)
+}
+
+/// Whether a name can end between `before` and `after`: at a closing "_", as Markdown writes, and
+/// where the letters change script, as a handle does: "Fernさん".
+fn ends_name(before: &str, after: &str) -> bool {
     let rest = after.trim_start_matches('_');
     let next = rest.strip_prefix(['.', '-']).unwrap_or(rest).chars().next();
     let Some(next) = next.filter(|&c| c.is_alphanumeric() || c == '_' || is_combining_mark(c))
@@ -272,11 +277,10 @@ fn ends_name(before: &str, after: &str) -> bool {
         return true;
     };
     let last = before.chars().rfind(|&c| !is_combining_mark(c));
-    let one_script = |letters: String| ONE_SCRIPT.is_match(&letters);
     rest.len() == after.len()
         && next.is_alphabetic()
-        && one_script(next.into())
-        && last.is_some_and(|c| c.is_alphabetic() && !one_script(format!("{c}{next}")))
+        && one_script(&next.to_string())
+        && last.is_some_and(|c| c.is_alphabetic() && !one_script(&format!("{c}{next}")))
 }
 
 /// Where the name with key `key` ends in `rest`, when `rest` starts with all of it on one line.
@@ -333,7 +337,10 @@ fn given_route<'a>(
             .filter(|cook| given.get(**cook).is_some_and(|name| name_key(name) == key));
         // An agent that has left keeps its given name in the file.
         let Some(cook) = named.next() else { continue };
-        let own = |name: &str| name_key(name) == key;
+        let body = rest[end..].trim_start_matches('_');
+        // The closing "_" may be the last letter of someone's own name.
+        let whole = name_key(&rest[..rest.len() - body.len()]);
+        let own = |name: &str| [&key, &whole].contains(&&name_key(name));
         if projects
             .iter()
             .any(|p| own(chief(p)) || slug(&p.name) == key)
@@ -348,7 +355,7 @@ fn given_route<'a>(
             ));
         }
         let route = local_route(source, from.clone(), cook, false);
-        return Ok(Some((route, rest[end..].trim_start_matches('_'))));
+        return Ok(Some((route, body)));
     }
     Ok(None)
 }
@@ -3118,6 +3125,16 @@ mod tests {
         }
         let hawk = route(&rig.bridge, &source, &ask("@Hawk hello", false)).unwrap();
         assert!(hawk.to.session);
+        // Until someone's own name ends in "_", the "_" closes the given one.
+        assert_eq!(to("@Night_ hi").unwrap(), "cx-6");
+        crate::session_members::connect(&rig.bridge, &source, "Night_", "Ana").unwrap();
+        for (text, name) in [
+            ("@Night_ hi", "Night_"),
+            ("@Night_, hi", "Night_"),
+            ("@Night hi", "cx-6"),
+        ] {
+            assert_eq!(to(text).unwrap(), name, "{text}");
+        }
         for (text, why) in [
             (
                 "@Night Owl can you look?",
