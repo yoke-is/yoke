@@ -31,7 +31,8 @@ import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChat
 import { isSelectionBlock } from "../drag/selection";
 import { newChatPage, openNewChat } from "./newChat";
 import { channelName, channelPeople, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, movableTo, moveThread, openListed, revealChannel, showChannel, threadNamed, type PinnedMessage } from "./channelsPanel";
-import { channelOf, splitChannelTags } from "../channelsLogic";
+import { channelOf, channelTag, splitChannelTags } from "../channelsLogic";
+import { filedPosts } from "../filedPostLogic";
 import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
 import { hostOnlyLine } from "../channelsLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
@@ -2208,7 +2209,20 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   const named = new Set(filed.length ? t.replies.flatMap((r) => beadIdsIn(r.text, filed)) : []);
   const unnamed = filed.filter((id) => !named.has(id));
   if (t.answered && unnamed.length) {
-    f.append(h("div", { class: "working note filed" }, grouped ? `For ${name}, filed as ` : "Filed as ", ...unnamed.flatMap((id, i) => [i ? " " : "", beadChip(id, t.to)])));
+    const line = h("div", { class: "working note filed" }, grouped ? `For ${name}, filed as ` : "Filed as ", ...unnamed.flatMap((id, i) => [i ? " " : "", beadChip(id, t.to)]));
+    const explanations = () => t.to === p.id ? filedPosts(t, unnamed, chatTurns(p), channelsOf(p.id)) : [];
+    for (const post of read(explanations)) {
+      const tag = channelTag(post.channel.name);
+      const link = messagePill(`${post.id}#0`, key => {
+        if (!explanations().some(now => now.id === post.id)) { render(); return; }
+        showInChat(p.id, key);
+      });
+      link.classList.add("filed-post-link");
+      link.title = `${link.textContent}. Read the follow-up in ${tag}`;
+      link.setAttribute("aria-label", link.title);
+      line.append(` · Follow-up in ${tag} `, link);
+    }
+    f.append(line);
   }
   // How far the ask has got, from the tasks filed for it; a reply alone never says done.
   const marks = chat.beadMarks.get(t.to);
