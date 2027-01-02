@@ -7,20 +7,26 @@ import { kindOf } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
-import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, removeOwnerAgentQuestion, sortedOffers, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
+import { offerActions, offerLine, ownerAgentCounts, ownerAgentGroups, ownerAgentLine, removeOwnerAgentQuestion, sortedOffers, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
 import { avatar } from "../photos";
+import { countsBadge } from "./agentCounts";
 import { callOwner, isGuestIn, joinedIn } from "../role";
 import { hostOwnerAgents, removeOwnerAgent, stopOwnerAgent } from "../room";
 import { confirmDialog } from "./confirmDialog";
 import { spelled } from "../spelledName";
 import { kindIcon } from "./kindIcon";
 import { say } from "./listenButton";
+import { ChevronRight } from "lucide";
+import { icon } from "./icons";
+
+/** The Owner's agent whose row is open, showing the host's Stop and Remove; one at a time. */
+let opened: string | null = null;
 
 /** The list: the host's own from the room, an invited person's from what the host shared. */
 export function listedOwnerAgents(p: Project): SharedOwnerAgent[] {
   if (!isGuestIn(p.id)) return hostOwnerAgents(p);
   const st = state.status.get(p.id);
-  return st && typeof st === "object" && "agents" in st ? (st.owner_agents ?? []) : [];
+  return st && typeof st === "object" && st.owner_agents ? st.owner_agents : [];
 }
 
 /** This Mac's own agents offered to joined project `p`, and who this person is there; null
@@ -35,24 +41,26 @@ function mine(p: Project): { member: string; name: string; offers: OwnerOffer[] 
 export function ownerAgentsGroup(p: Project): HTMLElement | null {
   const own = mine(p);
   // The person's own group comes from their offers, which say more than the host's copy.
-  const groups = ownerAgentGroups(listedOwnerAgents(p).filter((a) => a.member !== own?.member));
+  const listed = listedOwnerAgents(p);
+  const groups = ownerAgentGroups(listed.filter((a) => a.member !== own?.member));
   if (!groups.length && !own) return null;
+  // Their own agents, from the host's copy, where this window has no offers (the web app).
+  const me = joinedIn(p.id)?.member;
   const host = !isGuestIn(p.id);
   return h(
     "section",
     { class: "owner-agents-group" },
-    h("h2", {}, "Admins' agents"),
     h(
       "ul",
       { class: "owner-agents" },
       ...(own
         ? [
-            h("li", { class: "owner-agents-head own", title: "Your own agents, on this Mac" }, avatar(own.name, null), h("span", { class: "owner-name" }, `${spelled(own.name)} (you)`)),
+            head(own.name, "Your agents", "Your own agents, on this Mac", listed.filter((a) => a.member === own.member), " own"),
             ...own.offers.map((o) => offerRow(p, o)),
           ]
         : []),
       ...groups.flatMap((g) => [
-        h("li", { class: "owner-agents-head", title: `${spelled(g.name)}'s own agents, on their Mac` }, avatar(g.name, null), h("span", { class: "owner-name" }, spelled(g.name))),
+        g.member === me ? head(g.name, "Your agents", "Your own agents, on your Mac", g.agents, " own") : head(g.name, g.heading, `${g.heading}, on their Mac`, g.agents),
         ...g.agents.map((a) => row(p, a, host)),
       ]),
     ),
@@ -82,11 +90,23 @@ function row(p: Project, a: SharedOwnerAgent, host: boolean): HTMLElement {
       withContext(ask, controlContext(`Remove ${a.name}, ${spelled(a.owner ?? "") || "an Admin"}'s agent, from ${p.name}`, p)),
     );
   }
+  const key = `owner-agent:${p.id}:${a.member}:${a.name}`;
+  const open = opened === key;
+  const mark = kind ? kindIcon(kind) : null;
+  const name = h("span", { class: "name" }, a.name);
+  // Only a row with something inside opens.
+  const caret = actions && focusKeyed(button([mark, icon(ChevronRight, 14), name], () => {
+    opened = open ? null : key;
+    render();
+  }, "caret"), key);
+  caret?.setAttribute("aria-expanded", String(open));
+  caret?.setAttribute("aria-label", `Details for ${a.name}`);
   return h(
     "li",
     { class: `owner-agent${a.waiting ? " waiting" : ""}` },
-    h("span", { class: "owner-agent-who" }, kind ? kindIcon(kind) : null, h("span", { class: "name" }, a.name), actions),
+    h("span", { class: "owner-agent-who" }, ...(caret ? [caret] : [mark, name])),
     h("span", { class: "note" }, ownerAgentLine(a)),
+    open && actions,
   );
 }
 
@@ -151,4 +171,9 @@ function offerRow(p: Project, o: OwnerOffer): HTMLElement {
     h("span", { class: "note" }, callOwner(offerLine(o), p.id)),
     said ? h("span", { class: `note owner-offer-said${said.failed ? " error" : ""}` }, said.text) : null,
   );
+}
+
+/** A person's heading over their agents, with the counts of `agents`. */
+function head(person: string, heading: string, title: string, agents: readonly SharedOwnerAgent[], own = ""): HTMLElement {
+  return h("li", { class: `owner-agents-head${own}`, title }, avatar(person, null), h("h2", { class: "owner-name" }, heading), countsBadge(ownerAgentCounts(agents)));
 }

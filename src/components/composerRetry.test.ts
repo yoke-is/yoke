@@ -58,11 +58,16 @@ describe("sending again after a failed send", () => {
     };
     const ids = () => call.mock.calls.filter(([c]) => c === "chat_send").map(([, a]) => (a as Record<string, unknown>).message);
 
+    const { onUsed } = await import("../called");
+    const count = vi.fn();
+    onUsed(count);
     failNext = 1;
     await send("Is the build out?");
+    expect(count).not.toHaveBeenCalled();
     // The words came back with the failure; sending them again is a retry of that press.
     expect(box().value).toBe("Is the build out?");
     await send();
+    expect(count.mock.calls, "only the one that went").toEqual([["message_sent"]]);
     const [first, retry] = ids();
     expect(first).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
     expect(retry).toBe(first);

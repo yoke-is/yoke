@@ -146,6 +146,22 @@ it("picks the shell tests that read the folder, or name a changed script from th
   expect(picked("src-tauri/src/lib.rs").shell).toEqual(["scripts/tests/ci.test.sh"]);
 });
 
+it("picks the script tests that go through every workflow or action when one changes", () => {
+  const files: Record<string, string> = {
+    ".github/workflows/ci.yml": "", ".github/workflows/new.yml": "", ".github/workflows/README.md": "",
+    ".github/actions/deps/action.yml": "", ".github/actions/other/action.yml": "",
+    "scripts/tests/pins.test.sh": "for f in .github/workflows/*.yml; do cat $f; done",
+    "scripts/tests/actions.test.sh": "for file in .github/workflows/*.yml .github/actions/*/action.yml; do cat $file; done",
+    "scripts/tests/gate.test.sh": "grep gate .github/workflows/ci.yml",
+    "scripts/tests/other.test.sh": "echo hi",
+  };
+  const on = (f: string) => { const { shell, untested } = pick(Object.keys(files), (g: string) => files[g] ?? "", [f]); return { shell, untested }; };
+  expect(on(".github/workflows/new.yml")).toEqual({ shell: ["scripts/tests/pins.test.sh", "scripts/tests/actions.test.sh"], untested: [] });
+  expect(on(".github/workflows/ci.yml")).toEqual({ shell: ["scripts/tests/pins.test.sh", "scripts/tests/actions.test.sh", "scripts/tests/gate.test.sh"], untested: [] });
+  expect(on(".github/actions/deps/action.yml")).toEqual({ shell: ["scripts/tests/actions.test.sh"], untested: [] });
+  expect(on(".github/workflows/README.md")).toEqual({ shell: [], untested: [".github/workflows/README.md"] });
+});
+
 it("picks a changed integration test by itself, but not a file in a folder beside it", () => {
   expect(picked("src-tauri/tests/node.rs", "src-tauri/tests/common/mod.rs", "src-tauri/tests/fixtures/sums")).toMatchObject({
     rust: [], integration: ["src-tauri/tests/node.rs"], untested: ["src-tauri/tests/common/mod.rs", "src-tauri/tests/fixtures/sums"],
@@ -203,9 +219,82 @@ describe("the browser checks a change may break", () => {
   it("don't use a file they name only in a comment or a label, or one with the same name in another folder", () => {
     for (const f of ["src/noted.ts", "AGENTS.md", "src/room.ts", "web/app.ts"]) expect(found("", f), f).toEqual([]);
   });
+  it("include one that finds a control on a changed line by a pattern", () => {
+    checks["dev/pattern.check.mjs"] = `${opens} page.getByRole('button', { name: /^Open the box/ });`;
+    expect(found(diffOf("src/side.ts", '-  button("Open the box…")', '+  ready ? button("Open the box…") : null'))).toEqual([{ check: "dev/pattern.check.mjs", why: ["/^Open the box/"] }]);
+  });
+  it("that still name a label or class the change took out of src/ are told apart, whatever way they name it", () => {
+    const pressing: Record<string, string> = {
+      "src/side.ts": 'button("Zap", open, "zap-row"); button("Undo the box"); const drawer = 1; say("Open the drawer"); // drawer\nel.classList.add("sheet"); h("i", { class: `row ${on ? "lit" : ""}` });',
+      "src/side.css": ".drawer { color: red }",
+      "src/side.test.ts": 'getByText("Zip it all"); // zip-row',
+      "dev/whole.check.mjs": "page.getByText('Zip it all');",
+      "dev/part.check.mjs": "page.getByRole('button', { name: 'Zip it' });",
+      "dev/pattern.check.mjs": "page.getByRole('button', { name: /^zip/i });",
+      "dev/kept.check.mjs": "page.getByText('Zap'); page.getByText('Undo the box'); page.getByText(/the box/); page.getByText('Undo'); page.locator('.sheet .lit'); // Zip it all",
+      "dev/odd.check.mjs": "page.getByText(/[^/]+ it all$/); page.getByText(/(?<bad/); page.locator('.drawer');",
+      "scripts/check-first-run.mjs": "page.locator('.zip-row');",
+      "scripts/check-web-build.test.mjs": "page.locator('.zip-row');",
+      "scripts/screenshots/release-scenes.mjs": "page.getByLabel('Zip it all');",
+      ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [`dev/many${n}.check.mjs`, "page.getByText('Zip it all');"])),
+    };
+    const diff = diffOf("src/side.ts", '-button("Zip it all", open, "zip-row"); button("Undo the box"); button("Open the box"); h("i", { class: "drawer sheet lit" });', '+button("Zap", open, "zap-row"); button("Undo the box");');
+    const named = left(pressing, diff, ["src/side.ts", "dev/whole.check.mjs"]);
+    expect(named.filter(({ check }) => !check.startsWith("dev/many"))).toEqual([
+      { check: "dev/whole.check.mjs", why: ["Zip it all"] },
+      { check: "dev/part.check.mjs", why: ["Zip it"] },
+      { check: "dev/pattern.check.mjs", why: ["/^zip/i"] },
+      { check: "dev/odd.check.mjs", why: [".drawer", "/[^/]+ it all$/"] },
+      { check: "scripts/check-first-run.mjs", why: [".zip-row"] },
+      { check: "scripts/screenshots/release-scenes.mjs", why: ["Zip it all"] },
+    ]);
+    expect(named).toHaveLength(14);
+  });
+  const left = (texts: Record<string, string>, diff: string, changed: string[] = [], sinceFork = diff) => pick(Object.keys(texts), (f: string) => texts[f] ?? "", changed, diff, sinceFork).leftBehind;
+  it("are found by a label inside a selector", () => {
+    const by = ['.box button:has-text("Send it")', 'button:text-is("Send it")', "text=Send it", ".box >> text=Send it", '[title="Send it"]', '[placeholder^="Send"]', '[aria-label$="end it"]'];
+    const texts = { "src/side.ts": 'button("Post"); button("Keep it");', "dev/kept.check.mjs": `page.locator('button:has-text("Keep it")');`, ...Object.fromEntries(by.map((selector, n) => [`dev/by${n}.check.mjs`, `page.locator('${selector}');`])) };
+    const why = ["Send it", "Send it", "Send it", "Send it", "Send it", "Send", "end it"].map((label, n) => ({ check: `dev/by${n}.check.mjs`, why: [label] }));
+    expect(left(texts, diffOf("src/side.ts", '-button("Send it"); button("Keep it");', '+button("Post"); button("Keep it");'))).toEqual(why);
+  });
+  it("aren't those of a class whose style alone was edited, or that the code builds from a value", () => {
+    const texts = { "src/side.ts": 'h("i", { class: `count count-${color}` });', "src/side.css": ".html-only { color: blue }", "dev/a.check.mjs": "page.locator('.count-red'); page.locator('.html-only'); page.locator('.really-gone');" };
+    expect(left(texts, diffOf("src/side.css", "-.count-red { color: red }", "-.html-only { color: red }", "+.html-only { color: blue }", "-.really-gone { color: red }"))).toEqual([{ check: "dev/a.check.mjs", why: [".really-gone"] }]);
+  });
+  it("include a changed one that names what the branch took away, though main had only just added it", () => {
+    const texts = { "src/side.ts": 'button("Post");', "dev/a.check.mjs": "page.getByText('Send it');" };
+    expect(left(texts, diffOf("src/side.ts", '-button("Send it");', '+button("Post");'), ["dev/a.check.mjs"], "")).toEqual([{ check: "dev/a.check.mjs", why: ["Send it"] }]);
+  });
+  it("include one whose class the code wrote out in full, though it builds something else that starts the same", () => {
+    const texts = { "src/side.ts": 'h("nav", { class: "trail", "data-key": `page-${name}` });', "dev/a.check.mjs": "page.locator('.page-breadcrumb');" };
+    expect(left(texts, diffOf("src/side.ts", '-h("nav", { class: "page-breadcrumb" });'))).toEqual([{ check: "dev/a.check.mjs", why: [".page-breadcrumb"] }]);
+  });
+  it("read a label whole, with the apostrophe or bracket in it", () => {
+    const texts = { "src/side.ts": 'button("What else");', "dev/a.check.mjs": `page.locator('[aria-label="What\\'s new (all)"]');` };
+    expect(left(texts, diffOf("src/side.ts", '-button("What\'s new (all)");'))).toEqual([{ check: "dev/a.check.mjs", why: ["What's new (all)"] }]);
+  });
+  it("include one whose label was removed between the ends of two longer texts", () => {
+    const texts = { "src/side.ts": "", "dev/a.check.mjs": "page.getByText('Send it');" };
+    expect(left(texts, diffOf("src/side.ts", "-end of one`);", '-button("Send it");', "-say(`start of another"))).toEqual([{ check: "dev/a.check.mjs", why: ["Send it"] }]);
+  });
+  it("aren't those whose label is still there after an odd quote, or in text over two lines", () => {
+    const texts = { "src/side.ts": 'say(`Two\nlines`);\nconst odd = /`/;\nbutton("Send it", open, "send-row");\nsay(`done`);', "dev/a.check.mjs": "page.getByText('Send it'); page.locator('.send-row'); page.getByText(/^Two/);" };
+    expect(left(texts, diffOf("src/side.ts", '-if (old) button("Send it", open, "send-row"); say("Two lines");', '+button("Send it", open, "send-row");'))).toEqual([]);
+  });
+  it("leave out scripts that open no browser", () => {
+    expect(left({ "src/side.ts": "", "scripts/check-web-build.mjs": "say('Send it');" }, diffOf("src/side.ts", '-button("Send it");'))).toEqual([]);
+  });
   it("come with the command that runs each", () => {
+    expect(checkCommand("scripts/screenshots/release-scenes.mjs", "export const SCENES = {};")).toBe('python3 scripts/check-ui.py --timeout 900 -- node scripts/screenshots/release-features.mjs --all --out "$(mktemp -d)"');
     expect(checkCommand("dev/a.check.mjs", opens)).toBe("python3 scripts/check-ui.py -- node dev/a.check.mjs");
     expect(checkCommand("dev/a.check.mjs", `// python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs OUT\n${opens} process.argv[2]`)).toBe('python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs "$(mktemp -d)"');
+    expect(checkCommand("dev/a.check.mjs", `${opens} page.screenshot({ path: process.argv[2] })`)).toBe('python3 scripts/check-ui.py -- node dev/a.check.mjs "$(mktemp -d)/shot.png"');
+    const ci = "run: python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs\nrun: python3 scripts/check-ui.py --timeout 900 -- node dev/b.check.mjs";
+    expect(checkCommand("dev/a.check.mjs", opens, ci)).toBe("python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs");
+    expect(checkCommand("dev/a.check.mjs", `// python3 scripts/check-ui.py --timeout 400 -- node dev/a.check.mjs\n${opens}`, ci)).toContain("--timeout 400 ");
+    // Its first argument isn't a folder, so it gets none.
+    for (const takes of ["[ID...]", "[chromium|webkit]"]) expect(checkCommand("dev/a.check.mjs", `// python3 scripts/check-ui.py -- node dev/a.check.mjs ${takes}\n${opens} process.argv[2]`)).toBe("python3 scripts/check-ui.py -- node dev/a.check.mjs");
+    for (const takes of ["OUT_DIR [chromium|webkit]", "[OUT_DIR] [chromium|webkit]"]) expect(checkCommand("dev/a.check.mjs", `// python3 scripts/check-ui.py -- node dev/a.check.mjs ${takes}\n${opens} process.argv[2]`)).toBe('python3 scripts/check-ui.py -- node dev/a.check.mjs "$(mktemp -d)"');
     for (const setup of ["// npm run build:web &&", "// PAGE_FIXTURE=...", "const out = process.env.VOICE_SHOTS; //"]) expect(checkCommand("dev/a.check.mjs", `${setup} check-ui.py\n${opens}`)).toBe("see the top of dev/a.check.mjs for how to run it");
   });
 });
@@ -427,6 +516,23 @@ describe("on a real checkout", () => {
     expect(run(["--ui", "--rust"]).stdout).toContain("npm run test:affected -- --ui --rust --anyway --base main\n");
   }, 60_000);
 
+  it("names the slow tests of the changed files after a run that passed, without failing it", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"cp slow.json $YOKE_SLOW_TESTS; exit ${UI_STATUS:-0} #"}}' });
+    const run = (env = {}) => spawnSync("node", [script, "--base", "main", "--ui"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv(env) });
+    const slow = [{ file: "src/price.test.ts", name: "price > waits", ms: 8240 }, { file: "src/cart.test.ts", name: "cart", ms: 7000 }];
+    write(dir, { "src/price.test.ts": 'import { price } from "./price"; //', "slow.json": JSON.stringify(slow) });
+    mkdirSync(join(dir, "node_modules"));
+    const good = run();
+    expect(good.stdout).toContain("\n  src/price.test.ts: price > waits (8.2 s)\n    npx vitest run src/price.test.ts --testTimeout=5000\n");
+    expect(good.stdout.indexOf("8.2 s")).toBeGreaterThan(good.stdout.indexOf("The UI tests picked passed"));
+    expect(good.stdout).not.toContain("--testTimeout=5000\n  src/cart");
+    expect(good.stdout).not.toContain("(7.0 s)");
+    expect(good.status).toBe(0);
+    const bad = run({ UI_STATUS: "1" });
+    expect(bad.status).toBe(1);
+    expect(bad.stdout).not.toContain("8.2 s");
+  }, 60_000);
+
   it("doesn't take a node_modules link to a file for installed packages", () => {
     const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "helper/node-modules": "#!/bin/sh\n" });
     symlinkSync(join(dir, "helper/node-modules"), join(dir, "node_modules"));
@@ -626,10 +732,37 @@ describe("on a real checkout", () => {
   it("names at most six browser checks, and how many more there are", () => {
     const dir = checkout({ "src/side.ts": 'button("share-badge");\n', ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map((n) => [`dev/side${n}.check.mjs`, "process.env.YOKE_MOCK_URL; page.locator('.share-badge');"])) });
     expect(list(dir).stdout).not.toContain("Browser checks");
-    write(dir, { "src/side.ts": "" });
+    write(dir, { "src/side.ts": 'button("share-badge", open);\n' });
     const { stdout } = list(dir);
     expect(stdout.match(/^  \.share-badge: python3 scripts\/check-ui\.py -- node dev\/side\d\.check\.mjs$/gm)).toHaveLength(6);
-    expect(stdout).toContain("(1 more share less with it)");
+    expect(stdout).toContain("(1 more share less with it: side7)");
+    write(dir, { ".github/workflows/ci.yml": "run: node dev/side7.check.mjs" });
+    expect(list(dir).stdout).toContain("-- node dev/side7.check.mjs  (CI runs it)");
+  });
+  it("names every check that presses a button the branch took away, with the command, and none twice", () => {
+    const presses = (name: string) => `process.env.YOKE_MOCK_URL; page.getByRole('button', { name: '${name}' }).click();`;
+    const numbers = [1, 2, 3, 4, 5, 6, 7];
+    const dir = checkout({ "src/side.ts": 'button("Zap it all");\n', "src/assets/notes.json": '{ "alt": "Old notes" }', "dev/notes.check.mjs": presses("Old notes"), "scripts/check-first-run.mjs": presses("Zap it all"), ...Object.fromEntries(numbers.map((n) => [`dev/zap${n}.check.mjs`, presses("Zap it all")])) });
+    write(dir, { "src/side.ts": 'button("Begin");\n', "src/assets/notes.json": '{ "alt": "New notes" }' });
+    const { stdout } = list(dir);
+    expect(stdout).toContain("  scripts/check-first-run.mjs names Zap it all: python3 scripts/check-ui.py -- node scripts/check-first-run.mjs\n");
+    for (const n of numbers) expect(stdout.split(`node dev/zap${n}.check.mjs`)).toHaveLength(2);
+    expect(stdout).not.toContain("that use or name what you did");
+    expect(stdout).not.toContain("dev/notes.check.mjs");
+  });
+  it("after merging main, names the branch's own check that presses a button main took away", () => {
+    const dir = checkout({ "src/side.ts": 'button("Zap it all");\n' });
+    const commit = (message: string, files: Record<string, string>) => { write(dir, files); git(dir, "add", "-A"); git(dir, "commit", "-q", "-m", message); };
+    commit("own", { "dev/zap.check.mjs": "process.env.YOKE_MOCK_URL; page.getByText('Zap it all');" });
+    git(dir, "switch", "-q", "main");
+    commit("main moves on", { "src/side.ts": 'button("Begin");\n', "dev/old.check.mjs": "page.getByText('Zap it all');" });
+    git(dir, "switch", "-q", "work");
+    expect(list(dir).stdout).not.toContain("no longer has");
+    git(dir, "merge", "-q", "--no-commit", "--no-ff", "main");
+    expect(list(dir).stdout).toContain("dev/zap.check.mjs names Zap it all:");
+    git(dir, "commit", "-q", "--no-edit");
+    expect(list(dir).stdout).toContain("dev/zap.check.mjs names Zap it all:");
+    expect(list(dir).stdout).not.toContain("dev/old.check.mjs");
   });
 
   it("stops, and says what to do, when there is nothing to compare with", () => {

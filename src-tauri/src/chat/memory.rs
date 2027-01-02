@@ -405,6 +405,9 @@ mod tests {
         assert_eq!(posted, 0, "a request after a waiting one was carried out");
         assert!(out.join("claimed/memory.a1.md").exists());
         assert!(out.join("claimed/memory.a2.md").exists());
+        let held = |file: &str| fs::read_to_string(out.join("claimed").join(file)).unwrap();
+        assert!(held("memory.a1.md.held").starts_with("Yoke hasn't finished with this: "));
+        assert!(held("memory.a2.md.held").contains("behind an earlier one"));
     }
 
     #[test]

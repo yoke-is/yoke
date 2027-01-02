@@ -124,15 +124,14 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
     if (adders.get(String(a.item)) !== "member") throw { kind: "invalid", message: "A Team lead can't change or remove what an Admin or the owner added" };
   }
   if (g?.access === "viewer" && cmd === "library_add") throw { kind: "invalid", message: "Viewers can only look." };
-  // The room's add carries no card: an invited person's that names one is refused, as add_ask does.
-  if (g && cmd === "library_add" && (a.item as { card?: string }).card) throw { kind: "invalid", message: "Files go on a card from the project owner's Mac only." };
   switch (cmd) {
     case "library_list":
       return shelf.map((s) => s.item).sort((x, y) => y.added_at - x.added_at);
     case "library_add": {
-      const n = a.item as { kind: LibraryItem["kind"]; title?: string; mime?: string; data?: string; text?: string; url?: string; card?: string };
+      const n = a.item as { kind: LibraryItem["kind"]; title?: string; mime?: string; data?: string; text?: string; url?: string; card?: string; follows?: string };
+      if (n.follows !== undefined && !shelf.some((s) => s.item.id === n.follows)) throw { kind: "invalid", message: "The item this follows up isn't in the Library any more. Add it without the link." };
       const itemId = demoId(100 + ++seq);
-      const base = { id: itemId, kind: n.kind, added_by: g?.name ?? "AD", added_at: Date.now(), host_added: !g, ...(n.card ? { card: n.card } : {}) };
+      const base = { id: itemId, kind: n.kind, added_by: g?.name ?? "AD", added_at: Date.now(), host_added: !g, ...(n.card ? { card: n.card } : {}), ...(n.follows ? { follows: n.follows } : {}) };
       let s: Stored;
       if (n.kind === "url") {
         if (!/^https?:\/\/[^/\s]/.test(n.url ?? "")) throw { kind: "invalid", message: "Add a web address that starts with http:// or https://." };

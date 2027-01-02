@@ -53,6 +53,13 @@ describe("a message to one of this person's own agents", () => {
     expect(agentAskRow(p, from).who).toBe("DROdio → @finch");
   });
 
+  it("draws a picture it carries instead of the picture's code", async () => {
+    app.state.joined = [view("r", ask("a1", { text: "Match this\n![Main chat](data:image/png;base64,iVBORw0KGgo=)" }))];
+    const [card] = await cards();
+    expect(card.querySelector(".question")!.textContent).toBe("Match thisMain chat");
+    expect(card.querySelector("img")!.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+  });
+
   for (const [name, yes] of [["Approve", true], ["Deny", false]] as const) {
     it(`${name} goes once, and the card leaves when it is answered`, async () => {
       const [, card] = await cards();

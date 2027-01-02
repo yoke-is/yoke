@@ -1,3 +1,4 @@
+import { appModals } from "./modal";
 // What's new's body: the release notes in their sections, and above each bullet that names one,
 // its demo, as wide as the dialog. A click enlarges it, over the dialog, with the bullet's words
 // under it. A real capture's notes walk through the picture, one step card at a time.
@@ -13,7 +14,8 @@ import { demo } from "./whatsNewDemos";
 /** `version` is the release the notes are for: a bullet shows a real capture only in its own release. */
 export function releaseNotes(notes: string, version?: string, captures: Captures = BUNDLED_CAPTURES): HTMLElement[] {
   return notesParts(notes).flatMap((part) => {
-    const body = markdown(part.body);
+    // No project is behind these notes, so a pull request's pill would have nowhere to read its state.
+    const body = markdown(part.body, undefined, undefined, "", undefined, null, undefined, false, "", false);
     for (const block of body) {
       for (const [li, id] of takeMarks(block)) {
         const capture = captureFor(captures, version, id);
@@ -109,7 +111,7 @@ function openDemo(scene: HTMLElement, words: HTMLElement, back: HTMLElement, ste
 /** Tab goes round the enlarged demo's controls, also from the page's body (a click on the picture
  *  puts focus there); a dialog opened above it keeps its own Tab. */
 function keepTabIn(el: HTMLElement, e: KeyboardEvent) {
-  const top = [...document.querySelectorAll('[aria-modal="true"], dialog[open]')].at(-1);
+  const top = appModals('[aria-modal="true"], dialog[open]').at(-1);
   if (!top || !el.contains(top)) return;
   const stops = [...el.querySelectorAll<HTMLElement>("button:not(:disabled), a[href]")];
   const at = stops.indexOf(document.activeElement as HTMLElement);

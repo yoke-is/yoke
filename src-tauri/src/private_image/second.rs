@@ -5,7 +5,8 @@
 //! [`KEPT_DAYS`] and only then deleted.
 
 use super::move_in::{close_unforced, copy_until, differs, Copied, Source, Step, FILES, INCOMING};
-use super::{check_mark, close, flush_names, settled, there, unmount, Disk, Keys, Place, State};
+use super::{check_mark, close, flush_names, outlast_macos, settled, there, unmount};
+use super::{Disk, Keys, Place, State};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -156,7 +157,8 @@ pub fn drop_second(
 
     let _second = second.hold()?;
     settled(&second, keys, disk)?;
-    unmount(&second, disk, &second.bundle, false)
+    // Not `close_unforced`, which takes the hold that has to last until the copy is gone.
+    outlast_macos(disk, || unmount(&second, disk, &second.bundle, false))
         .map_err(|e| format!("the second copy couldn't be closed: {e:?}"))?;
     // Last before anything goes, so it is about the key as it is now.
     let Some(key) = keys.get(&place.id()?)? else {

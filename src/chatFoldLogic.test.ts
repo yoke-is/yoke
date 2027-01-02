@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { foldLabel, foldReplies, routine } from "./chatFoldLogic";
+import { foldLabel, foldPosts, foldReplies, postFolds, routine } from "./chatFoldLogic";
 import { turns, type ChatEvent, type ReplyPart } from "./thread";
 
 const progress = (text: string, n = 0): ReplyPart => ({ key: `reply|t|t.${n}.md`, at: n, text, isFinal: false });
+const picture = (caption: string) => `![${caption}](data:image/png;base64,iVBORw0KGgo=)`;
 const final = (text: string, n = 9): ReplyPart => ({ key: `reply|t|t.md`, at: n, text, isFinal: true });
 
 describe("routine", () => {
@@ -16,6 +17,10 @@ describe("routine", () => {
     expect(routine(final("Done: the page is live."))).toBe(false);
     expect(routine({ ...progress("Picked up."), note: true })).toBe(false);
     expect(routine({ ...progress("Reading it."), review: { note: "tone", original: "Reading" } })).toBe(false);
+  });
+
+  it("never folds the front line's first word on a message", () => {
+    expect(routine({ ...progress("Passing it to a researcher."), front: true })).toBe(false);
   });
 
   it("never folds a question, a mention, a blocker or an approval", () => {
@@ -58,6 +63,15 @@ describe("routine", () => {
       expect(routine(progress(text))).toBe(false);
     });
 
+  it("never folds an update whose picture is captioned as an option", () => {
+    for (const caption of ["Option A", "B: Dark header", "(C) Wide"]) expect(routine(progress(`Two looks so far.\n\n${picture(caption)}`)), caption).toBe(false);
+  });
+
+  it("folds one whose picture is no option, or that only quotes or shows the code of one", () => {
+    for (const text of [picture("The pricing page"), picture("Option A vs Option B"), picture(""), `> ${picture("Option A")}`, `\`\`\`\n${picture("Option A")}\n\`\`\``, "Drew Option A."])
+      expect(routine(progress(text)), text).toBe(true);
+  });
+
   it("never folds a line Yoke marked for the person", () => {
     expect(routine(progress("<!-- yoke:needs-answer -->\nPick one."))).toBe(false);
     expect(routine(progress("<!-- yoke:urgent -->\nThe site is down."))).toBe(false);
@@ -80,6 +94,11 @@ describe("foldReplies", () => {
     expect(foldReplies([progress("Reading.", 0), final("Done.", 1)])).toEqual([{ kind: "fold", at: [0] }, { kind: "reply", at: 1 }]);
     expect(foldReplies([progress("Reading.", 0)])).toEqual([{ kind: "reply", at: 0 }]);
     expect(foldReplies([progress("Reading.", 0), progress("Writing.", 1)])).toEqual([{ kind: "reply", at: 0 }, { kind: "reply", at: 1 }]);
+  });
+
+  it("leaves option pictures in view once the answer is in, and folds the other updates", () => {
+    const replies = [progress("Reading.", 0), progress(picture("Option A"), 1), progress(picture("Option B"), 2), progress("Checking.", 3), final("Which do you prefer?", 4)];
+    expect(foldReplies(replies)).toEqual([{ kind: "fold", at: [0] }, { kind: "reply", at: 1 }, { kind: "reply", at: 2 }, { kind: "fold", at: [3] }, { kind: "reply", at: 4 }]);
   });
 
   it("leaves a question among the updates in view, folding the runs either side of it apart", () => {
@@ -143,5 +162,56 @@ describe("foldLabel", () => {
   it("counts the updates and names each sender once", () => {
     expect(foldLabel(["AD", "AD"])).toBe("2 agent updates · AD");
     expect(foldLabel(["AD", "Atlas", "AD"])).toBe("3 agent updates · AD, Atlas");
+  });
+});
+
+describe("postFolds", () => {
+  const folds = (text: string, settled = false) => postFolds(final(text), settled);
+
+  it("folds plain news, whatever words its later lines hold", () => {
+    expect(folds("Version 0.1.32 is out.")).toBe(true);
+    expect(folds("Version 0.1.32 is out.\n\nIt fixes the error that made sign-in fail.")).toBe(true);
+  });
+
+  it("folds what its agent marked quiet, unless a reviewer objected", () => {
+    expect(folds("<!-- yoke:quiet -->\nThree checks failed and passed again.")).toBe(true);
+    expect(folds("<!-- yoke:quiet -->\n_Reviewer objected: the price is wrong_")).toBe(false);
+    // Quiet is its agent's word that nobody needs to see it, whoever it names.
+    expect(folds("<!-- yoke:quiet -->\nHanded the logo to @Priya.")).toBe(true);
+  });
+
+  it("keeps what has something to press, also once quiet or settled: a picture offered as an option, a time to add to a calendar, a decision to change", () => {
+    for (const post of [`Two looks so far.\n\n${picture("Option A")}`, "Talk again on Wednesday.\n\n<!-- yoke:meet start=2026-12-30T15:00 zone=America/Los_Angeles minutes=30 Talk again -->", "Unblocked task-ab12: I decided to keep the old logo."])
+      for (const [mark, settled] of [["", false], ["<!-- yoke:quiet -->\n", false], ["<!-- yoke:needs-answer -->\n", true]] as const) expect(folds(mark + post, settled), mark + post).toBe(false);
+    expect(folds(`Version 0.1.32 is out.\n\n${picture("The pricing page")}`)).toBe(true);
+  });
+
+  it("folds a question only once it is settled", () => {
+    const ask = "<!-- yoke:needs-answer -->\nMonthly or yearly pricing?";
+    expect(folds(ask)).toBe(false);
+    expect(folds(ask, true)).toBe(true);
+  });
+
+  it("keeps what is urgent, asks, @-mentions someone or opens with trouble", () => {
+    for (const text of ["<!-- yoke:urgent -->\nThe site is down.", "The page is up.\n\nShall I share it?", "The page is up, @Priya.", "The deploy failed.\n\nI put the old one back.", "\nBlocked on the staging key.", "\u4ed6\u306e\u6848\u3082\u898b\u307e\u3059\u304b\uff1f\u3069\u3046\u305e", "The release is built.\n\nPlease look it over before Friday.", "The release is built.\n\nIt goes out on your approval.", "The page is ready.\n\nI need your review before it goes out.", "The page is ready.\n\nThis needs your sign-off.", "The page is ready.\n\nIt ships on your go ahead.", "The page is ready.\n\nIt ships on your sign off.", "The page is ready.\n\nI need your feedback.", "The page is ready.\n\nWaiting on your list.", "The page is ready.\n\nAwaiting your feedback."]) expect(folds(text), text).toBe(false);
+  });
+});
+
+describe("foldPosts", () => {
+  /** Lowercase: a post that folds; uppercase: one that stays; a dot: anything else. */
+  const cut = (rows: string) => foldPosts([...rows], (r) => (r === "." ? undefined : r === r.toLowerCase())).map((x) => (Array.isArray(x) ? `(${x.join("")})` : x)).join("");
+
+  it("folds the posts before the newest of each run", () => {
+    expect(cut("abc.d.ef")).toBe("(ab)c.d.(e)f");
+  });
+
+  it("keeps one that stays in its place, between the folds around it", () => {
+    expect(cut("abCde")).toBe("(ab)C(d)e");
+    expect(cut("abC")).toBe("(ab)C");
+  });
+
+  it("leaves a thread with no posts alone", () => {
+    expect(cut("..")).toBe("..");
+    expect(cut("")).toBe("");
   });
 });

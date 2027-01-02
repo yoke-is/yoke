@@ -2,8 +2,9 @@
 // one conversation open beside the project. The Rust side (dm.rs) keeps and counts them.
 import { call, render, state } from "./app";
 import { chat } from "./chat";
-import { sameList, type DmList, type DmThread } from "./dmLogic";
+import { picturesOf, sameList, sameThread, withPictures, type DmList, type DmThread } from "./dmLogic";
 import { plainSentence } from "./logic";
+import { NO_NAME } from "./peopleMentionLogic";
 import { SOON } from "./renderSoon";
 import { isGuestIn, joinedIn } from "./role";
 import { roomMembers } from "./room";
@@ -84,18 +85,24 @@ async function readThread(): Promise<void> {
   if (!open) return;
   const at = { ...open };
   const key = keyOf(at);
+  // As held when asking: the conversation may be closed and reopened before the answer.
+  const had = picturesOf(thread?.key === key ? thread.got : null);
   try {
-    const got = await call<DmThread>("dm_conversation", { id: at.project, with: at.with });
+    const read = await call<DmThread>("dm_conversation", { id: at.project, with: at.with, have: [...had.keys()] });
     if (!open || keyOf(open) !== key) return;
-    const was = thread?.key === key ? JSON.stringify(thread.got) : null;
+    const got = withPictures(read, had);
+    const was = thread?.key === key ? thread.got : null;
     thread = { key, got, error: null };
-    if (was !== JSON.stringify(got)) render();
+    if (!was || !sameThread(was, got)) render();
   } catch (e) {
     if (!open || keyOf(open) !== key) return;
     thread = { key, got: thread?.key === key ? thread.got : null, error: plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't read this conversation." }) };
     render();
   }
 }
+
+/** What was said with `other` in `project`, whichever conversation is open. */
+export const readDm = (project: string, other: string): Promise<DmThread> => call<DmThread>("dm_conversation", { id: project, with: other, have: [] });
 
 /** Read every shared project's conversations now, and the open one; the rest of the window draws
  *  from what was last read. */
@@ -206,8 +213,11 @@ export async function unforgetDm(): Promise<string | null> {
 /** This person has seen the open conversation up to `at` (a message's `when`); false when that
  *  couldn't be saved, so it is tried again. */
 export async function markDmRead(at: number): Promise<boolean> {
-  if (!open) return false;
-  const { project, with: other } = open;
+  return open ? markReadWith(open.project, open.with, at) : false;
+}
+
+/** The same for the conversation with `other` in `project`, whichever is open. */
+export async function markReadWith(project: string, other: string, at: number): Promise<boolean> {
   try {
     await call("dm_read", { id: project, with: other, at });
   } catch {
@@ -227,6 +237,9 @@ export function dmName(p: string, member: string): string {
     if (m?.name.trim()) return spelled(m.name.trim());
   }
   if (isGuestIn(p) && joinedIn(p)?.host_id === member) return spelled(joinedIn(p)?.host?.name.trim() ?? "") || "The owner";
+  // The host sends the names of the people in a person's groups; an id or NO_NAME is no name.
+  const now = isGuestIn(p) ? joinedIn(p)?.channels?.names?.[member]?.trim() : undefined;
+  if (now && now !== member && now !== NO_NAME) return spelled(now);
   // An invited person knows the others by the names on their messages.
   const events = chat.threads.get(p) ?? [];
   for (let i = events.length - 1; i >= 0; i--) {

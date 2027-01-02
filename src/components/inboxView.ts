@@ -1,41 +1,50 @@
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { conciergeName } from "../agentLogic";
 import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent, projectLabel } from "../logic";
 import { stripMarkers, turns as turnsOf, type ChatEvent } from "../thread";
-import { firstLine, REF_LINE } from "../attention";
+import { firstLine, isPictureLine, NEEDS_ANSWER, REF_LINE } from "../attention";
 import { hostOnlyMark } from "../imessageLogic";
 import { ownHandles, selfHandles, showAnswerInChat, showInChat } from "./chatView";
 import { browserStore, markOpened, mentionMarks, openedIn, withMentionMarks } from "../mentionMarksLogic";
 import { agentChatLogOpen } from "./agentChatLogPanel";
 import { isGuestIn, ownProjects, viewerIn } from "../role";
-import { markSupportRead, openSupportConversation, unreadSupportMessages } from "../supportDm";
+import { blockedSupport, markSupportRead, openSupportConversation, unreadSupportMessages } from "../supportDm";
 import { clearForSupport } from "./supportDmPanel";
 import type { SupportInboxItem } from "../supportDmLogic";
 import { landOn, openBead } from "../board";
 import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
 import { dmLists, dmName, openDm, refreshDms } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
+import { showNotice } from "../app";
+import { markTicketsRead, moreTickets, unreadTickets, type TicketUpdate } from "../supportTickets";
 import { handledTaskIds, handsCount, handsSection, handsTaskIds, markTaskHandled } from "./hands";
 import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { blockedFor } from "../blockedFor";
+import { startAsking } from "../shippedAskLogic";
+import { SHIPPED_TITLE, endShippedAnswers, shippedAsks, shippedRow } from "./shippedAsks";
+import { handsAsk } from "./handsAsk";
 import { needsYouTasks } from "./needsYouTasks";
 import { urgentProjects, urgentSection } from "./urgentTasks";
 import { stillAsked, taskAsksVersion } from "../taskAsks";
 import { lightBesidesInbox, lightOf } from "../statusLights";
+import { guestShutOut } from "../role";
+import type { Author } from "../thread";
+import { openInboxTask, opensInboxTask } from "./chatTaskPanel";
 import { openInboxCard } from "./inboxCard";
 import { leaveInboxFor, onLeavingInbox } from "./inboxArrival";
 import { beadKind, inboxKindIcon } from "./inboxKind";
-import { heldWords } from "./heldWords";
+import { heldWords, messagePictures } from "./heldWords";
 import { decodeCardChat, type CardChat } from "../cardChatLogic";
 import { agentAskRow, waitingAgentAsks } from "./agentAsks";
-import { addedHires, answerHeld, heldRequests, type HeldRequest } from "../room";
-import { approveLabel, approveTip, denyTip, heldTo, heldSince, hireNote, hireStep, needsHost } from "../heldLogic";
+import { addedHires, answerHeld, dismissAdded, heldRequests, type HeldRequest } from "../room";
+import { approveLabel, approveTip, denyLabel, denyTip, heldTo, heldSince, hireNote, hireStep, needsHost } from "../heldLogic";
 import { matchesAll, searchSummary, searchWords } from "../inboxSearchLogic";
 import { priorityIcon } from "./chiclet";
+import { toast } from "./toast";
 import { priorityLabel } from "../boardLogic";
 import { beadReferences } from "../beadReferenceLogic";
 import { NO_FILTER, PRIORITY_CHOICES, byPriority, chatPriority, inView, isFiltered, keeps, readFilter, toggle, type InboxFilter, type Priority, type PriorityChoice } from "../inboxPriority";
@@ -86,9 +95,12 @@ function saveFilter(f: InboxFilter) {
 /** Show every item again: the filter bar's Clear. */
 export const clearInboxFilter = () => pick(NO_FILTER);
 
+/** The projects whose messages the Inbox lists: the host's own, and those they joined and can still open. */
+const listedProjects = () => [...ownProjects(), ...state.projects.filter((p) => isGuestIn(p.id) && !guestShutOut(p.id))];
+
 /** The filter as it applies to the projects the picker lists. */
 function filterNow(): InboxFilter {
-  return inView(visit ?? savedFilter(), ownProjects().map((p) => p.id));
+  return inView(visit ?? savedFilter(), listedProjects().map((p) => p.id));
 }
 
 /** A task's priority, as its project's Board read it: undefined until it is read. */
@@ -122,7 +134,7 @@ function filterBar(f: InboxFilter): HTMLElement {
   });
   const select = h("select", { class: "inbox-filter-project", "aria-label": "Project" },
     h("option", { value: "" }, "All projects"),
-    ...ownProjects().map((p) => h("option", { value: p.id }, projectLabel(p, state.projects)))) as HTMLSelectElement;
+    ...listedProjects().map((p) => h("option", { value: p.id }, projectLabel(p, state.projects)))) as HTMLSelectElement;
   select.value = f.project ?? "";
   select.addEventListener("change", () => pick({ project: select.value || null }));
   // A filter kept from before says so, with a way back to everything.
@@ -163,18 +175,28 @@ function names(now: number): string[] {
 /** The last inbox worked out, and what it was worked out from: the sidebar and the page share it. */
 let memo: { from: string; inbox: Inbox } | null = null;
 
-/** The inbox as it stands: each of the host's projects' loaded threads, against the viewer's read cursors. */
+/** The inbox as it stands: the loaded threads of each project it lists, against the viewer's read cursors there. */
 export function currentInbox(now = Date.now()): Inbox {
   const threads = savedThreads();
-  const own = ownProjects().filter((p) => !isRemoteAgent(p));
-  const projects = own.map((p) => ({ id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p), stillAsked: (asks: ChatEvent[]) => stillAsked(p.id, asks) }));
+  const listing = listedProjects().filter((p) => !isRemoteAgent(p));
   // What the chat's rail marks blue: the viewer's handles there and the mentions they opened.
-  const handles = own.map(ownHandles);
-  const selves = own.map(selfHandles);
-  const opened = own.map((p) => openedIn(browserStore(), p.id));
-  let read = readCursors(chat.viewer);
-  const start = startCursors(projects, threads, read);
-  if (start) read = saveCursors(chat.viewer, start);
+  const handles = listing.map(ownHandles);
+  const selves = listing.map(selfHandles);
+  const opened = listing.map((p) => openedIn(browserStore(), p.id));
+  const projects = listing.map((p, i) => ({ id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p), stillAsked: (asks: ChatEvent[]) => stillAsked(p.id, asks), joined: isGuestIn(p.id) ? { viewer: viewerIn(p.id), handles: handles[i] } : undefined }));
+  // Where they stopped reading, kept apart for who they are in a project they joined.
+  const readAs = (some: typeof projects, viewer: Author) => {
+    const was = readCursors(viewer);
+    const start = startCursors(some, threads, was);
+    return start ? saveCursors(viewer, start) : was;
+  };
+  const read = { ...readAs(projects.filter((p) => !p.joined), chat.viewer) };
+  for (const p of projects) {
+    if (!p.joined) continue;
+    const at = readAs([p], p.joined.viewer)[p.id];
+    if (at) read[p.id] = at;
+    else delete read[p.id];
+  }
   const who = names(now);
   // A thread grows by new arrays, so its length and last key say whether it changed.
   const from = JSON.stringify([
@@ -183,14 +205,14 @@ export function currentInbox(now = Date.now()): Inbox {
     read,
     projects.map((p, i) => {
       const events = threads.get(p.id) ?? [];
-      return [p.id, p.name, p.concierge, [...p.reachable].sort(), events.length, lastKey(events), handles[i], selves[i], [...opened[i]], taskAsksVersion(p.id)];
+      return [p.id, p.name, p.joined?.viewer.id, p.concierge, [...p.reachable].sort(), events.length, lastKey(events), handles[i], selves[i], [...opened[i]], taskAsksVersion(p.id)];
     }),
     // A mention stops being marked once it is older than the marks reach.
     Math.floor(now / 3_600_000),
   ]);
   if (memo?.from === from) return memo.inbox;
   const listed = inboxOf(projects, threads, chat.viewer, who, read);
-  const marked = withMentionMarks(listed, own.map((p, i) => {
+  const marked = withMentionMarks(listed, listing.map((p, i) => {
     const turns = turnsOf((threads.get(p.id) ?? []) as ChatEvent[]);
     const answers = new Set(listed.answer.filter((a) => a.project === p.id).map((a) => a.key));
     return { project: p.id, projectName: p.name, turns, unread: mentionMarks(turns, viewerIn(p.id), handles[i], opened[i], answers, now, selves[i]) };
@@ -215,7 +237,7 @@ export function mentionCounts(): Map<string, number> {
 /** Each project's thread as the backend saved it: no line that was only shown, nothing merged in. */
 function savedThreads(): Map<string, readonly ChatEvent[]> {
   const out = new Map<string, readonly ChatEvent[]>();
-  for (const p of ownProjects()) {
+  for (const p of listedProjects()) {
     const saved = savedThread(p.id);
     if (saved) out.set(p.id, saved);
   }
@@ -223,7 +245,7 @@ function savedThreads(): Map<string, readonly ChatEvent[]> {
 }
 
 /** Mark each of `threads` seen to its end, never moving a cursor back. */
-function markSeen(threads: Iterable<[string, readonly ChatEvent[]]>, viewer = chat.viewer) {
+function markSeen(threads: Iterable<[string, readonly ChatEvent[]]>, viewer: Author) {
   const now = readCursors(viewer);
   const to: Record<string, ReturnType<typeof seenAll>> = {};
   for (const [id, events] of threads) {
@@ -239,7 +261,7 @@ const nameKnown = () => !!myName;
 /** What the sidebar's Inbox row counts: every item the Inbox lists with no filter, each once. The
  *  Inbox's own line (`sumLine`) says how its sections add up to this. */
 export function inboxBadge(): number {
-  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + handsCount() + tasksNeedingYou().length + requestsForHost().length + ownAgentAsks().length + orphanCount() + projectsNeedingYou().length;
+  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + tickets().length + handsCount() + tasksNeedingYou().length + requestsForHost().length + ownAgentAsks().length + orphanCount() + projectsNeedingYou().length;
 }
 
 /** Go to a section from its count: open it when it is closed, and bring its heading into view. */
@@ -307,6 +329,7 @@ function tasksNeedingYou(): { project: string; id: string }[] {
 }
 
 /** The tasks waiting on the host: blocked ones they answer for, then those labelled needs-you.
+ *  Each opens beside the Inbox and stays listed: looking at a task isn't acting on it.
  *  Left out when there are none. */
 function needsYouSection(allTasks: { project: string; id: string }[], allNews: TaskNews[], now: number, f: InboxFilter): HTMLElement | null {
   // One order for both kinds, P0 first; at one priority, blocked news (newest first) leads.
@@ -331,9 +354,10 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
       h("span", { class: "inbox-who" }, "Blocked"),
       h("span", { class: "inbox-text" }, `${firstLine(n.title, 120)}. ${n.why === "accountable" ? "You're Accountable for it." : "You're on its Informed list."}`),
       h("span", { class: "inbox-ago muted" }, blockedFor(n.project, n.id, now) ?? ago(n.at, now)),
-    ], () => openNews(n), "inbox-item");
+    ], () => openInboxTask(n.project, n.id, row), "inbox-item");
     row.setAttribute("title", "Open what it needs from you");
-    return h("li", {}, row);
+    opensInboxTask(row, n.project, n.id);
+    return h("li", {}, focusKeyed(row, `inbox:news:${n.project}:${n.id}`));
   };
   const labelled = (t: { project: string; id: string }, p: Priority) => {
     const project = projectName(t.project);
@@ -345,9 +369,10 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
       h("span", { class: "inbox-who" }, "Needs you"),
       h("span", { class: "inbox-text" }, firstLine(beadTitle(t.project, t.id) ?? t.id, 160)),
       howLong ? h("span", { class: "inbox-ago muted" }, howLong) : null,
-    ], () => openTaskCard(t.project, t.id), "inbox-item");
-    row.setAttribute("title", `Open in ${project}'s Board`);
-    return h("li", {}, row);
+    ], () => openInboxTask(t.project, t.id, row), "inbox-item");
+    row.setAttribute("title", "Open what it needs from you");
+    opensInboxTask(row, t.project, t.id);
+    return h("li", {}, focusKeyed(row, `inbox:task:${t.project}:${t.id}`));
   };
   return h(
     "section",
@@ -362,7 +387,7 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
  *  Hands items and tasks that need you stay out: seeing them doesn't settle them and Mark all
  *  read leaves them, so they would keep the pill red for good. */
 export function inboxUnreadCount(): number {
-  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length + supportMessages().length + requestsForHost().length + ownAgentAsks().length;
+  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length + supportMessages().length + tickets().length + requestsForHost().length + ownAgentAsks().length;
 }
 
 /** The projects with something that needs the person and no row of its own here, and what it is. A
@@ -406,7 +431,7 @@ function requests(): HeldRequest[] {
   return heldRequests(ownProjects().filter((p) => !isRemoteAgent(p)));
 }
 
-/** Those that wait for the host to press something: not a new agent already queued or starting. */
+/** Those that wait for the host to press something: not a new agent already queued, waiting for room or starting. */
 const requestsForHost = () => requests().filter((x) => needsHost(x.held));
 /** How many of them are `project`'s. */
 export const requestsWaiting = (project: string): number => requestsForHost().filter((x) => x.project.id === project).length;
@@ -431,12 +456,28 @@ function answerRequest(x: HeldRequest, approve: boolean) {
   });
 }
 
+/** Dismiss for an agent that started without the host's Approve, and why it failed. No Retire here:
+ *  that goes by name, and an agent by this name can be a later one. */
+function addedActions({ project, added }: ReturnType<typeof addedHires>[number]): HTMLElement[] {
+  const key = `${project.id} ${added.member} ${added.id}`;
+  const settle = async (act: () => Promise<string | null>) => {
+    const why = await act();
+    if (why) requestErrors.set(key, why);
+    else requestErrors.delete(key);
+    render();
+  };
+  const dismiss = button("Dismiss", () => void settle(() => dismissAdded(project, added)), "link");
+  dismiss.title = added.left ? "Take this off your Inbox" : `Take this off your Inbox; ${added.name} goes on working`;
+  const why = requestErrors.get(key);
+  return [h("span", { class: "inbox-request-actions" }, dismiss), ...(why ? [h("p", { class: "room-note", role: "alert" }, why)] : [])];
+}
+
 function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null {
   // A request has no priority to filter by and waits on the host's Approve, so only the project
   // filter applies: a priority filter never hides one.
   const items = ordered(all, { ...f, priorities: [] }, (x) => x.project.id, () => null).map((x) => x.item);
   const added = addedHires(ownProjects().filter((p) => !isRemoteAgent(p))).filter((x) => keeps({ ...f, priorities: [] }, x.project.id, null));
-  // The filter names only this person's own projects, so it hides none of these.
+  // These wait on this person's Approve, so no filter hides them, whichever project it names.
   const own = ownAgentAsks();
   if (!items.length && !own.length && !added.length) return null;
   const count = items.filter((x) => needsHost(x.held)).length + own.length;
@@ -454,7 +495,7 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
         priorityIcon(null),
         h("span", { class: "inbox-project" }, project.name),
         h("span", { class: "inbox-who" }, who),
-        h("span", { class: "inbox-request-text" }, ask.text),
+        h("span", { class: "inbox-request-text" }, ...heldWords(ask.text, project.id, `inbox ${ask.id}`)),
         h("span", { class: "inbox-request-actions" }, ...actions),
         why ? h("p", { class: "room-note", role: "alert" }, why) : null,
       );
@@ -467,7 +508,7 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
       const approve = button(approveLabel(x.held), () => answerRequest(x, true), "btn primary");
       approve.title = `${approveTip(x.held)}, in ${x.project.name}`;
       approve.disabled = busy || !x.admitted;
-      const deny = button("Deny", () => answerRequest(x, false), "btn");
+      const deny = button(denyLabel(x.held), () => answerRequest(x, false), "btn");
       deny.title = denyTip(x.held, x.who);
       deny.disabled = busy;
       const why = requestErrors.get(key);
@@ -492,7 +533,8 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
       priorityIcon(null),
       h("span", { class: "inbox-project" }, x.project.name),
       h("span", { class: "inbox-who" }, `${x.who} → a new agent`),
-      h("span", { class: "inbox-request-text inbox-hire-added", role: "status" }, `Added ${x.added.name}.`),
+      h("span", { class: "inbox-request-text inbox-hire-added", role: "status" }, x.added.unasked ? `Added ${x.added.name} ${ago(x.added.at, Date.now())}, without asking you. ${x.added.left ? "It has left since." : "It runs on your Mac and your agent login. You can retire it in the agents panel."}` : `Added ${x.added.name}.`),
+      ...(x.added.unasked ? addedActions(x) : []),
     ))),
   );
 }
@@ -513,12 +555,12 @@ function openConversation(i: DmInboxItem) {
  *  belong to no project, so a filter for one project leaves them out. */
 const supportMessages = (f: InboxFilter = NO_FILTER): SupportInboxItem[] => (f.project === null ? unreadSupportMessages() : []);
 
-function openSupport(i: SupportInboxItem) {
+function openSupport(conversation: number) {
   setMode({ kind: "view" });
   // It belongs to no project, but shows beside one when there is one.
   if (!state.selected && state.projects[0]) select(state.projects[0].id);
   clearForSupport();
-  openSupportConversation(i.conversation);
+  openSupportConversation(conversation);
   render();
 }
 
@@ -535,10 +577,71 @@ function supportSection(items: SupportInboxItem[], now: number): HTMLElement | n
         h("span", { class: "inbox-who" }, i.who),
         h("span", { class: "inbox-text" }, `${firstLine(i.text, 160)}${i.unread > 1 ? ` (${i.unread} new)` : ""}`),
         h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
-      ], () => openSupport(i), "inbox-item support-inbox-item");
+      ], () => openSupport(i.conversation), "inbox-item support-inbox-item");
       row.setAttribute("title", `Open your conversation with ${i.who}`);
       return h("li", {}, row);
     })),
+  );
+}
+
+/** The people this member of the Yoke team blocked: each opens their conversation, where Unblock is.
+ *  Nothing here waits on anyone, so it has no count. */
+function blockedSection(f: InboxFilter): HTMLElement | null {
+  const people = f.project === null ? blockedSupport() : [];
+  if (!people.length) return null;
+  const title = "People you blocked";
+  return h(
+    "section",
+    { class: "inbox-section", "aria-label": title },
+    h("h2", {}, title),
+    h("ul", { class: "inbox-items" }, ...people.map((b) => {
+      const row = button([
+        inboxKindIcon("chat"),
+        h("span", { class: "inbox-who" }, b.who),
+        h("span", { class: "inbox-text" }, b.text === null ? "No messages kept" : firstLine(b.text, 160)),
+      ], () => openSupport(b.conversation), "inbox-item blocked-inbox-item");
+      row.setAttribute("title", `Open your conversation with ${b.who}, to read it or unblock them`);
+      return h("li", {}, row);
+    })),
+  );
+}
+
+/** Support tickets with something this person hasn't opened. Like the messages above, in no project. */
+const tickets = (f: InboxFilter = NO_FILTER): TicketUpdate[] => (f.project === null ? unreadTickets() : []);
+
+const TICKET_NEWS = { new: "New", message: "Reply", reply: "Answer" };
+
+/** Opens a page of yoke.is in the browser; whether it opened. */
+const openPage = (url: string, what: string) => call("open_url", { url }).then(() => true, () => {
+  showNotice(`Couldn't open ${what} in your browser. Try again.`);
+  return false;
+});
+
+/** Its page opens in the browser, and it leaves the Inbox once it has. */
+async function openTicketPage(t: TicketUpdate) {
+  if (!(await openPage(t.url, `ticket #${t.number}`))) return;
+  markTicketsRead([t]);
+  render();
+}
+
+function ticketSection(items: TicketUpdate[], now: number, more: string | null): HTMLElement | null {
+  if (!items.length && !more) return null;
+  const title = "Support tickets";
+  return h(
+    "section",
+    { class: "inbox-section", "aria-label": title },
+    h("h2", {}, title, items.length ? h("span", { class: "inbox-count" }, String(items.length)) : null),
+    h("ul", { class: "inbox-items" }, ...items.map((t) => {
+      const row = button([
+        inboxKindIcon("chat"),
+        h("span", { class: "inbox-who" }, `#${t.number} · ${TICKET_NEWS[t.kind]}`),
+        h("span", { class: "inbox-text" }, firstLine(`${t.subject}: ${t.body}`, 160)),
+        h("span", { class: "inbox-ago muted" }, ago(Date.parse(t.created_at) || 0, now)),
+      ], () => void openTicketPage(t), "inbox-item ticket-inbox-item");
+      row.setAttribute("title", `Open ticket #${t.number} on yoke.is`);
+      return h("li", {}, row);
+    })),
+    more ? h("p", { class: "muted ticket-more" }, items.length ? "Only the newest tickets are listed here. " : "Older tickets aren't listed here. ", button("See them all on yoke.is", () => void openPage(more, "your tickets"), "link")) : null,
   );
 }
 
@@ -565,15 +668,40 @@ function dmSection(all: DmInboxItem[], now: number, f: InboxFilter): HTMLElement
   );
 }
 
+/** The host's asks that are out, each asking whether it worked. Nothing waits on the answer, so the
+ *  section has no count and the sidebar's number leaves it out. */
+function shippedSection(f: InboxFilter, now: number): HTMLElement | null {
+  const items = ordered(shippedAsks(now), f, (x) => x.ask.project, (x) => taskPriority(x.ask.project, x.ask.last.id), (x) => x.ask.at);
+  if (!items.length) return null;
+  return h("section", { class: "inbox-section", "aria-label": SHIPPED_TITLE },
+    h("h2", {}, SHIPPED_TITLE),
+    h("ul", { class: "inbox-items" }, ...items.map(({ item, p }) => {
+      const { project, message } = item.ask;
+      const where = state.projects.find((x) => x.id === project);
+      return shippedRow(item, [inboxKindIcon("chat"), priorityIcon(p), h("span", { class: "inbox-project" }, where ? projectLabel(where, state.projects) : "")], () => {
+        leaveInboxFor(project);
+        setMode({ kind: "view" });
+        select(project);
+        // The chat leaves out what was said inside an Inbox card, so there is nothing there to mark.
+        const card = cardOf({ project, key: message });
+        showInChat(project, message, card ? () => toast(`You wrote that inside an Inbox card, not in the chat. The card is about: ${firstLine(card.about, 120)}`, { plain: true }) : undefined);
+      });
+    })));
+}
+
 /** The project on screen in Chat has been seen up to its newest message. */
 export function noteInboxSeen() {
   // A search ends when the Inbox is left, so coming back never hides an item that needs you.
   const inInbox = inboxShown();
+  startAsking(Date.now());
   if (!inInbox && query) {
     query = "";
     if (field) field.value = "";
   }
-  if (!inInbox) visit = null;
+  if (!inInbox) {
+    visit = null;
+    endShippedAnswers();
+  }
   if (state.role === "guest" || state.mode.kind !== "view" || !state.selected) return;
   // Seen means looked at, as attention counts it: the window visible and in front.
   if (typeof document !== "undefined" && (document.visibilityState !== "visible" || !document.hasFocus())) return;
@@ -640,10 +768,19 @@ function openTask(n: TaskNews) {
   openTaskCard(n.project, n.id);
 }
 
-/** What a task needs from the person, on its card over the project's Inbox, where cards show. */
+/** What a task needs from the person, on its card over the project's Inbox, where cards show, or
+ *  over the Inbox already open as it is. Approving it there settles its news. */
 export function openTaskAsk(project: string, id: string) {
-  openInboxFor(project);
-  openInboxCard({ kind: "task", news: { project, id, title: beadTitle(project, id) ?? id }, discuss: () => openTaskCard(project, id), approved: () => rereadMergeAsks(project) });
+  if (!inboxShown()) openInboxFor(project);
+  openInboxCard({
+    kind: "task",
+    news: { project, id, title: beadTitle(project, id) ?? id },
+    discuss: () => openTaskCard(project, id),
+    approved: () => {
+      seenTaskNews([{ project, id }]);
+      rereadMergeAsks(project);
+    },
+  });
 }
 
 function openTaskCard(project: string, id: string) {
@@ -657,13 +794,6 @@ function openTaskCard(project: string, id: string) {
   setView("board");
 }
 
-/** A blocked task opens its card, which says what it needs; a done one opens on the Board. */
-function openNews(n: TaskNews) {
-  if (n.to !== "blocked") return openTask(n);
-  // It stays listed until it is approved or opened on the Board: closing the card isn't acting on it.
-  openInboxCard({ kind: "task", news: n, discuss: () => openTask(n), approved: () => seenTaskNews([n]) });
-}
-
 function open(item: InboxItem, answer: boolean) {
   // Opening a mention here clears its blue marks, as opening it from the rail does.
   if (item.mention) markOpened(browserStore(), item.project, item.mention);
@@ -675,7 +805,7 @@ function open(item: InboxItem, answer: boolean) {
 }
 
 /** The Inbox card an item's message was said in, when it was and wasn't taken to the main chat. */
-export function cardOf(item: InboxItem, events = savedThread(item.project)): CardChat | null {
+export function cardOf(item: Pick<InboxItem, "project" | "key">, events = savedThread(item.project)): CardChat | null {
   const e = events?.find((x) => x.type === "sent" && x.id === item.key);
   const c = e?.type === "sent" ? decodeCardChat(e.context) : null;
   return c && !c.moved ? c : null;
@@ -692,7 +822,7 @@ function ago(at: number, now: number): string {
 /** An Inbox row's line: the message's first line without a greeting of the viewer, or, when that
  *  line is only the greeting ("@Dan" and the question below it), the next line. */
 export function inboxLine(text: string, names: readonly string[], max = 160): string {
-  const lines = stripMarkers(text).replace(REF_LINE, "").split("\n").map((l) => firstLine(l, max)).filter(Boolean);
+  const lines = stripMarkers(text).replace(REF_LINE, "").split("\n").filter((l) => !isPictureLine(l)).map((l) => firstLine(l, max)).filter(Boolean);
   const greeting = (l: string) => names.some((n) => {
     const name = n.trim().replace(/^@/, "").toLowerCase();
     return !!name && l.replace(/^\[[ARCI]\]\s*/, "").replace(/^@/, "").replace(/[\s,:—–!-]+$/, "").toLowerCase() === name;
@@ -721,7 +851,7 @@ function section(title: string, all: InboxItem[], now: number, f: InboxFilter, a
         priorityIcon(p),
         h("span", { class: "inbox-project" }, i.projectName),
         h("span", { class: "inbox-who" }, i.who),
-        h("span", { class: "inbox-text" }, inboxLine(i.text, [...names(now), ...handlesIn(i.project)])),
+        h("span", { class: "inbox-text" }, inboxLine(i.text, [...names(now), ...handlesIn(i.project)]) || (answer ? NEEDS_ANSWER : "")),
         i.mention ? h("span", { class: "visually-hidden" }, " Mentions you, not opened yet.") : null,
         h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
       ], () => {
@@ -731,8 +861,9 @@ function section(title: string, all: InboxItem[], now: number, f: InboxFilter, a
         else if (answer) openInboxCard({ kind: "ask", item: i, discuss: () => open(i, true) });
         else open(i, false);
       }, i.mention ? "inbox-item mentioned" : "inbox-item");
+      focusKeyed(row, `inbox:${title}:${i.project}:${i.key}`);
       row.setAttribute("title", answer ? "Open what it needs from you" : `Open in ${i.projectName}'s chat`);
-      return h("li", hostOnlyMark(chat.threads.get(i.project), i.key), row);
+      return h("li", hostOnlyMark(chat.threads.get(i.project), i.key), row, messagePictures(i.text, i.project, `inbox ${i.project} ${i.key}`));
     }));
   const attrs = { class: "inbox-section", "aria-label": title };
   return title === NEEDS_YOU_TITLE ? needsDisclosure("inbox", title, attrs, heading, list) : h("section", attrs, heading, list);
@@ -810,16 +941,18 @@ export function inboxView(): HTMLElement {
   const dms = directMessages();
   // All of them count and are marked read; a filter for one project only leaves them unlisted.
   const support = supportMessages();
+  const asked = tickets();
   const held = requests();
-  const unread = inboxUnread(inbox) + news.length + dms.length + support.length;
+  const unread = inboxUnread(inbox) + news.length + dms.length + support.length + asked.length;
   // It reads every item, so under a filter it says it reaches the hidden ones too.
   const markRead = button(isFiltered(f) ? "Mark all read, hidden ones too" : "Mark all read", () => {
-    markSeen(savedThreads());
+    for (const [id, events] of savedThreads()) markSeen([[id, events]], viewerIn(id));
     for (const i of inbox.mentions) if (i.mention) markOpened(browserStore(), i.project, i.mention);
     // Done news isn't listed, but it is this Mac's news too: it goes with the rest.
     seenTaskNews(newsHere());
     for (const d of dms) void call("dm_read", { id: d.project, with: d.with, at: d.at }).then(() => refreshDms(), () => {});
     for (const m of support) markSupportRead(m.conversation);
+    markTicketsRead(asked);
     render();
   }, "link");
   markRead.disabled = !unread;
@@ -844,21 +977,24 @@ export function inboxView(): HTMLElement {
     // Someone is waiting on each of these, so they come before the tasks and questions, however many.
     requestsSection(held, f),
     section(NEEDS_YOU_TITLE, inbox.answer, now, f, true),
-    handsSection((project, task) => keeps(f, project, task ? taskPriority(project, task) : null), (project, task) => (task ? taskPriority(project, task) : null), (project) => keeps({ ...f, priorities: [] }, project, null), (project, id) => merging.has(`${project} ${id}`)),
+    handsSection((project, task) => keeps(f, project, task ? taskPriority(project, task) : null), (project, task) => (task ? taskPriority(project, task) : null), (project) => keeps({ ...f, priorities: [] }, project, null), (project, id) => merging.has(`${project} ${id}`), { ask: (project, task, say, steps) => handsAsk(project, task, say, steps, () => openTaskAsk(project, task)), open: openTaskAsk }),
     needsYouSection(needing.filter((t) => !isMerge(t)), newsToList().filter((n) => !isMerge(n)), now, f),
     projectsSection(f),
     urgentSection((project) => keeps(f, project, 0)),
     dmSection(dms, now, f),
     supportSection(supportMessages(f), now),
+    ticketSection(tickets(f), now, f.project === null ? moreTickets() : null),
     section("Mentions", inbox.mentions, now, f),
     section("New in your threads", inbox.replies, now, f),
+    shippedSection(f, now),
   ].filter((s): s is HTMLElement => s !== null);
   // A search says what it found, "Nothing in the Inbox matches" included, in place of the empty line.
-  const note = applySearch(sections);
+  const blocked = blockedSection(f);
+  const note = applySearch([...sections, blocked]);
   // Until the host's name is read, mentions can't be found, so an empty list can't say nothing waits.
   // A filter that hides everything says so, rather than that nothing waits.
   // The filter hid something only when the Inbox holds something at all.
-  const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + needing.length + requestsForHost().length + dms.length + support.length + handsCount() + orphans.length + projectsNeedingYou().length > 0;
+  const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + needing.length + requestsForHost().length + dms.length + support.length + asked.length + handsCount() + orphans.length + projectsNeedingYou().length > 0;
   const empty = searching ? null : isFiltered(f) && anything ? h("p", { class: "muted inbox-empty" }, FILTERED) : !nameKnown() ? null : h("p", { class: "muted inbox-empty" }, "Nothing needs you right now.");
   return h(
     "main",
@@ -868,6 +1004,7 @@ export function inboxView(): HTMLElement {
     searching ? null : sumLine(sections),
     note,
     ...(sections.length ? sections : [empty]),
+    blocked,
     // Mentions are found by the host's name, which can't be read yet.
     nameKnown() ? null : h("p", { class: "muted inbox-note" }, "Mentions of you show once Yoke knows your name."),
   );
