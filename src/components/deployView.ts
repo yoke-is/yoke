@@ -14,6 +14,7 @@ import { reloadCi, starterCi } from "./starterCi";
 import { COST } from "../knightwatchSettings";
 import { knightwatchAsk, reloadAsk, type Ask, type Pull } from "./knightwatchAsk";
 import { pullRequestSection, reloadPullCount, type OpenPull } from "./deployPulls";
+import { mergeQueueSection, queuedNumbers } from "./mergeQueue";
 import { reloadShipping, shippingSection } from "./shippingStats";
 
 export interface DeployDiscovery {
@@ -345,7 +346,8 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void | P
       value.methods.length ? h("ul", { class: "deploy-methods" }, ...value.methods.map(m => h("li", {}, h("div", {}, h("strong", {}, m.name), m.candidate ? h("span", { class: "deploy-candidate" }, "Candidate") : null), h("p", {}, m.evidence))))
         // Left out beside any warning: a read that failed may have held a method.
         : value.repository && !value.warnings.length ? h("p", {}, "No shipping method was identified in the recent GitHub sample.") : null,
-      value.repository && value.open_pulls !== undefined ? pullRequestSection(p.id, value.repository, value.open_pulls) : null,
+      value.repository ? mergeQueueSection(p.id) : null,
+      value.repository && value.open_pulls !== undefined ? pullRequestSection(p.id, value.repository, value.open_pulls, queuedNumbers(p.id)) : null,
       knightwatchSection(value.knightwatch ?? [], reviews),
       undoNote(p, state, refresh, value.instructions),
       value.instructions ? savedNote(p, value.instructions, state, refresh) : null,
