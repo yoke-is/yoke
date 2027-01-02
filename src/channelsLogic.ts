@@ -162,7 +162,7 @@ export function guestChannels(
 export const HOST_HERE = "host";
 
 /** Who of a private channel's people can't read it, as a sentence; null when all can. */
-export function channelOldLine(c: Channel, people: readonly { id: string; label: string; old?: boolean }[]): string | null {
+export function channelOldLine(c: Partial<Channel>, people: readonly { id: string; label: string; old?: boolean }[]): string | null {
   const names = people.filter((p) => p.old && c.people?.includes(p.id)).map((p) => p.label);
   if (!names.length) return null;
   const who = names.length < 2 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;

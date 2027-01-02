@@ -43,8 +43,9 @@ export function connectGithubPage(env: SignInEnv, origin: string, search: string
 
 /** The hosted page gets public configuration only. Clerk owns credentials and verification. */
 /** `webHome`: `home` is the web app, whose sign-in uses the relay's own client.
- *  `connect`: the page that links a GitHub account (`mountConnectGithub`), served at `home`. */
-export function signInPage(env: SignInEnv, { home = "https://yoke.is/", search = "", webHome = false, connect }: { home?: string; search?: string; webHome?: boolean; connect?: { back: string | null } } = {}): Response {
+ *  `connect`: the page that links a GitHub account (`mountConnectGithub`), served at `home`.
+ *  `verify`: the page that verifies an address on an account instead (`mountVerifyEmail`). */
+export function signInPage(env: SignInEnv, { home = "https://yoke.is/", search = "", webHome = false, connect, verify = false }: { home?: string; search?: string; webHome?: boolean; connect?: { back: string | null }; verify?: boolean } = {}): Response {
   const { issuer, client, mac, web, publishable } = instanceFor(env, search);
   let origin: string;
   try {
@@ -60,9 +61,12 @@ export function signInPage(env: SignInEnv, { home = "https://yoke.is/", search =
   } catch { return new Response("Sign-in is not available right now.", { status: 503 }); }
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18))));
   const config = JSON.stringify({ issuer: origin, client, mac, web, home, ...(webHome ? { homeClient: client } : {}), ...connect }).replace(/</g, "\\u003c");
-  const start = `window.addEventListener('load', async () => { try { await window.Clerk.load(); if (window.Clerk.user && !backFromGithub()) { ${connect ? "mountConnectGithub" : "mountExistingSession"}(window.Clerk, ${config}); return; } mountEmailPage(window.Clerk, ${config}); document.querySelector('button[type="submit"]').disabled = false; } catch (failure) { settle(); console.warn('Yoke sign-in:', errorCode(failure)); document.querySelector('[role="alert"]').textContent = 'Sign-in is not available right now. Return to Yoke and try again.'; document.querySelector('button[type="submit"]').disabled = true; } });`;
+  const start = verify ? `window.addEventListener('load', async () => { try { await window.Clerk.load(); mountVerifyEmail(window.Clerk, accountParam(location.hash)); } catch (failure) { settle(); console.warn('Yoke verify email:', errorCode(failure)); document.querySelector('[role="alert"]').textContent = 'This page is not available right now. Try again shortly.'; } });` : `window.addEventListener('load', async () => { try { await window.Clerk.load(); if (window.Clerk.user && !backFromGithub()) { ${connect ? "mountConnectGithub" : "mountExistingSession"}(window.Clerk, ${config}); return; } mountEmailPage(window.Clerk, ${config}); document.querySelector('button[type="submit"]').disabled = false; } catch (failure) { settle(); console.warn('Yoke sign-in:', errorCode(failure)); document.querySelector('[role="alert"]').textContent = 'Sign-in is not available right now. Return to Yoke and try again.'; document.querySelector('button[type="submit"]').disabled = true; } });`;
   const scripts = `<script nonce="${nonce}" defer crossorigin="anonymous" data-clerk-publishable-key="${publishable}" src="${origin}/npm/@clerk/clerk-js@6/dist/clerk.browser.js"></script><script nonce="${nonce}" type="module">${script}\n${start}</script>`;
-  const page = connect ? template.replaceAll("Sign up or log in", "Connect GitHub").replace("Signing you in…", "One moment…") : template;
+  const page = connect ? template.replaceAll("Sign up or log in", "Connect GitHub").replace("Signing you in…", "One moment…")
+    : verify ? template.replaceAll("Sign up or log in", "Verify your email address")
+      .replace(/<form>.*?<\/form>/s, "<form></form>").replace(/<a class="switch".*?<\/a>/s, '<a class="switch" href="#" hidden></a>').replace("Signing you in…", "One moment…")
+    : template;
   const html = page.replaceAll("{{NONCE}}", nonce).replace("{{AUTH_SCRIPTS}}", () => scripts);
   return new Response(html, { headers: {
     "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer",

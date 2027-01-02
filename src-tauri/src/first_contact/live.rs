@@ -719,6 +719,7 @@ fn parse_target(config: &str) -> Option<Target> {
         user_files,
         global_files,
         revoked_lists: revoked_lists(printed("revokedhostkeys").unwrap_or_default()),
+        given: vec![],
     })
 }
 
@@ -1165,6 +1166,14 @@ mod tests {
     }
 
     #[test]
+    fn the_host_and_alias_the_config_gives_another_name_are_kept() {
+        let config = "Host typed\n HostName desk.lan\n HostKeyAlias vault\n";
+        let t = resolved(config, "mini.local", &["typed"], None);
+        assert_eq!((t.host.as_str(), &t.alias), ("mini.local", &None));
+        assert_eq!(t.given, ["desk.lan", "vault"]);
+    }
+
+    #[test]
     fn the_config_is_asked_what_yokes_own_connection_asks_it() {
         let config = "UserKnownHostsFile /u/kh /u/by-key/%k\nMatch sessiontype exec\n RevokedHostKeys /u/list\nMatch command /bin/sh*\n GlobalKnownHostsFile /g/kh\n";
         let t = resolved(config, "ana@mini.local", &[], Some("mini"));
@@ -1547,6 +1556,7 @@ mod tests {
                 .into_iter()
                 .flatten()
                 .collect(),
+                given: vec![],
             };
             let ssh = ssh.display().to_string();
             match login_to(&ssh, &at(None), &target, "fake pass", "true\n", &|| false) {

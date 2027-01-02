@@ -200,6 +200,28 @@ export function privateIds(events: readonly ChatEvent[]): ReadonlySet<string> {
   return ids;
 }
 
+const joined = new WeakMap<readonly ChatEvent[], (id: string) => string>();
+/** For any message of `events`, deleted ones too, one id that all those joined to it share: by what
+ *  each answers, and as deliveries of one message. As wide as the host's Mac reads a thread (`link`
+ *  in src-tauri/src/room/answer_names.rs), and never narrower than the one drawn. */
+function joinedIn(events: readonly ChatEvent[]): (id: string) => string {
+  const had = joined.get(events);
+  if (had) return had;
+  const above = new Map<string, string>();
+  const end = (id: string) => {
+    for (let next = above.get(id); next !== undefined; next = above.get(id)) id = next;
+    return id;
+  };
+  for (const e of events) {
+    for (const to of e.type === "sent" ? [e.group_id, decodeReply(e.context)?.id] : e.type === "posted" ? [e.answers, lineAbout(e)] : []) {
+      const [from, onto] = [end(e.id), end(to || e.id)];
+      if (from !== onto) above.set(from, onto);
+    }
+  }
+  joined.set(events, end);
+  return end;
+}
+
 /** The longest a thread's name is shown, and the most a person can type (`MAX_THREAD_NAME` in channels.rs). */
 export const THREAD_NAME_MAX = 140;
 const NAMED = /^[ \t]*<!-- yoke:thread-name (.+?) -->[ \t]*$/m;
@@ -215,16 +237,25 @@ function short(text: string): string {
   return `${cut.replace(/\s+\S*$/, "") || cut}…`;
 }
 
-/** The name the thread under `root` got from its answers: the first one that gave it any, so a later
- *  answer never renames what someone is reading. An answer only the host may see gives none, since
- *  the name goes where the thread does, and neither does one that was deleted. */
-export function nameFromAnswers(events: readonly ChatEvent[], threads: Threads, root: string): string {
+/** On an answer whose name the host's Mac found everyone it went to may read (`AnswerNames` in
+ *  src-tauri/src/room/answer_names.rs). */
+const CHECKED = "<!-- yoke:thread-name-checked -->";
+
+/** The name the thread under `root` got from its answers: the newest one's that gave it any. An
+ *  answer sums up the whole thread, and its name goes where the thread does, so none counts that
+ *  only the host may see, or that came after something in the thread only they may see, even one
+ *  deleted since; nor does a deleted one. An invited person's window (`invited`) can't tell what it
+ *  was never sent, so there only a name the host's Mac checked replaces the first. */
+export function nameFromAnswers(events: readonly ChatEvent[], threads: Threads, root: string, invited: boolean): string {
+  let newest = "";
   for (const e of events) {
-    if (e.type !== "reply" || !e.is_final || !e.text.includes("<!-- yoke:thread-name ") || threads.top(e.id) !== root || privateIds(events).has(e.id) || goneFrom(events)(e)) continue;
+    if (privateIds(events).has(e.id) && joinedIn(events)(e.id) === joinedIn(events)(root)) break;
+    if (e.type !== "reply" || !e.is_final || !e.text.includes("<!-- yoke:thread-name ") || threads.top(e.id) !== root || goneFrom(events)(e)) continue;
+    if (newest && invited && !e.text.includes(CHECKED)) continue;
     const name = short(quoteText(NAMED.exec(e.text.replace(CODE, "code"))?.[1] ?? ""));
-    if (name) return name;
+    if (name) newest = name;
   }
-  return "";
+  return newest;
 }
 
 /** What a thread is called until it has a name: the first words of its first message. */

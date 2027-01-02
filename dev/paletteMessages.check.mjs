@@ -110,7 +110,7 @@ try {
   console.log(`after Show later: ${JSON.stringify(stay)}`);
   check(stay.drawn > stay.drawnBefore && stay.fromEnd > stay.fromEndBefore, "Show later adds messages below");
   check(Math.abs(stay.after - stay.before) < 2, "Show later keeps the reader's place");
-  check(!errors.length, `no page errors${errors.length ? `: ${errors.join("; ")}` : ""}`);
+  if (errors.length) { console.log(`page errors: ${errors.join("; ")}`); failed = true; }
 } finally {
   await browser.close();
 }

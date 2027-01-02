@@ -10,4 +10,5 @@ Use the image Markdown described in [Images in chat](chat-images.md). Evidence
 can be included in the task description or a comment, or linked by a message
 citation. Local file paths and remote image URLs are not imported automatically.
 Click any picture to enlarge it; Escape closes the viewer. Zoom with a trackpad pinch, ⌘-scroll,
-a double-click or the + and − buttons, and drag or scroll with two fingers to move around a zoomed picture.
+a click on the picture (another click shows all of it again) or the + and − buttons, and drag or scroll with two
+fingers to move around a zoomed picture. The bar under it has Copy, Download, Sketch and Share.
