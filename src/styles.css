@@ -417,7 +417,7 @@ input, select { font: inherit; color: inherit; }
    reached with the keyboard is never left under it. */
 .dialog .hire .hire-go { position: sticky; bottom: -16px; z-index: 1; display: grid; gap: 10px; margin-bottom: -8px; padding-bottom: 8px; background: var(--white); }
 .dialog .hire .hire-go .notice { display: flex; align-items: center; gap: 10px; }
-.dialog .hire .hire-go .said { flex: 1; min-width: 0; max-height: 58px; overflow-y: auto; }
+.dialog .hire .hire-go .said { flex: 1; min-width: 0; max-height: 66px; overflow-y: auto; }
 .dialog .hire .hire-go .notice .btn { flex: none; }
 .dialog:has(.hire-go) { scroll-padding-bottom: 150px; }
 .dialog .hire .account-pick { display: grid; gap: 8px; }
