@@ -76,8 +76,9 @@ export const readSite = (id: string) => readAccess(projectOf(id), () => call<Sit
 /** A read that failed can't vouch for what the relay said before it: that may have just changed. */
 const unread = (s: Preview) => { if (s.value) s.value = { ...s.value, access: null, pack: null }; };
 
-/** Why the last action wasn't done. The read that a Resume asks for (`resumed`) is about the site,
- * so it leaves this on screen, whether the answer or the Resume came first. */
+/** Why the last action wasn't done, or may not have been. The read that a Resume asks for
+ * (`resumed`) is about the site, so it leaves this on screen, whether the answer or the Resume
+ * came first. */
 const answered = new WeakMap<Preview, string>();
 
 async function load(id: string, s: Preview, resumed = false) {
@@ -177,7 +178,11 @@ function productSection(id: string, state: Preview, title: string, checks?: Head
     if (state.busy || state.accessBusy || state.loading) return;
     state.accessBusy = true; state.error = undefined; render();
     try { await setAccess(id, access); await load(id, state); }
-    catch { await load(id, state); state.error = "Couldn't finish saving preview access. Check the current setting before retrying."; }
+    catch {
+      await load(id, state);
+      state.error = "Couldn't finish saving preview access. Check the current setting before retrying.";
+      answered.set(state, state.error);
+    }
     finally { state.accessBusy = false; render(); }
   }, () => { void call("site_preview_open", { id }).catch(() => { state.error = "Couldn't open the preview. Log in and try again."; render(); }); }, title, id);
 }
