@@ -91,6 +91,14 @@ async function check(name, engine) {
     await drag([200, 700], async () => assert.equal(await boxes.count(), 0));
     await page.locator('.toast', { hasText: 'Start a project first.' }).waitFor();
     await page.screenshot({ path: `${out}/drag-first-run-${name}-${tag}.png` });
+    // With drag to capture turned off, the same drag says nothing.
+    await page.evaluate(() => localStorage.setItem('yoke.drag-capture', '{"off":true}'));
+    await page.reload();
+    await page.locator('main.welcome').waitFor();
+    await drag([200, 700], async () => assert.equal(await boxes.count(), 0));
+    assert.equal(await page.locator('.toast', { hasText: 'a project first.' }).count(), 0);
+    await page.screenshot({ path: `${out}/drag-first-run-off-${name}-${tag}.png` });
+    await page.evaluate(() => localStorage.removeItem('yoke.drag-capture'));
     // The host's iMessage has the words of a task the Inbox lists.
     await page.addInitScript((e) => localStorage.setItem('yoke-mock-thread-01SEEDLOCAL', JSON.stringify([e])),
       { type: 'sent', id: 'im1', at: 1_000, context: null, text: '<!-- yoke:imessage {"chat":"c","message":"m"} -->\nMock data for the board' });

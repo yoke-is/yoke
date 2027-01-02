@@ -172,8 +172,9 @@ and mode as well as session (the short example above assumes the configured sing
 merchant). Never use Stripe event ID alone as a purchase ID: different events can
 refer to the same payment. Purchase credits are independent of sign-up eligibility;
 opening checkout first resolves the normal account initialization.
-Known limit: literal order-creation, reversal, hold and resolution schemas are left
-to the ledger chunk, which lands before their server consumer.
+The literal order-creation, reversal, hold and audited resolution contracts are
+defined in [the internal purchase ledger contract](../../../relay/purchase-ledger.md),
+which lands before their server consumer.
 
 `POST /api/stripe/webhook` authenticates the unmodified bounded body with Stripe's
 official SDK and the endpoint signing secret, including timestamp tolerance.

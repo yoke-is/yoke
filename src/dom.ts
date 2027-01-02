@@ -1,3 +1,4 @@
+import { appModals } from "./components/modal";
 // Tiny DOM helpers: the UI is plain functions that return elements.
 
 export type Child = Node | string | null | false | undefined;
@@ -13,7 +14,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
-export function button(label: Child | Child[], onClick: () => void, cls = ""): HTMLButtonElement {
+export function button(label: Child | Child[], onClick: (e: MouseEvent) => void, cls = ""): HTMLButtonElement {
   const b = h("button", { type: "button", class: cls }, ...(Array.isArray(label) ? label : [label]));
   b.addEventListener("click", onClick);
   return b;
@@ -106,7 +107,7 @@ function focusAwaited() {
 
 /** Whether a modal is open that `el` isn't in. */
 const behindModal = (el: HTMLElement) =>
-  [...document.querySelectorAll('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')].some((m) => !m.contains(el));
+  appModals('[aria-modal="true"], dialog[open]:not([aria-modal="false"])').some((m) => !m.contains(el));
 
 /** Focus `el`, or, once a redraw replaced it, the element keyed as it was (see focusKeyed).
  *  The element that took focus, if one did. */

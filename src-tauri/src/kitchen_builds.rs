@@ -7,10 +7,12 @@
 //! the build that serves that kitchen.
 //!
 //! Kitchen itself says which: a supervisor links `bin/kitchen` in its kitchen's folder to the real
-//! path of the program it runs, the person's own Kitchen included. Every release does. The link is
-//! only followed while Yoke runs a build of its own on that Mac: with a Kitchen the person chose,
-//! that one is called, as they asked. Kitchens kept outside `~/.kitchen` aren't found, and are
-//! called with the build Yoke runs.
+//! path of the program it runs, the person's own Kitchen included. Every release does. On this Mac
+//! the app only follows the link while it runs a build of its own: with a Kitchen the person chose,
+//! that one is called, as they asked. On another Mac Yoke only found its program, nobody chose it, so
+//! the link is always followed there, and where it names nothing that runs, the Kitchen that Mac's
+//! own Yoke uses (its Settings) comes next. The node does the same (`yoked/kitchen.rs`). Kitchens
+//! kept outside `~/.kitchen` aren't found, and are called with the build Yoke runs.
 //!
 //! A newer build that is tried on a stopped kitchen can fail after it has changed that link. So
 //! `Kept` notes the build that serves the kitchen first, with what `kitchen ls` said is saved. While
@@ -29,15 +31,23 @@ const SHIM: &str = "/.local/share/yoke-worker/shim/kitchen";
 pub(crate) const WORKER_PATH: &str = "$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/share/yoke-worker/cargo/bin:$HOME/.local/share/yoke-worker/npm/bin:$PATH:$HOME/bin:$HOME/.local/share/yoke-worker/bd/bin";
 
 /// A shell function: `yoke_build ID DEFAULT` prints the program that serves kitchen ID, or DEFAULT
-/// when nothing says, or DEFAULT isn't a build of Yoke's own.
+/// when nothing says, or DEFAULT isn't a build of Yoke's own. With a third argument, whatever DEFAULT
+/// is, the Kitchen in that Mac's own Yoke Settings comes before DEFAULT.
 pub(crate) const SHELL: &str = r#"yoke_build() {
   case "$2" in
     */.yoke/kitchen/*) yb=${2%%/.yoke/kitchen/*} ;;
     */.local/share/yoke-worker/*) yb=${2%%/.local/share/yoke-worker/*} ;;
-    *) printf '%s' "$2"; return ;;
+    *) [ -n "${3-}" ] || { printf '%s' "$2"; return; }; yb=$HOME ;;
   esac
-  yb=$(readlink "$yb/.kitchen/kitchens/$1/bin/kitchen" 2>/dev/null) || yb=
-  case "$yb" in /*) [ ! -f "$yb" ] || [ ! -x "$yb" ] || { printf '%s' "$yb"; return; } ;; esac
+  by=$(readlink "$yb/.kitchen/kitchens/$1/bin/kitchen" 2>/dev/null) || by=
+  case "$by" in /*) [ ! -f "$by" ] || [ ! -x "$by" ] || { printf '%s' "$by"; return; } ;; esac
+  if [ -n "${3-}" ]; then
+    by=$(/usr/bin/plutil -extract tools.kitchen raw -o - "$yb/Library/Application Support/is.yoke.app/config.json" 2>/dev/null) || by=
+    case "$by" in /*)
+      [ ! -f "$by" ] || [ ! -x "$by" ] || { printf '%s' "$by"; return; }
+      echo "yoke: the swarm engine chosen in Settings on this Mac can't be run ($by), so another one was used" >&2 ;;
+    esac
+  fi
   printf '%s' "$2"
 }
 "#;
@@ -63,7 +73,13 @@ pub(crate) fn plain(id: &str) -> bool {
 /// The program that serves kitchen `id` on this Mac, where Yoke runs `program`: None when nothing
 /// says, and `program` is to be used.
 pub(crate) fn serving_here(program: &str, id: &str) -> Option<String> {
-    let link = Path::new(home_of(program)?)
+    serving_in(Path::new(home_of(program)?), id)
+}
+
+/// The program that serves kitchen `id` of the home folder `home` on this Mac, when its link names
+/// one that runs.
+pub(crate) fn serving_in(home: &Path, id: &str) -> Option<String> {
+    let link = home
         .join(".kitchen/kitchens")
         .join(Some(id).filter(|id| plain(id))?)
         .join("bin/kitchen");
@@ -79,7 +95,7 @@ pub(crate) fn choose_there(program: &str, id: Option<&str>) -> String {
     let path = format!("export PATH=\"{WORKER_PATH}\"");
     match id {
         Some(id) => format!(
-            "{SHELL}yk=$(yoke_build {} {})\ncase \"$yk\" in *{SHIM}) ;; *{WORKER}*) {path} ;; esac\n",
+            "{SHELL}yk=$(yoke_build {} {} there)\ncase \"$yk\" in *{SHIM}) ;; *{WORKER}*) {path} ;; esac\n",
             sh_quote(id),
             sh_quote(program)
         ),
@@ -159,12 +175,17 @@ pub(crate) fn served(
     saved: &Saved,
 ) -> crate::bridge::Result<Option<Served>> {
     let runs = b.tool(host, "kitchen")?;
-    let Some(home) = home_of(&runs).filter(|_| plain(id)) else {
-        return Ok(None);
+    let home = match home_of(&runs) {
+        _ if !plain(id) => return Ok(None),
+        Some(home) => sh_quote(home),
+        None if host == crate::store::LOCAL => return Ok(None),
+        None => "\"$HOME\"".into(),
     };
-    let from = kept(b.store().dir(), host, id, saved)
-        .unwrap_or_else(|| format!("{home}/.kitchen/kitchens/{id}/bin/kitchen"));
-    let script = format!("set -- {} {}\n{LOOK}", sh_quote(&runs), sh_quote(&from));
+    let from = match kept(b.store().dir(), host, id, saved) {
+        Some(by) => sh_quote(&by),
+        None => format!("{home}/.kitchen/kitchens/{id}/bin/kitchen"),
+    };
+    let script = format!("set -- {} {from}\n{LOOK}", sh_quote(&runs));
     let out = b.run_script(host, &script)?;
     let said = |what: &str| {
         let line = out.stdout.lines().find_map(|l| l.strip_prefix(what));
