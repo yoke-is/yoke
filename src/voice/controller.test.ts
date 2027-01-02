@@ -1395,6 +1395,45 @@ describe("Push to talk", () => {
     expect(sent).toEqual(["Ship the memo to Bob."]);
   });
 
+  it("words typed while a reply plays aren't sent for a press that had nothing to send; the next press sends them", async () => {
+    const { c, sent, advance } = await setup("ptt");
+    const press = async () => {
+      c.pttDown();
+      c.pttUp();
+      await flush();
+      await flush();
+    };
+    c.setPlayback(true);
+    await press();
+    c.typed("Ship the memo to Bob.");
+    c.setPlayback(false);
+    advance(60_000);
+    expect(sent).toEqual([]);
+    c.typed("");
+    c.setPlayback(true);
+    await press();
+    c.typed("Ship the memo to Bob.");
+    await press();
+    c.setPlayback(false);
+    advance(10_000);
+    expect(sent).toEqual(["Ship the memo to Bob."]);
+  });
+
+  it("emptying the box while a reply plays drops the send it held", async () => {
+    const { c, sent, advance } = await setup("ptt");
+    c.typed("Ship the memo to Bob.");
+    c.setPlayback(true);
+    c.pttDown();
+    c.pttUp();
+    await flush();
+    await flush();
+    c.typed("");
+    c.typed("Wait for Ana.");
+    c.setPlayback(false);
+    advance(60_000);
+    expect(sent).toEqual([]);
+  });
+
   it("a hold whose stream dies keeps the words heard so far in the box, unsent", async () => {
     const { c, fb, sent } = await setup("ptt");
     c.pttDown();

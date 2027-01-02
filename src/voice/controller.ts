@@ -502,7 +502,10 @@ export class VoiceController {
     this.command = null;
     this.timer = noteHandEdit(noteTranscript(this.timer, text, this.o.now()));
     // An emptied box has nothing to count down for.
-    if (!text.trim()) this.timer = noteSpeechResumed(this.timer);
+    if (!text.trim()) {
+      this.timer = noteSpeechResumed(this.timer);
+      this.resumeAfterPlayback = false;
+    }
     this.gesture();
     this.changed();
   }
@@ -1067,7 +1070,7 @@ export class VoiceController {
     const saying = this.s.draft.trim() ? this.s.draft : this.o.canSendEmpty?.() ? "Attached." : "";
     this.timer = noteTranscript(this.timer, saying, now);
     // Under a reply read aloud the countdown doesn't show: it starts once that ends.
-    if (this.s.outputPlaying) this.resumeAfterPlayback = true;
+    if (this.s.outputPlaying) this.resumeAfterPlayback = !!saying;
     else this.timer = noteSpeechEnd(this.timer, now);
     this.updateCountdown();
     this.changed();
