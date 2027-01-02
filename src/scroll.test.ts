@@ -28,7 +28,9 @@ it("reads retained descendants before the render moves them, restoring both scro
 it.each([
   ['main', '<main></main>'],
   ['.side-lists', '<div class="side-lists"></div>'],
+  ['.project-menu', '<div class="project-menu"></div>'],
   ['.panel', '<aside class="panel"></aside>'],
+  ['.board-main', '<div class="board-main"></div>'],
   ['.lane-cards', '<div data-column="backlog"><div class="lane-cards"></div></div>'],
   ['.drawer', '<aside class="drawer"></aside>'],
   ['.task-scroll', '<aside class="drawer"><div class="task-scroll"></div></aside>'],
@@ -42,6 +44,8 @@ it.each([
   ['.diagnostics', '<pre class="diagnostics">diagnostic lines</pre>'],
   ['.demo-zoom', '<div class="demo-zoom"></div>'],
   ['.term-tabs', '<div class="term-tabs"></div>'],
+  ['.shipped-list', '<main class="shipped"><div class="shipped-list"></div></main>'],
+  ['.ship-graph', '<div class="ship-graph"></div>'],
   ['pre', '<div data-msg="m1"><pre>long code</pre></div>'],
   ['textarea', '<textarea name="instructions"></textarea>'],
 ])("keeps a rebuilt %s scroller in the same surface", (selector, html) => {
