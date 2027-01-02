@@ -91,13 +91,17 @@ On main today, these screens have less to draw from than they look:
 | It can't send a reaction, and the Mac keeps everyone's to itself (`stays_on_this_mac`, `src-tauri/src/chat.rs`) | A command for it, undone by sending it again. Reactions and who made them sent to the phone, by the rules of the message they are on. | Reactions |
 | It is told a project's agents, not its people | The people's names | @ and pictures of people |
 | It can't send a picture | A way to send one | + in the text box |
-| It holds only part of a chat, so it can't know every thread or how many replies one has | The Mac sends a list of each channel's threads: first message, number of replies, time of the last, and whether you are in it. It is made from the whole chat by the code the Mac's own chat uses (`summarize` and `threadsOf`, `src/threadLogic.ts`), and holds only what this phone may read. Opening a thread asks for all its messages. For a hosted project the phone makes the list with the same code, once it has read the project's whole chat from the server. | Threads on the first screen, reply counts and times |
+| It holds only part of a chat, so it can't know every thread or how many replies one has | A list of every thread in the channels this phone may read, made on the Mac from the whole chat: first message, channel, number of replies, time of the last, and whether you wrote or were named in it. Opening a thread asks for all its messages. | Threads on the first screen, reply counts and times |
 | It starts with a project's latest 30 events (`HISTORY`, `src-tauri/src/control.rs`), and can ask for one older message | Older messages as you scroll, and search on the Mac or server | Scrolling back, search |
 | It can't cancel or delete a message | A command for each, for your own messages only | Touch and hold |
 | Direct messages don't reach the phone; AGENTS.md says they don't | The path #2971 builds through the Mac, with AGENTS.md's text changed in the same PR, since it is new data on the phone | Inbox |
 | What is read isn't shared with the Mac | One place per channel and thread, so reading on either counts on both, with the unread counts worked out on the Mac | Unread, Catch up |
 | It connects only to the Mac's private room (`src-tauri-ios/src/link.rs`) | Reading and writing hosted projects on yoke.is with the phone's own sign-in, as the web app does | Working with the Mac off |
 | A request to an agent left on the server isn't taken by any Mac (`src-tauri/src/project_chat.rs` only shows it) | The Mac takes its agents' waiting requests when it comes back, runs each once and reports how it ended | An agent's answer after the Mac was off |
+
+**The list of threads** is made in Rust, where the phone's requests are answered (`src-tauri/src/control.rs`), not in the Mac's window. It counts as the Mac's chat does (`groupTurns`, `threadsIn` and `summarize` in `src/threadLogic.ts`), and one file of example chats tests both, as `src/limitPauseCases.json` does for limits. Every thread is in it, so any message can show its count; the Threads screen shows only yours. Threads you only follow are missing there at first, because the Mac's window keeps those to itself; they come with what is read (step 1).
+
+For a hosted project with the Mac off, the phone makes the list with the Mac's own chat code from what is on yoke.is. Chat from before the project moved is only on the Mac, so a thread that began before then shows "Replies" with no number.
 
 Reactions, people's names, pictures sent from the phone and direct messages are new data there: each PR that adds one also changes AGENTS.md's list of what leaves the Mac.
 
@@ -109,7 +113,7 @@ Every new command follows the existing rule: the Mac, or the server for a hosted
 
 1. **Chat tab** (yoke-fav4y.2), in parts that can land one at a time:
    1. The two tabs, channels and threads, with older messages loading as you scroll. The first 30 events can all be from one busy channel, so a channel with none yet says it is loading, never that it is empty. This part includes the Mac's list of threads. Until that list arrives, Threads says it is loading and a message shows "Replies" with no number or time; the phone never counts from the part it holds.
-   2. What is read, shared with the Mac: bold names, counts and the "New" line. Until then none of these show.
+   2. What is read and which threads you follow, shared with the Mac: bold names, unread counts and the "New" line. Until then none of these show.
    3. Mentions with people's names, reactions, Cancel and Delete.
 2. **Inbox tab:** #2971 in the new design (yoke-fav4y.3).
 3. **Changing project** (yoke-fav4y.4). "Works with your Mac off" shows only once step 4 is done.
