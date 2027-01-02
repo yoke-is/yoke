@@ -6,14 +6,14 @@
 // terminal/inert handling and no hold-origin timing; comments shortened.
 
 // Push to talk: hold the talk key (Fn unless Settings names another, see ./talkKey) anywhere in
-// the window to talk, release to send.
+// the window to talk; letting go starts the countdown to the send, and pressing it again stops that.
 //
 // Each talk key is also a chord modifier, so a hold is ABANDONED (stops, sends nothing) when:
 // - another key goes down while it is held (⌘V, Fn←, ⌥E ...);
 // - the pointer is pressed while it is held (⌘-click, context menu);
 // - the window loses focus (⌘Tab never delivers the ⌘ keyup, so the mic would stay hot).
 // A scroll is not an abandon: trackpad momentum would cancel holds the user never touched.
-// A short or silent hold still ends cleanly: releasing is how a typed draft is sent in this mode.
+// A short or silent hold still ends cleanly: releasing is also how a typed draft is sent in this mode.
 
 import { isTalkKey } from "./talkKey";
 
@@ -23,7 +23,7 @@ export const KEY_TAKEN = "yoke-key-taken";
 export interface PushToTalkHandlers {
   /** The hold began: open the mic. */
   onHoldStart: () => void;
-  /** The user let go: stop and send. */
+  /** The user let go: close the mic and count down to the send. */
   onHoldEnd: () => void;
   /** The hold was abandoned: stop and send nothing. */
   onAbandon: () => void;

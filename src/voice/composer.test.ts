@@ -1355,6 +1355,40 @@ describe("Push to talk names its key as a pill", () => {
   const pill = (node: Element) => node.querySelector("kbd.talk-key")?.textContent;
   afterEach(() => localStorage.removeItem("yoke.voice.talkKey"));
 
+  it("letting go of Fn counts down; Fn again stops it, a click in the box holds it, and Return sends at once", async () => {
+    const { vc, sent, emit } = await mount("ptt");
+    const key = (type: string, init: KeyboardEventInit) => window.dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, ...init }));
+    const fn = (type: string) => key(type, { key: "Fn", code: "Fn" });
+    const state = () => vc.el.querySelector(".vc-state")!.textContent;
+    const say = async (text: string) => {
+      fn("keydown");
+      await flush();
+      if (text) emit({ type: "partial", text });
+      fn("keyup");
+      await flush();
+      emit({ type: "final", text });
+      await flush();
+      await flush();
+    };
+    await say("Ship the memo to Bob.");
+    expect(state()).toBe("Sending in 3s");
+    await say("");
+    expect(state()).toBe("Fn to talk");
+    await say("Then tell Ana.");
+    expect(state()).toBe("Sending in 3s");
+    expect(vc.el.querySelector(".vc-hint")!.textContent).toBe("↩ to send now");
+    expect(sent).toEqual([]);
+    key("keydown", { key: "Enter" });
+    await flush();
+    expect(sent).toEqual(["Ship the memo to Bob. Then tell Ana."]);
+    await say("Thank them too.");
+    expect(state()).toBe("Sending in 3s");
+    vc.el.querySelector(".vc-text")!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    expect(state()).toBe("Paused while you type");
+    expect(sent).toHaveLength(1);
+    vc.destroy();
+  });
+
   it("the mode button and the hint read '[Fn] to talk', without the word Push", async () => {
     const { vc } = await mount("ptt");
     const button = vc.el.querySelector('.vc-modes button[data-mode="ptt"]')!;
