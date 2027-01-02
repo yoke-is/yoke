@@ -20,7 +20,8 @@ async function run(engine) {
       const text = 'A paragraph of the answer. '.repeat(8);
       // A question still waits for its answer in every turn, the oldest one drawn included.
       localStorage.setItem(`yoke-mock-thread-${ID}`, JSON.stringify(Array.from({ length: TURNS }, (_, i) => [
-        { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Post ${i}. ${text}` },
+        // Questions, since plain news from an agent folds under one line.
+        { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Post ${i}? ${text}` },
         { type: 'sent', id: `w${i}`, at: Date.now() - 3_600_000 + i, to: ID, label: 'Concierge', text: `Still waiting on ${i}` },
       ]).flat()));
     }, [ID, TURNS]);
@@ -44,9 +45,10 @@ async function run(engine) {
       // A question a little below it, so near that its picture is fetched.
       const asked = messages.slice(first + 1).find((m) => /^w\d+/.test(m.dataset.msg)).dataset.msg.replace(/#.*/, '');
       // An answer would go in the question's thread, so it comes as a post, in its place in the history.
+      // It asks for a look, since plain news right before another post folds, picture and all.
       const history = await call('chat_history', { id: ID });
       const near = history.findIndex((e) => e.id === asked);
-      localStorage.setItem(`yoke-mock-thread-${ID}`, JSON.stringify(history.toSpliced(near + 1, 0, { type: 'posted', id: 'late', at: history[near].at, file: 'late.md', text: `Here it is.\n\n![Picture](${c.toDataURL('image/png')})\n\nAnd more.` })));
+      localStorage.setItem(`yoke-mock-thread-${ID}`, JSON.stringify(history.toSpliced(near + 1, 0, { type: 'posted', id: 'late', at: history[near].at, file: 'late.md', text: `Here it is, please look.\n\n![Picture](${c.toDataURL('image/png')})\n\nAnd more.` })));
       // The post is in, not drawn yet, when Show earlier is pressed: one redraw brings both.
       chat.threads.set(ID, await call('chat_history', { id: ID }));
       const at = () => t.querySelector(`[data-msg="${reading}"]`).getBoundingClientRect().top;

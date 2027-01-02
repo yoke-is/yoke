@@ -16,7 +16,7 @@ import { onStop } from "../stopSignal";
 import { toast } from "./toast";
 import { guestHere } from "../role";
 import { followAlong } from "../speech/followAlong";
-import { updateSpeechOutput, onRepliesMuted, repliesMuted, speakModeActive } from "../speech/playback";
+import { updateSpeechOutput } from "../speech/playback";
 
 /** Undefined until first read; null when it couldn't be read. */
 let status: AiStatus | null | undefined;
@@ -24,7 +24,6 @@ let reading: Promise<boolean> | null = null;
 /** Counts reads, so only the newest one's answer is kept. */
 let reads = 0;
 let player: Player | null = null;
-onRepliesMuted(muted => player?.setMuted(muted));
 const speaker = macSpeaker(call, listen);
 /** Each button's reply body, held only as long as the button is. */
 const bodies = new WeakMap<HTMLElement, () => Element | null>();
@@ -139,12 +138,9 @@ document.documentElement.style.setProperty("--listen-stop-icon", maskUrl(Square)
 function draw(button: HTMLElement, s: PlayerState) {
   const key = button.dataset.listen!;
   const on = playing(s, key);
-  // A reading started in Speak with reply audio muted plays silently, and is charged all the same.
-  const muted = on && !!s.muted;
-  const stop = muted ? "Stop (muted)" : "Stop";
-  button.setAttribute("aria-label", on ? stop : "Listen");
-  button.dataset.tip = on ? stop : "Listen";
-  button.title = on ? (muted ? "Stop reading aloud. It's muted and uses credits as usual." : "Stop reading aloud") : "Read this reply aloud";
+  button.setAttribute("aria-label", on ? "Stop" : "Listen");
+  button.dataset.tip = on ? "Stop" : "Listen";
+  button.title = on ? "Stop reading aloud" : "Read this reply aloud";
   button.classList.toggle("on", on);
   // The notice exists only while there is one to show.
   const text = s.key === key && s.notice ? s.notice : "";
@@ -192,13 +188,12 @@ export function listenButton(key: string, body: () => Element | null, voice?: ()
     }
     if (pending.has(key)) return;
     pending.add(key);
-    const fromSpeak = speakModeActive();
     void Promise.all([readStatus(true), voicesReady()])
       .then(([ok]) => {
         const root = bodies.get(button)?.();
         if (!ok || !root) return;
         readingBody = { key, body: () => bodies.get(button)?.() ?? null };
-        return p.play(key, root, { voice, knownNoCredits: status?.balance_units === 0, muted: fromSpeak && repliesMuted() });
+        return p.play(key, root, { voice, knownNoCredits: status?.balance_units === 0 });
       })
       .finally(() => pending.delete(key));
   });

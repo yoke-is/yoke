@@ -160,6 +160,7 @@ pub mod rooms;
 pub mod roundtrip;
 pub mod rule_check;
 pub mod said;
+mod saved_last;
 mod screen_video;
 pub mod seal;
 mod secrets;
@@ -539,6 +540,7 @@ const HOST_ONLY: &[&str] = &[
     "allow_memory_agents",
     "library_make_memories",
     "library_memory_available",
+    "memories_last",
     "memories_list",
     "memory_feedback",
     "memory_forget",
@@ -845,6 +847,9 @@ fn sharing_error_kind(message: &str) -> &'static str {
         "auth"
     } else if [rooms::INVITE_NOT_EMAILED, rooms::REQUESTER_NOT_EMAILED].contains(&message) {
         "invite_not_emailed"
+    } else if [guest::TASKS_NOT_SENT, guest::TASKS_LEFT_OUT].contains(&message) {
+        // The Board says they are loading.
+        "not_ready"
     } else {
         "failed"
     }
@@ -4020,6 +4025,7 @@ fn own_image(g: &guest::Guest, id: &str, reference: &str) -> bool {
 #[allow(clippy::too_many_arguments)]
 async fn chat_send(
     b: State<'_, Bridge>,
+    instant: State<'_, Arc<chat::InstantReplies>>,
     t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
@@ -4034,6 +4040,7 @@ async fn chat_send(
     channel: Option<String>,
     message: Option<String>,
 ) -> R<Option<Event>> {
+    let instant = Arc::clone(instant.inner());
     let steer = steer.unwrap_or(false);
     let invalid = |why: &str| UiError {
         kind: "invalid".into(),
@@ -4103,19 +4110,34 @@ async fn chat_send(
             }
             // Naming the Concierge ("sous") skips the front desk and goes to the lead.
             let intake = cook.as_deref() != Some("sous");
-            let cook = cook.as_deref().filter(|c| *c != "sous");
-            t.send_from_host(
-                b,
-                &id,
-                &to,
-                cook,
-                &text,
-                context.as_deref(),
-                group_id,
-                &sketches.unwrap_or_default(),
-                intake,
-                message,
-            )
+            let named = cook.as_deref().filter(|c| *c != "sous");
+            let sketches = sketches.unwrap_or_default();
+            let several = group_id.is_some();
+            let usual = |message: Option<String>| {
+                t.send_from_host(
+                    b,
+                    &id,
+                    &to,
+                    named,
+                    &text,
+                    context.as_deref(),
+                    group_id,
+                    &sketches,
+                    intake,
+                    message,
+                )
+            };
+            let asked = chat::HostMessage {
+                thread: &id,
+                several,
+                sketched: !sketches.is_empty(),
+                text: &text,
+                context: context.as_deref(),
+                cook: cook.as_deref(),
+                channel: channel.as_deref(),
+                id: message,
+            };
+            instant.send_or(&to, asked, usual)
         };
         let dir = b.store().dir();
         let placed = |message: Option<String>| match message {
@@ -4873,7 +4895,7 @@ async fn beads_list(
 ) -> R<serde_json::Value> {
     // A guest's list comes from the host's snapshot: always the whole list.
     if g.mode_in(&id) != guest::Mode::Host {
-        return from_room(g.with(&id, |r| r.beads()));
+        return from_room(g.with(&id, |r| r.sent_beads()).flatten());
     }
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
@@ -7242,9 +7264,17 @@ async fn library_make_memories(
 #[tauri::command]
 async fn memories_list(b: State<'_, Bridge>, id: String) -> R<Vec<beads::SavedMemory>> {
     blocking(&b, move |b| {
-        Ok(beads::memories(b, &b.store().get_project(&id)?)?)
+        Ok(saved_last::read(b.store(), &id, || {
+            beads::memories(b, &b.store().get_project(&id)?)
+        })?)
     })
     .await
+}
+
+/// The project's saved memories as last read, to show while `memories_list` reads them again.
+#[tauri::command]
+async fn memories_last(b: State<'_, Bridge>, id: String) -> R<Option<Vec<beads::SavedMemory>>> {
+    blocking(&b, move |b| Ok(saved_last::last(b.store(), &id))).await
 }
 
 /// Save a memory's text and priority in the project's beads, under the host's name; it keeps
@@ -7261,15 +7291,17 @@ async fn memory_save(
     blocking(&b, move |b| {
         let actor = b.host_author().name;
         Ok(b.store().with_memory(&id, provider, || {
-            beads::remember(
-                b,
-                &b.store().get_project(&id)?,
-                &key,
-                &text,
-                priority,
-                &actor,
-                chat::now_ms(),
-            )
+            saved_last::change(b.store(), &id, || {
+                beads::remember(
+                    b,
+                    &b.store().get_project(&id)?,
+                    &key,
+                    &text,
+                    priority,
+                    &actor,
+                    chat::now_ms(),
+                )
+            })
         })?)
     })
     .await
@@ -7286,7 +7318,9 @@ async fn memory_forget(
     blocking(&b, move |b| {
         let actor = b.host_author().name;
         Ok(b.store().with_memory(&id, provider, || {
-            beads::forget(b, &b.store().get_project(&id)?, &key, &actor)
+            saved_last::change(b.store(), &id, || {
+                beads::forget(b, &b.store().get_project(&id)?, &key, &actor)
+            })
         })?)
     })
     .await
@@ -7303,7 +7337,9 @@ async fn memory_restore(
     blocking(&b, move |b| {
         let actor = b.host_author().name;
         Ok(b.store().with_memory(&id, provider, || {
-            beads::restore(b, &b.store().get_project(&id)?, &memory, &actor)
+            saved_last::change(b.store(), &id, || {
+                beads::restore(b, &b.store().get_project(&id)?, &memory, &actor)
+            })
         })?)
     })
     .await
@@ -9984,15 +10020,7 @@ async fn agent_move_back(
 ) -> R<limit_move::Outcome> {
     let (s, t) = (Arc::clone(&s), Arc::clone(&t));
     blocking(&b, move |b| {
-        let last = limit_move::last_move(b.store())?
-            .filter(|l| l.moved.project == project && l.moved.cook == cook)
-            .ok_or_else(|| limit_move::failed("that move isn't the latest one any more"))?;
-        let live = limit_move::Live {
-            b,
-            stop: &s,
-            threads: Some(&t),
-        };
-        Ok(limit_move::move_back(&live, &last.moved)?)
+        Ok(limit_move::undo_last(b, &s, Some(&t), &project, &cook)?)
     })
     .await
 }
@@ -10399,8 +10427,9 @@ async fn guest_own_agents(
 ) -> R<Vec<serde_json::Value>> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| {
-        from_room(g.with(&id, |_| ()))?;
-        node_local::list_agents(&store::home(), &id).map_err(|e| BridgeError::Failed(e).into())
+        let projects = from_room(g.own_agent_projects(&id))?;
+        node_local::list_agents_in(&store::home(), &projects)
+            .map_err(|e| BridgeError::Failed(e).into())
     })
     .await
 }
@@ -10417,7 +10446,9 @@ async fn guest_own_agent_stop(
     let g = Arc::clone(g.inner());
     blocking(&b, move |b| {
         let me = from_room(g.with(&id, own_actor))?;
-        node_local::must_be_in(&store::home(), &id, &agent).map_err(BridgeError::Invalid)?;
+        let projects = from_room(g.own_agent_projects(&id))?;
+        node_local::must_be_in_projects(&store::home(), &projects, &agent)
+            .map_err(BridgeError::Invalid)?;
         stop_on_node(b, &id, &agent, me)
     })
     .await
@@ -12199,6 +12230,12 @@ pub fn run() {
                 Arc::clone(app.state::<Arc<Threads>>().inner()),
             );
             stop.govern(Arc::new(front_facts::Governed(Arc::clone(&facts))) as Arc<dyn stop::Halt>);
+            app.manage(chat::InstantReplies::start(
+                Arc::clone(app.state::<Bridge>().inner()),
+                Arc::clone(app.state::<Arc<Threads>>().inner()),
+                Arc::clone(&facts),
+                Arc::clone(&stop),
+            ));
             app.manage(facts);
             stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
             limit_watch.start();
@@ -12565,6 +12602,7 @@ pub fn run() {
             library_make_memories,
             memory_read,
             room_memory,
+            memories_last,
             memories_list,
             memory_save,
             memory_forget,
@@ -12855,6 +12893,19 @@ mod tests {
             ],
             ["not_running", "kitchen_closed", "failed"]
         );
+    }
+
+    #[test]
+    fn tasks_a_host_hasnt_sent_reach_the_window_as_not_ready() {
+        for why in [super::guest::TASKS_NOT_SENT, super::guest::TASKS_LEFT_OUT] {
+            let told = super::from_room::<()>(Err(why.into())).unwrap_err();
+            assert_eq!(
+                (told.kind.as_str(), told.message.as_str()),
+                ("not_ready", why)
+            );
+        }
+        let other = super::from_room::<()>(Err("not this project".into())).unwrap_err();
+        assert_eq!(other.kind, "failed");
     }
 
     #[test]

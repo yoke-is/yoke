@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { approvalMessage, askCard, taskCard, mergePrs } from "./inboxCardLogic";
+import { approvalMessage, askCard, taskCard, mergeOnly, mergePrs } from "./inboxCardLogic";
 import { NEEDS_ANSWER_MARKER } from "./thread";
 
 it("reads labelled lines of an agent's question as its why and recommendation", () => {
@@ -146,6 +146,22 @@ it("names no recommendation when the agent's names nothing", () => {
     expect(card.recommended).toBe(false);
     expect(card.recommend).toMatch(/No recommendation was given/);
   }
+});
+
+it("takes only a request for nothing but a merge as one", () => {
+  const only = (needs: string, recommend = needs) => mergeOnly({ needs, recommend });
+  for (const asked of [
+    "Approve merging PR #12.", "Approve: merge #12.", "Approve the merge of pull request #12", "Approve PR #12.",
+    "Approve merging yoke-is/yoke#12, #13 and PR #14.", "Approve merging PR #12. It keeps drafts, and nothing else changes.",
+    "Approve merging #30 once #12 lands.", "Approve: merge PR #12 once CI is green; a revert undoes it.",
+  ]) expect([asked, only(asked)]).toEqual([asked, true]);
+  expect(only("Approve.", "Merge PR #12.") && only("Approve the proposed fix.", "Merge PR #12.") && only("Approve merging PR #12.", "Merge it; a revert undoes it.")).toBe(true);
+  for (const asked of [
+    "Approve the post-merge deploy of PR #12.", "Approve merging PR #12. Then deploy it.", "Approve merging #12 and deploying it.", "Approve merging #12 once CI is green and deploying it.",
+    "After you approve I merge #12.", "Approve the deploy since CI is green merge #12.", "Approve the release so #12 merges.",
+    "Approve the merge-day deploy of #12.", "Approve not merging #12.", "Approve hacer merge de #12.", "Approve #12 を merge する。",
+  ]) expect([asked, only(asked)]).toEqual([asked, false]);
+  expect(only("Approve merging PR #12.", "Merge PR #12, then deploy.") || only("Approve.", "Buy the seats, as #12 can't merge.")).toBe(false);
 });
 
 it("lists every pull request a merge approval names, once, only when it asks about merging", () => {

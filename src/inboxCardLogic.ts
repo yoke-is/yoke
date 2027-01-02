@@ -167,3 +167,16 @@ export function mergePrs(card: InboxCard): { repo: string | null; number: number
     }
   return named.size ? [...named.values()] : null;
 }
+
+/** A merge of the pull requests named (each a `#` here) and nothing else, which may say what it waits
+ *  for and go on to say what it does. */
+const ONLY_MERGE = /^(?:(?:the )?merg(?:e|ing)(?: of)? )?(?:the )?(?:(?:PRs?|pull requests?) )?(?:it|this|#(?:(?:,? and|,) #)*)(?: (?:once|when|if) (?:(?!\b(?:and|then)\b)[^.,;:&+])*)?(?:[.;] (?:it|this|a revert)\b.*)?[.!]?$/is;
+
+/** Whether a card whose words speak of merging (`mergePrs`) asks for nothing but that merge. Only words
+ *  known to say just that count: any other request may be for something else too, so it isn't one. */
+export function mergeOnly(card: Pick<InboxCard, "needs" | "recommend">): boolean {
+  const [needs, recommend] = [card.needs, card.recommend].map((text) =>
+    prReferences(text, true).map((r) => (r.kind === "pr" ? "#" : r.text)).join("").trim().replace(/^approve\b[\s:,]*/i, ""));
+  const silent = (text: string) => /^(?:the (?:proposed fix|recommendation)|No recommendation was given)?\.?$/i.test(text);
+  return (ONLY_MERGE.test(needs) && (silent(recommend) || ONLY_MERGE.test(recommend))) || (silent(needs) && ONLY_MERGE.test(recommend));
+}

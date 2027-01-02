@@ -50,6 +50,7 @@
 //   codexused=N         with accounts, Codex's weekly limit is N% used (without it, no reading)
 //   credits=N           the person's credit balance (default 100)
 //   credits-unavailable the relay can't say the credit balance
+//   verify-email        credits wait for a verified email address, so Settings, under Credits, offers to verify it
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
 //   doclinks            a Concierge post linking to files in the project's folder: documents, one of them missing, and code by its line
 //   domains             a project on the project server: Share's Domain row lists ibm.com (4 joined), and
@@ -152,6 +153,7 @@
 //                       bar's member circles, room reads and the Share dialog also need relay=up
 //   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
 //   memory=sessions     agents' terminal sessions can't be kept on this Mac
+//   slowmemories        saved memories take 20 s to read, with a copy from the last launch (all but one)
 //   memory=off          as an Owner guest: the host hasn't turned on Memory for the project
 //   merge=N             one more needs-you task asking to merge PR #N (default 49)
 //   mode=fresh          a first run, on a Mac with none of the agents' tools: no projects until Host
@@ -300,6 +302,8 @@
 //   tokens              (with accounts) a folder login on a one-year token that ends in 9 days
 //   testserver          a project shared from here is on Yoke's test server, with Move sharing to the live server
 //   unreachable         remote hosts are unreachable
+//   unsent              with joined: that room hasn't sent its tasks or agents yet; `__sendAgents()` and
+//                       `__sendTasks()` send them
 //   urgent[=N]          N more Urgent tasks (12), more than Yoke leaves alone; 4 of them quiet, so the
 //                       Inbox lists those
 //   update=ready|error  an update is ready (its prompt opens a second after load), or the
@@ -1670,6 +1674,8 @@ if (params.has("agentnames") && !thread(seed[0].id).some((e) => e.id === "01NAME
 }
 
 /** What Sam's room holds when a Mac with projects of its own joins it: its host's thread and tasks. */
+let tasksUnsent = params.has("unsent"), agentsUnsent = tasksUnsent;
+Object.assign(window, { __sendTasks: () => { tasksUnsent = false; }, __sendAgents: () => { agentsUnsent = false; void emit("guest-changed", INVITED); } });
 const invitedBeads = [
   { id: "launch-1", title: "Write the launch page", status: "in_progress", issue_type: "task", assignee: "app" },
   { id: "launch-2", title: "Pick a launch day", status: "open", issue_type: "task" },
@@ -2528,6 +2534,7 @@ mockIPC(async (cmd, args) => {
     case "kitchen_status": {
       if (slow) await new Promise((r) => setTimeout(r, 1500));
       const p = find(a.id);
+      if (a.id === INVITED && agentsUnsent) throw { kind: "failed", message: "The owner hasn't shared its agents yet." };
       if (p?.kitchen.name.startsWith("no-swarm:")) return { kitchen_id: "", agents: [] };
       if (peopleDemo) return { ...status, agents: a.id === "01SEEDLOCAL" ? peopleAgents : [] };
       // Remote outage fixtures retain an earlier confirmed sighting, without real SSH.
@@ -2900,6 +2907,7 @@ mockIPC(async (cmd, args) => {
         if (remoteSample(a.id)) return remoteTasks;
         if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
         if (a.id === SHARED) return sharedBeads().map((b) => bead(b as Record<string, unknown>));
+        if (a.id === INVITED && tasksUnsent) throw { kind: "not_ready", message: agentsUnsent ? "This project hasn't sent its tasks to this Mac yet." : "This project has sent its agents, but not its tasks. If they don't come soon, ask the person who shared it to open its Board on their Mac." };
         if (a.id === INVITED) return invitedBeads.map(bead);
         if (added(a.id)) return typeof a.known !== "string" ? [] : a.known === "empty" ? { version: "empty" } : { version: "empty", beads: [] };
         const version = typeof a.known === "string" ? await beadsVersion() : null;
@@ -3808,10 +3816,10 @@ mockIPC(async (cmd, args) => {
     }
     case "ai_status": {
       const enabled = localStorage.getItem("yoke-mock-ai") !== "off";
-      const unavailable = params.has("credits-unavailable");
+      const unavailable = params.has("credits-unavailable") || params.has("verify-email");
       const value = Number(localStorage.getItem("yoke-mock-credit-units") ?? (Number(params.get("credits") ?? 100) * 1_000_000));
       const balance = unavailable ? null : Math.max(0, value);
-      return { enabled, active: enabled && balance !== null && balance > 0, balance_units: balance, units_per_credit: 1_000_000, problem: unavailable ? "Credits are unavailable. Try again shortly." : null };
+      return { enabled, active: enabled && balance !== null && balance > 0, balance_units: balance, units_per_credit: 1_000_000, verify_email_url: params.has("verify-email") ? "https://yoke.is/sign-in/verify-email" : null, problem: params.has("verify-email") ? "To use credits, verify your email address in Settings, under Credits." : unavailable ? "Credits are unavailable. Try again shortly." : null };
     }
     case "set_ai_enabled":
       localStorage.setItem("yoke-mock-ai", a.on ? "on" : "off");
@@ -4002,7 +4010,11 @@ mockIPC(async (cmd, args) => {
       saveSparkle({ ...sparkle(), has_key: !!key });
       return null;
     }
+    // ?slowmemories: a first read of saved memories that takes 20 seconds, with an earlier copy kept.
+    case "memories_last":
+      return params.has("slowmemories") ? memories().slice(1) : null;
     case "memories_list":
+      if (params.has("slowmemories")) await new Promise((r) => setTimeout(r, 20_000));
       return [...memories()].sort((x, y) => (x.priority ?? 9) - (y.priority ?? 9) || x.key.localeCompare(y.key));
     case "memory_save": {
       const text = String(a.text).replace(/^\[P[0-4]\]\s*/, "").trim();

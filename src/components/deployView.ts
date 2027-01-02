@@ -6,6 +6,7 @@ import { keepSettingsDraft, projectBox, settingsDraft } from "../settingsDrafts"
 import { stop } from "../stop";
 import { button, focusKeyed, h } from "../dom";
 import { isRoomConversation, stripMarkers, type Turn } from "../thread";
+import { showInChat } from "./chatView";
 import { markdown } from "./markdownView";
 import { rereadPrPills } from "./prPill";
 import { plainSentence, type Project } from "../logic";
@@ -252,6 +253,14 @@ function undoNote(p: Project, state: Loaded, refresh: () => void, now: string | 
   return now === null && state.changeError ? h("div", {}, status, h("p", { role: "alert" }, state.changeError)) : status;
 }
 
+/** Chat, at the newest request to document deployment, whichever agent it went to; Chat as it was
+ *  left when the thread has none. */
+function showRequest(p: Project) {
+  const turn = [...threadTurns(p.id)].reverse().find((t) => t.text === REQUEST);
+  if (turn) showInChat(p.id, turn.id);
+  else setView("chat");
+}
+
 /** The Concierge's final reply to the newest request to document deployment, if one has come. */
 export function conciergeReply(turns: Turn[], projectId: string): string | null {
   for (const turn of [...turns].reverse()) {
@@ -317,7 +326,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void | P
       if (ok) {
         used("message_sent");
         watchNote(p, state);
-        setView("chat");
+        showRequest(p);
       }
       else state.sendError = "The request was not sent. Open Chat to check the connection and try again.";
     }).catch(() => { state.sendError = "The request was not sent. Try again from Chat."; })
@@ -333,7 +342,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void | P
         h("h2", {}, showAsk ? `Document how the ${p.name} project ships` : `How the ${p.name} project ships`),
         retry),
       showAsk ? ask : null,
-      value?.needs_instructions && state.sent ? focusKeyed(button("View request in Chat", () => setView("chat"), "deploy-chat-link"), "deploy-chat-link") : null,
+      value?.needs_instructions && state.sent ? focusKeyed(button("View request in Chat", () => showRequest(p), "deploy-chat-link"), "deploy-chat-link") : null,
       state.sendError && value?.needs_instructions ? h("p", { role: "alert" }, state.sendError) : null,
       value?.needs_instructions ? writeNote(p, state, refresh) : null),
     sitePreview(p, value?.head_checks),

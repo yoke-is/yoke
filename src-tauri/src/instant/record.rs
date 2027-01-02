@@ -181,6 +181,7 @@ pub struct Handoff {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub steer_sent: bool,
     /// When Yoke saw that the agent has it.
+    /// Where its file says when the agent took it, that time instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken_at: Option<u64>,
     /// Where it goes next, saved before its file is withdrawn.
