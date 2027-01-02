@@ -26,7 +26,7 @@ mod key_change;
 mod owner_asks;
 
 pub use check_ins::Ages as CheckInAges;
-pub use hires::{AddedHire, HireStart, STARTS_ITSELF, WAITS_FOR_ROOM};
+pub use hires::{AddedHire, HireStart, HIRE_NO_SWARM, STARTS_ITSELF, WAITS_FOR_ROOM};
 pub use key_change::{HostKeys, KeyChange, KeyRelay, KeyState, Why, CHANGING};
 pub use owner_asks::OwnerAgentRef;
 use std::hash::{Hash, Hasher};
@@ -1245,6 +1245,10 @@ pub trait Sous {
     }
     /// Whether the project has no agents, so a message that names none is only for its people.
     fn without_agents(&self) -> bool {
+        false
+    }
+    /// Whether the project has no swarm, so no agent can be started in it.
+    fn no_swarm(&self) -> bool {
         false
     }
     /// Keep a message in the chat for the project's people. It never goes to an agent: one that
@@ -3979,6 +3983,7 @@ impl HostRoom {
                     }
                     (Vec::new(), done.map(|v| Answer::Jobs(Box::new(v))))
                 }
+                OwnerAsk::Hire { .. } if sous.no_swarm() => (Vec::new(), Err(HIRE_NO_SWARM.into())),
                 // Started on the host's Mac and login, as the host's own Add agents starts one;
                 // the asker is named in `room-owner-actions.jsonl`, with Retire as its undo.
                 OwnerAsk::Hire { name, .. } if crate::agents::check_cook(name).is_err() => {
@@ -8908,6 +8913,9 @@ impl Sous for AppSous<'_> {
     fn without_agents(&self) -> bool {
         (self.project()).is_ok_and(|p| p.without_agents() && self.bridge.front_desk(&p).is_none())
     }
+    fn no_swarm(&self) -> bool {
+        self.project().is_ok_and(|p| p.without_agents())
+    }
     fn send_to_people(
         &self,
         text: &str,
@@ -10030,6 +10038,8 @@ pub(crate) mod tests {
         pub queue_acts: RefCell<Vec<(crate::merge_queue::Act, Option<(String, String)>)>>,
         /// How many more times the project is said to have no agents.
         pub agentless_for: std::cell::Cell<usize>,
+        /// Set: the project has no swarm.
+        pub swarmless: std::cell::Cell<bool>,
         /// What `send_to_people` got in a project without agents.
         pub agentless_posts: RefCell<Vec<String>>,
         /// Everything is stopped, so nothing goes to people either.
@@ -10039,6 +10049,9 @@ pub(crate) mod tests {
     }
 
     impl Sous for FakeSous {
+        fn no_swarm(&self) -> bool {
+            self.swarmless.get()
+        }
         fn merge_queue(
             &self,
             act: crate::merge_queue::Act,

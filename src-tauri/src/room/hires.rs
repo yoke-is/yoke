@@ -18,6 +18,10 @@ pub(super) const LOOK_EVERY: Duration = Duration::from_secs(30);
 /// What the asker's Yoke is told of one that waits for room: it knows it by these words.
 pub const WAITS_FOR_ROOM: &str =
     "The owner's Mac has no room for another agent yet. It starts by itself when there is room";
+/// Why nobody's new agent can start in a project with no agents of its own, for whoever asked.
+pub const HIRE_NO_SWARM: &str = "This project has no agents yet, so one can't be added on the owner's Mac. Add your own on your Mac, or ask the owner to set up agents first";
+/// The same, for the host who approved one asked for before.
+pub(super) const APPROVED_NO_SWARM: &str = "This project has no agents yet, so this one can't start, and they've been told. Set up agents for the project first";
 /// How long the host's window shows that an agent they approved was added.
 const ADDED_FOR: u64 = 60_000;
 
@@ -251,6 +255,12 @@ impl HostRoom {
             self.look = None;
             return;
         };
+        if sous.no_swarm() {
+            // Room wouldn't help: each takes its turn now, and is turned down.
+            let held = self.room.held.iter_mut().filter_map(|h| h.hire.as_mut());
+            held.for_each(|x| x.no_room = false);
+            return;
+        }
         if let Some(l) = &self.look {
             let found = l.room.lock().unwrap_or_else(|e| e.into_inner()).take();
             if found == Some(Ok(())) {
@@ -335,7 +345,8 @@ impl HostRoom {
             self.set_approved(h, approval);
             return (Vec::new(), Ok(()));
         }
-        if self.start_busy() || !self.running() || self.in_line(h) {
+        let no_swarm = sous.no_swarm();
+        if !no_swarm && (self.start_busy() || !self.running() || self.in_line(h)) {
             let line = self.in_line(h);
             self.set_start(&h.member, &h.id, None);
             self.set_approved(h, approval);
@@ -347,7 +358,8 @@ impl HostRoom {
             return (Vec::new(), Err(APPROVAL_NOT_LOGGED.into()));
         }
         let reply = RoomKey::decode(&x.reply);
-        let (Some(reply), RoomRole::Owner) = (&reply, m.role) else {
+        let owner = m.role == RoomRole::Owner;
+        let (Some(reply), true, false) = (&reply, owner, no_swarm) else {
             self.drop_held(&h.member, &h.id);
             let Some(reply) = reply else {
                 let error = "the ask's reply key isn't one".to_string();
@@ -360,9 +372,13 @@ impl HostRoom {
                 name: x.name.clone(),
                 backend: x.backend.clone(),
             };
-            let done = Err(OWNERS_HIRE.to_string());
+            let (why, told) = match owner {
+                true => (HIRE_NO_SWARM, Err(APPROVED_NO_SWARM.into())),
+                false => (OWNERS_HIRE, Ok(())),
+            };
+            let done = Err(why.to_string());
             self.log_ask(&m.id, &ask, &done);
-            return (vec![self.answer(&m.id, &h.id, &reply, done)], Ok(()));
+            return (vec![self.answer(&m.id, &h.id, &reply, done)], told);
         };
         self.set_start(&h.member, &h.id, Some(HireStart::Starting));
         self.set_approved(h, approval);
@@ -690,6 +706,37 @@ mod tests {
         let log = crate::audit::read(d.path(), "P").unwrap();
         let approvals = log.entries.iter().filter(|e| e.kind == "approval").count();
         assert_eq!(approvals, 1);
+    }
+
+    #[test]
+    fn in_a_project_with_no_agents_an_approved_one_is_turned_down_and_never_waits_for_room() {
+        let refused = Some(Ack::Refused {
+            error: HIRE_NO_SWARM.into(),
+        });
+        // Asked for before, and approved now, on a full Mac or not.
+        for full in [None, Some(crate::autoscale::NO_ROOM)] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, sous) = waiting(d.path(), &["finch", "wren"]);
+            sous.full.set(full);
+            sous.swarmless.set(true);
+            let approved = approve(&mut h, &sous, "finch");
+            assert_eq!(approved, Err(APPROVED_NO_SWARM.to_string()));
+            assert_eq!(told(&h, "finch"), refused);
+            // One the host hasn't answered is still theirs to answer.
+            round(&mut h, &sous);
+            assert_eq!(shown(&h), [row("wren", "waiting")]);
+            assert!(started(&sous).is_empty());
+        }
+        // Already in line for room: the next round turns each down.
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, sous) = full(d.path(), &["finch", "wren"]);
+        sous.swarmless.set(true);
+        round(&mut h, &sous);
+        assert_eq!(shown(&h), []);
+        assert_eq!(
+            (told(&h, "finch"), told(&h, "wren")),
+            (refused.clone(), refused)
+        );
     }
 
     #[test]
@@ -1159,6 +1206,34 @@ exec "$d/ssh-rig" "$@" < "$in"
         (0..3).for_each(|_| drop(round(&mut h, &sous)));
         assert_eq!(shown(&h), [row("finch", "starting")]);
         assert_eq!(started(&sous), ["finch"]);
+    }
+
+    #[test]
+    fn an_unasked_agent_is_turned_down_once_the_project_has_no_agents() {
+        // Waiting for room, and queued behind another's start.
+        for full in [Some(crate::autoscale::NO_ROOM), None] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, sous) = waiting(d.path(), &[]);
+            h.look_every = Duration::ZERO;
+            sous.full.set(full);
+            ask(&mut h, &sous, "finch");
+            round(&mut h, &sous);
+            ask(&mut h, &sous, "wren");
+            let (before, state) = match full {
+                Some(_) => (vec![], "room"),
+                None => (vec!["finch".to_string()], "queued"),
+            };
+            assert_eq!(shown(&h)[1], row("wren", state));
+            sous.swarmless.set(true);
+            if full.is_none() {
+                answer(&sous, 0, Ok(()));
+            }
+            round(&mut h, &sous);
+            assert_eq!(shown(&h), []);
+            assert_eq!((started(&sous), added(&h)), (before.clone(), before));
+            let error = HIRE_NO_SWARM.to_string();
+            assert_eq!(told(&h, "wren"), Some(Ack::Refused { error }));
+        }
     }
 
     #[test]

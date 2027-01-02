@@ -2229,6 +2229,36 @@ describe("toolbar", () => {
     });
   });
 
+  it("offers an invited Admin the owner's Mac only while the project has agents there", async () => {
+    app.state.role = "guest";
+    app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: "owner", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [], hires: [{ id: "h1", name: "helper", state: "waiting" }] }];
+    const before = app.state.status.get(p.id);
+    try {
+      app.state.status.set(p.id, { kitchen_id: "k", agents: [] });
+      const { openDialog, dialogOverlay } = await import("./dialogs");
+      openDialog("bots", p.id);
+      const adding = dialogOverlay()!;
+      const where = adding.querySelector<HTMLElement>('[aria-label="Whose Mac it runs on"]')!;
+      const asking = adding.querySelector<HTMLElement>(".ask-host")!;
+      const own = () => adding.querySelector<HTMLElement>('form[aria-label="Your own agent"]')!.closest("[hidden]") === null;
+      where.querySelector<HTMLButtonElement>(".where-host")!.click();
+      expect([where.hidden, asking.hidden, own()]).toEqual([false, false, false]);
+      // The owner took their agents away while it was open: only their own Mac is left, and what they asked for.
+      app.state.status.set(p.id, { kitchen_id: "", agents: [], without_agents: true });
+      await vi.waitFor(() => expect([where.hidden, asking.hidden, own()]).toEqual([true, true, true]), { timeout: 3000 });
+      expect(adding.querySelector(".held-agents")!.textContent).toContain("helper waits for the owner's approval.");
+      // The choice returns once the owner sets up agents.
+      app.state.status.set(p.id, { kitchen_id: "k", agents: [] });
+      await vi.waitFor(() => expect([where.hidden, own()]).toEqual([false, true]), { timeout: 3000 });
+      app.state.status.set(p.id, { kitchen_id: "", agents: [], without_agents: true });
+      openDialog("bots", p.id);
+      expect(dialogOverlay()!.querySelector<HTMLElement>('[aria-label="Whose Mac it runs on"]')!.hidden).toBe(true);
+    } finally {
+      if (before === undefined) app.state.status.delete(p.id);
+      else app.state.status.set(p.id, before);
+    }
+  });
+
   it.each([["collaborator", false], ["viewer", false], ["owner", false], ["collaborator", true], ["owner", true]] as const)("gives a Mac that only joined, as %s (removed %s), Add project for a project of its own", async (access, removed) => {
     app.state.role = "guest";
     app.state.joined = [{ room: p.id, member: "m", name: "Mary", access, admitted: true, removed, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] }];
