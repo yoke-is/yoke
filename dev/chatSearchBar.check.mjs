@@ -82,6 +82,15 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
       await page.keyboard.press('Enter');
       await page.locator('[data-msg="search-root#0"]').first().waitFor();
       assert.equal(await page.getByRole('dialog', { name: 'Search chats', exact: true }).count(), 0);
+      // Catch up's way back takes room from the search, which then shows its magnifier and no cut-off word.
+      if (name === 'narrow') {
+        await page.getByRole('button', { name: 'Catch up', exact: true }).click();
+        await page.locator('.catch-up-item', { hasText: 'River lantern handoff ready' }).click();
+        await bar.locator('.catch-up-back').waitFor();
+        const label = await launch.evaluate((b) => { const words = b.querySelector('span'), r = b.querySelector('.icon').getBoundingClientRect(); return { shown: words.clientWidth, whole: words.scrollWidth, icon: r.width }; });
+        await page.screenshot({ path: join(out, `${engine}-catch-up-${tag}.png`) });
+        assert.ok(label.icon === 14 && label.shown >= label.whole, `${engine}: no cut-off word in the search beside Catch up: ${JSON.stringify(label)}`);
+      }
       assert.deepEqual(errors, [], `${engine} ${name}: browser errors`);
       console.log(`ok ${engine} ${name}`);
       await page.close();
