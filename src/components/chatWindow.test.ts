@@ -56,6 +56,31 @@ it("marks exactly the saved Inbox questions and jumps to the newest marked reply
   expect(chatView(p as never).querySelectorAll(".rail-answer")).toHaveLength(0);
 });
 
+it("marks what needs the host beside the chat as theirs alone when it is about their iMessage", async () => {
+  const { replaceThread } = await import("../chat");
+  const { chatView, dropScrollers } = await import("./chatView");
+  const { HOST_ONLY } = await import("../imessageLogic");
+  dropScrollers(new Set());
+  const texts = { private: "<!-- yoke:imessage from Ann -->\nDinner?", ordinary: "Ship it" };
+  // Each is asked about below, after all of them: a later message from the person settles a question.
+  const sent = Object.entries(texts).flatMap(([kind, text], i): ChatEvent[] => [
+    { type: "sent", id: `${kind}-asked`, at: i * 2 + 1, to: p.id, label: "AD", text },
+    { type: "sent", id: `${kind}-waiting`, at: i * 2 + 2, to: p.id, label: "basil", cook: "basil", text },
+  ]);
+  const asks = Object.keys(texts).flatMap((kind, i): ChatEvent[] => [
+    { type: "reply", id: `${kind}-asked`, at: i * 2 + 11, file: `${kind}.md`, seq: null, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nIs it ${kind}?` },
+    { type: "agent_chat", id: `not-picked-up-${kind}-waiting`, at: i * 2 + 12, from: { name: "Yoke", project: p.id }, to: { name: "you", project: p.id }, reply_to: `${kind}-waiting`, is_final: false, text: `${NEEDS_ANSWER_MARKER}\nNot picked up: basil is busy and hasn't started on your message “${kind}”. Check basil's live screen.` },
+  ]);
+  replaceThread(p.id, [...sent, ...asks]);
+  const ticks = [...chatView(p as never).querySelectorAll<HTMLElement>(".rail-answer")];
+  expect(ticks.map((tick) => [tick.getAttribute("aria-label"), tick.hasAttribute(HOST_ONLY)]).sort()).toEqual([
+    ["Needs you: Is it ordinary?", false],
+    ["Needs you: Is it private?", true],
+    ["Not started yet: Not picked up: basil is busy and hasn't started on your message “ordinary”. Check basil's live screen.", false],
+    ["Not started yet: Not picked up: basil is busy and hasn't started on your message “private”. Check basil's live screen.", true],
+  ]);
+});
+
 beforeEach(() => {
   const saved = new Map<string, string>();
   vi.stubGlobal("localStorage", { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => saved.set(key, value) });
