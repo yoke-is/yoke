@@ -384,10 +384,42 @@ impl Saved {
     }
 
     fn view(&self) -> Option<LinkView> {
-        let sending = self.given().is_some();
-        if !sending && !matches!(self.publication, Publication::Live) {
+        if self.given().is_none() && !matches!(self.publication, Publication::Live) {
             return None;
         }
+        self.prepared_view()
+    }
+
+    /// Whether an unissued reservation no longer contains what would be shared now.
+    fn pending_changed(&self, target: &Target, snapshot: &Snapshot) -> Result<bool, String> {
+        let Publication::Pending {
+            preview,
+            given: None,
+            ..
+        } = &self.publication
+        else {
+            return Ok(false);
+        };
+        let asked = redaction(
+            self.visibility,
+            self.hide,
+            &snapshot.host,
+            &snapshot.who,
+            &snapshot.names,
+        );
+        Ok(preview.as_ref() != card_preview(target, snapshot)
+            || self.digest
+                != fingerprint(&snapshot_bytes(target, snapshot, &snapshot.who, &asked)?.0))
+    }
+
+    fn prepared_view(&self) -> Option<LinkView> {
+        if !matches!(
+            self.publication,
+            Publication::Live | Publication::Pending { .. }
+        ) {
+            return None;
+        }
+        let sending = self.given().is_some();
         if self.pending_visibility.is_some() {
             return Some(self.unconfirmed(LinkPending::Visibility));
         }
@@ -579,6 +611,21 @@ impl Shares {
             }))
     }
 
+    /// An address already reserved by an operation, even before it was handed out.
+    pub(crate) fn get_prepared(
+        &self,
+        project: &str,
+        target: &Target,
+        room: &Room,
+    ) -> Result<Option<LinkView>, String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(self
+            .load()?
+            .iter()
+            .find(|share| share.matches(project, target, room))
+            .and_then(Saved::prepared_view))
+    }
+
     /// The link's address, before the relay has the item: made and saved here alone, so it can be
     /// shown and copied at once. [`Shares::create`] then sends the item, and `send_again` does if
     /// that fails. One already made is returned as it is.
@@ -615,6 +662,38 @@ impl Shares {
             self.save(&shares)?;
         }
         shares[at].view().ok_or_else(|| NO_LINK.into())
+    }
+
+    /// Reserve a link without marking its address given out or scheduling an automatic send.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_address(
+        &self,
+        project: &str,
+        target: &Target,
+        snapshot: &Snapshot,
+        visibility: Visibility,
+        hide: bool,
+        room: &Room,
+        api: &Api,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<LinkView, String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        check_room(project, room, api)?;
+        if !may_send() {
+            return Err(ITEM_SHARE_STOPPED.into());
+        }
+        let mut shares = self.load()?;
+        let at = self.ready(
+            &mut shares,
+            project,
+            target,
+            snapshot,
+            visibility,
+            hide,
+            room,
+            api,
+        )?;
+        shares[at].prepared_view().ok_or_else(|| NO_LINK.into())
     }
 
     /// The items whose address was given out but whose create hasn't landed, once whoever made the
@@ -669,22 +748,59 @@ impl Shares {
         api: &Api,
         may_send: &dyn Fn() -> bool,
     ) -> Result<LinkView, String> {
+        self.create_with_address(
+            project, target, snapshot, visibility, hide, room, api, may_send, None,
+        )
+    }
+
+    /// With an address, finish only that prepared link; never replace one removed or changed.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_with_address(
+        &self,
+        project: &str,
+        target: &Target,
+        snapshot: &Snapshot,
+        visibility: Visibility,
+        hide: bool,
+        room: &Room,
+        api: &Api,
+        may_send: &dyn Fn() -> bool,
+        address: Option<&str>,
+    ) -> Result<LinkView, String> {
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         check_room(project, room, api)?;
         if !may_send() {
             return Err(ITEM_SHARE_STOPPED.into());
         }
         let mut shares = self.load()?;
-        let at = self.ready(
-            &mut shares,
-            project,
-            target,
-            snapshot,
-            visibility,
-            hide,
-            room,
-            api,
-        )?;
+        let at = match address {
+            Some(address) => shares
+                .iter()
+                .position(|share| {
+                    share.matches(project, target, room)
+                        && share.prepared_view().is_some_and(|link| {
+                            link.url == address && link.is_as_asked(visibility, hide)
+                        })
+                })
+                .ok_or_else(|| NO_LINK.to_string())?,
+            None => self.ready(
+                &mut shares,
+                project,
+                target,
+                snapshot,
+                visibility,
+                hide,
+                room,
+                api,
+            )?,
+        };
+        if address.is_some() && shares[at].pending_changed(target, snapshot)? {
+            // A lost first POST may have landed; never resend its superseded copy.
+            shares[at].publication = Publication::Revoking;
+            self.save(&shares)?;
+            self.finish_revoke(&mut shares, at, api)?;
+            return Err(NO_LINK.into());
+        }
         if matches!(shares[at].publication, Publication::Live) {
             return shares[at].view().ok_or_else(|| NO_LINK.into());
         }
@@ -767,23 +883,11 @@ impl Shares {
                 Publication::Live => return Ok(at),
                 // Finish an earlier explicit revoke before a new link can be made.
                 Publication::Revoking => self.finish_revoke(shares, at, api)?,
-                Publication::Pending { preview, given, .. } => {
+                Publication::Pending { .. } => {
                     // An address given out stays: only another audience takes a new one.
-                    let asked = redaction(
-                        visibility,
-                        hide,
-                        &snapshot.host,
-                        &snapshot.who,
-                        &snapshot.names,
-                    );
                     let superseded = share.visibility != visibility
                         || share.hide != hide
-                        || (given.is_none()
-                            && (preview.as_ref() != card_preview(target, snapshot)
-                                || share.digest
-                                    != fingerprint(
-                                        &snapshot_bytes(target, snapshot, &snapshot.who, &asked)?.0,
-                                    )));
+                        || share.pending_changed(target, snapshot)?;
                     if !superseded {
                         return Ok(at);
                     }

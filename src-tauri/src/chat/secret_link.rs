@@ -44,6 +44,10 @@ struct Request {
 /// A link to make: an item of `project`, for whom, and whether it hides sensitive data.
 #[derive(Clone, PartialEq)]
 pub struct LinkAsk {
+    /// The owner's request and item, independent of the outbox file's name or formatting.
+    pub request: String,
+    /// The outbox file being answered, for the audit log's creation/receipt distinction.
+    pub attempt: String,
     pub project: String,
     pub target: Target,
     pub visibility: Visibility,
@@ -529,8 +533,10 @@ impl Threads {
         let body = post.text.strip_prefix(MARKER).unwrap_or_default().trim();
         let request = serde_json::from_str::<Request>(body).ok();
         let from = request.as_ref().map_or("", |r| r.from.trim()).to_string();
+        // Match the delivery audit input; each project has its own log.
+        let key = crate::audit::hash(&format!("{}\n{}", post.file, post.text));
         let answer = match request {
-            Some(request) => self.link_for(bridge, project, &request, &from)?,
+            Some(request) => self.link_for(bridge, project, &request, &from, &key)?,
             None => Err(LinkRefusal::No(UNREADABLE.into())),
         };
         let (ask, asker, asked, made) = match answer {
@@ -614,6 +620,7 @@ impl Threads {
         project: &Project,
         request: &Request,
         from: &str,
+        attempt: &str,
     ) -> Result<std::result::Result<(LinkAsk, String, String, LinkMade), LinkRefusal>> {
         let no = |why: String| Ok(Err(LinkRefusal::No(why)));
         let Some(named) = request.named() else {
@@ -657,6 +664,19 @@ impl Threads {
             },
         };
         let ask = LinkAsk {
+            request: crate::audit::hash(
+                &serde_json::json!([
+                    project.id,
+                    request.asked.trim(),
+                    target.kind,
+                    answer
+                        .as_ref()
+                        .map_or(target.id.as_str(), |a| a.message.as_str()),
+                    answer.as_ref().map(|a| a.file.as_str()),
+                ])
+                .to_string(),
+            ),
+            attempt: attempt.into(),
             project: project.id.clone(),
             target,
             visibility,

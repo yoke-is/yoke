@@ -9439,8 +9439,69 @@ const OTHER_LINK: &str = "it already has a link with other settings, or one stil
 /// Said to an agent whose answer stands where another answer to the same message once did, at a
 /// place that has a link.
 const OTHER_ANSWER: &str = "another answer to that message was shown in this one's place, and the link there may open that one. The owner can check it, and revoke it, from the answer's Secret link button";
+const LINK_NO_LONGER_AVAILABLE: &str =
+    "the link for this request is no longer available. Ask the owner for a new request";
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct AgentLinkResult {
+    attempt: String,
+    target: item_shares::Target,
+    /// A fingerprint only; the address and its key stay in Shares.
+    link: String,
+    existing: bool,
+}
 
 impl AgentLinks {
+    /// A null record keeps an interrupted address preparation from guessing an earlier result.
+    /// A complete record binds publication and later delivery to that address alone.
+    fn result(&self, ask: &chat::LinkAsk) -> Result<chat::LinkMade, String> {
+        let previous: Option<Option<AgentLinkResult>> =
+            crate::store::read_json(&self.result_file(ask))
+                .map_err(|_| "Yoke can't read the earlier result of this request")?;
+        match previous.as_ref() {
+            Some(Some(result)) if result.target != ask.target => {
+                return Err(LINK_NO_LONGER_AVAILABLE.into());
+            }
+            Some(None) => return Err("Yoke couldn't confirm the earlier result of this request. Ask the owner for a new request".into()),
+            _ => {}
+        }
+        self.made(ask, previous.as_ref().and_then(|result| result.as_ref()))
+    }
+
+    fn result_file(&self, ask: &chat::LinkAsk) -> std::path::PathBuf {
+        self.bridge
+            .store()
+            .dir()
+            .join("agent-link-results")
+            .join(crate::audit::hash(&ask.request))
+    }
+
+    fn save_result(&self, ask: &chat::LinkAsk, value: &serde_json::Value) -> Result<(), String> {
+        let file = self.result_file(ask);
+        std::fs::create_dir_all(file.parent().unwrap())
+            .and_then(|()| setup::write_private(&file, value))
+            .map_err(|_| "Yoke couldn't save the result of this request".into())
+    }
+
+    fn current(
+        &self,
+        ask: &chat::LinkAsk,
+        target: &item_shares::Target,
+        prepared: bool,
+    ) -> Result<Option<item_shares::LinkView>, String> {
+        let Some((room, _)) = self.rooms.item_share_room(&ask.project, false, &|| {
+            !self.stop.is_stopped() && self.guest.hosts(&ask.project)
+        })?
+        else {
+            return Ok(None);
+        };
+        if prepared {
+            self.shares.get_prepared(&ask.project, target, &room)
+        } else {
+            self.shares.get(&ask.project, target, &room)
+        }
+    }
+
     /// What the window would send for the item: who the project's names are now.
     fn words(&self, ask: &chat::LinkAsk) -> ItemShareWords {
         let host = share_host_name(&self.bridge);
@@ -9487,48 +9548,135 @@ impl AgentLinks {
         }
     }
 
-    fn made(&self, ask: &chat::LinkAsk) -> Result<chat::LinkMade, String> {
-        let (id, target) = (ask.project.as_str(), &ask.target);
-        let may_send = || !self.stop.is_stopped() && self.guest.hosts(id);
-        let as_asked = |link: &item_shares::LinkView| link.is_as_asked(ask.visibility, ask.hide);
-        let (mut existing, mut hide) = (false, ask.hide);
-        if let Some((room, _)) = self.rooms.item_share_room(id, false, &may_send)? {
-            if let Some(link) = self.shares.get(id, target, &room)? {
-                if !as_asked(&link) {
+    fn record_result(
+        &self,
+        ask: &chat::LinkAsk,
+        url: &str,
+        existing: bool,
+    ) -> Result<AgentLinkResult, String> {
+        let result = AgentLinkResult {
+            attempt: ask.attempt.clone(),
+            target: ask.target.clone(),
+            link: crate::audit::hash(url),
+            existing,
+        };
+        self.save_result(
+            ask,
+            &serde_json::to_value(&result).map_err(|_| "Yoke couldn't save this link's result")?,
+        )?;
+        Ok(result)
+    }
+
+    fn made(
+        &self,
+        ask: &chat::LinkAsk,
+        previous: Option<&AgentLinkResult>,
+    ) -> Result<chat::LinkMade, String> {
+        let mut chose_address = previous.is_some();
+        if !chose_address {
+            self.save_result(ask, &serde_json::Value::Null)?;
+        }
+        let outcome = (|| {
+            let (id, target) = (ask.project.as_str(), &ask.target);
+            let may_send = || !self.stop.is_stopped() && self.guest.hosts(id);
+            if !may_send() {
+                return Err(crate::relay::ITEM_SHARE_STOPPED.into());
+            }
+            let as_asked =
+                |link: &item_shares::LinkView| link.is_as_asked(ask.visibility, ask.hide);
+            let current = self.current(ask, target, previous.is_some())?;
+            let mut hide = ask.hide;
+            if let Some(link) = current.as_ref() {
+                if !as_asked(link) {
                     return Err(OTHER_LINK.into());
                 }
-                // Links are kept by place, and this one may have been made for the earlier answer.
                 if ask.answer.as_ref().is_some_and(|a| a.moved) {
                     return Err(OTHER_ANSWER.into());
                 }
-                existing = true;
-                // It changes nothing for members, but another one would replace an address the
-                // host copied whose item is still to go.
                 hide = link.hide;
             }
-        }
-        let snapshot = item_share_snapshot(&self.bridge, &self.rooms, id, target, self.words(ask))?;
-        let (room, api) = (self.rooms.item_share_room(id, true, &may_send)?)
+            let prepared = match (previous, current.as_ref()) {
+                (Some(result), Some(link)) if crate::audit::hash(&link.url) == result.link => {
+                    Some((result.clone(), link.url.clone()))
+                }
+                (Some(_), _) => return Err(LINK_NO_LONGER_AVAILABLE.into()),
+                (None, Some(link)) => {
+                    chose_address = true;
+                    Some((self.record_result(ask, &link.url, true)?, link.url.clone()))
+                }
+                (None, None) => None,
+            };
+            // A saved address doesn't waive the item's current eligibility checks.
+            let snapshot =
+                item_share_snapshot(&self.bridge, &self.rooms, id, target, self.words(ask))?;
+            let (room, api) = (self
+                .rooms
+                .item_share_room(id, prepared.is_none(), &may_send)?)
             .ok_or("this project’s sharing is unavailable")?;
-        let link = self.shares.create(
-            id,
-            target,
-            &snapshot,
-            ask.visibility,
-            hide,
-            &room,
-            &api,
-            &may_send,
-        )?;
-        // The host may have made or changed it since it was read above.
-        if !as_asked(&link) {
-            return Err(OTHER_LINK.into());
+            let (result, url) = match prepared {
+                Some(prepared) => prepared,
+                None => {
+                    let address = self.shares.prepare_address(
+                        id,
+                        target,
+                        &snapshot,
+                        ask.visibility,
+                        hide,
+                        &room,
+                        &api,
+                        &may_send,
+                    )?;
+                    if !as_asked(&address) {
+                        return Err(OTHER_LINK.into());
+                    }
+                    chose_address = true;
+                    (self.record_result(ask, &address.url, false)?, address.url)
+                }
+            };
+            let link = self.shares.create_with_address(
+                id,
+                target,
+                &snapshot,
+                ask.visibility,
+                hide,
+                &room,
+                &api,
+                &may_send,
+                Some(&url),
+            )?;
+            if !as_asked(&link) || link.url != url {
+                return Err(LINK_NO_LONGER_AVAILABLE.into());
+            }
+            if !may_send() {
+                return Err(crate::relay::ITEM_SHARE_STOPPED.into());
+            }
+            let mut existing = result.existing;
+            if result.attempt != ask.attempt {
+                let log = crate::audit::read(self.bridge.store().dir(), id)
+                    .map_err(|_| "Yoke couldn’t read the link’s audit record".to_string())?;
+                existing |= log.entries.iter().any(|entry| {
+                    entry.kind == "secret_link"
+                        && entry.input.as_deref() == Some(result.attempt.as_str())
+                });
+                if !existing {
+                    self.record_result(ask, &link.url, false)?;
+                }
+            }
+            Ok(chat::LinkMade {
+                url: link.url,
+                existing,
+                owner_only: self.rooms.item_links_apart(id)?,
+            })
+        })();
+        if outcome.is_err() && !chose_address {
+            // No address was obtained and no create POST began, so a known failure can retry.
+            if let Err(error) = std::fs::remove_file(self.result_file(ask)) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    return Err("Yoke couldn't save the result of this request".into());
+                }
+            }
         }
-        Ok(chat::LinkMade {
-            url: link.url,
-            existing,
-            owner_only: self.rooms.item_links_apart(id)?,
-        })
+        outcome
     }
 }
 
@@ -9548,7 +9696,7 @@ impl chat::Links for AgentLinks {
                 "only the project's owner's Mac makes its links".into(),
             ));
         }
-        self.made(ask).map_err(|why| {
+        self.result(ask).map_err(|why| {
             if self.stop.is_stopped() {
                 chat::LinkRefusal::Stopped
             } else {
@@ -13304,6 +13452,7 @@ mod tests {
         room: crate::room::Room,
         relay: String,
         requests: std::sync::mpsc::Receiver<String>,
+        fail_next_post: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl LinkDesk {
@@ -13316,11 +13465,20 @@ mod tests {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let relay = format!("http://{}", l.local_addr().unwrap());
             let (seen, requests) = mpsc::channel();
+            let fail_next_post = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let fail = Arc::clone(&fail_next_post);
             std::thread::spawn(move || {
                 for socket in l.incoming() {
                     let mut socket = socket.unwrap();
                     let request = crate::relay::read_whole(&mut socket);
-                    let reply = crate::relay::json_reply("201 Created", "");
+                    let status = if request.starts_with("DELETE ") {
+                        "204 No Content"
+                    } else if fail.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        "503 Service Unavailable"
+                    } else {
+                        "201 Created"
+                    };
+                    let reply = crate::relay::json_reply(status, "");
                     let _ = socket.write_all(reply.as_bytes());
                     if seen.send(request).is_err() {
                         return;
@@ -13370,6 +13528,7 @@ mod tests {
                 room,
                 relay,
                 requests,
+                fail_next_post,
             }
         }
 
@@ -13387,9 +13546,18 @@ mod tests {
         /// What an agent finds beside its request `file` for `what`, asked for in message `m2`: the
         /// link's note, and why there is none.
         fn ask(&self, file: &str, what: &str) -> (Option<String>, Option<String>) {
+            self.ask_after("m2", file, what)
+        }
+
+        fn ask_after(
+            &self,
+            asked: &str,
+            file: &str,
+            what: &str,
+        ) -> (Option<String>, Option<String>) {
             let outbox = self.home.path().join(".yoke/outbox").join(&self.p.id);
             std::fs::create_dir_all(&outbox).unwrap();
-            let body = format!(r#"{{"from":"AD","asked":"msg-m2",{what}}}"#);
+            let body = format!(r#"{{"from":"AD","asked":"msg-{asked}",{what}}}"#);
             let text = format!("<!-- yoke:secret-link -->\n{body}");
             std::fs::write(outbox.join(file), text).unwrap();
             self.threads.outbox(&self.bridge, &self.p.id).unwrap();
@@ -13399,9 +13567,45 @@ mod tests {
             (beside("link"), beside("why"))
         }
 
+        fn ask_reopened(&self, file: &str, what: &str) -> (Option<String>, Option<String>) {
+            let outbox = self.home.path().join(".yoke/outbox").join(&self.p.id);
+            let text = format!(
+                "<!-- yoke:secret-link -->\n{{\"from\":\"AD\",\"asked\":\"msg-m2\",{what}}}"
+            );
+            std::fs::write(outbox.join(file), text).unwrap();
+            self.reopened_threads()
+                .outbox(&self.bridge, &self.p.id)
+                .unwrap();
+            let left = |kind: &str| {
+                std::fs::read_to_string(outbox.join(format!("sent/{file}.{kind}"))).ok()
+            };
+            (left("link"), left("why"))
+        }
+
         fn request(&self) -> String {
             let soon = std::time::Duration::from_secs(4);
             self.requests.recv_timeout(soon).unwrap()
+        }
+
+        fn link_maker(&self) -> super::AgentLinks {
+            let dir = self.bridge.store().dir();
+            super::AgentLinks {
+                rooms: std::sync::Arc::new(crate::rooms::Rooms::at(
+                    dir,
+                    std::sync::Arc::clone(&self.bridge),
+                    &self.relay,
+                )),
+                shares: std::sync::Arc::new(crate::item_shares::Shares::new(dir.to_path_buf())),
+                bridge: std::sync::Arc::clone(&self.bridge),
+                stop: std::sync::Arc::new(crate::stop::Stop::load(dir)),
+                guest: std::sync::Arc::new(crate::guest::Guest::new(dir.to_path_buf())),
+            }
+        }
+
+        fn reopened_threads(&self) -> crate::chat::Threads {
+            let threads = crate::chat::Threads::new(self.bridge.store().dir());
+            threads.make_links_with(std::sync::Arc::new(self.link_maker()));
+            threads
         }
     }
 
@@ -13480,6 +13684,109 @@ mod tests {
         assert!(!log.contains("#k="));
     }
 
+    #[test]
+    fn a_resumed_link_request_stays_with_its_first_result() {
+        use crate::item_shares::{Kind, Target, Visibility};
+        for replaced in [false, true] {
+            let d = LinkDesk::new(&[]);
+            d.say("m1", "Ship it on Friday");
+            d.say("m2", "Make me a link to that");
+            let target = Target {
+                kind: Kind::Message,
+                id: "m1".into(),
+            };
+            let live = || d.shares.get(&d.p.id, &target, &d.room).unwrap();
+            let outbox = d.home.path().join(".yoke/outbox").join(&d.p.id);
+            std::fs::create_dir_all(&outbox).unwrap();
+            std::fs::write(outbox.join("a.md"),
+                "<!-- yoke:secret-link -->\n{\"from\":\"AD\",\"asked\":\"msg-m2\",\"message\":\"msg-m1\"}").unwrap();
+            d.threads
+                .outbox_while(&d.bridge, &d.p.id, &|| live().is_none())
+                .unwrap();
+            let original = live().expect("the first link was made").url;
+            assert!(d.request().starts_with("POST "));
+            assert!(outbox.join("claimed/a.md").exists());
+            assert!(!outbox.join("sent/a.md.link").exists());
+            let api = crate::relay::Api::with_token(
+                &d.room,
+                std::sync::Arc::new(|_| Ok("host-token".into())),
+            );
+            d.shares.revoke(&d.p.id, &target, &d.room, &api).unwrap();
+            assert!(d.request().starts_with("DELETE "));
+            assert!(live().is_none());
+            if replaced {
+                let snapshot = crate::item_share_snapshots::message_snapshot(
+                    &target,
+                    "Message from Pat".into(),
+                    "Ship it on Friday".into(),
+                )
+                .unwrap();
+                d.shares
+                    .create(
+                        &d.p.id,
+                        &target,
+                        &snapshot,
+                        Visibility::Members,
+                        true,
+                        &d.room,
+                        &api,
+                        &|| true,
+                    )
+                    .unwrap();
+                assert!(d.request().starts_with("POST "));
+                assert_ne!(live().unwrap().url, original);
+            }
+            let before_resume = live().map(|l| l.url);
+            let reopened = d.reopened_threads();
+            reopened.outbox(&d.bridge, &d.p.id).unwrap();
+            assert!(
+                !outbox.join("sent/a.md.link").exists(),
+                "no different result is given"
+            );
+            let why = std::fs::read_to_string(outbox.join("sent/a.md.why")).unwrap();
+            assert_eq!(why, "No link was given: the link for this request is no longer available. Ask the owner for a new request.\n");
+            assert!(!outbox.join("claimed/a.md").exists());
+            assert_eq!(live().map(|l| l.url), before_resume);
+            reopened.outbox(&d.bridge, &d.p.id).unwrap();
+            assert!(d.requests.try_recv().is_err(), "Resume creates nothing");
+            let log = crate::audit::read(d.bridge.store().dir(), &d.p.id).unwrap();
+            assert!(log.entries.iter().all(|e| e.kind != "secret_link"));
+            let records = d.bridge.store().dir().join("agent-link-results");
+            let record = std::fs::read_dir(records)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            let saved = std::fs::read_to_string(&record).unwrap();
+            assert!(!saved.contains(&original) && !saved.contains("#k="));
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(record).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+
+            // A different file still answers the same request by the owner.
+            let (link, why) = d.ask("b.md", r#" "message": "msg-m1" "#);
+            assert!(link.is_none());
+            assert!(why
+                .unwrap()
+                .contains("the link for this request is no longer available"));
+            assert!(d.requests.try_recv().is_err());
+
+            // The owner can ask again, and the new request has its own result.
+            d.say("m3", "Make me a link to that");
+            std::fs::write(outbox.join("c.md"), "<!-- yoke:secret-link -->\n{\"from\":\"AD\",\"asked\":\"msg-m3\",\"message\":\"msg-m1\"}").unwrap();
+            reopened.outbox(&d.bridge, &d.p.id).unwrap();
+            let link = std::fs::read_to_string(outbox.join("sent/c.md.link")).unwrap();
+            assert_ne!(link.lines().next(), Some(original.as_str()));
+            if !replaced {
+                assert!(d.request().starts_with("POST "));
+            }
+            assert!(d.requests.try_recv().is_err());
+        }
+    }
+
     /// Stop as an agent's link is made leaves the agent and the audit log nothing. After Resume the
     /// agent gets that link, or, if its request was cancelled meanwhile, a reason that is true
     /// though the link is live.
@@ -13518,9 +13825,9 @@ mod tests {
                 let event = serde_json::from_value(event).unwrap();
                 d.threads.append(&d.p.id, &[event]).unwrap();
             }
-            d.threads.outbox(&d.bridge, &d.p.id).unwrap();
+            d.reopened_threads().outbox(&d.bridge, &d.p.id).unwrap();
             let (link, why) = (left("sent/a.md.link"), left("sent/a.md.why"));
-            let given = logged().matches("the secret link to msg-m1").count();
+            let given = logged().matches("made a secret link to msg-m1").count();
             if cancelled {
                 let said =
                     "No link was given: the owner cancelled the message that asked for it.\n";
@@ -13534,10 +13841,630 @@ mod tests {
             assert!(d.requests.try_recv().is_err(), "one link in all");
             assert!(!logged().contains("#k="));
         }
+
+        let d = LinkDesk::new(&[]);
+        d.say("m1", "Ship it on Friday");
+        d.say("m2", "Make me a link to that");
+        assert!(d.ask("a.md", r#""message":"msg-m1""#).0.is_some());
+        d.request();
+        let key = crate::audit::hash(
+            &serde_json::json!([d.p.id, "msg-m2", "message", "m1", null,]).to_string(),
+        );
+        assert!(d
+            .bridge
+            .store()
+            .dir()
+            .join("agent-link-results")
+            .join(crate::audit::hash(&key))
+            .exists());
+        let links = d.link_maker();
+        links.stop.stop("test");
+        assert!(links.stop.is_stopped());
+        let ask = crate::chat::LinkAsk {
+            request: key,
+            attempt: "another-attempt".into(),
+            project: d.p.id.clone(),
+            target: Target {
+                kind: Kind::Message,
+                id: "m1".into(),
+            },
+            visibility: crate::item_shares::Visibility::Members,
+            hide: true,
+            author: "Pat".into(),
+            text: "Ship it on Friday".into(),
+            answer: None,
+        };
+        assert!(
+            matches!(
+                crate::chat::Links::make(&links, &ask),
+                Err(crate::chat::LinkRefusal::Stopped)
+            ),
+            "a cached result still respects Stop"
+        );
+        assert!(d.requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_link_stopped_before_creation_can_resume_the_same_request() {
+        use crate::chat::{LinkAsk, LinkRefusal, Links};
+        use crate::item_shares::{Kind, Target, Visibility};
+        let d = LinkDesk::new(&[]);
+        d.say("m1", "Ship it on Friday");
+        d.say("m2", "Make me a link to that");
+        let links = d.link_maker();
+        let ask = LinkAsk {
+            request: "unstarted-owner-request".into(),
+            attempt: "unstarted-attempt".into(),
+            project: d.p.id.clone(),
+            target: Target {
+                kind: Kind::Message,
+                id: "m1".into(),
+            },
+            visibility: Visibility::Members,
+            hide: true,
+            author: "Pat".into(),
+            text: "Ship it on Friday".into(),
+            answer: None,
+        };
+        links.stop.stop("test");
+        assert!(matches!(links.make(&ask), Err(LinkRefusal::Stopped)));
+        assert!(d.requests.try_recv().is_err());
+        links.stop.resume(&[]).unwrap();
+        assert!(links.make(&ask).is_ok(), "an unstarted request can resume");
+        assert!(d.request().starts_with("POST "));
+        assert!(d.requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_link_retried_after_a_relay_failure_keeps_its_prepared_address() {
+        let d = LinkDesk::new(&[]);
+        d.say("m1", "Ship it on Friday");
+        d.say("m2", "Make me a link to that");
+        d.fail_next_post
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let (link, why) = d.ask("a.md", r#""message":"msg-m1""#);
+        assert!(link.is_none() && why.is_some());
+        let failed = d.request();
+        assert!(failed.starts_with("POST "));
+        let (link, why) = d.ask("b.md", r#""message":"msg-m1""#);
+        assert_eq!(why, None, "a confirmed retry can finish the prepared link");
+        let link = link.unwrap();
+        let url = link.lines().next().unwrap();
+        let retried = d.request();
+        assert_eq!(failed.lines().next(), retried.lines().next());
+        assert_eq!(
+            sent_to_relay(&failed)["sealed"],
+            sent_to_relay(&retried)["sealed"]
+        );
+        let path = failed
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap();
+        let id = path.rsplit('/').next().unwrap();
+        assert!(url.contains(&format!("/{id}#k=")));
+        assert_eq!(
+            opened_with(url, &sent_to_relay(&retried))["text"],
+            "Ship it on Friday"
+        );
+        assert!(d.requests.try_recv().is_err());
+        let log = crate::audit::read(d.bridge.store().dir(), &d.p.id).unwrap();
+        let actions: Vec<_> = log
+            .entries
+            .iter()
+            .filter(|e| e.kind == "secret_link")
+            .map(|e| e.action.as_str())
+            .collect();
+        assert_eq!(actions.len(), 1);
+        assert!(actions[0].contains("made a secret link"));
+        assert!(d.ask_reopened("c.md", r#""message":"msg-m1""#).0.is_some());
+        assert!(d.requests.try_recv().is_err());
+        let log = crate::audit::read(d.bridge.store().dir(), &d.p.id).unwrap();
+        assert_eq!(
+            log.entries
+                .iter()
+                .filter(|e| e.kind == "secret_link" && e.action.contains("made a secret link"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            log.entries
+                .iter()
+                .filter(
+                    |e| e.kind == "secret_link" && e.action.contains("was given the secret link")
+                )
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn message_and_answer_links_fall_back_when_the_tracker_is_unreadable() {
+        for what in [r#""message":"msg-m1""#, r#""answer":"m1.md""#] {
+            let d = LinkDesk::new(&[]);
+            d.say("m1", "Ship it on Friday");
+            d.say("m2", "Send me a secret link to your report");
+            let reply = serde_json::json!({"type":"reply", "id":"m1",
+                "at":crate::chat::now_ms(), "file":"m1.md", "seq":null,
+                "is_final":true, "text":"The launch went well."});
+            d.threads
+                .append(&d.p.id, &[serde_json::from_value(reply).unwrap()])
+                .unwrap();
+            std::fs::write(d.home.path().join("list.json"), "not json").unwrap();
+            let (link, why) = d.ask("a.md", what);
+            assert_eq!(why, None, "{what}");
+            let link = link.unwrap();
+            let request = d.request();
+            assert!(request.starts_with("POST "));
+            assert!(
+                opened_with(link.lines().next().unwrap(), &sent_to_relay(&request))["text"]
+                    .as_str()
+                    .is_some_and(|text| !text.is_empty())
+            );
+            let (again, why) = d.ask_reopened("b.md", what);
+            assert_eq!(why, None);
+            assert_eq!(again.unwrap().lines().next(), link.lines().next());
+            assert!(
+                d.requests.try_recv().is_err(),
+                "a live link is only handed back"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reserved_retry_does_not_start_a_read_that_changes_the_held_list() {
+        let d = LinkDesk::new(&[]);
+        let folder = std::path::Path::new(&d.p.folder);
+        let noms = folder.join(".beads/embeddeddolt/project/.dolt/noms");
+        std::fs::create_dir_all(&noms).unwrap();
+        let manifest = noms.join("manifest");
+        std::fs::write(&manifest, "root-1").unwrap();
+        std::fs::write(
+            folder.join(".beads/metadata.json"),
+            r#"{"backend":"dolt","dolt_mode":"embedded"}"#,
+        )
+        .unwrap();
+        let items = serde_json::json!([{"id":"yoke-7k2", "title":"Access",
+            "status":"open", "issue_type":"task"}]);
+        std::fs::write(d.home.path().join("list.json"), items.to_string()).unwrap();
+        crate::beads::list(&d.bridge, &d.p).unwrap();
+        std::fs::write(&manifest, "root-before-preparation").unwrap();
+        assert!(!crate::beads::held(&d.bridge, &d.p).unwrap().1);
+        d.say("m1", "Keep read-only access.");
+        d.say("m2", "Make me a link to that anyone can open");
+        let what = r#""message":"msg-m1","visibility":"anyone","hide":true"#;
+        d.fail_next_post
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(d.ask("a.md", what).0.is_none());
+        let first = d.request();
+        assert!(first.starts_with("POST "));
+        let bd = d.home.path().join("kitchen");
+        let script = std::fs::read_to_string(&bd).unwrap();
+        let arm = "  list)";
+        assert_eq!(script.matches(arm).count(), 1);
+        let changed = d.home.path().join("read-changed-store");
+        std::fs::write(
+            &bd,
+            script.replacen(
+                arm,
+                &format!(
+                    "  list) printf root-2 > '{}'; touch '{}';",
+                    manifest.display(),
+                    changed.display()
+                ),
+                1,
+            ),
+        )
+        .unwrap();
+        std::fs::write(&manifest, "root-before-retry").unwrap();
+        assert!(!crate::beads::held(&d.bridge, &d.p).unwrap().1);
+        let (link, why) = d.ask_reopened("b.md", what);
+        assert_eq!(why, None);
+        let link = link.unwrap();
+        let path = first.split_whitespace().nth(1).unwrap();
+        assert!(d.request().starts_with(&format!("POST {path} ")));
+        assert!(d.request().starts_with(&format!("PUT {path}/full ")));
+        assert!(
+            opened_with(link.lines().next().unwrap(), &sent_to_relay(&first))["text"]
+                .as_str()
+                .unwrap()
+                .contains("access")
+        );
+        assert!(
+            !changed.exists(),
+            "the retry used the held list without another bd read"
+        );
+        assert!(d.requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn changed_task_or_epic_reservations_are_revoked_instead_of_sent_on_retry() {
+        for kind in ["task", "epic"] {
+            let d = LinkDesk::new(&[]);
+            let list = |words: &str| {
+                let items = serde_json::json!([{"id":"yoke-7k2", "title":words, "description":words,
+                    "status":"open", "issue_type":kind}]);
+                std::fs::write(d.home.path().join("list.json"), items.to_string()).unwrap();
+            };
+            list("Use the old billing instruction");
+            d.say("m2", "Make me a link to that anyone can open");
+            let what = format!(r#""{kind}":"{kind}-7k2","visibility":"anyone""#);
+            d.fail_next_post
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            assert!(d.ask("a.md", &what).0.is_none());
+            let first = d.request();
+            assert!(first.starts_with("POST "));
+            list("Use the new billing instruction");
+            crate::beads::list(&d.bridge, &d.p).unwrap();
+            let (link, why) = d.ask_reopened("b.md", &what);
+            assert!(link.is_none() && why.is_some());
+            let path = first.split_whitespace().nth(1).unwrap();
+            assert!(d.request().starts_with(&format!("DELETE {path} ")));
+            assert!(
+                d.requests.try_recv().is_err(),
+                "no stale or replacement POST"
+            );
+            assert!(d.ask_reopened("c.md", &what).0.is_none());
+            assert!(d.requests.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn a_reserved_link_uses_a_refreshed_list_or_ends_when_its_completeness_changes() {
+        for read_again in [false, true] {
+            for (kind, visibility) in [
+                ("message", "members"),
+                ("message", "anyone"),
+                ("task", "anyone"),
+                ("epic", "anyone"),
+            ] {
+                let d = LinkDesk::new(&[]);
+                let folder = std::path::Path::new(&d.p.folder);
+                let noms = folder.join(".beads/embeddeddolt/project/.dolt/noms");
+                std::fs::create_dir_all(&noms).unwrap();
+                let manifest = noms.join("manifest");
+                std::fs::write(&manifest, "root-1").unwrap();
+                std::fs::write(
+                    folder.join(".beads/metadata.json"),
+                    r#"{"backend":"dolt","dolt_mode":"embedded"}"#,
+                )
+                .unwrap();
+                let issue_type = if kind == "epic" { "epic" } else { "task" };
+                let items = serde_json::json!([{"id":"yoke-7k2", "title":"Access",
+                "description":"Keep read-only access.", "status":"open", "issue_type":issue_type}]);
+                std::fs::write(d.home.path().join("list.json"), items.to_string()).unwrap();
+                d.say("m1", "Keep read-only access.");
+                d.say("m2", "Make me a link to that anyone can open");
+                let named = if kind == "message" {
+                    "msg-m1".into()
+                } else {
+                    format!("{kind}-7k2")
+                };
+                let what = format!(r#""{kind}":"{named}","visibility":"{visibility}","hide":true"#);
+                d.fail_next_post
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                assert!(d.ask("a.md", &what).0.is_none());
+                let first = d.request();
+                assert!(first.starts_with("POST "));
+                std::fs::write(&manifest, "root-2").unwrap();
+                if read_again {
+                    crate::beads::list(&d.bridge, &d.p).unwrap();
+                }
+                let (link, why) = d.ask_reopened("b.md", &what);
+                if !read_again {
+                    assert!(link.is_none() && why.is_some(), "{kind} {visibility}");
+                    let path = first.split_whitespace().nth(1).unwrap();
+                    assert!(d.request().starts_with(&format!("DELETE {path} ")));
+                    assert!(
+                        d.requests.try_recv().is_err(),
+                        "the uncertain copy is not sent"
+                    );
+                    continue;
+                }
+                assert_eq!(why, None, "{kind} {visibility}");
+                let link = link.unwrap();
+                let path = first.split_whitespace().nth(1).unwrap();
+                assert!(d.request().starts_with(&format!("POST {path} ")));
+                assert!(
+                    opened_with(link.lines().next().unwrap(), &sent_to_relay(&first))["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("read-only")
+                );
+                if visibility == "anyone" {
+                    assert!(d.request().starts_with(&format!("PUT {path}/full ")));
+                }
+                assert!(d.requests.try_recv().is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn a_reserved_link_retry_uses_the_held_list_when_the_tracker_is_unreadable() {
+        for kind in ["message", "task", "epic"] {
+            let d = LinkDesk::new(&[]);
+            let issue_type = if kind == "epic" { "epic" } else { "task" };
+            let items = serde_json::json!([{"id":"yoke-7k2", "title":"Access",
+                "description":"Keep access.", "status":"open", "issue_type":issue_type}]);
+            std::fs::write(d.home.path().join("list.json"), items.to_string()).unwrap();
+            d.say("m1", "Keep access.");
+            d.say("m2", "Make me a link to that anyone can open");
+            let named = if kind == "message" {
+                "msg-m1".into()
+            } else {
+                format!("{kind}-7k2")
+            };
+            let what = format!(r#""{kind}":"{named}","visibility":"anyone""#);
+            d.fail_next_post
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            assert!(d.ask("a.md", &what).0.is_none());
+            let first = d.request();
+            assert!(first.starts_with("POST "));
+            std::fs::write(d.home.path().join("list.json"), "not json").unwrap();
+            let (link, why) = d.ask_reopened("b.md", &what);
+            assert_eq!(why, None);
+            assert!(link.is_some());
+            let path = first.split_whitespace().nth(1).unwrap();
+            assert!(d.request().starts_with(&format!("POST {path} ")));
+            assert!(d.request().starts_with(&format!("PUT {path}/full ")));
+            assert!(
+                d.requests.try_recv().is_err(),
+                "only the reserved address is sent"
+            );
+        }
+    }
+
+    #[test]
+    fn a_person_joining_before_retry_prevents_the_old_message_copy_from_being_sent() {
+        let d = LinkDesk::new(&[]);
+        d.say("m1", "Marcus Oyelaran said yes");
+        d.say("m2", "Make me a link to that anyone can open");
+        let what = r#""message":"msg-m1","visibility":"anyone""#;
+        d.fail_next_post
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(d.ask("a.md", what).0.is_none());
+        let first = d.request();
+        assert!(first.starts_with("POST "));
+        let mut room = d.room.clone();
+        room.members.push(crate::room::Member {
+            id: "user_w".into(),
+            name: "Marcus Oyelaran".into(),
+            admitted: true,
+            ..Default::default()
+        });
+        crate::room::HostRoom::new(d.bridge.store().dir(), room).unwrap();
+        let (link, why) = d.ask_reopened("b.md", what);
+        assert!(link.is_none() && why.is_some());
+        let path = first.split_whitespace().nth(1).unwrap();
+        assert!(d.request().starts_with(&format!("DELETE {path} ")));
+        assert!(d.requests.try_recv().is_err(), "no stale message POST");
+    }
+
+    #[test]
+    fn a_prepared_link_is_never_replaced_while_finishing_it() {
+        use crate::item_shares::{Kind, Target, Visibility};
+        for replaced in [false, true] {
+            let d = LinkDesk::new(&[]);
+            let target = Target {
+                kind: Kind::Message,
+                id: "m1".into(),
+            };
+            let snapshot = crate::item_share_snapshots::message_snapshot(
+                &target,
+                "Message from Pat".into(),
+                "Ship it on Friday".into(),
+            )
+            .unwrap();
+            let api = crate::relay::Api::with_token(
+                &d.room,
+                std::sync::Arc::new(|_| Ok("host-token".into())),
+            );
+            let first = d
+                .shares
+                .prepare_address(
+                    &d.p.id,
+                    &target,
+                    &snapshot,
+                    Visibility::Members,
+                    true,
+                    &d.room,
+                    &api,
+                    &|| true,
+                )
+                .unwrap();
+            assert!(!first.sending);
+            assert!(d.shares.unsent().unwrap().is_empty());
+            assert!(d.shares.get(&d.p.id, &target, &d.room).unwrap().is_none());
+            assert!(d.requests.try_recv().is_err());
+            d.shares.revoke(&d.p.id, &target, &d.room, &api).unwrap();
+            assert!(d.request().starts_with("DELETE "));
+            if replaced {
+                d.shares
+                    .create(
+                        &d.p.id,
+                        &target,
+                        &snapshot,
+                        Visibility::Members,
+                        true,
+                        &d.room,
+                        &api,
+                        &|| true,
+                    )
+                    .unwrap();
+                assert!(d.request().starts_with("POST "));
+            }
+            let before = d
+                .shares
+                .get(&d.p.id, &target, &d.room)
+                .unwrap()
+                .map(|link| link.url);
+            assert!(d
+                .shares
+                .create_with_address(
+                    &d.p.id,
+                    &target,
+                    &snapshot,
+                    Visibility::Members,
+                    true,
+                    &d.room,
+                    &api,
+                    &|| true,
+                    Some(&first.url),
+                )
+                .is_err());
+            assert_eq!(
+                d.shares
+                    .get(&d.p.id, &target, &d.room)
+                    .unwrap()
+                    .map(|link| link.url),
+                before
+            );
+            assert!(
+                d.requests.try_recv().is_err(),
+                "finishing creates no replacement"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unconfirmed_link_result_is_refused_without_another_attempt() {
+        for saved in [
+            "null",
+            r#"{"attempt":"old","link":"old","existing":"zqxv"}"#,
+        ] {
+            let d = LinkDesk::new(&[]);
+            d.say("m1", "Ship it on Friday");
+            d.say("m2", "Make me a link to that");
+            let text = "<!-- yoke:secret-link -->\n{\"from\":\"AD\",\"asked\":\"msg-m2\",\"message\":\"msg-m1\"}";
+            let key = crate::audit::hash(
+                &serde_json::json!([d.p.id, "msg-m2", "message", "m1", null,]).to_string(),
+            );
+            let dir = d.bridge.store().dir().join("agent-link-results");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(crate::audit::hash(&key)), saved).unwrap();
+            let outbox = d.home.path().join(".yoke/outbox").join(&d.p.id);
+            std::fs::create_dir_all(&outbox).unwrap();
+            std::fs::write(outbox.join("a.md"), text).unwrap();
+            d.reopened_threads().outbox(&d.bridge, &d.p.id).unwrap();
+            assert!(
+                !outbox.join("sent/a.md.link").exists(),
+                "an unconfirmed result is not handed over"
+            );
+            let why = std::fs::read_to_string(outbox.join("sent/a.md.why")).unwrap();
+            let reason = if saved == "null" {
+                "couldn't confirm"
+            } else {
+                "can't read"
+            };
+            assert!(!why.contains("zqxv"));
+            assert!(why.starts_with("No link was given: Yoke ") && why.contains(reason));
+            assert!(d.requests.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn a_link_attempt_starts_only_when_its_result_can_be_saved() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = LinkDesk::new(&[]);
+        d.say("m1", "Ship it on Friday");
+        d.say("m2", "Make me a link to that");
+        let dir = d.bridge.store().dir().join("agent-link-results");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let answer = d.ask("a.md", r#""message":"msg-m1""#);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (link, why) = answer;
+        assert!(link.is_none());
+        assert_eq!(
+            why.as_deref(),
+            Some("No link was given: Yoke couldn't save the result of this request.\n")
+        );
+        assert!(d.requests.try_recv().is_err());
     }
 
     /// An agent's link to its answer opens that answer's words alone, and is the one the answer's own
     /// button shows. A link already where another answer stood is never handed out for this one.
+    #[test]
+    fn a_resumed_answer_request_keeps_its_first_result_when_the_answer_moves() {
+        use crate::item_shares::{Kind, Target, Visibility};
+        for outcome in [0, 1, 2] {
+            let replaced = outcome == 2;
+            let d = LinkDesk::new(&[]);
+            d.say("m1", "How did the launch go?");
+            d.say("m2", "Send me a secret link to your report");
+            let reply = |at: u64, file: &str, is_final: bool, text: &str| {
+                let event = serde_json::json!({
+                    "type": "reply", "id": "m1", "at": at, "file": file, "seq": null,
+                    "is_final": is_final, "text": text,
+                });
+                d.threads
+                    .append(&d.p.id, &[serde_json::from_value(event).unwrap()])
+                    .unwrap();
+            };
+            let now = crate::chat::now_ms();
+            reply(now, "m1.md", true, "The launch went well.");
+            let target = Target {
+                kind: Kind::Message,
+                id: "m1#0".into(),
+            };
+            let live = || d.shares.get(&d.p.id, &target, &d.room).unwrap();
+            let outbox = d.home.path().join(".yoke/outbox").join(&d.p.id);
+            std::fs::create_dir_all(&outbox).unwrap();
+            std::fs::write(outbox.join("a.md"), "<!-- yoke:secret-link -->\n{\"from\":\"AD\",\"asked\":\"msg-m2\",\"answer\":\"m1.md\"}").unwrap();
+            d.threads
+                .outbox_while(&d.bridge, &d.p.id, &|| live().is_none())
+                .unwrap();
+            let original = live().expect("the first answer link was made").url;
+            assert!(d.request().starts_with("POST "));
+            assert!(outbox.join("claimed/a.md").exists());
+            assert!(!outbox.join("sent/a.md.link").exists());
+            let api = crate::relay::Api::with_token(
+                &d.room,
+                std::sync::Arc::new(|_| Ok("host-token".into())),
+            );
+            if outcome != 0 {
+                d.shares.revoke(&d.p.id, &target, &d.room, &api).unwrap();
+                assert!(d.request().starts_with("DELETE "));
+                assert!(live().is_none());
+            }
+            if replaced {
+                let snapshot = crate::item_share_snapshots::message_snapshot(
+                    &target,
+                    "Message from AD".into(),
+                    "The launch went well.".into(),
+                )
+                .unwrap();
+                d.shares
+                    .create(
+                        &d.p.id,
+                        &target,
+                        &snapshot,
+                        Visibility::Members,
+                        true,
+                        &d.room,
+                        &api,
+                        &|| true,
+                    )
+                    .unwrap();
+                assert!(d.request().starts_with("POST "));
+                assert_ne!(live().unwrap().url, original);
+            }
+            let before_resume = live().map(|l| l.url);
+            reply(now + 1, "m1.1.md", false, "Counting the sign-ups.");
+            d.reopened_threads().outbox(&d.bridge, &d.p.id).unwrap();
+            assert!(
+                !outbox.join("sent/a.md.link").exists(),
+                "a moved answer does not replace the first result"
+            );
+            let why = std::fs::read_to_string(outbox.join("sent/a.md.why")).unwrap();
+            assert!(why.contains("the link for this request is no longer available"));
+            assert_eq!(live().map(|l| l.url), before_resume);
+            assert!(d.requests.try_recv().is_err(), "Resume creates nothing");
+        }
+    }
+
     #[test]
     fn an_agents_link_to_its_answer_opens_that_answer_alone() {
         use crate::item_shares::{Kind, Target};
@@ -13578,7 +14505,18 @@ mod tests {
             d.requests.try_recv().is_err(),
             "nothing more went to the relay"
         );
-        let (moved, _) = d.ask("d.md", r#""answer":"m1.md""#);
+        let (moved, why) = d.ask("d.md", r#""answer":"m1.md""#);
+        assert!(
+            moved.is_none(),
+            "a new outbox file cannot replace this owner request's first result"
+        );
+        assert!(why
+            .unwrap()
+            .contains("the link for this request is no longer available"));
+        assert!(d.requests.try_recv().is_err());
+        d.say("m3", "Send me a secret link to your report");
+        let (moved, why) = d.ask_after("m3", "e.md", r#""answer":"m1.md""#);
+        assert_eq!(why, None);
         let moved = moved.unwrap().lines().next().unwrap().to_string();
         let plain = opened_with(&moved, &sent_to_relay(&d.request()));
         assert_eq!(plain["text"], "The launch went well.");
@@ -13763,6 +14701,8 @@ mod tests {
             guest: Arc::new(guest),
         };
         let ask = LinkAsk {
+            request: "joined-project-request".into(),
+            attempt: "joined-project-attempt".into(),
             project: joined.into(),
             target: Target {
                 kind: Kind::Message,
