@@ -1112,7 +1112,10 @@ mod tests {
             author: Some("Dragon".into()),
             people: None,
         };
-        crate::item_share_snapshot(&rig.bridge, project, &target, words).unwrap()
+        let store = crate::store::Store::new(rig.bridge.store().dir().to_path_buf());
+        let own = Arc::new(KitchenBridge::open_unresolved(store));
+        let rooms = Rooms::at(rig.bridge.store().dir(), own, "http://127.0.0.1:9");
+        crate::item_share_snapshot(&rig.bridge, &rooms, project, &target, words).unwrap()
     }
 
     #[test]
