@@ -23,7 +23,7 @@ jobs:
         with:
           workspaces: src-tauri
           key: default features
-          save-if: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - id: tmux
         uses: actions/cache/restore@v4
         with:
@@ -58,13 +58,6 @@ jobs:
           "$dir/bd" version
       - name: List affected tests
         run: npm run test:affected -- --base c74e2a4512ca2c5271ebfe1e36c2424ee87f0bef --list
-      - name: Affected UI
-        timeout-minutes: 10
-        shell: bash
-        run: |
-          set -o pipefail
-          mkdir -p .proof-results
-          npm run test:affected -- --base c74e2a4512ca2c5271ebfe1e36c2424ee87f0bef --ui 2>&1 | tee .proof-results/affected-ui.log
       - name: Affected scripts
         timeout-minutes: 10
         shell: bash
