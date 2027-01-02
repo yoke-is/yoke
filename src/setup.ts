@@ -2,9 +2,10 @@ import { Check } from "lucide";
 import { firstRun } from "./components/firstRun";
 import { icon } from "./components/icons";
 import { projectStorage } from "./components/projectStorage";
+import { setupAutonomy } from "./components/setupAutonomy";
 /** Host setup: the first-launch checklist that gets a fresh Mac ready to host. */
 import { open } from "@tauri-apps/plugin-dialog";
-import { call, loadProjects, makingProject, render, select, setMode, state } from "./app";
+import { call, loadProjects, makingProject, render, select, setMode, showNotice, state } from "./app";
 import { noteLatest } from "./components/team";
 import { button, focusKeyed, h } from "./dom";
 import { isRemoteAgent, plainSentence, toUiError, withoutAgents, type Project } from "./logic";
@@ -51,6 +52,8 @@ let details = false;
 let checkError: Problem | null = null;
 let signingIn = false;
 let storage: ReturnType<typeof projectStorage> | undefined;
+/** How much agents may do without asking, unless this Mac's level was already chosen. */
+let autonomy: Awaited<ReturnType<typeof setupAutonomy>> = null;
 
 /** Set while a host that chose to host hasn't finished or skipped setup: a later launch resumes it. */
 export const SETUP_PENDING = "yoke.setupPending";
@@ -63,9 +66,14 @@ export async function startSetup() {
   steps = [];
   error = openError = checkError = null;
   details = false;
+  autonomy = null;
   state.setup = true;
   render();
   await refreshSetup();
+  const ask = await setupAutonomy();
+  if (!state.setup) return;
+  autonomy = ask;
+  render();
 }
 
 /** At launch, a setup left unfinished comes back. */
@@ -96,8 +104,19 @@ export async function refreshSetup(): Promise<boolean> {
 
 function leave() {
   storage = undefined;
+  autonomy = null;
   localStorage.removeItem(PENDING);
   state.setup = false;
+}
+
+/** Saves `answer` and gives what to say if that failed. Leaving setup meanwhile drops it. */
+async function saveAnswer(answer: typeof autonomy): Promise<string | null> {
+  try {
+    await answer?.save(() => autonomy === answer);
+  } catch (e) {
+    if (autonomy === answer) return `${trouble("Yoke didn't save how much your agents may do without asking", e).say} The setting stays as it was: change it in Settings, under Autonomy.`;
+  }
+  return null;
 }
 
 /** Leave the agents for later: none start. */
@@ -115,18 +134,21 @@ function makeProject() {
 async function startAgents(p: Project) {
   if (working || all) return;
   working = p.id;
+  const answer = autonomy;
   error = null;
   render();
   try {
     await call("give_own_team", { id: p.id });
     // Its chat may be on screen already: the start shows there with its Undo.
     void noteLatest(p.id);
+    const unsaved = await saveAnswer(answer);
     // Skip may have closed setup meanwhile; it then stays closed, and what they opened stays open.
     if (state.setup) {
       leave();
       select(p.id);
     }
     await loadProjects();
+    if (unsaved) showNotice(unsaved);
   } catch (e) {
     error = trouble(`Agents didn't start in ${p.name}`, e);
     if (!state.setup) state.notice = error.say;
@@ -182,9 +204,19 @@ function ownProject(): Project | undefined {
   return own.find((p) => p.id === state.selected) ?? own[0];
 }
 
-function openOwn(p: Project) {
+/** Agents may run already, so opening a project keeps the `answer` someone chose. One nobody touched
+ *  isn't an answer: setup asks again when agents are started. */
+async function openOwn(p: Project, answer: typeof autonomy) {
+  let unsaved: string | null = null;
+  if (answer?.chosen()) {
+    working = "open";
+    render();
+    unsaved = await saveAnswer(answer);
+    working = null;
+  }
   leave();
   select(p.id);
+  if (unsaved) showNotice(unsaved);
 }
 
 async function openSous() {
@@ -196,6 +228,7 @@ async function openSous() {
     return;
   }
   const request = storage?.value();
+  const answer = autonomy;
   const folder = await open({ directory: true, multiple: false });
   if (typeof folder !== "string" || !state.setup || working || all) return;
   // One was added while the folder window was open.
@@ -205,9 +238,11 @@ async function openSous() {
   render();
   try {
     const p = await makingProject(() => call<Project>("setup_open", { folder, storage: request }));
+    const unsaved = await saveAnswer(answer);
     leave();
     await loadProjects();
     select(p.id);
+    if (unsaved) showNotice(unsaved);
   } catch (e) {
     openError = trouble("Yoke couldn't open that folder", e);
   } finally {
@@ -270,6 +305,9 @@ export function setupView(): HTMLElement {
   const failed = error ?? (mine ? null : openError);
   const waiting = state.projects.filter(withoutAgents);
   if (making) (storage ??= projectStorage()).element.disabled = busy;
+  // Asked where agents can be started.
+  const asked = making || (ready && waiting.length > 0) ? autonomy : null;
+  if (asked) asked.element.disabled = busy;
   const at = (s: Step) => (SHOWN.includes(s.id) ? SHOWN.indexOf(s.id) : SHOWN.length);
   const shown = [...steps].sort((a, b) => at(a) - at(b));
   // The last row's first button is what finishing setup takes; the keyboard goes there.
@@ -292,6 +330,7 @@ export function setupView(): HTMLElement {
       ? h("p", { class: "note" }, "Sign in in the Terminal window, then come back. ", checkAgain("setup-check"))
       : null,
     checkError ? problem(checkError, checkAgain("setup-recheck")) : null,
+    asked?.element,
     making ? h("div", { class: "add-form" }, storage?.fold) : null,
     // Why a folder didn't open is moot once there is a project.
     failed ? problem(failed) : null,
@@ -302,7 +341,7 @@ export function setupView(): HTMLElement {
       "div",
       { class: "actions" },
       ready ? null : last(all ? "Installing…" : "Install what's missing", () => void installAll(), steps.length === 0),
-      mine && ready ? last(`Open ${mine.name}`, () => openOwn(mine)) : null,
+      mine && ready ? last(`Open ${mine.name}`, () => void openOwn(mine, asked)) : null,
       ...(ready ? waiting.map((p) => focusKeyed(disable(button(working === p.id ? "Starting…" : `Start agents in ${p.name}`, () => void startAgents(p), "btn"), busy), `setup-start-${p.id}`)) : []),
       // Not before the projects are read: there may be one already.
       making ? last(working === "open" ? "Opening…" : "Choose a folder and open its lead agent…", () => void openSous(), !state.loaded) : null,

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), loadProjects: vi.fn(), select: vi.fn(), setMode: vi.fn(), makingProject: vi.fn(), state: { setup: true as boolean, loaded: true, projects: [] as unknown[], joined: [], selected: null, status: new Map<string, unknown>() } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), loadProjects: vi.fn(), select: vi.fn(), setMode: vi.fn(), makingProject: vi.fn(), showNotice: vi.fn(), state: { setup: true as boolean, loaded: true, projects: [] as unknown[], joined: [], selected: null, status: new Map<string, unknown>() } }));
 vi.mock("./app", () => app);
 const dialog = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => dialog);
@@ -159,7 +159,7 @@ describe("host setup", () => {
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add", withoutAgents: true });
     expect(app.state.setup).toBe(false);
     expect(stored.has("yoke.setupPending")).toBe(false);
-    expect(app.call.mock.calls.map(([cmd]) => cmd)).toEqual(["setup_status"]);
+    expect(app.call.mock.calls.map(([cmd]) => cmd)).toEqual(["setup_status", "get_settings"]);
   });
 
   const ready = () => steps({ kitchen: true, bd: true, claude: true, tmux: true, sign_in: true });
@@ -333,5 +333,185 @@ describe("host setup", () => {
       expect(app.state.setup).toBe(!skipped);
     }
     Object.assign(app.state, { projects: [], notice: null, setup: false });
+  });
+
+  describe("how much agents may do without asking", () => {
+    const LEVELS = { low: "Copy", medium: "Features", high: "Data", very_high: "Loss", ask_before_merging_at: "medium" };
+    const OPEN = "Choose a folder and open its lead agent…";
+    /** A Mac with every step done; `on` answers a command its own way. */
+    async function ready(on: Record<string, () => unknown> = {}, done: Record<string, boolean> = { kitchen: true, bd: true, claude: true, tmux: true, sign_in: true }) {
+      stored.clear();
+      vi.clearAllMocks();
+      Object.assign(app.state, { projects: [], notice: null });
+      app.makingProject.mockReset().mockImplementation((add: () => unknown) => add());
+      app.state.setup = true;
+      dialog.open.mockResolvedValue("/x/shop");
+      app.call.mockImplementation(async (cmd: string) => (cmd in on ? on[cmd]() : cmd === "setup_status" ? steps(done) : cmd === "get_settings" ? { risk_levels: LEVELS } : cmd === "setup_open" ? { id: "p1" } : null));
+      await startSetup();
+    }
+    const radios = () => [...setupView().querySelectorAll<HTMLInputElement>("input[type=radio]")];
+    const choose = (level: string) => {
+      const radio = radios().find((r) => r.value === level)!;
+      radio.checked = true;
+      radio.dispatchEvent(new Event("change"));
+    };
+    const saves = () => app.call.mock.calls.filter(([cmd]) => cmd === "set_risk_levels").map(([, a]) => a.definitions);
+
+    it("asks once in plain words, with today's level chosen, and says where to change it", async () => {
+      await ready();
+      expect(plain()).toContain("How much may your agents do without asking you?");
+      expect(radios().map((r) => [r.value, r.checked])).toEqual([["intern", false], ["teammate", true], ["senior", false]]);
+      expect(plain()).toContain("You can change this any time in Settings, under Autonomy, where this choice is called Teammate.");
+      choose("senior");
+      expect(plain()).toContain("where this choice is called Senior.");
+      // A redraw keeps the pick.
+      expect(radios().filter((r) => r.checked).map((r) => r.value)).toEqual(["senior"]);
+      expect(saves()).toEqual([]);
+    });
+
+    it("waits until the Mac is ready to ask", async () => {
+      await ready({}, { kitchen: true });
+      expect(radios()).toEqual([]);
+    });
+
+    it.each([
+      ["intern", "low"],
+      ["teammate", "medium"],
+      ["senior", "high"],
+    ])("saves %s with its merge threshold and nothing that would hold an agent's own level down, once the first project is open", async (level, merge) => {
+      await ready();
+      choose(level);
+      press(OPEN);
+      await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("p1"));
+      expect(saves()).toEqual([{ ...LEVELS, autonomy: level, ask_before_merging_at: merge }]);
+      const order = app.call.mock.calls.map(([cmd]) => cmd);
+      expect(order.indexOf("set_risk_levels")).toBeGreaterThan(order.indexOf("setup_open"));
+    });
+
+    it("saves the default when it is kept, so a later default doesn't move it", async () => {
+      await ready();
+      press(OPEN);
+      await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("p1"));
+      expect(saves()).toEqual([{ ...LEVELS, autonomy: "teammate", ask_before_merging_at: "medium" }]);
+    });
+
+    it("saves nothing on Skip, whatever was picked", async () => {
+      await ready();
+      choose("senior");
+      press("Skip");
+      expect(saves()).toEqual([]);
+    });
+
+    it("asks where agents are started in a project made before them, and saves once they have", async () => {
+      await ready();
+      Object.assign(app.state, { projects: [garden] });
+      choose("intern");
+      press("Start agents in Garden");
+      await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("g"));
+      expect(saves()).toEqual([{ ...LEVELS, autonomy: "intern", ask_before_merging_at: "low" }]);
+      const order = app.call.mock.calls.map(([cmd]) => cmd);
+      expect(order.indexOf("set_risk_levels")).toBeGreaterThan(order.indexOf("give_own_team"));
+    });
+
+    const shop = { id: "o", name: "Shop", folder: "/shop", kitchen: { host: "local", name: "shop" } };
+
+    it.each([["intern", "low"], ["teammate", "medium"]])("keeps %s, once chosen, when a project that has its agents is opened instead", async (level, merge) => {
+      await ready();
+      Object.assign(app.state, { projects: [shop, garden] });
+      radios().find((r) => r.value === level)!.click();
+      press("Open Shop");
+      await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("o"));
+      expect(saves()).toEqual([{ ...LEVELS, autonomy: level, ask_before_merging_at: merge }]);
+    });
+
+    it("takes no answer from opening a project with the question untouched, and asks again", async () => {
+      await ready();
+      Object.assign(app.state, { projects: [garden] });
+      press("Open Garden");
+      await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("g"));
+      expect(saves()).toEqual([]);
+      await startSetup();
+      expect(radios()).toHaveLength(3);
+    });
+
+    it("holds the other buttons while opening saves the answer, and says so when that fails", async () => {
+      let fail!: (e: unknown) => void;
+      await ready({ set_risk_levels: () => new Promise((_, no) => (fail = no)) });
+      Object.assign(app.state, { projects: [shop, garden] });
+      choose("intern");
+      press("Open Shop");
+      await vi.waitFor(() => expect(saves()).toHaveLength(1));
+      const off = [...setupView().querySelectorAll<HTMLButtonElement>(".actions button")].map((b) => [b.textContent, b.disabled]);
+      expect(off).toEqual([["Open Shop", true], ["Start agents in Garden", true], ["Skip", true]]);
+      fail({ kind: "failed", message: "disk full" });
+      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith(expect.stringContaining("Yoke didn't save how much your agents may do without asking.")));
+      expect(app.select).toHaveBeenCalledWith("o");
+    });
+
+    it("doesn't ask where no agents are left to start", async () => {
+      await ready();
+      Object.assign(app.state, { projects: [{ ...garden, kitchen: { host: "local", name: "garden" } }] });
+      expect(radios()).toEqual([]);
+    });
+
+    it.each([["give_own_team", false], ["get_settings", false], ["get_settings", true]])("saves and says nothing on Skip while %s is under way, failing: %s", async (held, fails) => {
+      await ready();
+      Object.assign(app.state, { projects: [garden] });
+      choose("senior");
+      let go!: () => void;
+      const answered = new Promise<void>((r) => (go = r));
+      const was = app.call.getMockImplementation()!;
+      app.call.mockClear().mockImplementation(async (cmd: string) => {
+        if (cmd === held) await answered;
+        if (cmd === held && fails) throw { kind: "failed", message: "unreadable" };
+        return was(cmd);
+      });
+      press("Start agents in Garden");
+      await vi.waitFor(() => expect(app.call.mock.calls.filter(([cmd]) => cmd === held)).toHaveLength(1));
+      expect(setupView().querySelector<HTMLFieldSetElement>(".setup-autonomy")!.disabled).toBe(true);
+      press("Skip");
+      go();
+      await vi.waitFor(() => expect(app.loadProjects).toHaveBeenCalled());
+      expect(saves()).toEqual([]);
+      expect(app.showNotice).not.toHaveBeenCalled();
+    });
+
+    it("saves nothing when the project couldn't be opened, and keeps the pick for the next try", async () => {
+      await ready({ setup_open: () => { throw { kind: "failed", message: "no such folder" }; } });
+      choose("senior");
+      press(OPEN);
+      await vi.waitFor(() => expect(plain()).toContain("Yoke couldn't open that folder."));
+      expect(saves()).toEqual([]);
+      expect(radios().filter((r) => r.checked).map((r) => r.value)).toEqual(["senior"]);
+    });
+
+    it("says so when the answer couldn't be saved, with the project open", async () => {
+      await ready({ set_risk_levels: () => { throw { kind: "failed", message: "disk full" }; } });
+      choose("intern");
+      press(OPEN);
+      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith("Yoke didn't save how much your agents may do without asking. Try again, and use Report a problem if it keeps happening. The setting stays as it was: change it in Settings, under Autonomy."));
+      expect(app.select).toHaveBeenCalledWith("p1");
+    });
+
+    it.each([
+      ["a level was already chosen", { risk_levels: { ...LEVELS, autonomy: "yolo", ask_before_merging_at: "very-high" } }],
+      ["the saved levels can't be read", { risk_levels: LEVELS, risk_levels_error: "unreadable" }],
+    ])("doesn't ask when %s", async (_, settings) => {
+      await ready({ get_settings: () => settings });
+      expect(radios()).toEqual([]);
+      press(OPEN);
+      await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("p1"));
+      expect(saves()).toEqual([]);
+    });
+
+    it.each(["senior", "teammate"])("leaves a level chosen elsewhere since it asked, and says so when %s is picked", async (level) => {
+      let saved: object = LEVELS;
+      await ready({ get_settings: () => ({ risk_levels: saved }) });
+      choose(level);
+      saved = { ...LEVELS, autonomy: "yolo", ask_before_merging_at: "very-high" };
+      press(OPEN);
+      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith(expect.stringContaining("Yoke didn't save how much your agents may do without asking: A level was chosen in Settings since setup asked. The setting stays as it was")));
+      expect(saves()).toEqual([]);
+    });
   });
 });
