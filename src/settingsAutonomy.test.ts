@@ -130,6 +130,7 @@ it("links to the page on who answers for agents and what YOLO means, and says so
  await vi.waitFor(()=>expect(el.querySelector('input[aria-label="How autonomous should Yoke be?"]')).not.toBeNull());
  const section=el.querySelector('section.autonomy')!;
  expect(section.textContent).toContain('YOLO stays off until you save it');
+ expect(section.textContent).toContain("At YOLO, when Codex asks whether to trust hooks (commands it then runs outside its sandbox), the project's lead says yes to every hook waiting in that Codex login, your own and your plugins' too, unless Ask before other actions at is High or lower");
  const link=[...section.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent==='Who answers for your agents')!;
  expect(link).toBeDefined();
  link.click();
