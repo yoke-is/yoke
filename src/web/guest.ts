@@ -189,9 +189,10 @@ export class GuestRoom {
     }
     const reply = await r.json();
     if (typeof reply.member !== 'string' || typeof reply.name !== 'string') throw new Error(LATER);
-    if (newer) return this.askAnew(record => { takeNewer(record, newer); Object.assign(record, { access: reply.role, admitted: !!reply.admitted }); });
+    const membership = typeof reply.membership === 'string' ? reply.membership : undefined;
+    if (newer) return this.askAnew(record => { takeNewer(record, newer); Object.assign(record, { access: reply.role, admitted: !!reply.admitted, membership }); });
     try {
-      this.record = await this.store.commitJoin(this.sub, pending, { access: reply.role, admitted: !!reply.admitted, member: reply.member, name: reply.name, membership: typeof reply.membership === 'string' ? reply.membership : undefined });
+      this.record = await this.store.commitJoin(this.sub, pending, { access: reply.role, admitted: !!reply.admitted, member: reply.member, name: reply.name, membership });
     } catch (e) { this.stoppedWriting(e); throw e; }
     await this.env.persist();
   }
@@ -199,8 +200,9 @@ export class GuestRoom {
   private async newerRefused(newer: Invite, final: boolean, used: boolean, message: string) {
     let taken = false;
     await this.askAnew(record => {
-      // Used by another tab, or by an earlier try whose answer never came.
-      if (used && record.fallback?.secret === newer.secret && (record.tries ?? 0) > 1) takeNewer(record, newer);
+      // Used by another tab, or by an earlier try whose answer never came, and the new membership with it:
+      // a Leave that named the old one would be refused.
+      if (used && record.fallback?.secret === newer.secret && (record.tries ?? 0) > 1) { takeNewer(record, newer); delete record.membership; }
       taken = hasTaken(record, newer);
       if (final || taken) dropNewer(record, newer);
     });

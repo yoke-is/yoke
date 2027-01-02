@@ -1,6 +1,7 @@
 // A project this person is in that still waits for its key, and the links they open to it, against a
-// stand-in relay and host that keep the rules of `redeem` in relay/src/room.ts and `on_key_ask` in
-// src-tauri/src/room.rs: an invite works once, and a token gets the key once.
+// stand-in relay and host that keep the rules of `redeem` and `leaveRefused` in relay/src/room.ts and
+// `on_key_ask` in src-tauri/src/room.rs: an invite works once, each one used starts a new membership,
+// and a token gets the key once.
 import { chacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { x25519 } from '@noble/curves/ed25519.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
@@ -26,7 +27,8 @@ interface Invite { token?: string; role: string; used: boolean; refuses?: [numbe
 class Relay {
   invites = new Map<string, Invite>(); redeems: string[] = []; asks: string[] = [];
   answers: 'come' | 'lost' | 'offline' = 'come';
-  member: { role: string } | null = null;
+  member: { role: string; membership: string } | null = null; private joins = 0;
+  private joined(role: string) { return this.member = { role, membership: `join-${++this.joins}` }; }
   tokens = new Set<string>(); hostAnswers = true;
   /** Holds each redeem's answer until let go. */
   hold: Promise<void> | null = null;
@@ -41,7 +43,7 @@ class Relay {
   /** The invite used in Yoke for Mac, which has the key from it. */
   usedOnMac(name: string) {
     const invite = this.invites.get(name)!;
-    invite.used = true; this.tokens.delete(invite.token!); this.member = { role: invite.role };
+    invite.used = true; this.tokens.delete(invite.token!); this.joined(invite.role);
   }
   say(text: string) {
     const body = seal(roomKey, 'host', 'event', room, `e${++this.seq}`, utf8(JSON.stringify({ type: 'sent', id: `m${this.seq}`, text })));
@@ -49,8 +51,13 @@ class Relay {
   }
   send(f: { seq?: number; [field: string]: unknown }) { if (f.seq) this.backlog.push(f); for (const s of this.live) s.hear(f); }
   fetch = (async (url: string, init: RequestInit) => {
-    if (!String(url).endsWith('/redeem')) throw new Error('offline');
     if (this.answers === 'offline') throw new Error('offline');
+    if (String(url).endsWith('/leave')) {
+      const named = JSON.parse(String(init.body)).membership, now = this.member?.membership;
+      if (named !== undefined && now && named !== now) return Response.json({ error: 'joined_again', membership: now }, { status: 409 });
+      return new Response(null, { status: 204 });
+    }
+    if (!String(url).endsWith('/redeem')) throw new Error('offline');
     const name = JSON.parse(String(init.body)).invite, invite = this.invites.get(name);
     this.redeems.push(name);
     await this.hold;
@@ -58,9 +65,9 @@ class Relay {
     if (invite?.refuses) return no(...invite.refuses);
     if (!invite || invite.used) return no(403, 'invite_used_or_unknown');
     if (invite.token) invite.used = true;
-    this.member = { role: invite.role };
+    const { membership } = this.joined(invite.role);
     if (this.answers === 'lost') throw new Error('connection reset');
-    return new Response(JSON.stringify({ member: sub, name: 'Sam', role: invite.role, admitted: true }), { status: 201 });
+    return new Response(JSON.stringify({ member: sub, name: 'Sam', role: invite.role, admitted: true, membership }), { status: 201 });
   }) as unknown as typeof fetch;
   socket = () => {
     const shut = (code: number, reason = '') => { this.live.delete(me); ws.onclose?.({ code, reason } as CloseEvent); };
@@ -184,6 +191,24 @@ it.each([
   await vi.waitFor(async () => hasKey(await saved()), 5000);
   expect((await saved()).outbox).toMatchObject(chat.outbox);
 }, 20_000);
+
+it.each(['come', 'lost'] as const)('Leave works at the first press after a new link replaced a join made here, when the answers %s', async (answers) => {
+  const { server, tab, saved } = await browser();
+  const here = await tab();
+  server.hostAnswers = false;
+  await here.join(server.invite('first'));
+  await vi.waitFor(async () => expect(await saved()).toMatchObject({ member: sub, key: '', membership: 'join-1' }));
+  const second = server.invite('second');
+  server.answers = answers;
+  if (answers === 'lost') {
+    await expect(here.join(second)).rejects.toThrow(LATER);
+    server.answers = 'come';
+  }
+  await here.join(second);
+  expect(server.member).toMatchObject({ membership: 'join-2' });
+  await here.bridge.invoke('guest_leave', { id: room });
+  expect(await saved()).toBeUndefined();
+});
 
 it('a link at another role brings that role, and a reusable one brings the key itself', async () => {
   const { server, here, saved } = await waiting();
