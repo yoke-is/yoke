@@ -652,7 +652,7 @@ fn claude_signed_in_with(acc: &Account, ask: bool) -> Option<SignIn> {
 }
 
 /// Keep `answer` as the last one for `id`, in place of any from before its login finished.
-fn keep_sign_in(id: &str, answer: Option<SignIn>) {
+pub(crate) fn keep_sign_in(id: &str, answer: Option<SignIn>) {
     seen()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1933,6 +1933,22 @@ mod tests {
         let views = check_sign_ins_with(&s, list(&s, &[]).unwrap(), |_| None).unwrap();
         let v = views.iter().find(|v| v.account.id == acc.id).unwrap();
         assert_eq!((v.logged_in, v.sign_in), (false, Some(SignIn::Unchecked)));
+    }
+
+    #[test]
+    fn an_expired_folder_login_beside_a_live_one_doesnt_turn_moving_paused_agents_on() {
+        let (d, s) = store();
+        let old = folder_login(&s, "Old", "old@x.com");
+        let live = folder_login(&s, "Live", "live@x.com");
+        let on = || {
+            let views = list_with(&s, &[], |_| None, now_secs(), d.path()).unwrap();
+            crate::limit_move::moves_by_default(&s, views)
+        };
+        keep_sign_in(&live.id, Some(SignIn::In));
+        keep_sign_in(&old.id, Some(SignIn::Out));
+        assert!(!on());
+        keep_sign_in(&old.id, Some(SignIn::In));
+        assert!(on());
     }
 
     #[test]

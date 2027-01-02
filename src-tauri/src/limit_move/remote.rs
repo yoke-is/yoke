@@ -367,8 +367,10 @@ impl Mover for Remote<'_> {
         self.live().switch_at()
     }
 
-    fn move_paused(&self) -> bool {
-        self.live().move_paused()
+    /// With no choice saved it goes by this Mac's logins, as the box in Settings does: that Mac's
+    /// accounts are only names, so one login under two of them would count as two.
+    fn move_paused(&self) -> Option<bool> {
+        Some(super::moves_paused(self.b))
     }
 
     fn kept(&self) -> Result<BTreeSet<(String, String)>> {
@@ -1540,12 +1542,35 @@ mod tests {
     fn an_agent_left_paused_for_another_reason_isnt_said_to_wait_for_its_runtime() {
         let (rig, p) = stuck_rig();
         // The watcher doesn't move paused agents (Settings), then the person keeps it paused.
+        rig.bridge.set_move_paused(false).unwrap();
         next(&rig, "auto");
         rig.bridge.set_move_paused(true).unwrap();
         super::super::set_kept(rig.bridge.store(), &p.id, "eng1", true).unwrap();
         next(&rig, "auto");
         let lines = log_lines(&rig);
         assert!(lines.iter().all(|l| l["why"] != "cant_switch"), "{lines:?}");
+    }
+
+    #[test]
+    fn with_no_saved_choice_agents_there_move_only_once_this_mac_has_a_second_login() {
+        let (rig, _) = remote_rig(true);
+        ready_after_hire(&rig);
+        // Two names there, both signed in, which can be one login.
+        register(&rig, &[("work", "/logins/in"), ("spare", "/logins/in")]);
+        let sign_in = |label: &str| {
+            let store = rig.bridge.store();
+            let (a, _) = accounts::add(store, "claude", label).unwrap();
+            let email = format!(r#"{{"oauthAccount":{{"emailAddress":"{label}@x.com"}}}}"#);
+            fs::write(std::path::Path::new(&a.dir).join(".claude.json"), email).unwrap();
+            accounts::list(store, &[]).unwrap();
+            accounts::keep_sign_in(&a.id, Some(SignIn::In));
+        };
+        sign_in("one");
+        assert_eq!(rig.bridge.config().move_paused, None);
+        assert_eq!(next(&rig, "auto"), super::super::Outcome::Nothing);
+        assert!(hires(&rig).is_empty());
+        sign_in("two");
+        assert_eq!(moved(next(&rig, "auto")).cook, "eng1");
     }
 
     #[test]
