@@ -140,8 +140,13 @@ describe("the thread panel", () => {
     expect([pin().getAttribute("aria-pressed"), rows()[0].getAttribute("aria-current")]).toEqual(["true", "true"]);
     pin().click();
     expect(words()).toEqual(["Fix the footer\n#Bugs"]);
+    const shownAt = vi.spyOn(Element.prototype, "scrollIntoView");
+    const height = vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(900);
+    onTestFinished(() => { shownAt.mockRestore(); height.mockRestore(); });
     rows()[0].click();
     expect(openThread("p")).toMatchObject({ root: "b2" });
+    await flush();
+    expect([document.querySelector(".thread-panel .thread-list")!.scrollTop, shownAt.mock.calls.length], "at its newest message").toEqual([900, 0]);
     expect(document.querySelector(".thread-panel .side-panel-kicker")!.textContent).toBe("Bugs");
     document.querySelector<HTMLElement>(".thread-panel .side-panel-close")!.click();
     expect(document.activeElement, "with no reply, it has no line to go back to").toBe(rows()[0]);

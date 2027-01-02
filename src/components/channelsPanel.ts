@@ -836,8 +836,8 @@ function leaveButton(project: string, c: Channel): HTMLElement {
   return b;
 }
 
-/** A pinned message: its words, the channel it is in and how its thread draws it (`show`). */
-export interface PinnedMessage { id: string; channel: string; about: string; show: string; hostOnly: boolean }
+/** A pinned message: its words and the channel it is in. */
+export interface PinnedMessage { id: string; channel: string; about: string; hostOnly: boolean }
 
 /** The panel, left of the thread. `turns` and `waiting` (ids of messages waiting on the person)
  *  mark each channel that holds one, so none of them is out of sight; `mentioned` (ids of
@@ -978,7 +978,7 @@ function pinSection(project: string, pins: readonly PinnedMessage[]): HTMLElemen
       const current = openThread(project)?.root === m.id;
       const row = focusKeyed(button(
         [h("span", { class: "channel-hash", "aria-hidden": "true" }, icon(Pin, 13)), h("span", { class: "threads-name" }, m.about)],
-        () => openListed(project, m.channel, m.id, m.show),
+        () => openListed(project, m.channel, m.id),
         current ? "channel-row pin-row current" : "channel-row pin-row",
       ), `pin:${project}|${m.id}`);
       row.title = `${m.about}\n#${channelName(project, m.channel)}`;

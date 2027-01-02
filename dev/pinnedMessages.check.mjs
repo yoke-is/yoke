@@ -1,6 +1,6 @@
 // python3 scripts/check-ui.py -- node dev/pinnedMessages.check.mjs [OUT_DIR]
 // A thread's pin button, left of its Secret link, and the Pinned list it fills below Threads: the newest
-// pin first, from every channel, under its thread's name, opened with a press, kept over a reload, in reach when there are many.
+// pin first, from every channel, under its thread's name, opened with a press at its newest message, kept over a reload, in reach when there are many.
 // For the host, an invited person and a narrow window, in Chromium and WebKit.
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
@@ -76,6 +76,29 @@ async function run(engine, who) {
     assert.match(await panel.locator('.side-panel-kicker').innerText(), /launch/i, 'opened in its own channel');
     await pin.click();
     await page.waitForFunction(() => document.querySelectorAll('.pin-row').length === 1);
+    await close();
+
+    // A thread longer than the panel opens at its newest message, from a channel it isn't in.
+    const long = [0, 1, 2, 3, 4, 5, 6, 7].flatMap((i) => [
+      { type: 'sent', id: `t${i}`, at: Date.now() - (20 - i) * 1000, to: ID, label: 'AD', text: i ? `And after step ${i}, what is left?` : 'What does the pricing page still need?', ...(guest ? { author: { id: 'user_sam', name: 'Sam', role: 'guest' } } : {}) },
+      { type: 'reply', id: `t${i}`, at: Date.now() - (20 - i) * 1000 + 500, file: `t${i}.md`, seq: null, is_final: true, text: `Step ${i + 1} of 8 is ready. The page has its new prices, and the draft is in the shared folder.` },
+    ]);
+    await page.evaluate(async ([id, more]) => {
+      const { encodeReply } = await import('/src/replyLogic.ts');
+      for (const e of more) if (e.type === 'sent' && e.id !== 't0') e.context = encodeReply({ id: 't0', source: 'reply|t0|t0.md', from: 'AD', text: 'Step 1 of 8 is ready.' });
+      const key = `yoke-mock-thread-${id}`;
+      localStorage.setItem(key, JSON.stringify([...JSON.parse(localStorage.getItem(key)), ...more]));
+      localStorage.setItem(`yoke.threads-pinned.${id}`, '["t0"]');
+    }, [ID, long]);
+    await open();
+    await page.locator('.channel-row[data-channel]', { hasText: 'launch' }).click();
+    await rows.first().click();
+    await panel.locator('[data-msg="t7#0"]').waitFor();
+    await page.waitForTimeout(500);
+    const end = await panel.locator('.thread-list').evaluate((el) => ({ room: el.scrollHeight - el.clientHeight, left: el.scrollHeight - el.clientHeight - el.scrollTop }));
+    if (out) await page.screenshot({ path: `${out}/opened-${name}-${process.env.SHOT_TAG ?? 'after'}.png` });
+    assert.ok(end.room > 200, `longer than the panel: ${JSON.stringify(end)}`);
+    assert.ok(end.left <= 2, `opens at its newest message: ${JSON.stringify(end)}`);
     await close();
 
     // Many: they scroll by themselves, and a redraw leaves them there.
