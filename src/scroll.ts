@@ -126,11 +126,21 @@ function putBack() {
   if (returning.size) frame = requestAnimationFrame(putBack);
 }
 
+/** Where a draft was scrolled when its message box left the page. The box is kept, but a browser
+ *  scrolls it to its top; it returns to its place if the words are still the same. */
+const drafts = new WeakMap<HTMLElement, { top: number; words: string | null }>();
+
 function keepOver(root: HTMLElement, render: () => void) {
   const scrolled = shown(root).filter((el) => el.scrollTop !== 0 || el.scrollLeft !== 0);
   const before = scrolled.length ? keys(root) : new Map<HTMLElement, string>();
   const saved = scrolled.map((el) => ({ el, key: before.get(el), scope: scopeOf(el), top: el.scrollTop, left: el.scrollLeft }));
   render();
+  for (const { el, top } of saved) if (!root.contains(el) && el.matches(".vc-text")) drafts.set(el, { top, words: el.textContent });
+  for (const el of root.querySelectorAll<HTMLElement>(".vc-text")) {
+    const was = drafts.get(el);
+    if (was?.words === el.textContent) el.scrollTop = was.top;
+    drafts.delete(el);
+  }
   if (!saved.length) return;
   const after = new Map([...keys(root)].map(([el, key]) => [key, el]));
   for (const s of saved) {

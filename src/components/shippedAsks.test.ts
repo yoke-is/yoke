@@ -416,6 +416,24 @@ it("Cancel and leaving the Inbox keep a half-written note", async () => {
   expect(row()!.querySelector("textarea")!.value).toBe("It is sti");
 });
 
+it("the note's Escape and ⌘Return are an input method's while it has a word open", async () => {
+  await out();
+  await press("Not yet");
+  const box = row()!.querySelector("textarea")!;
+  box.value = "まだ";
+  const key = (init: KeyboardEventInit) => box.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+  // WebKit sends the key after the word is in, told only by its code.
+  for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+    key({ key: "Escape", ...ime });
+    key({ key: "Enter", metaKey: true, ...ime });
+    await settle();
+    expect(row()!.querySelector("textarea"), JSON.stringify(ime)).toBe(box);
+    expect(writes).toEqual([]);
+  }
+  key({ key: "Escape" });
+  expect(row()!.querySelector("textarea")).toBeNull();
+});
+
 it("a stale read never reopens a task someone else had reopened", async () => {
   await out();
   const real = app.call.getMockImplementation()!;

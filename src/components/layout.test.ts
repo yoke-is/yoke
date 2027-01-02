@@ -688,6 +688,33 @@ describe("toolbar", () => {
     } finally { platform.browserGuest = false; }
   });
 
+  it("marks Chat, not Sketch, where an open sketch isn't on screen: on New chat and the list of threads", async () => {
+    const { buildBar } = await import("./toolbar");
+    const inline = await import("./inlineSketch");
+    const open = await import("../threadOpen");
+    const pressed = () => [...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.getAttribute("aria-pressed"));
+    const sketch = vi.spyOn(inline, "inlineSketch").mockReturnValue(document.createElement("div"));
+    try {
+      expect(pressed()).toEqual(["false", "true"]);
+      open.showNewChat(p.id);
+      expect(pressed(), "New chat").toEqual(["true", "false"]);
+      open.listThreads(p.id);
+      expect(pressed(), "the list").toEqual(["true", "false"]);
+      open.setThread(p.id, "m");
+      open.places.set(p.id, "m");
+      expect(pressed(), "a thread beside the list: the sketch is the channel's").toEqual(["true", "false"]);
+      open.dropThread();
+      open.closeThreadList();
+      open.places.clear();
+      expect(pressed(), "back in the channel").toEqual(["false", "true"]);
+    } finally {
+      sketch.mockRestore();
+      open.dropThread();
+      open.closeThreadList();
+      open.places.clear();
+    }
+  });
+
   it("opens the sketch from Sketch, and Chat closes it with its drawing kept", async () => {
     const { buildBar } = await import("./toolbar");
     const inline = await import("./inlineSketch");

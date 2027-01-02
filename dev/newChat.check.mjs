@@ -1,11 +1,12 @@
-// python3 scripts/check-ui.py -- node dev/newChat.check.mjs OUT_DIR
+// python3 scripts/check-ui.py -- node dev/newChat.check.mjs OUT_DIR [webkit]
 // Groups: made under Threads with a name and people, and offered by @. New chat, above Threads:
 // a page with a To field: writes to a group, to one person under what they said before, and to two
-// people in one conversation. In a narrow window too.
+// people in one conversation. In a narrow window too. A long draft in the channel is where it was
+// scrolled to after New chat.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { chromium } from 'playwright-core';
+import * as engines from 'playwright-core';
 
 const output = process.argv[2];
 assert.ok(output && process.env.YOKE_MOCK_URL, 'Use check-ui.py and pass a screenshot directory.');
@@ -14,7 +15,7 @@ const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
 const mockUrl = new URL(process.env.YOKE_MOCK_URL);
 mockUrl.search = 'signedin=1&silent=1&update=none&relay=up&members=3&dms';
 
-const browser = await chromium.launch({ headless: true });
+const browser = await engines[process.argv[3] ?? 'chromium'].launch({ headless: true });
 try {
   for (const [name, viewport] of [['desktop', { width: 1280, height: 820 }], ['narrow', { width: 900, height: 820 }]]) {
     const page = await browser.newPage({ viewport, deviceScaleFactor: 2, colorScheme: 'light' });
@@ -51,6 +52,18 @@ try {
     await box.fill('');
 
     const chat = page.getByRole('region', { name: 'New chat' });
+    await box.fill(Array.from({ length: 30 }, (_, i) => `Draft line ${i + 1}`).join('\n'));
+    const scrolled = await box.evaluate((el) => { el.scrollTop = 120; return el.scrollTop; });
+    assert.ok(scrolled > 100, `${name}: the long draft scrolls`);
+    await compose.click();
+    await chat.waitFor();
+    assert.equal(await box.count(), 0, `${name}: New chat has the channel's place`);
+    await page.getByRole('group', { name: 'Discuss views' }).getByRole('button', { name: 'Chat' }).click();
+    await box.waitFor();
+    await page.waitForTimeout(300);
+    assert.ok(Math.abs(await box.evaluate((el) => el.scrollTop) - scrolled) <= 1, `${name}: the long draft is where it was scrolled to`);
+    await box.fill('');
+
     const to = chat.getByRole('combobox', { name: 'To' });
     const message = chat.getByRole('textbox', { name: 'Message' });
     const send = chat.getByRole('button', { name: 'Send', exact: true });

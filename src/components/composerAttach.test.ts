@@ -521,6 +521,28 @@ it("moved to a thread, a sketch doesn't show an error that was there before it",
  }finally{at.resetAttachments();thread=undefined;draw();}
 });
 
+it("marks Sketch in the bar exactly while the message box shows the sketch, in its channel or its thread",async()=>{
+ const {composer,parkComposer,unparkComposer}=await import("./composer");const at=await import("./attachments");const {buildBar}=await import("./toolbar");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});
+ at.useCanvasAdapter(async()=>({mount:()=>({destroy:vi.fn(),toScene:()=>scene,toPng:async()=>new Blob(["picture"])}),preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async()=>null);
+ let thread="";
+ // The bar first, as the app draws it.
+ const draw=()=>document.body.replaceChildren(buildBar(p as never),composer(p as never,thread));app.render.mockImplementation(draw);draw();await flush();
+ const goTo=async(place:string)=>{thread=place;draw();await flush();};
+ const seen=()=>[document.querySelector('.discuss-views [aria-pressed="true"]')!.textContent,!!document.querySelector(".inline-sketch")];
+ try{
+  await at.draw(p as never,scene);await flush();expect(seen(),"drawn in the channel").toEqual(["Sketch",true]);
+  await goTo("t1");expect(seen(),"in a thread").toEqual(["Chat",false]);
+  await goTo("");expect(seen(),"back in the channel").toEqual(["Sketch",true]);
+  await goTo("t1");await at.draw(p as never);await flush();expect(seen(),"Sketch pressed in the thread").toEqual(["Sketch",true]);
+  await goTo("");expect(seen(),"the thread's sketch, in the channel").toEqual(["Chat",false]);
+  await goTo("t1");expect(seen(),"back in the thread").toEqual(["Sketch",true]);
+  const popover={};await parkComposer(popover);await flush();expect(seen(),"the box lent to a selection's chat").toEqual(["Chat",false]);
+  await unparkComposer(popover,async()=>{});await flush();expect(seen(),"the box back").toEqual(["Sketch",true]);
+ }finally{at.resetAttachments();await goTo("");}
+});
+
 it("keeps a sketch already in progress instead of replacing it with a picture to annotate",async()=>{
  const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
  const saved=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});const initial:(string|null)[]=[];

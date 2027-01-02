@@ -113,6 +113,28 @@ it("does not give a retained draft another project's scroll position", () => {
   expect(field.scrollTop).toBe(0);
 });
 
+it("puts a long draft back where it was when its message box returns, unless its words changed", () => {
+  const root = mount('<main><div class="vc-text">a long draft</div></main>');
+  const chat = root.firstElementChild!;
+  const box = root.querySelector<HTMLElement>(".vc-text")!;
+  // A browser scrolls what leaves the page to its top.
+  const leave = () => keepingScroll(root, () => { root.replaceChildren(document.createElement("main")); box.scrollTop = 0; });
+  const back = () => keepingScroll(root, () => root.replaceChildren(chat));
+  box.scrollTop = 120;
+  leave();
+  keepingScroll(root, () => {});
+  back();
+  expect(box.scrollTop).toBe(120);
+  leave();
+  box.textContent = "another project's draft";
+  back();
+  expect(box.scrollTop).toBe(0);
+  leave();
+  box.textContent = "a long draft";
+  back();
+  expect(box.scrollTop, "a place is used once").toBe(0);
+});
+
 it("leaves synchronous owner-managed speech follow in control", () => {
   const root = mount('<main><div class="vc-field"><textarea></textarea></div></main>');
   const field = root.querySelector<HTMLElement>(".vc-field")!;
