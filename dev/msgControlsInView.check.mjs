@@ -2,7 +2,9 @@
 // Pointing at the middle of any message on screen shows its actions on screen, also when the
 // message's top is scrolled out of view: after a switch of channel, after closing a thread, after
 // scrolling up, as the chat scrolls under a still pointer, and in a thread. They can be pressed, over
-// a code block too, and the message stays the same element as another arrives. Runs in Chromium and WebKit, wide and with the narrow chat.
+// a code block too, or straight on the part the list's top leaves, where the menu that opens stays as
+// the pointer goes to an item. They go back once the pointer has left, and the message stays the same
+// element as another arrives. Runs in Chromium and WebKit, wide and with the narrow chat.
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
 
@@ -149,6 +151,71 @@ async function run(engine, width) {
     await page.mouse.move(4, 4);
     await pointAt(chat, 'after closing a thread');
 
+    // Actions moved into view go back once the pointer has left, also when a menu of theirs was open
+    // as it left and it came straight back onto them.
+    const tools = chat.locator('[data-msg="tall#0"] > .who > .who-tools');
+    const menu = tools.locator('.msg-menu');
+    const top = () => tools.evaluate((t) => Math.round(t.getBoundingClientRect().top - t.closest('.msg').getBoundingClientRect().top));
+    await page.mouse.move(4, 4);
+    await chat.evaluate((t) => { t.scrollTop += t.querySelector('[data-msg="tall#0"]').getBoundingClientRect().top - t.getBoundingClientRect().top + 150; });
+    await page.waitForTimeout(500);
+    const own = await top();
+    const tallMid = (await chat.evaluate(onScreen)).find((m) => m.key === 'tall#0');
+    await page.mouse.move(tallMid.x, tallMid.y);
+    await mustShow(chat, 'tall#0', 'before its menu opens');
+    const more = await menu.locator('summary').boundingBox();
+    await page.mouse.click(more.x + more.width / 2, more.y + more.height / 2);
+    await menu.locator('.items').waitFor();
+    assert.notEqual(await top(), own, `${name}: the actions are moved`);
+    await page.mouse.move(4, 4);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+    await page.mouse.move(more.x + more.width / 2, more.y + more.height / 2);
+    await page.waitForTimeout(200);
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.mouse.move(4, 4);
+    await page.waitForTimeout(200);
+    if (await top() !== own) failed.push(`${name}: moved actions stayed ${await top() - own} px down after the pointer left`);
+
+    // The list's top cuts through a message's actions: pointed at directly, they stay there and take the
+    // press, and the menu it opens stays there as the pointer goes on to an item.
+    for (const [what, list] of [['.msg-menu', '.items'], ['.reaction-add', '.reaction-picker']]) {
+      const opens = tools.locator(what);
+      await page.mouse.move(4, 4);
+      await chat.evaluate((t) => { t.scrollTop += t.querySelector('[data-msg="tall#0"] .who-tools').getBoundingClientRect().top - t.getBoundingClientRect().top + 8; });
+      await page.waitForTimeout(500);
+      const [part, away] = await opens.evaluate((d) => {
+        const r = d.querySelector('summary').getBoundingClientRect(), m = d.closest('.msg').getBoundingClientRect(), top = d.closest('.thread').getBoundingClientRect().top;
+        return [{ x: r.x + r.width / 2, y: (Math.max(r.top, top) + r.bottom) / 2, cut: r.top < top && r.bottom > top + 4 }, { x: m.x + m.width / 2, y: m.y + 200 }];
+      });
+      assert.ok(part.cut, `${name}: the list's top cuts through the actions`);
+      await page.mouse.move(part.x, part.y);
+      await page.waitForTimeout(200);
+      if (out && what === '.msg-menu') await page.screenshot({ path: `${out}/${engine.name()}-${width}-cut${process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : ''}.png` });
+      await page.mouse.down();
+      await page.mouse.up();
+      await page.waitForTimeout(300);
+      if (!await opens.evaluate((d) => d.open)) failed.push(`${name}: a press on ${what} cut by the list's top opened nothing`);
+      else {
+        const item = opens.locator(`${list} button:not([hidden])`).first();
+        const [from, to] = [await opens.locator(list).boundingBox(), await item.boundingBox()];
+        const [x, y] = [to.x + to.width / 2, to.y + to.height / 2];
+        // In small steps, as a hand does: the gap between the button and its menu is the message's.
+        for (let at = part.y; at < y; at += 2) await page.mouse.move(part.x, at);
+        for (let at = part.x; Math.abs(x - at) > 4; at += Math.sign(x - at) * 4) await page.mouse.move(at, y);
+        await page.mouse.move(x, y);
+        await page.waitForTimeout(200);
+        const now = await opens.locator(list).boundingBox();
+        if (now?.y !== from.y) failed.push(`${name}: ${what} moved ${now && now.y - from.y} px as the pointer went to an item`);
+        if (!await item.evaluate((b, [x, y]) => b.contains(document.elementFromPoint(x, y)), [x, y])) failed.push(`${name}: the pointer isn't on the item of ${what} it went to`);
+        if (out) await page.screenshot({ path: `${out}/${engine.name()}-${width}-item${what}${process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : ''}.png` });
+      }
+      await page.keyboard.press('Escape');
+      await page.mouse.move(away.x, away.y);
+      await mustShow(chat, 'tall#0', `on from its cut actions to the message, after ${what}`);
+      await page.evaluate(() => document.activeElement?.blur());
+    }
+
     await wheelUp(480);
     await pointAt(chat, 'after scrolling up');
     assert.deepEqual(errors, [], `${name}: no page errors`);
@@ -156,5 +223,5 @@ async function run(engine, width) {
 }
 await Promise.all([chromium, webkit].flatMap((engine) => [1440, 800].map((width) => run(engine, width))));
 assert.ok(ranAtRest > 0, 'a message had its actions in view, near the top');
-assert.equal(failed.length, 0, `${failed.length} times a message's actions didn't show on screen:\n${failed.join('\n')}`);
+assert.equal(failed.length, 0, `${failed.length} times a message's actions weren't where they should be:\n${failed.join('\n')}`);
 console.log('ok');

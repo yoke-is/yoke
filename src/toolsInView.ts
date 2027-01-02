@@ -47,7 +47,14 @@ function point(msg: HTMLElement | null) {
 }
 
 document.addEventListener("pointerover", (e) => {
-  if (e.pointerType !== "touch") point(e.target instanceof Element ? e.target.closest<HTMLElement>(".msg") : null);
+  if (e.pointerType === "touch") return;
+  const at = e.target instanceof Element ? e.target : null;
+  const msg = at?.closest<HTMLElement>(".msg") ?? null;
+  const tools = msg && msg !== pointed ? toolsOf(msg) : null;
+  // Straight onto the actions where they sit, or on from there to a menu of theirs that is open: they
+  // stay, as moving them would take them, or its items, from a press.
+  const stay = tools && !held.has(tools) && (tools.contains(at) || tools.querySelector("details[open]"));
+  point(stay ? null : msg);
 }, { capture: true, passive: true });
 
 document.addEventListener("scroll", (e) => {
