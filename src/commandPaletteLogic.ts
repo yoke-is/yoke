@@ -1,6 +1,6 @@
 import { conciergeName } from "./agentLogic";
 import type { Project } from "./logic";
-import { previewWords } from "./markdown";
+import { previewWords, withoutStrikes } from "./markdown";
 import { authorName, turns, type ChatEvent } from "./thread";
 
 // Searchable destinations; selecting one navigates through the existing UI.
@@ -58,7 +58,7 @@ export const PALETTE_SETTINGS = [
   ["Previews from removed projects", "deploy site take down"], ["Macs", "your fleet machines paired node pair other remote ssh forget"],
   ["Disk space", "build cleanup worktrees node_modules clear"], ["Pull requests", "match commits agent sessions"],
   ["Accounts on your other Macs", "remote claude sign in login"], ["Anonymous usage", "privacy share analytics posthog"],
-  ["Keep improving", "improver lessons"], ["Concierge", "model opus fable codex"], ["Read aloud", "voice speech speed listen"],
+  ["Keep improving", "improver lessons"], ["Concierge", "model opus fable codex"], ["Sharing", "link projects agents read share data"], ["Read aloud", "voice speech speed listen"],
   ["Your voice", "voiceprint speaker record sample"], ["Push to talk", "voice key fn hold"], ["Try a bot", "plow send test message"],
 ] as const;
 
@@ -69,7 +69,7 @@ interface Indexed extends MessageHit { norm: string }
 // Built once per thread array, and again if it grew in place. Threads are append-only: an event
 // is never edited or replaced where it stands.
 const indexes = new WeakMap<ChatEvent[], { length: number; messages: Indexed[] }>();
-const plain = (s: string) => previewWords(s.replace(/<!--[\s\S]*?-->/g, " ")).replace(/\s+/g, " ").trim();
+const plain = (s: string) => previewWords(withoutStrikes(s.replace(/<!--[\s\S]*?-->/g, " "))).replace(/\s+/g, " ").trim();
 
 function messagesOf(p: Pick<Project, "id" | "chief">, events: ChatEvent[]): Indexed[] {
   const had = indexes.get(events);

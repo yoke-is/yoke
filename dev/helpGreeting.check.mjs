@@ -18,14 +18,14 @@ const events = [
   sent('r0', 120, 'An answer in the thread.', { context: quote }),
 ];
 
-const failed = [];
+const failed = [], errors = [];
 for (const engine of [chromium, webkit]) {
   const browser = await engine.launch({ headless: true });
   try {
     /** The chat with messages in General and in #launch, which is on screen. */
     const open = async () => {
       const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
-      page.on('pageerror', (e) => { if (!/access control/.test(e.message)) failed.push(`${engine.name()}: ${e.message}`); });
+      page.on('pageerror', (e) => { if (!/access control/.test(e.message)) errors.push(`${engine.name()}: ${e.message}`); });
       await page.addInitScript(([id, events]) => localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events)), [ID, events]);
       await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none`);
       await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
@@ -113,4 +113,5 @@ for (const engine of [chromium, webkit]) {
     await browser.close();
   }
 }
+assert.deepEqual(errors, []);
 assert.deepEqual(failed, []);

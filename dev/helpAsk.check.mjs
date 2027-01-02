@@ -14,7 +14,8 @@ try {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 90_000 });
   const general = async () => {
     await page.evaluate(async () => { const app = await import('/src/app.ts'); app.setMode({ kind: 'view' }); app.setView('chat'); });
-    await page.locator('.thread-box').waitFor();
+    // Until its history is read, the chat shows nothing.
+    await page.locator('.thread-box').locator('.chat-start, .msg').first().waitFor();
     return page.locator('.thread-box').innerText();
   };
   const before = await general();
