@@ -68,15 +68,24 @@ try {
   await page.goto(guest);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.locator('main.chat').waitFor();
-  await assertTargets(page, 'chat', ['.app-bar .modes button', '.sub-seg button', 'main.chat dd button.link']);
+  await assertTargets(page, 'chat', ['.app-bar .modes button', '.sub-seg button', 'main.chat dd button.link', '.vc-tool:not([hidden])', '.vc-send', '.thread-bar', '.who-tools .copy', '.who-tools .message-reply', '.who-tools .more']);
   await page.screenshot({ path: `${out}/chat.png` });
   await page.getByRole('button', { name: 'Agents', exact: true }).tap();
-  await assertTargets(page, 'agents', ['.agent .caret.agent-pill']);
+  await assertTargets(page, 'agents', ['.agent .caret.agent-pill', '.panel .fold-caret', '.panel .help-ask']);
   await page.screenshot({ path: `${out}/agents.png` });
+  await page.getByRole('button', { name: 'Projects', exact: true }).tap();
+  await assertTargets(page, 'projects', ['.side .side-home', '.side .command-launch', '.side .add']);
+  await page.locator('button.account-row').tap();
+  await assertTargets(page, 'account', ['.account-menu .item', '.theme-choices button', 'button.account-row']);
+  await page.screenshot({ path: `${out}/account.png` });
+  await page.keyboard.press('Escape');
   await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
   await page.locator('.card .task-id-pill .pill-open').first().waitFor();
-  await assertTargets(page, 'board', ['.card .task-id-pill .pill-open']);
+  await assertTargets(page, 'board', ['.card .task-id-pill .pill-open', '.board-filters .filter-btn']);
   await page.screenshot({ path: `${out}/board.png` });
+  await page.locator('.card').first().tap();
+  await assertTargets(page, 'a task', ['.drawer .close', '.drawer .refer', '.drawer .task-places button', '.drawer .vc-send']);
+  await page.screenshot({ path: `${out}/task.png` });
 
   // A Mac's pointer is fine, never coarse: the same narrow window keeps its own sizes.
   const mac = await browser.newPage({ viewport: phone.viewport });

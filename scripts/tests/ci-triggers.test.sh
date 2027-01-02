@@ -281,15 +281,15 @@ app_checks_case() { # the check that fails, or none; then the status the step sh
   ) > /dev/null
   local got=$? ran
   ran=$(sort "$output" | paste -sd' ' -)
-  if [ "$got" = "$2" ] && [ "$ran" = "webArrival.check webInvite.check webMacBanner.check webPhoneTaps.check webShell.check webStart.check" ]; then
-    echo "ok   web app checks with $1 broken: all six run through webSink, exit $2"
+  if [ "$got" = "$2" ] && [ "$ran" = "webArrival.check webInvite.check webMacBanner.check webPhone.check webPhoneTaps.check webShell.check webStart.check" ]; then
+    echo "ok   web app checks with $1 broken: all seven run through webSink, exit $2"
   else
-    echo "FAIL web app checks with $1 broken must run all six through webSink and exit $2, ran [$ran] and exited $got"
+    echo "FAIL web app checks with $1 broken must run all seven through webSink and exit $2, ran [$ran] and exited $got"
     fail=1
   fi
 }
 app_checks_case none 0
-for name in webMacBanner webStart webPhoneTaps webArrival webShell webInvite; do app_checks_case "$name" 1; done
+for name in webMacBanner webStart webPhone webPhoneTaps webArrival webShell webInvite; do app_checks_case "$name" 1; done
 # One job for both parts came near its time limit in the queue, so each part has a leg. The slowest
 # check needs the relay and stays in the merge queue, which keeps a PR's run short.
 web_leg() { # what it does, then a line the job must have, then the line right after it, if that matters
@@ -369,7 +369,7 @@ web_project_case() { # event, changed paths, want web_project
 # A PR runs the job only for the web app's own files, so a break in them shows before queueing. The
 # app's shared code (src/) changes in about a third of PRs, so it waits for the queue.
 for changed in src/web/main.ts src/web/shell.css src/guest.ts web/worker.mjs web.html vite.web.config.ts \
-  dev/webArrival.check.mjs dev/webInvite.check.mjs dev/webMacBanner.check.mjs dev/webPhoneTaps.check.mjs dev/webProject.check.mjs \
+  dev/webArrival.check.mjs dev/webInvite.check.mjs dev/webMacBanner.check.mjs dev/webPhone.check.mjs dev/webPhoneTaps.check.mjs dev/webProject.check.mjs \
   dev/webShell.check.mjs dev/webStart.check.mjs dev/webBuild.mjs dev/webSink.mjs dev/screenshotFolder.mjs "docs/ci.md src/guest.ts"; do
   web_project_case pull_request "$changed" true
   web_project_case merge_group "$changed" true

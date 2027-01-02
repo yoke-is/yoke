@@ -9,6 +9,7 @@ import { installCommandPalette, withChatSearch } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
 import { registerSecretItemPublisher } from "./components/secretLinkButton";
+import { keepThreadLinks } from "./threadLinks";
 import { itemSharePublisher } from "./itemSharePublisher";
 import { addOrJoin, askNameOnOpen, becomeGuest, finishCreate, landInBrowser, laterView, setBrowserStart, webStartShown, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, tellShutOut, watchGuest, watchJoinLinks, welcome, invitations, loadInvitations } from "./guest";
 import { waitingRoom } from "./components/waitingRoom";
@@ -540,6 +541,7 @@ async function boot() {
     return;
   }
   registerSecretItemPublisher(itemSharePublisher);
+  keepThreadLinks();
   // From the first run on: with no project open yet, a drag says why it takes no picture.
   installDragToChat();
   window.addEventListener("focus", () => {

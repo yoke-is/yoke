@@ -819,29 +819,9 @@ fn answered(dir: &Path, wait: Duration) -> Result<(), String> {
     Err(DIDNT_START.into())
 }
 
-/// Start an agent `name` on `runtime` in `folder` through this Mac's node: its agent id. It is
+/// Start an agent through this Mac's node with `params` ([`start_params`]): its agent id. It is
 /// asked for, and asked for again ([`resend`]), only while `go_on` says so.
-#[allow(clippy::too_many_arguments)]
-pub fn start_agent(
-    home: &Path,
-    project: &str,
-    name: &str,
-    folder: &str,
-    runtime: &str,
-    prompt: &str,
-    model: Option<&str>,
-    effort: Option<&str>,
-    autonomy: crate::risk::Autonomy,
-    go_on: &dyn Fn() -> bool,
-) -> Result<String, String> {
-    let agent = json!({
-        "name": name,
-        "project": project,
-        "folder": folder,
-        "prompt": prompt,
-        "autonomy": autonomy,
-    });
-    let params = start_params(agent, runtime, model, effort)?;
+pub fn start_agent(home: &Path, params: Value, go_on: &dyn Fn() -> bool) -> Result<String, String> {
     let launchctl = Path::new("/bin/launchctl");
     let body = start_from(home, &bundled()?, launchctl, START_TIMEOUT, params, go_on)?;
     body.get("result")
@@ -850,13 +830,14 @@ pub fn start_agent(
         .ok_or_else(|| "This Mac's Yoke node didn't say which agent it started.".into())
 }
 
-/// What `agent.start` is sent for `agent` on `runtime`, one the node has an adapter for. No login
-/// is named, so it runs on the one this Mac's own command line is signed in to.
-fn start_params(
+/// What `agent.start` is sent for `agent` on `runtime`, one the node has an adapter for. With no
+/// saved `account` named, it runs on the login this Mac's own command line is signed in to.
+pub fn start_params(
     mut agent: Value,
     runtime: &str,
     model: Option<&str>,
     effort: Option<&str>,
+    account: Option<&str>,
 ) -> Result<Value, String> {
     if crate::adapters::adapter(runtime).is_none() {
         return Err("This Mac's Yoke node runs Claude or Codex agents.".into());
@@ -868,8 +849,13 @@ fn start_params(
     if let Some(e) = effort {
         agent["effort"] = e.into();
     }
+    if let Some(a) = account {
+        agent["account"] = a.into();
+    }
     Ok(agent)
 }
+
+const OLDER_NODE: &str = "An older part of Yoke still runs agents on this Mac and can't use this account. Stop those agents, or wait until they end, then start this one again.";
 
 /// Send `agent.start` with `params` once the node runs, beside any other start it is still
 /// answering. An install can hold this up for long enough for a Stop and a Resume, so `go_on` is
@@ -885,6 +871,12 @@ fn start_from(
     let held = NODE.lock().unwrap_or_else(|e| e.into_inner());
     ensure_from(home, bundled, launchctl, wait)?;
     let dir = contract::dir(home);
+    // A node from before saved accounts would start it on this Mac's own login without a word.
+    if params.get("account").is_some()
+        && ask(&dir, "node.status", json!({}))?.get("accounts") != Some(&Value::Bool(true))
+    {
+        return Err(OLDER_NODE.into());
+    }
     // Before `go_on` is asked, so a Stop from here on is either seen by it or noted there. Before
     // `NODE` is let go, so whoever holds it next leaves this start its node.
     let _at = AtNode::new(&dir);
@@ -1683,6 +1675,50 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_account_is_named_to_the_node_and_never_to_one_that_would_ignore_it() {
+        let agent = |account| start_params(json!({}), "codex", None, None, account).unwrap();
+        assert_eq!(agent(None), json!({"runtime": "codex"}));
+        let params = agent(Some("acc-9"));
+        assert_eq!(params, json!({"runtime": "codex", "account": "acc-9"}));
+        // One of this version that says it takes accounts is sent the start; one that doesn't isn't.
+        for (knows, said) in [(true, Ok(())), (false, Err(OLDER_NODE.to_string()))] {
+            let d = tempfile::tempdir().unwrap();
+            let dir = contract::dir(d.path());
+            std::fs::create_dir_all(&dir).unwrap();
+            let l = UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
+            let sent = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let log = sent.clone();
+            // one-shot: a test's stand-in node, which ends with the test's process.
+            std::thread::spawn(move || {
+                for c in l.incoming().flatten() {
+                    let mut out = c.try_clone().unwrap();
+                    for line in BufReader::new(c).lines().map_while(Result::ok) {
+                        let Ok(Message::Request { id, method, params }) = Message::parse(&line)
+                        else {
+                            continue;
+                        };
+                        let m = match method.as_str() {
+                            "connect" => json!({"version": 1}),
+                            "node.status" if knows => json!({"node": VERSION, "accounts": true}),
+                            "node.status" => json!({"node": VERSION}),
+                            _ => {
+                                log.lock().unwrap().push(params["account"].clone());
+                                json!({"result": "a1"})
+                            }
+                        };
+                        let _ = writeln!(out, "{}", Message::ok(&id, m).to_line());
+                    }
+                }
+            });
+            let none = d.path().join("none");
+            let wait = Duration::from_secs(5);
+            let got = start_from(d.path(), &none, &none, wait, params.clone(), &|| true);
+            assert_eq!(got.map(|_| ()), said);
+            assert_eq!(*sent.lock().unwrap(), vec![json!("acc-9"); knows as usize]);
+        }
+    }
+
+    #[test]
     fn a_shared_projects_agents_are_only_those_started_for_it() {
         let listed = |id: &str| {
             Message::ok(
@@ -2321,7 +2357,7 @@ mod tests {
 
     #[test]
     fn an_agent_starts_on_the_runtime_picked_for_it_and_on_no_other_login() {
-        let start = |runtime| start_params(json!({"name": "scout"}), runtime, None, None);
+        let start = |runtime| start_params(json!({"name": "scout"}), runtime, None, None, None);
         assert_eq!(
             start("claude"),
             Ok(json!({"name": "scout", "runtime": "claude"}))
@@ -2331,7 +2367,7 @@ mod tests {
             Ok(json!({"name": "scout", "runtime": "codex"}))
         );
         assert_eq!(
-            start_params(json!({}), "codex", Some("sol"), Some("high")),
+            start_params(json!({}), "codex", Some("sol"), Some("high"), None),
             Ok(json!({"runtime": "codex", "model": "sol", "effort": "high"}))
         );
         for other in ["", "gemini", "Codex"] {

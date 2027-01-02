@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 
-mod answer_names;
+pub(crate) mod answer_names;
 mod check_ins;
 mod hires;
 mod key_change;
@@ -28,6 +28,9 @@ mod owner_asks;
 pub use check_ins::Ages as CheckInAges;
 pub use hires::{AddedHire, HireStart, STARTS_ITSELF, WAITS_FOR_ROOM};
 pub use key_change::{HostKeys, KeyChange, KeyRelay, KeyState, Why, CHANGING};
+#[cfg(test)]
+pub(crate) use owner_asks::agent_of;
+pub(crate) use owner_asks::person_in;
 pub use owner_asks::OwnerAgentRef;
 use std::hash::{Hash, Hasher};
 use std::io;
@@ -10828,6 +10831,45 @@ pub(crate) mod tests {
         let told = says(&mut h, &sous, 2, "q", to_lee(&theirs));
         assert_eq!(told, [Ack::Refused { error }]);
         assert_eq!(sous.to_people.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_message_only_to_people_is_refused_when_its_private_time_cant_be_told() {
+        for times in [1, 2] {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = admitted(d.path(), &sous);
+            h.room.auto_approve = false;
+            let sam = || Some(vec!["m1".to_string()]);
+            let (c, _) = crate::channels::add(d.path(), "P", "Plans", None, sam(), "Dan").unwrap();
+            sous.stopped.set(true);
+            let body = serde_json::json!({"text": "@Lee ready?", "channel": c.id});
+            let told = says(&mut h, &sous, 1, "p", body);
+            assert_eq!(told, [Ack::Held { error: None }]);
+            if times == 2 {
+                for people in [None, sam()] {
+                    crate::channels::set_people(d.path(), "P", &c.id, people, "Dan").unwrap();
+                }
+            }
+            // As a Yoke left it that noted only that the channel was private, not which time.
+            let held = &mut h.room.held[0];
+            assert!(held.in_private);
+            (held.spell, held.private_list) = (None, None);
+            h.save().unwrap();
+            let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+            sous.stopped.set(false);
+            let out = h.release_passing(&sous);
+            let told = acks(&h, &out);
+            if times == 1 {
+                let message = sous.to_people.borrow()[0].0.clone();
+                assert_eq!(told, [Ack::Sent { message }]);
+            } else {
+                let error = WRITTEN_PRIVATE.into();
+                assert_eq!(told, [Ack::Refused { error }]);
+                assert!(sous.to_people.borrow().is_empty());
+            }
+            assert!(h.room.held.is_empty() && sous.sent.borrow().is_empty());
+        }
     }
 
     #[test]

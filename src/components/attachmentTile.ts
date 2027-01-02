@@ -71,7 +71,7 @@ export function attachmentTile(t: Tile): HTMLElement {
     const opener = () => (open.isConnected || !t.path ? open : [...document.querySelectorAll<HTMLElement>(`${scope} .attach-tile`)].find((x) => x.dataset.path === t.path)?.querySelector<HTMLElement>(".attach-open") ?? null);
     const viewed = { name: t.name, picture, ...(t.pdf ? { pdf: { path: t.path } } : {}), ...(t.edit ? { edit: t.edit } : {}) };
     if (t.view) t.view(viewed, opener, step);
-    else openViewer(viewed, opener, undefined, step);
+    else openViewer({ ...viewed, ...(t.project ? { from: { project: t.project, ...(msg && t.path ? { msg, path: t.path } : {}) } } : {}) }, opener, undefined, step);
   };
   return tile;
 }
