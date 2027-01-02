@@ -374,12 +374,12 @@ describe("@ a cook", () => {
   });
 
   it("lets no guest steer: an Owner is told the host approves their requests first", async () => {
-    Object.assign(app.state, { role: "guest", joined: [{ room: "p", access: "collaborator" }] });
+    Object.assign(app.state, { role: "guest", joined: [{ room: "p", name: "Sam", access: "collaborator" }] });
     let m = await load();
     expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(false);
     expect(m.chat.sendError.get("p")).toMatch(/^Only an Admin can steer/);
     expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
-    Object.assign(app.state, { joined: [{ room: "p", access: "owner" }] });
+    Object.assign(app.state, { joined: [{ room: "p", name: "Sam", access: "owner" }] });
     vi.resetModules();
     m = await load();
     expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(false);

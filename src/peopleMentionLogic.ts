@@ -5,7 +5,7 @@
 // Handles come from who is in the project now, on each Mac: when a second Mark joins, "@Mark"
 // stops meaning either, and an older message's "@Mark" shows as plain text from then on.
 
-import { authoredMentions, mentionKey, scriptRuns, withoutShared, type Author, type Mentionable } from "./thread";
+import { authoredMentions, mentionKey, mentionSource, scriptRuns, splitMentions, withoutShared, type Author, type Mentionable } from "./thread";
 
 /** What a person without a name is called; it names no one, so it is never offered. */
 export const NO_NAME = "Someone with no name";
@@ -95,8 +95,8 @@ export function personMentions(project: string, people: readonly Person[], taken
 
 let whole: { project: string; people: readonly Person[]; names: PersonMention[] } | undefined;
 
-/** `people` by their whole names, whoever else has them: an agent of the same name may get the message,
- *  but the chat shows the person. The same list again until one of them changes. */
+/** `people` by their whole names, whoever else has them: an agent of exactly the same name gets the
+ *  message (`agentWords`), but the chat shows the person. The same list again until one of them changes. */
 export function wholeNameMentions(project: string, people: readonly Person[]): PersonMention[] {
   // Every field there is, so one added to Person later is compared too.
   const same = (a: Person, b: Person) => (Object.keys({ ...a, ...b }) as (keyof Person)[]).every((k) => a[k] === b[k]);
@@ -110,6 +110,34 @@ export function mentionsAny(text: string, handles: readonly string[]): boolean {
   if (!handles.length) return false;
   const mine = new Set(handles.map(mentionKey));
   return authoredMentions(text, (m) => mine.has(m)).some((m) => mine.has(m));
+}
+
+/** `text`, as written, split around each of `people`'s whole names after an @ outside code and quotes:
+ *  read before any @name, or the name's first word would be an agent's. */
+export function wholeNameRuns<T extends { person: Person }>(text: string, people: () => readonly T[]): { text: string; mention?: T }[] {
+  if (!text.includes("@")) return [{ text }];
+  // Markdown's _ can touch either end of a name.
+  const source = mentionSource(text).replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, " ");
+  let at = 0;
+  return spacedNameRuns(source, people()).map((run) => {
+    const [length, mention] = typeof run === "string" ? [run.length] : [run.text.length, run.mention];
+    return { text: text.slice(at, (at += length)), mention };
+  });
+}
+
+/** `text` with the @-mentions of people by their whole names blanked out, each letter in place, so
+ *  what is left says which agents it names. `people` are those the chat draws by their whole names;
+ *  one whose name is also that of one of `everyoneElse`, all else an @name can mean, is left as written. */
+export function agentWords(text: string, people: readonly PersonMention[], everyoneElse: () => readonly Mentionable[]): string {
+  const runs = wholeNameRuns(text, () => people);
+  if (!runs.some((r) => r.mention) && !splitMentions(text, [...people]).some((r) => r.mention)) return text;
+  const others = everyoneElse();
+  const taken = new Set(others.flatMap((m) => [mentionKey(m.handle), mentionKey(fullHandle(m.label))]));
+  const theirs = people.filter((m) => !taken.has(mentionKey(m.handle)));
+  const keys = new Set(theirs.map((m) => mentionKey(m.handle)));
+  const blank = (run: string) => "\0".repeat(run.length);
+  const spaced = runs.map((r) => (r.mention && theirs.includes(r.mention) ? blank(r.text) : r.text)).join("");
+  return splitMentions(spaced, [...theirs, ...others]).map((r) => (r.mention && keys.has(mentionKey(r.text.slice(1))) ? blank(r.text) : r.text)).join("");
 }
 
 /** What finds the names of a list of people, and whose each of its groups is. Null when it has none to find. */

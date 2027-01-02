@@ -1,7 +1,8 @@
 // python3 scripts/check-ui.py -- node dev/discussionMention.check.mjs OUT_DIR
 // @ in a task's discussion, in Chromium and in WebKit (the Mac app's engine): typing it offers the
 // project's people and agents, a pick is a pill in the box and stays one once sent, the message goes
-// to that agent alone though another has the task, says who has it, and the answer shows under it.
+// to that agent alone though another has the task, says who has it, and the answer shows under it. A
+// person's whole name there is the person, and never goes to an agent with their first name.
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { chromium, webkit } from "playwright-core";
@@ -130,6 +131,30 @@ const check = async (name, engine) => {
       await p.locator(".drawer").screenshot({ path: `${out}/${name}-7-owner-agent-${who}.png` });
       await p.close();
     }
+
+    // A person called Reviewer Lee: their whole name is one pill and reaches no reviewer. Words that open
+    // with it are for them; further in, the agent that has the task still has the message.
+    const lee = await (await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 })).newPage();
+    lee.on("pageerror", (error) => errors.push(error.message));
+    await lee.goto(`${process.env.YOKE_MOCK_URL}?members=3&person=Reviewer+Lee&relay=up&filed&silent=1&update=none`);
+    await lee.locator("html[data-mock-ready]").waitFor({ state: "attached" });
+    await lee.locator('.view-toggle button[aria-label^="Build"]').click();
+    await lee.locator(".board .card:not(.epic-card)", { hasText: "Mock data for the board" }).first().click();
+    const leeBox = lee.locator(".drawer .task-compose .vc-text");
+    for (const [words, to] of [["@Reviewer Lee can you look?", null], ["Could @Reviewer Lee look?", "mock"]]) {
+      await leeBox.click();
+      await lee.keyboard.type(words);
+      await lee.evaluate(() => { window.__yokeTickets.length = 0; });
+      assert.deepEqual((await leeBox.locator(".vc-mark").allTextContents()).map((t) => t.replaceAll("\u00a0", " ")), ["@Reviewer Lee"]);
+      assert.equal(await leeBox.locator(".vc-mark.agent-mention").count(), 0);
+      if (!to) await lee.locator(".drawer").screenshot({ path: `${out}/${name}-8-whole-name-draft.png` });
+      await lee.keyboard.press("Enter");
+      const line = lee.locator(".drawer .discussion-line.mine", { has: lee.locator(".person-mention", { hasText: "Reviewer Lee" }) }).last();
+      await line.locator(".discussion-status", { hasText: `Sent to ${to ?? "AD"}` }).waitFor();
+      assert.deepEqual(await lee.evaluate(() => window.__yokeTickets.map((t) => t.cook ?? null)), [to]);
+    }
+    await lee.locator(".drawer").screenshot({ path: `${out}/${name}-9-whole-name-sent.png` });
+    await lee.close();
     assert.deepEqual(errors, []);
     console.log(`${name}: ok`);
   } finally {

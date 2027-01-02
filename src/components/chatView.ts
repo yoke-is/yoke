@@ -25,7 +25,7 @@ import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
 import { writtenBy } from "../addAgent";
 import { markIcon } from "./beadMark";
-import { agentGroupsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
+import { agentGroupsFrom, agentWordsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
@@ -47,7 +47,7 @@ import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
 import { accountHandles, peopleMentions, wholeNames } from "../people";
-import { isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
+import { agentWords, isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, wholeNameRuns, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, madeGroupMentions, reachesAgents, reachesPeople, type GroupMention } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
@@ -278,6 +278,8 @@ export function knownMentions(p: Project, by: "host" | "guest" = isGuestIn(p.id)
 agentGroupsFrom((p) => knownMentions(p).filter((m) => isGroupMention(m) && reachesAgents(m.group)).map((m) => m.handle));
 
 ownerAgentsFrom((p) => knownMentions(p).filter(isOwnerAgentMention));
+
+agentWordsFrom((p, text) => agentWords(text, wholeNames(p), () => knownMentions(p).filter((m) => !isPersonMention(m))));
 
 // The viewer's own handles, as the chat marks them: none where an agent has the name. @all and
 // @all-people mention every person, the viewer included.
@@ -2079,6 +2081,11 @@ function messageSecretLink(p: Project, id: string, author: string, read: () => s
   return share && focusKeyed(share, `message-secret-link:${p.id}:${id}`);
 }
 
+/** A person's message, or a draft of one, split where it mentions someone `known` in `p`, with the person whose whole name a mention is. */
+export function writtenMentions(p: Project, body: string, known: Mentionable[], people = wholeNamesOnce(p)): { text: string; mention: boolean; person?: PersonMention }[] {
+  return wholeNameRuns(body, people).flatMap((r) => (r.mention ? [{ text: r.text, mention: true, person: r.mention }] : splitMentions(r.text, known)));
+}
+
 /** The pill a known @name in a message draws as: a person's, an agent's or a group's. `whole` is
  *  `wholeNames(p)`. */
 function mentionPill(p: Project, roster: readonly Mentionable[], written: string, whole: readonly PersonMention[]): HTMLElement {
@@ -2116,14 +2123,7 @@ export function sentWords(p: Project, body: string, roster: Mentionable[], scope
   const handles: { text: string; person?: PersonMention }[] = [];
   const mark = (text: string, person?: PersonMention) => `${marker}${handles.push({ text, person }) - 1}${marker}`;
   const people = wholeNamesOnce(p);
-  // A person's whole name first, or its first word would name an agent. Markdown's _ can touch either end of it.
-  const source = body.includes("@") ? mentionSource(body).replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, " ") : "";
-  let at = 0;
-  const marked = (source ? spacedNameRuns(source, people()) : [body]).map((run) => {
-    const text = body.slice(at, (at += (typeof run === "string" ? run : run.text).length));
-    if (typeof run !== "string") return mark(text, run.mention);
-    return splitMentions(text, roster).map((r) => (r.mention ? mark(r.text) : r.text)).join("");
-  }).join("");
+  const marked = writtenMentions(p, body, roster, people).map((r) => (r.mention ? mark(r.text, r.person) : r.text)).join("");
   const markedMention = new RegExp(`${marker}(\\d+)${marker}`, "g");
   const literal = (run: string) => run.replace(markedMention, (_, index) => handles[Number(index)].text);
   const paint = withArci((run) => run.split(marker).flatMap((part, i) => {

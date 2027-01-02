@@ -4,6 +4,7 @@
 const REFUSALS: [string, string][] = [
   ["agent message must start with @agent", "Start with @ and the agent to post to, such as @AP."],
   ["say something after @agent", "Write something after the names."],
+  ["is a person's whole name", "That starts with a person's name, and only agents get these posts. If you meant an agent, put a comma after its @name, such as \"@AP, your words\"."],
   ["unknown @agent", "Yoke doesn't know one of those names. Use an agent in this project or a project's Concierge."],
   ["ambiguous @agent", "Two projects' Concierges share that name. Use the project's name instead."],
   ["two agents here were given that name", "Two agents share that name. Use the agent's own name instead."],

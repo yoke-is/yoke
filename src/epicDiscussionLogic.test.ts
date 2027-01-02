@@ -172,6 +172,20 @@ describe("discussionMessage", () => {
     expect(guest("Could you look?")).toBe("@otter re: task-7k2 Could you look?");
   });
 
+  it("never reads a person's whole name as the agent with their first name", () => {
+    const team = [{ name: "otter" }, { name: "Dragon" }];
+    const agentWords = (text: string) => text.replace("@Dragon Lee", "\0".repeat(11));
+    const post = (words: string, guest: boolean) => discussionMessage("yoke-7k2", words, team, false, "otter", ["AD", "otter", "Dragon"], guest, agentWords).message;
+    for (const guest of [false, true]) {
+      // For them, as words that open with any person's name are; further in, the holder still has it.
+      expect(post("@Dragon Lee can you check?", guest)).toBe("re: task-7k2 @Dragon Lee can you check?");
+      expect(post("Could @Dragon Lee check?", guest)).toBe("@otter re: task-7k2 Could @Dragon Lee check?");
+    }
+    // The agent's own @name beside it still reaches the agent.
+    expect(post("@Dragon Lee and @Dragon, look?", false)).toBe("re: task-7k2 @Dragon Lee and @Dragon, look?");
+    expect(post("@Dragon Lee and @Dragon, look?", true)).toBe("@Dragon re: task-7k2 @Dragon Lee and @Dragon, look?");
+  });
+
   const cooks = [{ name: "otter" }];
   it("puts the epic ahead of the words, after a leading agent so it still gets it", () => {
     expect(discussionMessage("yoke-ep1", " what next? ", cooks)).toEqual({ message: "re: epic-ep1 what next?", recipient: "what next?" });

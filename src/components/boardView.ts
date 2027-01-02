@@ -3,7 +3,7 @@ import { used } from "../called";
 import { cardFiles, cardFilesKey, cardTiles } from "./cardFiles";
 import { agents } from "../agents";
 import { agentName, taskBead } from "../agentLogic";
-import { chat, lightFactsChange, messageAuthor, noteBeads, ownerAgentFor, projectCooks, sendMessage, stillSending, tellConcierge, threadTurns } from "../chat";
+import { agentWordsIn, chat, lightFactsChange, messageAuthor, noteBeads, ownerAgentFor, projectCooks, sendMessage, stillSending, tellConcierge, threadTurns } from "../chat";
 import { AGENT_LINE, discussionMessage, discussionOf, sendingLines } from "../epicDiscussionLogic";
 import { agentChatLog } from "../agentChatLogic";
 import { openAgentChatLog } from "./agentChatLogPanel";
@@ -85,7 +85,7 @@ const reached = (p: Project) =>
 function ownerAgentUnasked(p: Project, words: string): string | null {
   const owners = new Map(knownMentions(p).filter(isOwnerAgentMention).map((m) => [mentionKey(m.handle), m.handle]));
   const others = new Set(reached(p).map(mentionKey));
-  const named = authoredMentions(words, (k) => owners.has(k) || others.has(k));
+  const named = authoredMentions(agentWordsIn(p, words), (k) => owners.has(k) || others.has(k));
   const first = named.find((k) => owners.has(k));
   return first && !named.some((k) => others.has(k)) ? `To ask @${owners.get(first)}, start your message with its name.` : null;
 }
@@ -144,7 +144,7 @@ function content(p: Project, presentation?: DetailPresentation) {
       const owned = ownerAgentFor(p, words.trim());
       const unasked = owned ? null : ownerAgentUnasked(p, words);
       if (unasked) return unasked;
-      const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, owned ? null : holder, reached(p), isGuestIn(p.id));
+      const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, owned ? null : holder, reached(p), isGuestIn(p.id), (text) => agentWordsIn(p, text));
       // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
       chat.sendError.delete(p.id);
       if (!(await sendMessage(p, message, undefined, false, recipient, [], false, newMessageId()))) return chat.sendError.get(p.id) ?? "Not sent.";

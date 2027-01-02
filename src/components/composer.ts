@@ -15,7 +15,7 @@ import { offFence } from "../voice/formatLogic";
 import { conciergeName } from "../agentLogic";
 import { peopleOnly, type Project } from "../logic";
 import { listedOwnerAgents } from "./ownerAgents";
-import { leadingMention, mentionAt, mentionKey, splitMentions } from "../thread";
+import { leadingMention, mentionAt, mentionKey } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import type { Look, Run, TextBox } from "../voice/textBox";
@@ -37,8 +37,8 @@ import { threadTurns } from "../chat";
 import type { DraftAttachment } from "../attachLogic";
 import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySources";
 import { replyQuote } from "./replyQuote";
-import { answersAgent, answersFindings } from "../chat";
-import { chatToEnd, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
+import { agentWordsIn, answersAgent, answersFindings } from "../chat";
+import { chatToEnd, mentionWorld, openThreadOf, showInChat, threadReply, writtenMentions } from "./chatView";
 import { threadToEnd } from "./threadPanel";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
@@ -399,7 +399,7 @@ function assemble(p: Project, text: string) {
   const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
   // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
   // A leading agent's name still says who it's for, so the references go after it.
-  const lead = references.length ? leadingMention(text) : null;
+  const lead = references.length ? leadingMention(agentWordsIn(p, text)) : null;
   const split = lead && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead[0].length : 0;
   const words = references.reduceRight((w, id) => withRef(id, w), split ? text.slice(split).trimStart() : text);
   const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)), g?.sent);
@@ -459,7 +459,7 @@ function addressees(p: Project, text: string): string[] {
   const bot = routeBot(text, chat.bots);
   const first = bot ? bot.alias : leadsWithHelp(text) ? "help" : "";
   const to = reaches(p, text);
-  const said = splitMentions(text, [...mentionWorld(p).known]).filter((r) => r.mention).map((r) => mentionKey(r.text));
+  const said = writtenMentions(p, text, [...mentionWorld(p).known]).filter((r) => r.mention).map((r) => mentionKey(r.text));
   // Apart from its label: an agent spoken to can also be the one the words would go to anyway.
   const spoken = addressedCook(text, projectCooks(p));
   return [first, ...(to.length ? to : reaches(p, `${text}\nx`)), ...new Set(said), ...(spoken && to.includes(spoken.label) ? [`named ${spoken.name}`] : [])];
@@ -834,7 +834,7 @@ export function formatted(runs: Run[], spans: readonly FormatSpan[]): Run[] {
 /** `draft` split for the box: names `p`'s chat will draw as mentions, code and quotes. */
 export function mentionMarks(p: Project, draft: string): Run[] {
   const world = mentionWorld(p);
-  return draftMarks(draft, splitMentions(draft, [...world.known]), (written) => {
+  return draftMarks(draft, writtenMentions(p, draft, [...world.known]), (written) => {
     const agent = mentionedAgent(p, written, world);
     return agent ? agent.kind ?? "" : undefined;
   });

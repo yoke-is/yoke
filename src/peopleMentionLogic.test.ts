@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { mentionAuthor, mentionsAny, personMentions, spacedNameRuns, wholeNameMentions } from "./peopleMentionLogic";
+import wholeNames from "../test-fixtures/whole-name-mentions.json";
+import { agentWords, mentionAuthor, mentionsAny, personMentions, spacedNameRuns, wholeNameMentions } from "./peopleMentionLogic";
+import { authoredMentions, cookMentionables } from "./thread";
 
 const handles = (people: Parameters<typeof personMentions>[1], taken: string[] = []) =>
   personMentions("p", people, taken).map((m) => [m.handle, m.label]);
@@ -172,5 +174,33 @@ describe("whose side panel a person's mention opens", () => {
       expect(found(...names)).toEqual(Array(2).fill(["Mark Ku", "Ana Lee", "Mark Kuo"].filter((n) => names.includes(n)).map((n) => `@${n}`).join()));
     expect(read("Mark Ku", "Ana Lee")).not.toBe(first);
     expect(wholeNameMentions("p", [{ name: "Mark Ku", photo: "new" }, { name: "Ana Lee" }])[0].person.photo).toBe("new");
+  });
+});
+
+describe("agentWords", () => {
+  const people = (...names: string[]) => personMentions("p", names.map((name) => ({ name })), []).filter((m) => m.handle.includes("-") || !m.label.includes(" "));
+  const agents = (...names: string[]) => () => cookMentionables("p", names.map((name) => ({ name, label: name })));
+
+  it.each(wholeNames.cases)("reads the agents of $text as Rust does", ({ text, mentions }) => {
+    const words = agentWords(text, people(...wholeNames.people), agents(...wholeNames.agents));
+    expect(words).toHaveLength(text.length);
+    expect(authoredMentions(words)).toEqual(mentions);
+  });
+
+  it("works out the names of a list of people once, not for each message", () => {
+    let read = 0;
+    const list = personMentions("p", [{ get name() { return read++, "Dragon Lee"; } }], []);
+    const named = () => authoredMentions(agentWords("@Dragon Lee and @Dragon", list, agents("dragon")));
+    expect(named()).toEqual(["dragon"]);
+    const once = read;
+    expect(named()).toEqual(["dragon"]);
+    expect(read).toBe(once);
+  });
+
+  it("blanks out a whole name in one word or with a hyphen, and none that an agent has or that is longer", () => {
+    const named = (text: string) => authoredMentions(agentWords(text, people("Dragon 李", "Grokowski", "李"), agents("dragon", "wren", "李-Lei")), (k) => ["dragon", "李-lei"].includes(k));
+    expect(named("@Dragon-李 and @dragon 李 and @Grokowski")).toEqual([]);
+    expect(named("@Dragon and @李-Lei, not @李")).toEqual(["dragon", "李-lei"]);
+    expect(authoredMentions(agentWords("@Wren hi", people("Wren"), agents("wren")))).toEqual(["wren"]);
   });
 });

@@ -560,7 +560,7 @@ describe("sendMessage", () => {
   });
 
   it("sends an invited person's composer message naming no one to the channel's agent, as the host's", async () => {
-    const { chat, composerAgent, draftRecipients, sendMessage } = await import("./chat");
+    const { agentWordsFrom, chat, composerAgent, draftRecipients, sendMessage } = await import("./chat");
     const { encodeReply } = await import("./replyLogic");
     const { choose } = await import("./components/channelsPanel");
     setupFanout();
@@ -587,6 +587,13 @@ describe("sendMessage", () => {
       // A button outside the chat asks the Concierge in General.
       await sendMessage(p, "Approved.", undefined, false);
       expect(calls.map(({ cook, channel }) => [cook ?? null, channel ?? null])).toEqual([[null, null], ["dragon", "c1"], [null, "c1"], [null, null]]);
+      // A person whose name starts with the Concierge's, or with Help, isn't either.
+      calls.length = 0;
+      agentWordsFrom((_, text) => text.replace(/@(?:AP|help) Lee/, (name) => "\0".repeat(name.length)));
+      await typed("@AP Lee, what's next?");
+      await typed("@help Lee, what's next?");
+      agentWordsFrom((_, text) => text);
+      expect(calls.map(({ cook }) => cook)).toEqual(["dragon", "dragon"]);
       // Said in a channel since left, as in the popover opened over it: it goes there, to its agent.
       choose(fanHome.id, "general");
       await sendMessage(p, "What's this?", undefined, true, undefined, [], "c1");
@@ -949,6 +956,22 @@ describe("a message to an Owner's own agent", () => {
     for (const text of ["@finch check the page", "thanks @finch"]) await guest.sendMessage(p as never, text);
     expect(guest.sent).toEqual([["owner", "m-dana", "finch", "@finch check the page"], ["project", null, "thanks @finch"]]);
     await done();
+  });
+
+  it("goes neither to them nor to Help for a person's whole name that starts with theirs", async () => {
+    const { agentWordsFrom } = await import("./chat");
+    agentWordsFrom((_, text) => text.replace(/@(?:finch|help) Lee/g, (name) => "\0".repeat(name.length)));
+    try {
+      const host = await setUp("host");
+      for (const text of ["@finch Lee, ready?", "@finch Lee, ask @finch", "@help Lee and @app, look"]) await host.sendMessage(p as never, text);
+      expect(host.sent).toEqual([["project", null, "@finch Lee, ready?"], ["owner", "m-dana", "finch", "@finch Lee, ask @finch"], ["project", "app", "@help Lee and @app, look"]]);
+      const guest = await setUp("guest");
+      await guest.sendMessage(p as never, "@finch Lee, ready?");
+      expect(guest.sent).toEqual([["project", null, "@finch Lee, ready?"]]);
+    } finally {
+      agentWordsFrom((_, text) => text);
+      await done();
+    }
   });
 
   it("shows in the project it was sent from, leaving this Mac's other joined projects as they were", async () => {

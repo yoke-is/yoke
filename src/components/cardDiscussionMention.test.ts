@@ -104,15 +104,15 @@ it("sends an invited person's message to the agent they name further in, not to 
   }
 });
 
-/** A card for a task otter holds, with Dana's own agents drake and wren in the project. */
-async function cardWithOwnerAgents(role: "host" | "guest") {
+/** A card for a task otter holds, with Dana's own agents drake and wren in the project, and `people` let in. */
+async function cardWithOwnerAgents(role: "host" | "guest", people: string[] = []) {
   const { boardView } = await import("./boardView");
   const { openBead, stopBoard } = await import("../board");
   const { hostOwnerAgents } = await import("../room");
   const { beads, cardBox, cardSend, typeInCard } = await import("../boardTestFixtures");
   const held = { ...beads[0], assignee: "otter" };
   const owner_agents = ["drake", "wren"].map((name) => ({ member: "m-dana", owner: "Dana", name, runtime: "codex" }));
-  const joined = { room: "p", member: "m9", name: "Sam", host: null, access: "collaborator", admitted: true, connected: true, outbox: [] };
+  const joined = { room: "p", member: "m9", name: "Sam", host: null, access: "collaborator", admitted: true, connected: true, outbox: [], people };
   const state = app.state as Record<string, unknown>;
   state.joined = role === "guest" ? [joined] : null;
   state.relayUp = true;
@@ -122,7 +122,7 @@ async function cardWithOwnerAgents(role: "host" | "guest") {
     if (cmd === "beads_list") return [held];
     if (cmd === "bead_show") return { bead: held, comments: [] };
     if (cmd === "guest_view") return role === "guest" ? joined : null;
-    if (cmd === "room_view") return { members: [], links: [], held: [], owner_agents };
+    if (cmd === "room_view") return { online: true, members: people.map((name, i) => ({ id: `m${i}`, name, admitted: true, role: "collaborator" })), links: [], held: [], owner_agents };
     if (cmd === "owner_agent_ask") sends.push([args.agent, args.text]);
     if (cmd === "chat_send") sends.push([args.cook, args.text]);
     return null;
@@ -182,6 +182,35 @@ it("offers the host an Owner's own agent anywhere in a card's message, which goe
     card.close();
   }
 });
+
+it.each(["host", "guest"] as const)("keeps a person's whole name whole in a card's box, and sends it to no agent with their first name (%s)", async (role) => {
+  // The people are read once: a room an earlier test loaded has none.
+  vi.resetModules();
+  const card = await cardWithOwnerAgents(role, ["Dragon Lee", "Drake Lee", "Drake Poe"]);
+  const pills = (words: string) => {
+    card.offered(words);
+    return [...document.querySelectorAll(".drawer .vc-ghost-draft .vc-mark")].map((m) => [m.textContent, m.classList.contains("agent-mention")]);
+  };
+  const last = async (words: string) => {
+    const n = card.sends.length;
+    card.send(words);
+    await vi.waitFor(() => expect(card.sends).toHaveLength(n + 1));
+    return card.sends[n];
+  };
+  try {
+    await vi.waitFor(() => expect(pills("Ask @Dragon Lee, then @Dragon")).toEqual([["@Dragon Lee", false], ["@Dragon", true]]));
+    // Words that open with a person's name are for them; further in, they leave it with the holder.
+    expect(await last("@Dragon Lee can you look?")).toEqual([undefined, "re: task-1 @Dragon Lee can you look?"]);
+    expect(await last("Could @Dragon Lee look?")).toEqual(["otter", "@otter re: task-1 Could @Dragon Lee look?"]);
+    // The same where the first name is an Owner's own agent's, which two people sharing it leaves to the agent.
+    expect(await last("@Drake Lee can you look?")).toEqual([undefined, "re: task-1 @Drake Lee can you look?"]);
+    expect(await last("Could @Drake Lee look?")).toEqual(["otter", "@otter re: task-1 Could @Drake Lee look?"]);
+    // The agent's own @name beside it still reaches the agent.
+    expect((await last("@Dragon Lee and @Dragon, look?"))[0]).toBe("Dragon");
+  } finally {
+    card.close();
+  }
+}, 30_000);
 
 it("offers an invited person an Owner's own agent at the start of a card's message, and keeps one that names it further in", async () => {
   const card = await cardWithOwnerAgents("guest");

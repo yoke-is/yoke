@@ -98,6 +98,26 @@ describe("@-mentioning the project's people", () => {
     expect([...document.querySelectorAll(".vc-ghost-draft .vc-mark")].map((m) => m.textContent)).toEqual(["@Mark"]);
   });
 
+  it("keeps a person's whole name whole when a format is pressed on part of it", async () => {
+    members.push({ id: "m4", name: "Dragon Lee", admitted: true, role: "collaborator" });
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "dragon", role: "eng" }] });
+    try {
+      const { text, type } = await composerOn();
+      const press = async (words: string, part: string) => {
+        await type(words);
+        const at = words.lastIndexOf(part);
+        text.setSelectionRange(at, at + part.length);
+        document.querySelector<HTMLButtonElement>('.vc-format [aria-label="Bold"]')!.click();
+        return text.value;
+      };
+      // Alone, "@Dragon" is the agent: here the draft is to it either way, and to Dragon Lee only whole.
+      expect(await press("@dragon and @Dragon Lee, please look", "Lee")).toBe("@dragon and @Dragon Lee, please look");
+      expect(await press("@dragon and @Dragon Lee, please look", "look")).toBe("@dragon and @Dragon Lee, please **look**");
+    } finally {
+      members.splice(3);
+    }
+  });
+
   it("leaves a person's name ahead of a code block, which would hide it", async () => {
     const { text, type } = await composerOn();
     for (const [words, now] of [
@@ -357,6 +377,172 @@ describe("@-mentioning the project's people", () => {
     } finally {
       members.splice(3);
     }
+  });
+
+  describe("a person's whole name whose first word an agent has", () => {
+    /** Who each of `texts` goes to, and the pills it is drawn with as it is written and once sent. */
+    async function sent(role: string, texts: string[], more: { agents?: string[]; aliases?: Record<string, string>; chief?: string; name?: string; bots?: Record<string, string> } = {}) {
+      const here = { ...p, chief: more.chief ?? p.chief, name: more.name ?? p.name };
+      app.state.projects = [here];
+      app.state.role = role;
+      members.push({ id: "m4", name: "Dragon Lee", admitted: true, role: "collaborator" });
+      if (role === "guest") app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana" }, people: ["Dragon Lee"], access: "collaborator", admitted: true, outbox: [], held: [] }];
+      app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, ...(more.agents ?? ["dragon", "wren"]).map((name) => ({ name, role: "eng", backend: "claude" }))] });
+      const { agents } = await import("../agents");
+      agents.aliases.p = more.aliases ?? {};
+      const usual = call.getMockImplementation()!;
+      try {
+        const { chat, draftRecipients, sendMessage } = await import("../chat");
+        const { knownMentions, sentWords } = await import("./chatView");
+        chat.bots.aliases = more.bots ?? {};
+        if (more.bots) call.mockImplementation(async (cmd, a) => (cmd === "bot_send" ? { chat: "cht_1", baseline: null, sent_uid: null, outcome_unknown: true } : usual(cmd, a)));
+        chat.threads.set("p", []);
+        const { text: box, type } = await composerOn();
+        const out = [];
+        for (const text of texts) {
+          await type(text);
+          expect(box.value).toBe(text);
+          const draft = [...document.querySelectorAll(".vc-ghost-draft .vc-mark")].map((m) => m.textContent);
+          call.mockClear();
+          const goes = draftRecipients(here as never, text);
+          await sendMessage(here as never, text);
+          const to = call.mock.calls.filter(([cmd]) => cmd === "chat_send" || cmd === "bot_send").map(([cmd, a]) => (cmd === "bot_send" ? "Plow" : a!.cook ?? "Concierge"));
+          const drawn = document.createElement("div");
+          drawn.append(...sentWords(here as never, text, knownMentions(here as never), "s"));
+          const pills = (kind: string) => [...drawn.querySelectorAll(kind)].map((m) => m.textContent!.replace(/^.*@/, ""));
+          out.push({ to, goes, draft, people: pills(".person-mention"), agents: pills(".agent-pill") });
+        }
+        return out;
+      } finally {
+        call.mockImplementation(usual);
+        members.splice(3);
+        app.state.projects = [p];
+        agents.aliases.p = {};
+      }
+    }
+
+    it.each(["host", "guest"])("goes to no agent, and is drawn as the person as it is written and once sent (%s)", async (role) => {
+      const texts = ["@Dragon Lee can you look?", "Could @Dragon Lee look?", "thanks @dragon lee", "@DRAGON LEE, look."];
+      expect(await sent(role, texts)).toEqual(["Dragon Lee", "Dragon Lee", "dragon lee", "DRAGON LEE"].map((name) => ({ to: ["Concierge"], goes: [], draft: [`@${name}`], people: [name], agents: [] })));
+    });
+
+    it("leaves the agent's own @name beside it the agent's", async () => {
+      expect(await sent("host", ["@Dragon Lee and @Dragon, look", "@Dragon ask @Dragon Lee", "@Dragon Leeds?"])).toEqual([
+        { to: ["dragon"], goes: ["dragon"], draft: ["@Dragon Lee", "@Dragon"], people: ["Dragon Lee"], agents: ["dragon"] },
+        { to: ["dragon"], goes: ["dragon"], draft: ["@Dragon", "@Dragon Lee"], people: ["Dragon Lee"], agents: ["dragon"] },
+        { to: ["dragon"], goes: ["dragon"], draft: ["@Dragon"], people: [], agents: ["dragon"] },
+      ]);
+      // An invited person's goes to the agent it starts by naming.
+      const guest = await sent("guest", ["@Dragon ask @Dragon Lee", "@Dragon Lee and @Dragon, look"]);
+      expect(guest.map((m) => m.to)).toEqual([["dragon"], ["Concierge"]]);
+    });
+
+    it("chooses no Concierge, project or Plow chat by its first word", async () => {
+      const agents = ["wren"];
+      const other = { ...p, id: "q", name: "Dragon", chief: "Kit" };
+      const bot = await sent("host", ["@Dragon Lee can you look?", "@Dragon can you look?"], { agents, bots: { dragon: "cht_1" } });
+      expect(bot.map((m) => m.to)).toEqual([["Concierge"], ["Plow"]]);
+      const { sendMessage } = await import("../chat");
+      members.push({ id: "m4", name: "Dragon Lee", admitted: true, role: "collaborator" });
+      try {
+        // By its project's name, and by its Concierge's.
+        for (const there of [other, { ...other, name: "Site", chief: "Dragon" }]) {
+          app.state.projects = [p, there];
+          call.mockClear();
+          for (const text of ["@Dragon Lee can you look?", "@Dragon can you look?"]) await sendMessage(p as never, text);
+          expect(call.mock.calls.filter(([cmd]) => cmd === "chat_send").map(([, a]) => a!.to)).toEqual(["p", "q"]);
+        }
+      } finally {
+        members.splice(3);
+        app.state.projects = [p];
+      }
+    });
+
+    it.each(["host", "guest"])("still reaches the agent where an agent or the Concierge has the whole name too (%s)", async (role) => {
+      const text = ["@Dragon Lee can you look?"];
+      const to = async (more: Parameters<typeof sent>[2]) => (await sent(role, text, more))[0].to;
+      expect(await to({ agents: ["dragon", "dragon-lee"] })).toEqual(["dragon"]);
+      expect(await to({ aliases: { dragon: "Dragon Lee" } })).toEqual(["dragon"]);
+      expect(await to({ chief: "Dragon Lee" })).toEqual(["dragon"]);
+    });
+
+    it.each(["host", "guest"])("goes to no agent from the New chat page either (%s)", async (role) => {
+      app.state.role = role;
+      members.push({ id: "m4", name: "Dragon Lee", admitted: true, role: "collaborator" });
+      if (role === "guest") app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana" }, people: ["Dragon Lee"], access: "collaborator", admitted: true, outbox: [], held: [] }];
+      app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "dragon", role: "eng" }] });
+      try {
+        const { newChatPage, openNewChat } = await import("./newChat");
+        await import("./chatView");
+        const draw = () => document.body.replaceChildren(newChatPage(p as never));
+        app.render.mockImplementation(draw);
+        await openNewChat(p as never);
+        await settle();
+        const write = (el: HTMLInputElement | HTMLTextAreaElement, words: string) => {
+          el.value = words;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        const to = async (words: string) => {
+          const find = document.querySelector<HTMLInputElement>(".new-chat-find")!;
+          write(find, "general");
+          find.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+          write(document.querySelector<HTMLTextAreaElement>(".new-chat-page textarea")!, words);
+          call.mockClear();
+          document.querySelector(".new-chat-page form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+          await vi.waitFor(() => expect(call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(1));
+          // Sent, the page is empty again, for the next one.
+          await vi.waitFor(() => expect(document.querySelector(".new-chat-tag")).toBeNull());
+          const [, a] = call.mock.calls.find(([cmd]) => cmd === "chat_send")!;
+          expect(a!.text).toBe(words);
+          return a!.cook ?? "Concierge";
+        };
+        expect(await to("@Dragon Lee can you look?")).toBe("Concierge");
+        expect(await to("@Dragon ask @Dragon Lee")).toBe("dragon");
+      } finally {
+        members.splice(3);
+      }
+    });
+
+    it("holds in every line of a long message, and for the name a person has now", async () => {
+      app.state.role = "guest";
+      const named = (name: string) => (app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana" }, people: [name], access: "collaborator", admitted: true, outbox: [], held: [] }]);
+      app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "dragon", role: "eng", backend: "claude" }] });
+      const { sendMessage } = await import("../chat");
+      const { knownMentions, sentWords } = await import("./chatView");
+      const LINES = 120;
+      const read = async (name: string) => {
+        const text = Array.from({ length: LINES }, (_, i) => `@${name} has part ${i}, **then** someone else.`).join("\n\n");
+        call.mockClear();
+        await sendMessage(p as never, text);
+        const drawn = document.createElement("div");
+        drawn.append(...sentWords(p as never, text, knownMentions(p as never), "s"));
+        const pills = (kind: string) => [...drawn.querySelectorAll(kind)].map((m) => m.textContent!.replace(/^.*@/, ""));
+        return { to: call.mock.calls.find(([cmd]) => cmd === "chat_send")![1]!.cook ?? "Concierge", people: pills(".person-mention"), agents: pills(".agent-pill") };
+      };
+      const person = (name: string) => ({ to: "Concierge", people: Array(LINES).fill(name), agents: [] });
+      const agent = { to: "dragon", people: [], agents: Array(LINES).fill("dragon") };
+      named("Dragon Lee");
+      expect(await read("Dragon Lee")).toEqual(person("Dragon Lee"));
+      expect(await read("Dragon Moss")).toEqual(agent);
+      // Renamed: the new name is theirs, and the old one is the agent's first word again.
+      named("Dragon Moss");
+      expect(await read("Dragon Moss")).toEqual(person("Dragon Moss"));
+      expect(await read("Dragon Lee")).toEqual(agent);
+    });
+
+    it("stays whole in the message sent with a task it is about", async () => {
+      app.state.role = "guest";
+      app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana" }, people: ["Dragon Lee"], access: "collaborator", admitted: true, outbox: [], held: [] }];
+      app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "dragon", role: "eng" }] });
+      const { referTo } = await import("./composer");
+      const { type } = await composerOn();
+      referTo(p as never, "yoke-1");
+      await type("@Dragon Lee can you look?");
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await vi.waitFor(() => expect(call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(1));
+      const [, a] = call.mock.calls.find(([cmd]) => cmd === "chat_send")!;
+      expect([a!.cook, a!.text]).toEqual([undefined, "re: yoke-1 @Dragon Lee can you look?"]);
+    });
   });
 
   it("draws an agent mentioned by the name it is shown by as its pill, which opens it", async () => {
