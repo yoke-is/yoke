@@ -53,7 +53,9 @@ export const SHARED_MAX = 8 * 1024 * 1024;
 export const BATCH_MS = 250;
 /** Messages being put back together at once; past this the oldest is dropped (the next sync fills the gap). */
 const ASSEMBLING_MAX = 64;
-export const TOO_BIG = "An image over 1 MB isn't shared live, so others in the project didn't get this change. A smaller image will go.";
+export const TOO_BIG = "An image over 1 MB isn't shared live, so others in the project don't see it. A smaller image will go.";
+/** The same to a guest, whose window is all that holds it. */
+export const TOO_BIG_GUEST = `${TOO_BIG} The one you added will be gone when you reopen Yoke.`;
 /** A change past SHARED_MAX. */
 export const CHANGE_TOO_BIG = "This change is over 8 MB, so others in the project didn't get it. Paste fewer images at once.";
 /** A whole canvas past SHARED_MAX can't be sent to someone catching up. */
@@ -146,6 +148,13 @@ function elementsIn(update: Uint8Array): El[] {
   return Y.decodeUpdate(update).structs.flatMap((s) => (s instanceof Y.Item && s.content instanceof Y.ContentAny ? s.content.arr.filter((v) => isElement(v)) : []));
 }
 
+/** Whether a pasted file goes in one room message, with room for what Yjs writes around it. */
+function fits(id: string, file: FileData): boolean {
+  const alone = new Y.Doc();
+  alone.getMap("files").set(id, file);
+  return Y.encodeStateAsUpdate(alone).length <= MAX_BYTES - 100;
+}
+
 /** One canvas's document. */
 export class SharedCanvas {
   readonly doc = new Y.Doc();
@@ -153,6 +162,24 @@ export class SharedCanvas {
   readonly files = this.doc.getMap<FileData>("files");
   /** The file's own settings (background), kept when the host writes it back. */
   appState: Record<string, unknown> = {};
+  /** Files too big for the room, which only this window and the file it saves hold: in the document,
+   *  every later edit would wait at the others for them. */
+  private readonly unshared = new Map<string, FileData>();
+
+  constructor(private readonly tooBig: () => void = () => {}) {}
+
+  private addFiles(files: Files, say = true) {
+    const added = Object.entries(files).filter(([id]) => !this.files.has(id) && !this.unshared.has(id));
+    const big = added.filter(([id, f]) => !fits(id, f));
+    for (const [id, f] of big) this.unshared.set(id, f);
+    for (const [id, f] of added) if (!this.unshared.has(id)) this.files.set(id, f);
+    if (big.length && say) this.tooBig();
+  }
+
+  /** Whether an image drawn here is one the others don't get. */
+  withholds(): boolean {
+    return [...this.elements.values()].some((e) => !e?.isDeleted && this.unshared.has(e?.fileId as string));
+  }
 
   /** Set by the room, which then calls `write` within BATCH_MS. */
   later?: () => void;
@@ -176,7 +203,7 @@ export class SharedCanvas {
         // A copy: the editor goes on changing its own, and would never beat itself.
         if (!cur || wins(e, cur)) this.elements.set(e.id, structuredClone(e));
       }
-      for (const [id, f] of Object.entries(files)) if (!this.files.has(id)) this.files.set(id, f);
+      this.addFiles(files, origin !== SEED);
     }, origin);
   }
 
@@ -212,7 +239,7 @@ export class SharedCanvas {
       for (const [id, cur] of [...this.elements.entries()]) {
         if (!inFile.has(id) && isElement(cur, id) && !cur.isDeleted) this.elements.set(id, { ...cur, isDeleted: true, version: cur.version + 1, versionNonce: nonce() });
       }
-      for (const [id, f] of Object.entries(s.files ?? {})) if (!this.files.has(id)) this.files.set(id, f);
+      this.addFiles(s.files ?? {});
     }, RELOAD);
     this.appState = s.appState ?? {};
   }
@@ -221,7 +248,7 @@ export class SharedCanvas {
   scene(): { elements: El[]; files: Files } {
     this.write();
     const elements = [...this.elements.entries()].filter(([k, e]) => isElement(e, k)).map(([, e]) => e);
-    const files = Object.fromEntries([...this.files.entries()].filter(([k, f]) => !!f && typeof f === "object" && f.id === k));
+    const files = Object.fromEntries([...this.unshared, ...this.files.entries()].filter(([k, f]) => !!f && typeof f === "object" && f.id === k));
     return { elements, files };
   }
 
@@ -274,17 +301,19 @@ export class SharedCanvas {
   }
 
   /** A peer's update that may add and change but not delete: in the same transaction, whatever
-   *  it deleted comes back with a version above the delete, so every peer takes it back too. */
+   *  it deleted comes back with a version above the delete, so every peer takes it back too. Not an
+   *  image whose data never came: who pasted it too big must be able to take it away. */
   applyKeeping(update: Uint8Array, origin: string) {
     // A delete of something this document doesn't hold yet would wait in Yjs and land
     // with a later peer's update, past this check: refuse the whole update.
     if (!deletesKnown(this.doc, update)) throw new Error("a change deleting what the owner doesn't have was refused");
     const live = new Map([...this.elements.entries()].filter(([k, e]) => isElement(e, k) && !e.isDeleted));
+    const came = new Set<unknown>([...this.files.keys(), ...this.unshared.keys()]);
     this.doc.transact(() => {
       this.apply(update, origin, true);
       for (const [id, was] of live) {
         const now = this.elements.get(id);
-        if (isElement(now, id) && !now.isDeleted) continue;
+        if (isElement(now, id) && (!now.isDeleted || (was.type === "image" && !came.has(was.fileId)))) continue;
         const base = isElement(now, id) ? now : was;
         this.elements.set(id, { ...base, isDeleted: false, version: Math.max(base.version, was.version) + 1, versionNonce: nonce() });
       }
@@ -460,7 +489,7 @@ export class CanvasRoom {
   open(doc: string): Promise<SharedCanvas> {
     const known = this.docs.get(doc);
     if (known) return known.ready;
-    const canvas = new SharedCanvas();
+    const canvas = new SharedCanvas(() => this.problem(this.role === "guest" ? TOO_BIG_GUEST : TOO_BIG));
     const entry: Entry = { canvas, ready: Promise.resolve(canvas), pending: [], shown: 0, writing: 0, saved: 0 };
     this.docs.set(doc, entry);
     if (this.role === "host") {
@@ -610,6 +639,7 @@ export class CanvasRoom {
           this.post(m.doc, "sync2", canvas.answer(m.data), CANVAS_TOO_BIG, TOO_BIG, m.id);
           // So the guest sends back what the host lacks.
           if (this.role === "host") this.post(m.doc, "sync1", Y.encodeStateVector(canvas.doc));
+          if (this.role === "host" && canvas.withholds()) this.problem(TOO_BIG);
         } else if (this.role === "host" && "from" in p && p.role !== "owner") canvas.applyKeeping(m.data, REMOTE);
         else if (this.role === "host") canvas.apply(m.data, REMOTE);
         else Y.applyUpdate(canvas.doc, m.data, REMOTE);

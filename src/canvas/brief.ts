@@ -6,6 +6,8 @@ interface El {
   type: string;
   x?: number;
   y?: number;
+  width?: number;
+  height?: number;
   isDeleted?: boolean;
   text?: string;
   name?: string | null;
@@ -30,14 +32,30 @@ const a = (type: string) => `${/^[aeiou]/.test(type) ? "an" : "a"} ${type}`;
  *  first, so of two notes on one row the one placed a little higher comes first. */
 const byPlace = (p: El, q: El) => (p.y ?? 0) - (q.y ?? 0) || (p.x ?? 0) - (q.x ?? 0);
 
+/** An image picked but never placed, which no editor shows, so nobody could delete it. */
+const unplaced = (e: El) => e?.type === "image" && e.width === 0 && e.height === 0;
+
 /** Whether the scene's file text has anything drawn on it. */
 export function hasDrawing(sceneText: string): boolean {
   try {
     const els = (JSON.parse(sceneText) as Scene).elements;
-    return Array.isArray(els) && els.some((e) => e && !e.isDeleted);
+    return Array.isArray(els) && els.some((e) => e && !e.isDeleted && !unplaced(e));
   } catch {
     return false;
   }
+}
+
+/** The scene's file text as agents get it, without images never placed, and with the data of only the
+ *  images on it. Refuses one with an image whose data isn't in it: agents would get a drawing with a
+ *  hole in it. */
+export function forAgents(sceneText: string): string {
+  const scene = JSON.parse(sceneText) as Scene;
+  const files = scene.files ?? {};
+  const elements = (scene.elements ?? []).filter((e) => !unplaced(e));
+  const shown = elements.filter((e) => e?.type === "image" && !e.isDeleted).map((e) => e.fileId ?? "");
+  if (shown.some((id) => !files[id]))
+    throw { kind: "image", message: "an image on the canvas hasn't come through. Images over 1 MB aren't shared live. Delete it or use a smaller one, then send it again" };
+  return JSON.stringify({ ...scene, elements, files: scene.files && Object.fromEntries(shown.map((id) => [id, files[id]])) });
 }
 
 /** The scene's file text as markdown, or null when it isn't a scene. */

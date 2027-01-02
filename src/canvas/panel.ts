@@ -7,7 +7,7 @@ import "../components/sketchWorkspace.css";
 import { modal } from "../components/modal";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor, type CanvasLink } from "./adapter";
 import { SaveQueue, type SaveState } from "./canvasLogic";
-import { canvasBrief, hasDrawing } from "./brief";
+import { canvasBrief, forAgents, hasDrawing } from "./brief";
 import { blobToBase64 } from "../base64";
 import { ExportIcon, iconButton } from "../components/icons";
 import { isUnconfirmed, plainWords } from "../logic";
@@ -396,9 +396,10 @@ export class CanvasPanel {
     this.status.classList.remove("error");
     try {
       await this.queue.flush();
-      const scene = this.scene;
-      if (this.queue.unsaved || scene === null) throw new Error("it isn't saved yet, so nothing was sent.");
-      if (!hasDrawing(scene)) throw new Error("there's nothing on it. Draw something first.");
+      const drawn = this.scene;
+      if (this.queue.unsaved || drawn === null) throw new Error("it isn't saved yet, so nothing was sent.");
+      if (!hasDrawing(drawn)) throw new Error("there's nothing on it. Draw something first.");
+      const scene = forAgents(drawn);
       const brief = canvasBrief(scene, this.bead, this.canvas);
       if (!brief) throw new Error("it couldn't be put into words for agents.");
       const png = await this.png(scene);

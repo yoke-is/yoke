@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { Assembler, BATCH_MS, CANVAS_TOO_BIG, CHANGE_TOO_BIG, CHECK_MS, FILE_UNREADABLE, CanvasRoom, NotOnTask, REOPEN_MAX_MS, SYNCING_MS, sha256, SharedCanvas as Shared, MAX_BYTES, merge, PART_CHARS, SHARED_MAX, split, TOO_BIG, type El, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
+import { Assembler, BATCH_MS, CANVAS_TOO_BIG, CHANGE_TOO_BIG, CHECK_MS, FILE_UNREADABLE, CanvasRoom, NotOnTask, REOPEN_MAX_MS, SYNCING_MS, sha256, SharedCanvas as Shared, MAX_BYTES, merge, PART_CHARS, SHARED_MAX, split, TOO_BIG, TOO_BIG_GUEST, type El, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
 
 const el = (id: string, version: number, extra: Record<string, unknown> = {}): El => ({ id, version, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10, ...extra });
 
@@ -475,15 +475,56 @@ describe("live canvas", () => {
     expect([...(await r.host.open("yoke-1")).files.keys()].sort()).toEqual(["a", "b", "c"]);
   });
 
-  it("refuses an image over 1 MB, saying so", async () => {
+  const image = (id: string, version = 1, extra = {}) => el(id, version, { type: "image", fileId: id, ...extra });
+  const file = (id: string, size: number) => ({ [id]: { id, dataURL: "x".repeat(size) } });
+
+  it.each(["guest", "host"])("keeps an image over 1 MB to the window it came to (the %s's), saying so once, and shares what comes with and after it", async (who) => {
     const r = room();
-    const g = r.join("m1");
-    const c = await g.open("yoke-1");
+    const g = await r.join("m1").open("yoke-1"), h = await r.host.open("yoke-1");
+    const [from, to] = who === "host" ? [h, g] : [g, h];
     await settle();
-    c.edit([], { big: { id: "big", dataURL: "x".repeat(MAX_BYTES + 10) } });
+    // As the editor pastes: each shape first, then the same one changed in place, with its file.
+    const shapes = ["big", "small"].map((id) => image(id, 1, { fileId: null })), files = { ...file("big", MAX_BYTES), ...file("small", 9) };
+    from.edit(shapes, {});
     await settle();
-    expect(r.problems).toEqual([TOO_BIG]);
-    expect((await r.host.open("yoke-1")).files.has("big")).toBe(false);
+    for (const e of shapes) Object.assign(e, { version: 2, fileId: e.id });
+    from.edit(shapes, files);
+    await settle();
+    expect([...to.elements.values()].map((e) => [e.fileId, to.files.has(e.id)])).toEqual([["big", false], ["small", true]]);
+    from.edit([...shapes, el("after", 1)], files);
+    await settle();
+    expect(r.problems).toEqual([who === "guest" ? TOO_BIG_GUEST : TOO_BIG]);
+    expect([[...to.elements.keys()].sort(), Object.keys(to.scene().files)]).toEqual([["after", "big", "small"], ["small"]]);
+    expect(Object.keys(from.scene().files).sort()).toEqual(["big", "small"]);
+  });
+
+  it("shares the rest of a file that holds an image over 1 MB, or gets one outside Yoke, and tells the owner", async () => {
+    const text = (id: string) => JSON.stringify({ elements: [image("big"), el(id, 1)], files: file("big", MAX_BYTES) });
+    const r = room(text("a"));
+    const g = await r.join("m1").open("yoke-1");
+    await settle();
+    expect([[...g.elements.keys()], r.problems]).toEqual([["big", "a"], [TOO_BIG]]);
+    const h = new Shared();
+    h.reload(text("b"));
+    expect([[...h.files.keys()], Object.keys(h.scene().files)]).toEqual([[], ["big"]]);
+  });
+
+  it("lets a Collaborator undo and redo a paste over 1 MB, and still puts back the owner's own such image and any that was shared", async () => {
+    const r = room();
+    const c = await r.join("m1", true, "collaborator").open("yoke-1"), h = await r.host.open("yoke-1");
+    h.edit([image("owners")], file("owners", MAX_BYTES));
+    c.edit([image("big")], file("big", MAX_BYTES));
+    await settle();
+    for (const [version, isDeleted] of [[2, true], [3, false], [4, true]] as const) {
+      c.edit([image("big", version, { isDeleted })], file("big", MAX_BYTES));
+      await settle();
+      expect(h.elements.get("big")).toMatchObject({ version, isDeleted });
+    }
+    h.edit([image("small")], file("small", 9));
+    await settle();
+    c.edit(["owners", "small"].map((id) => image(id, 2, { isDeleted: true })), {});
+    await settle();
+    for (const id of ["owners", "small"]) expect(c.elements.get(id)).toMatchObject({ isDeleted: false });
   });
 
   it("keeps an image that an Owner's copy holds only as deleted", () => {
@@ -508,6 +549,15 @@ describe("live canvas", () => {
       host[take](peer.answer(Y.encodeStateVector(host.doc)), "remote");
       expect(host.elements.get("x")).toMatchObject({ version: 3, isDeleted: true });
     }
+  });
+
+  it("keeps an image whose data never came when a Collaborator's copy lacks its entry", () => {
+    const [host, peer] = [new Shared(), new Shared()];
+    host.edit([image("big")], {});
+    peer.apply(host.answer(Y.encodeStateVector(peer.doc)), "remote");
+    peer.doc.transact(() => peer.elements.delete("big"));
+    host.applyKeeping(peer.answer(Y.encodeStateVector(host.doc)), "remote");
+    expect(host.elements.get("big")).toMatchObject({ isDeleted: false });
   });
 
   it("keeps the newer of an Owner's and the host's edits to one element, as the room takes it", async () => {
