@@ -566,7 +566,7 @@ function hiddenByFilters(p: Project): HTMLElement | null {
     now.owed ? focusKeyed(button(owedWords(now.owed), () => {
       filterNeeds(p.id, currentChannel(p.id));
       render();
-    }, "link filter-owed"), "filter-owed", "filter-hidden-clear") : null, now.owed ? " · " : null,
+    }, "link filter-owed"), "filter-owed", "filter-hidden-clear", "filter:chat") : null, now.owed ? " · " : null,
     focusKeyed(button("Clear filters", () => clearFilters(p), "link"), "filter-hidden-clear", "filter:chat"));
 }
 
