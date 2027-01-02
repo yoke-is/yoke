@@ -1907,6 +1907,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "memories_list",
     "memory_feedback",
     "memory_forget",
+    "memory_keep",
     "memory_noise",
     "memory_others",
     "memory_restore",

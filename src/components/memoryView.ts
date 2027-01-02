@@ -9,7 +9,7 @@ import type { Bead } from "../boardLogic";
 import { button, focusKeyed, h } from "../dom";
 import { isUnconfirmed, type Project, type UiError } from "../logic";
 import { callOwner, isGuestIn } from "../role";
-import { categoryOf, chatKey, creatorsIn, creditLine, headline, kindLabel, kindsIn, memoryItems, passes, passesKind, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type MomentFeedback, type SavedMemory } from "../memoryLogic";
+import { categoryOf, chatKey, creatorsIn, creditLine, headline, keptKey, kindLabel, kindsIn, memoryItems, passes, passesKind, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type MomentFeedback, type SavedMemory } from "../memoryLogic";
 import { mapGraph, visit, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
 import { keepFocus, memoryMap, disposeMemoryMap, thoughtPanel, type ThoughtActions } from "./memoryMap";
 import { memoryLinks } from "../memoryLinksLogic";
@@ -273,6 +273,7 @@ async function load(p: Project, redraw = true) {
     }); },
     () => undefined,
   );
+  const keptSoFar = keeps.get(p.id) ?? 0;
   await Promise.all([
     call<MemoryState>(guest ? "room_memory" : "memory_read", { id: p.id }).then(
       (memory) => land((got) => { got.memory = memory; got.finding = false; }),
@@ -285,7 +286,8 @@ async function load(p: Project, redraw = true) {
     call<Bead[]>("beads_list", { id: p.id }).then((beads) => land((got) => { got.beads = beads; noteBeads(p.id, beads, read); }), () => undefined),
     guest ? land((got) => { got.saved = []; }) : call<SavedMemory[]>("memories_list", { id: p.id }).then(
       (saved) => {
-        if (revision !== memoryRevision.get(p.id)) return;
+        // It may lack a find kept while it was being read; the reload after that has it.
+        if (revision !== memoryRevision.get(p.id) || keptSoFar !== (keeps.get(p.id) ?? 0)) return;
         const newest = givePills(p.id, saved, turn);
         // A list is judged by when its read started: a later read may have failed, or be out still.
         // One no newer than the list on screen changes nothing, its note included.
@@ -355,18 +357,14 @@ function changeProvider(p: Project, apply: () => Promise<void>) {
 }
 
 /** Read the saved list again after a write, and return it; a failed read leaves the old list and
- *  says so. `what` was done, or null when nobody can tell. */
-async function reloadSaved(p: Project, what: string | null, reads: Reads): Promise<SavedMemory[] | undefined> {
+ *  says so. `what` was done, or null when nobody can tell. `waiting` is whoever's own read the write
+ *  made useless: this one is all they get. */
+async function reloadSaved(p: Project, what: string | null, reads: Reads, waiting = reads): Promise<SavedMemory[] | undefined> {
+  const turn = ++listReads;
+  readAfterWrite.set(p.id, turn);
+  const overtaken = (got: Loaded) => turn < (got.listRead ?? 0);
   try {
-    const turn = ++listReads;
-    readAfterWrite.set(p.id, turn);
-    const overtaken = (got: Loaded | undefined) => turn < (got?.listRead ?? 0);
-    const saved = await call<SavedMemory[]>("memories_list", { id: p.id }).catch((e) => {
-      // A later read already shows the write, so there is nothing to say.
-      if (overtaken(reads.loaded.get(p.id))) return null;
-      throw e;
-    });
-    if (!saved) return;
+    const saved = await call<SavedMemory[]>("memories_list", { id: p.id });
     givePills(p.id, saved, turn);
     // The list is the project's, so everyone's copy takes it, except one from a later read.
     for (const { loaded } of byAccount.values()) {
@@ -380,8 +378,13 @@ async function reloadSaved(p: Project, what: string | null, reads: Reads): Promi
     }
     return saved;
   } catch (e) {
+    // For someone whose later read already shows the write, there is nothing to say.
     const got = reads.loaded.get(p.id);
-    if (got) got.stale = `${what === null ? "Couldn't" : `${what}, but couldn't`} reload the list: ${(e as UiError).message}`;
+    if (got && !overtaken(got)) got.stale = `${what === null ? "Couldn't" : `${what}, but couldn't`} reload the list: ${(e as UiError).message}`;
+    const other = waiting === reads ? undefined : waiting.loaded.get(p.id);
+    if (!other || overtaken(other)) return;
+    if (Array.isArray(other.saved)) other.stale ??= couldntRefresh(e as UiError);
+    else other.saved = e as UiError;
   }
 }
 
@@ -479,6 +482,60 @@ function undoForget(p: Project): Promise<void> {
     if (!reread) await reloadSaved(p, "Restored", reads);
     render();
   }).finally(() => restoring.delete(id));
+}
+
+/** Finds being kept, by project and moment, so a second click doesn't save twice. */
+const keeping = new Set<string>();
+/** How many finds each project has had kept, so a list read from before one is known to be. */
+const keeps = new Map<string, number>();
+
+/** Save a find as a memory, which agents read from then on. Its row becomes the saved one. */
+function keep(p: Project, it: Item): Promise<void> {
+  const id = draftKey(p.id, it.id);
+  if (keeping.has(id)) return Promise.resolve();
+  keeping.add(id);
+  render();
+  const who = account();
+  const reads = myReads();
+  const key = keptKey(it.id);
+  return queue(p, async () => {
+    // The find is this account's: it isn't there for whoever signed in meanwhile.
+    if (who !== account()) return;
+    let memory: SavedMemory;
+    try {
+      memory = await call<SavedMemory>("memory_keep", { id: p.id, provider: provider(p), moment: it.id, key, text: it.text });
+    } catch (e) {
+      const got = reads.loaded.get(p.id);
+      if (got) (got.failed ??= new Map()).set(key, isUnconfirmed(e) ? `Yoke can't tell whether "${it.text}" was kept.` : `Couldn't keep "${it.text}": ${(e as UiError).message}`);
+      render();
+      // It may be saved all the same: kept before, or by a save whose answer was lost.
+      const there = await call<SavedMemory[]>("memories_list", { id: p.id }).then((list) => list.find((m) => m.key === key), () => undefined);
+      if (!there) return;
+      memory = there;
+    }
+    keeps.set(p.id, (keeps.get(p.id) ?? 0) + 1);
+    const withIt = (list: SavedMemory[]) => [...list.filter((m) => m.key !== key), memory];
+    const pills = forPills.get(p.id);
+    if (pills) forPills.set(p.id, { ...pills, list: withIt(pills.list) });
+    reads.loaded.get(p.id)?.failed?.delete(key);
+    // The list is the project's, so everyone's copy takes it.
+    for (const { loaded } of byAccount.values()) {
+      const got = loaded.get(p.id);
+      if (got && Array.isArray(got.saved)) got.saved = withIt(got.saved);
+    }
+    // The find is the saved memory now, so what was open or focused on it moves there, and a
+    // filter that showed the find doesn't hide it.
+    const now = savedItems([memory], new Set())[0];
+    if (shown === p.id && passes(it, filter) && !passes(now, filter)) filter = "all";
+    if (shown === p.id && passesKind(it, kindFilter) && !passesKind(now, kindFilter)) kindFilter = null;
+    const nav = navFor(p.id);
+    if (nav.focus === `item:${it.id}`) nav.focus = `item:mem:${key}`;
+    const focused = document.activeElement as HTMLElement | null;
+    if ([`mem-keep-${it.id}`, `mem-row-${it.id}`].includes(focused?.dataset.focusKey ?? "")) focused!.dataset.focusFallback = `mem-row-mem:${key}`;
+    // A list being read now may lack it, for whoever kept it or is signed in since, and is dropped.
+    const onScreen = myReads();
+    if ([reads, onScreen].some(({ loaded }) => loaded.get(p.id)?.refreshing)) await reloadSaved(p, "Kept", reads, onScreen);
+  }).finally(() => { keeping.delete(id); render(); });
 }
 
 function save(p: Project, key: string, text: string, priority: number | null): Promise<void> {
@@ -628,7 +685,9 @@ export function memoryView(p: Project): HTMLElement {
   const got = myReads().loaded.get(p.id) ?? { memory: "loading", beads: [], saved: "loading" };
   const m = got.memory;
   const known = new Set(got.beads.map((b) => b.id));
-  const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments.filter((item) => !m.feedback?.some((action) => action.moment === item.id)), known, "all") : [];
+  // A find someone kept shows once, as the saved memory; deleting that brings the find back.
+  const kept = new Set(Array.isArray(got.saved) ? got.saved.map((s) => s.key) : []);
+  const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments.filter((item) => !kept.has(keptKey(item.id)) && !m.feedback?.some((action) => action.moment === item.id)), known, "all") : [];
   const allSaved = Array.isArray(got.saved) ? savedItems(got.saved, known, "all") : [];
   const everything = [...allSaved, ...found];
   const graphFor = (items: Item[]) => mapGraph(items, got.beads, here.turns, chat.threads.get(p.id) ?? [], p.name, p.id);
@@ -951,10 +1010,12 @@ export function savedMemory(project: string, key: string): SavedMemory | undefin
   if (hit || asking.has(project) || (got && Date.now() - got.read < PILL_MS)) return hit;
   asking.add(project);
   const revision = memoryRevision.get(project);
+  const kept = keeps.get(project);
   const turn = ++listReads;
   call<SavedMemory[]>("memories_list", { id: project })
     .then((list) => {
-      if (revision !== memoryRevision.get(project)) return;
+      // A list from before a find was kept lacks it.
+      if (revision !== memoryRevision.get(project) || kept !== keeps.get(project)) return;
       // A pill naming a memory that isn't there asks again every PILL_MS: redraw only for news.
       const had = forPills.get(project)?.list;
       if (givePills(project, list, turn).list !== had) render(SOON);
@@ -1022,6 +1083,13 @@ function timeline(p: Project, items: Item[], selected: string | null, guest: boo
       dismiss.disabled = feedbackPending.has(p.id) || !!myReads().loaded.get(p.id)?.finding;
       dismiss.title = "Hide this find locally. You can undo it in Dismissed finds.";
     }
+    const got = myReads().loaded.get(p.id);
+    const keepIt = guest ? null : focusKeyed(button(keeping.has(draftKey(p.id, it.id)) ? "Keeping…" : "Keep", () => void keep(p, it), "mem-keep"), `mem-keep-${it.id}`, `mem-row-${it.id}`);
+    if (keepIt) {
+      // Until the saved memories are read, this one may be kept already, and edited since.
+      keepIt.disabled = !Array.isArray(got?.saved) || !!got.old || keeping.has(draftKey(p.id, it.id));
+      keepIt.title = "Save this as a memory. Every agent on this project reads saved memories; finds you don't keep never reach them.";
+    }
     const row = h(
       "li",
       { class: `mem-row ${it.category}${selected === `item:${it.id}` ? " on" : ""}`, "data-id": it.id, "data-thought": `item:${it.id}` },
@@ -1032,7 +1100,7 @@ function timeline(p: Project, items: Item[], selected: string | null, guest: boo
           explore(p.id, `item:${it.id}`);
         }, { project: p.id, source: "sparkle", text: it.text }) : null,
         credit(it, true),
-        dismiss,
+        guest ? null : h("div", { class: "mem-find-actions" }, keepIt, dismiss),
       ),
     );
     list.append(keyedRow(row, it.id));
@@ -1043,6 +1111,7 @@ function timeline(p: Project, items: Item[], selected: string | null, guest: boo
 /** For tests. */
 export function resetMemory() {
   dismissedOpen = false;
+  keeping.clear();
   readFor = undefined;
   draftsOf = null;
   parked = null;

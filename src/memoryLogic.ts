@@ -158,6 +158,10 @@ export function headline(m: Moment): string {
   return words(t.startsWith(prefix) ? t.slice(prefix.length) : t) || words(m.text) || "Found moment";
 }
 
+/** The key a found moment is saved under when someone keeps it, so Memory knows which it has. */
+export const keptKey = (moment: string): string =>
+  `find-${moment.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`.slice(0, 100).replace(/-$/, "");
+
 /** The moments the view shows, for `filter`, newest first. */
 export function memoryItems(moments: Moment[], known: Set<string>, filter: Filter): Item[] {
   const items: Item[] = [];

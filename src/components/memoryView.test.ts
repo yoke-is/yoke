@@ -30,6 +30,7 @@ let saved: { key: string; text: string; priority: number | null; said: Said }[] 
 ];
 /** Who signedInPerson() says is signed in, by user id; null is signed out. */
 let account: string | null = "ana";
+let keepFails: boolean | typeof cantTell = false;
 /** What an earlier launch read of the saved memories, and what a new read of them waits for. */
 let kept: typeof saved | null = null;
 let holdLast: Promise<void> | null = null;
@@ -74,8 +75,8 @@ vi.mock("../app", () => ({
       return kept;
     }
     if (cmd === "memories_list") {
-      if (holdList) await holdList;
       const read = saved;
+      if (holdList) await holdList;
       const fails = heldLists ? await new Promise<boolean | undefined>((done) => heldLists!.push(done)) : listFails;
       if (fails) throw { kind: "failed", message: "bd is busy" };
       return read;
@@ -99,6 +100,13 @@ vi.mock("../app", () => ({
       saved = saved.filter((m) => m !== was);
       if (unsure) throw cantTell;
       return was;
+    }
+    if (cmd === "memory_keep") {
+      if (holdForget) await holdForget;
+      if (keepFails) throw keepFails === true ? { kind: "failed", message: "bd is locked" } : keepFails;
+      const m = { key: String(a?.key), text: String(a?.text), priority: null, said: { by: "Pat", at: 1_000, message: null } };
+      saved = [...saved, m];
+      return m;
     }
     if (cmd === "memory_restore") {
       if (holdForget) await holdForget;
@@ -550,6 +558,303 @@ describe("the Memory view", () => {
     expect(el.querySelectorAll(".mem-timeline .mem-row.saved")).toHaveLength(2);
     answer();
     await flush();
+  });
+
+  describe("keeping a find", () => {
+    const before = saved;
+    let land = () => {};
+    beforeEach(() => {
+      calls.length = 0;
+      memory = { state: "ready", moments: [moment("mom_A", "decision", "Ship at 5%", "person:Pat", 1_000, "Pat")] };
+      holdForget = new Promise<void>((done) => { land = done; });
+    });
+    afterEach(() => { land(); holdForget = null; keepFails = false; saved = before; });
+    const keep = () => memoryView(p).querySelector<HTMLButtonElement>('[data-id="mom_A"] .mem-keep');
+    const savedRow = () => memoryView(p).querySelector('[data-id="mem:find-mom-a"]');
+
+    it("saves it only when someone presses Keep, then shows it once, as saved, until it is deleted", async () => {
+      await drawn();
+      expect(calls.some(([c]) => c === "memory_keep")).toBe(false);
+      keep()!.click();
+      expect([keep()!.textContent, keep()!.disabled]).toEqual(["Keeping…", true]);
+      land();
+      await flush();
+      expect(calls.filter(([c]) => c === "memory_keep")).toEqual([["memory_keep", { id: "p1", provider: "beads", moment: "mom_A", key: "find-mom-a", text: "Ship at 5%" }]]);
+      expect(keep()).toBeNull();
+      expect(savedRow()!.textContent).toContain("Ship at 5%");
+      savedRow()!.querySelector<HTMLButtonElement>(".mem-delete")!.click();
+      await flush();
+      expect(savedRow()).toBeNull();
+      expect(keep()!.disabled).toBe(false);
+    });
+
+    it("says why when it can't be saved, and leaves the find to try again", async () => {
+      keepFails = true;
+      await drawn();
+      keep()!.click();
+      land();
+      await flush();
+      expect(memoryView(p).textContent).toContain('Couldn\'t keep "Ship at 5%": bd is locked');
+      expect([keep()!.textContent, keep()!.disabled]).toEqual(["Keep", false]);
+    });
+
+    it("waits for the saved memories, which may hold it already", async () => {
+      let answer = () => {};
+      holdList = new Promise<void>((done) => { answer = done; });
+      try {
+        await drawn();
+        expect(keep()!.disabled).toBe(true);
+        answer();
+        await flush();
+        expect(keep()!.disabled).toBe(false);
+      } finally { answer(); holdList = null; }
+    });
+
+    it("isn't undone by a list read from before it was kept", async () => {
+      await drawn();
+      const { leaveMemory, savedMemoryList } = await import("./memoryView");
+      leaveMemory();
+      let answer = () => {};
+      holdList = new Promise<void>((done) => { answer = done; });
+      try {
+        memoryView(p);
+        await flush();
+        // Only the read already running is held: the one after Keep answers at once.
+        holdList = null;
+        keep()!.click();
+        land();
+        await flush();
+        answer();
+        await flush();
+        expect(savedRow()).not.toBeNull();
+        expect(savedMemoryList("p1")!.map((m) => m.key)).toContain("find-mom-a");
+      } finally { answer(); holdList = null; }
+    });
+
+    it("stays on screen when a list read from before it lands ahead of the reload, which then fails", async () => {
+      await drawn();
+      const { leaveMemory } = await import("./memoryView");
+      leaveMemory();
+      heldLists = [];
+      try {
+        memoryView(p);
+        await flush();
+        keep()!.click();
+        land();
+        await flush();
+        expect(heldLists).toHaveLength(2);
+        heldLists[0]();
+        await flush();
+        expect(savedRow()).not.toBeNull();
+        heldLists[1](true);
+        await flush();
+        expect(savedRow()).not.toBeNull();
+      } finally { heldLists = null; }
+    });
+
+    it("moves the keyboard and the open detail to the saved memory", async () => {
+      const { render } = await import("../app");
+      const { keepingFocus } = await import("../dom");
+      vi.mocked(render).mockImplementation(() => keepingFocus(() => document.body.replaceChildren(memoryView(p))));
+      try {
+        document.body.replaceChildren(memoryView(p));
+        await flush();
+        document.querySelector<HTMLButtonElement>('[data-id="mom_A"] .mem-history-select')!.click();
+        const button = document.querySelector<HTMLButtonElement>('[data-id="mom_A"] .mem-keep')!;
+        button.focus();
+        button.click();
+        land();
+        await flush();
+        expect(document.activeElement?.closest("[data-id]")?.getAttribute("data-id")).toBe("mem:find-mom-a");
+        expect(document.querySelector('[data-id="mem:find-mom-a"]')!.classList.contains("on")).toBe(true);
+      } finally { vi.mocked(render).mockReset(); }
+    });
+
+    it("says it can't tell, when the server may have kept the find", async () => {
+      keepFails = cantTell;
+      await drawn();
+      keep()!.click();
+      land();
+      await flush();
+      const said = memoryView(p).textContent;
+      expect(said).toContain('Yoke can\'t tell whether "Ship at 5%" was kept.');
+      expect(said).not.toContain("Couldn't keep");
+      expect(keep()!.disabled).toBe(false);
+    });
+
+    it("shows a find that was saved all the same, though Keep said it failed", async () => {
+      keepFails = true;
+      await drawn();
+      saved = [...saved, { key: "find-mom-a", text: "Ship at 5%, then 50%", priority: null, said: null }];
+      keep()!.click();
+      land();
+      await flush();
+      expect(savedRow()!.textContent).toContain("Ship at 5%, then 50%");
+      expect(memoryView(p).textContent).not.toContain("Couldn't keep");
+      expect(keep()).toBeNull();
+    });
+
+    const choose = (list: string, value: string) => {
+      const pick = memoryView(p).querySelector<HTMLSelectElement>(list)!;
+      pick.value = value;
+      pick.dispatchEvent(new Event("change"));
+      expect(memoryView(p).querySelector<HTMLSelectElement>(list)!.value).toBe(value);
+    };
+    const others = (...more: unknown[]) => (memory as { moments: unknown[] }).moments.push(...more);
+
+    it.each([[".mem-kind-filter", "decision"], [".mem-who-filter", "agent:Eng"]])("clears %s when it would hide the memory the find became", async (list, value) => {
+      memory = { state: "ready", moments: [] };
+      others(moment("mom_A", "decision", "Ship at 5%", "agent:Eng", 1_000, undefined, "m1"), moment("mom_B", "decision", "Launch on Friday", "agent:Eng", 2_000, undefined, "m2"));
+      await drawn();
+      choose(list, value);
+      expect(memoryView(p).querySelector('[data-id="mem:crawl-cap"]')).toBeNull();
+      keep()!.click();
+      land();
+      await flush();
+      expect(savedRow()).not.toBeNull();
+    });
+
+    it("leaves alone a filter picked while it was being kept", async () => {
+      others(moment("mom_B", "gotcha", "Book the room", "person:Pat", 2_000, "Pat"));
+      await drawn();
+      keep()!.click();
+      choose(".mem-kind-filter", "gotcha");
+      land();
+      await flush();
+      expect(memoryView(p).querySelector<HTMLSelectElement>(".mem-kind-filter")!.value).toBe("gotcha");
+      choose(".mem-kind-filter", "");
+    });
+
+    it("stays in the pills' list when a pill's own read began before it", async () => {
+      await drawn();
+      const { savedMemory, savedMemoryList } = await import("./memoryView");
+      const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3_600_000);
+      let answer = () => {};
+      holdList = new Promise<void>((done) => { answer = done; });
+      try {
+        const reads = calls.filter(([c]) => c === "memories_list").length;
+        savedMemory("p1", "not-there");
+        expect(calls.filter(([c]) => c === "memories_list")).toHaveLength(reads + 1);
+        keep()!.click();
+        land();
+        await flush();
+        answer();
+        await flush();
+        expect(savedMemoryList("p1")!.map((m) => m.key)).toContain("find-mom-a");
+      } finally { later.mockRestore(); answer(); holdList = null; }
+    });
+
+    describe("when Ben signs in before it ends", () => {
+      const anaKeeps = async () => {
+        account = "ana";
+        await drawn();
+        keep()!.click();
+        await flush();
+        account = "ben";
+      };
+      afterEach(() => { account = null; heldLists = null; });
+
+      it("shows for both, though Ben's list was read from before it", async () => {
+        await anaKeeps();
+        heldLists = [];
+        memoryView(p);
+        await flush();
+        land();
+        await flush();
+        expect(heldLists).toHaveLength(2);
+        heldLists[0]();
+        await flush();
+        expect(savedRow()).toBeNull();
+        heldLists[1]();
+        await flush();
+        expect(savedRow()).not.toBeNull();
+      });
+
+      it.each([["had no list yet", null], ["had one from an earlier launch", "Cap it at 9x"]])("says why to Ben, who %s, when the read after it fails", async (_, last) => {
+        await anaKeeps();
+        heldLists = [];
+        kept = last === null ? null : [{ key: "crawl-cap", text: last, priority: 2, said: null }];
+        try {
+          memoryView(p);
+          await flush();
+          land();
+          await flush();
+          heldLists[0]();
+          heldLists[1](true);
+          await flush();
+          const text = memoryView(p).textContent;
+          expect(text).toContain("bd is busy");
+          expect(text).not.toContain("Loading…");
+          expect(text).not.toContain("Kept, but");
+          if (last) expect(text).toContain(last);
+        } finally { kept = null; }
+      });
+
+      it("says nothing to Ben, whose later read has it, when the read after it fails", async () => {
+        await anaKeeps();
+        heldLists = [];
+        memoryView(p);
+        await flush();
+        land();
+        await flush();
+        leaveMemory();
+        memoryView(p);
+        await flush();
+        heldLists[2]();
+        await flush();
+        heldLists[1](true);
+        await flush();
+        expect(savedRow()).not.toBeNull();
+        expect(memoryView(p).textContent).not.toContain("bd is busy");
+      });
+
+      it("shows in the list Ana had, before it is read again", async () => {
+        await anaKeeps();
+        await drawn();
+        land();
+        await flush();
+        expect(savedRow()).not.toBeNull();
+        heldLists = [];
+        account = "ana";
+        memoryView(p);
+        await flush();
+        expect(savedRow()).not.toBeNull();
+      });
+
+      it("tells Ana, once back, why it couldn't be saved, and never Ben", async () => {
+        const why = 'Couldn\'t keep "Ship at 5%": bd is locked';
+        keepFails = true;
+        await anaKeeps();
+        await drawn();
+        land();
+        await flush();
+        expect(memoryView(p).textContent).not.toContain(why);
+        account = "ana";
+        await drawn();
+        expect(memoryView(p).textContent).toContain(why);
+      });
+    });
+
+    it("saves an agent's words without the markup Yoke put around them", async () => {
+      memory = { state: "ready", moments: [moment("mom_A", "decision", "<!-- yoke:quiet --> Ship at 5%", "agent:ranker", 1_000)] };
+      await drawn();
+      keep()!.click();
+      land();
+      await flush();
+      expect(calls.find(([c]) => c === "memory_keep")![1]).toMatchObject({ text: "Ship at 5%" });
+    });
+
+    it("is the host's: an invited Owner sees the find without Keep", async () => {
+      const { state } = await import("../app");
+      const as = state as { role: string };
+      const was = as.role;
+      as.role = "guest";
+      try {
+        await drawn();
+        expect(memoryView(p).querySelector('[data-id="mom_A"]')).not.toBeNull();
+        expect(keep()).toBeNull();
+      } finally { as.role = was; }
+    });
   });
 
   describe("the first read after Yoke opens", () => {
