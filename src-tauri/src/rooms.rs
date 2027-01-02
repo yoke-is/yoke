@@ -836,6 +836,17 @@ impl Rooms {
         }
     }
 
+    /// Everyone the project's room lists, closed or not. An error when that can't be read.
+    pub fn listed(&self, project: &str) -> Result<Vec<Member>, String> {
+        if let Some((room, _, _)) = self.live(project) {
+            let h = room.lock().unwrap_or_else(|e| e.into_inner());
+            return Ok(h.room.members.clone());
+        }
+        HostRoom::load(&self.dir, project)
+            .map(|h| h.map_or(Vec::new(), |h| h.room.members))
+            .map_err(|e| e.to_string())
+    }
+
     /// Rooms on the relay at `relay`, asked with a stand-in sign-in.
     #[cfg(test)]
     pub(crate) fn at(dir: &Path, bridge: Arc<KitchenBridge>, relay: &str) -> Rooms {
@@ -2466,6 +2477,83 @@ mod tests {
         assert_eq!(names, ["Sam"]);
     }
 
+    #[test]
+    fn a_threads_link_hides_everyone_this_mac_knows_of_when_the_window_names_no_one() {
+        let d = tempfile::tempdir().unwrap();
+        let r = rooms(d.path());
+        let known = |window: &[&str]| {
+            let window = window.iter().map(|n| n.to_string()).collect();
+            crate::item_share_snapshots::people_known(d.path(), "p", window, &r)
+        };
+        assert_eq!(known(&["Ana"]).unwrap(), ["Ana"]);
+        let mut room = room::new_room("p", NOWHERE, ROOM, "org_1", 0);
+        room.members.push(Member {
+            id: "m1".into(),
+            name: "Sam Newly".into(),
+            ..Default::default()
+        });
+        HostRoom::new(d.path(), room).unwrap();
+        // Someone who wrote here and has left is in the room no more.
+        let wrote = |id: &str, role: &str, name: &str| {
+            let e = serde_json::json!({"type": "sent", "id": id, "at": 1, "text": "?", "to": "p", "label": "C",
+                "author": {"id": "m9", "name": name, "role": role}});
+            Threads::new(d.path())
+                .add_from_server("p", &[serde_json::from_value(e).unwrap()])
+                .unwrap();
+        };
+        wrote("a", "guest", "Quill Gone");
+        wrote("b", "agent", "finch");
+        // Each of these has left too, and never wrote an ordinary message.
+        let guest = |name: &str| serde_json::json!({"id": "m8", "name": name, "role": "guest"});
+        for e in [
+            serde_json::json!({"type": "steered", "id": "c", "at": 1, "text": "?", "to": "p", "label": "C",
+                "cook": "finch", "entered": true, "author": guest("Ned Steers")}),
+            serde_json::json!({"type": "bot", "id": "d", "at": 1, "alias": "wren", "role": "me", "from": "me",
+                "text": "?", "author": guest("Ola Asks")}),
+            serde_json::json!({"type": "bot", "id": "d", "at": 1, "alias": "wren", "role": "bot",
+                "from": room::agent_of("wren", "Pia (Ops) Owns"), "text": "Done."}),
+            serde_json::json!({"type": "bot", "id": "e", "at": 1, "alias": "shopbot", "role": "bot",
+                "from": "shopbot", "text": "Hi."}),
+        ] {
+            Threads::new(d.path())
+                .add_from_server("p", &[serde_json::from_value(e).unwrap()])
+                .unwrap();
+        }
+        let mut names = known(&[]).unwrap();
+        names.sort();
+        let all = [
+            "Ned Steers",
+            "Ola Asks",
+            "Pia (Ops) Owns",
+            "Quill Gone",
+            "Sam Newly",
+        ];
+        assert_eq!(names, all);
+        assert_eq!(known(&["Sam Newly"]).unwrap().len(), all.len(), "each once");
+
+        // What every link to a thread is sealed from: made, made again or brought up to date.
+        let snapshot = || {
+            let target = crate::item_shares::Target {
+                kind: crate::item_shares::Kind::Message,
+                id: "thread-a".into(),
+            };
+            let words = crate::ItemShareWords {
+                title: "Soup".into(),
+                text: "Quill Gone\n\nPea, says Sam Newly.".into(),
+                who: None,
+                author: None,
+                people: Some(Vec::new()),
+            };
+            crate::item_share_snapshot(&r.bridge, &r, "p", &target, words)
+        };
+        let sealed = snapshot().unwrap();
+        assert!(names.iter().all(|n| sealed.names.contains(n)));
+
+        std::fs::write(room::path(d.path(), "p"), "{").unwrap();
+        assert!(known(&["Ana"]).is_err(), "unread, nothing is published");
+        assert!(snapshot().is_err());
+    }
+
     /// A live room, never connected, whose admitted guest m1 needs the host's Approve, and the id
     /// of the project's channel "ideas".
     fn room_with_ideas(d: &Path) -> (Rooms, Arc<Mutex<HostRoom>>, String) {
@@ -3924,10 +4012,38 @@ mod tests {
                 &|| true,
             )
             .unwrap();
-        let browser = |expected_task: Option<&str>| {
+        let thread = Target {
+            kind: Kind::Message,
+            id: "thread-ask".into(),
+        };
+        let mut talk = Snapshot {
+            kind: thread.kind,
+            id: thread.id.clone(),
+            title: "Spring menu · Thread started by Ana, Mar 3, 9:12 AM PST".into(),
+            text: "Which soup goes on the spring menu?\n\n---\n\n**Concierge** · Mar 3, 9:14 AM PST\n\nThe pea and mint one sold best last year.".into(),
+            who: Vec::new(),
+            preview: None,
+            host: Some("Ana".into()),
+            names: Vec::new(),
+            more: Default::default(),
+        };
+        let threaded = shares
+            .create(
+                "p",
+                &thread,
+                &talk,
+                Visibility::Anyone,
+                true,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let browser = |expected_task: Option<&str>, later: Option<bool>| {
             let manifest = d.path().join("browser-links.json");
             crate::setup::write_private(&manifest, &serde_json::json!({
                 "origin": base, "publicLink": public.url, "memberLink": private.url, "expectedTask": expected_task,
+                "threadLink": threaded.url, "laterReply": later,
             })).unwrap();
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
             assert!(
@@ -3942,7 +4058,11 @@ mod tests {
                 "Chromium read the expected state"
             );
         };
-        browser(Some(&snapshot.text));
+        browser(Some(&snapshot.text), Some(false));
+        talk.text += "\n\n---\n\n**Concierge** · Mar 3, 11:40 AM PST\n\nThe farm has peas from April 10, so the soup can start then.";
+        assert!(shares
+            .refresh("p", &thread, &talk, &[], &room, &api, &|| true)
+            .unwrap());
         snapshot.text = "Updated task sample.".into();
         assert!(shares
             .refresh("p", &task, &snapshot, &[], &room, &api, &|| true)
@@ -3951,10 +4071,11 @@ mod tests {
         assert!(!shares
             .refresh("p", &reply, &message, &[], &room, &api, &|| true)
             .unwrap());
-        browser(Some(&snapshot.text));
+        browser(Some(&snapshot.text), Some(true));
+        shares.revoke("p", &thread, &room, &api).unwrap();
         shares.revoke("p", &task, &room, &api).unwrap();
         shares.revoke("p", &reply, &room, &api).unwrap();
-        browser(None);
+        browser(None, None);
     }
 
     /// Use a fresh test-mode desktop session from scripts/clerk-sign-in-e2e.mjs.

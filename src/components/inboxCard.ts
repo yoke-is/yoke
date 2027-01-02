@@ -16,7 +16,7 @@ import { channelOfMessage, forChosenPeople, showChannel } from "./channelsPanel"
 import { GENERAL } from "../channelsLogic";
 import { callOwner, isGuestIn } from "../role";
 import { sourceAt } from "../replySources";
-import { chiefLabel, deliveryDetail, turns } from "../thread";
+import { chiefLabel, deliveryDetail, isYokeNote, turns } from "../thread";
 import { HOST_ONLY, hostOnlyIds, hostOnlyMark, sendingHostOnly } from "../imessageLogic";
 import { encodeReply } from "../replyLogic";
 import { button, focusAgain, h } from "../dom";
@@ -32,6 +32,7 @@ import { closeX } from "./closeX";
 import { messagePictures } from "./heldWords";
 import { markdown } from "./markdownView";
 import { leaveInboxFor } from "./inboxArrival";
+import { askTitle, waitCard } from "../yokeNoteCard";
 import { messageReferences } from "./messageReference";
 import { prPill, prText } from "./prPill";
 import { approveTask } from "./taskApproval";
@@ -90,11 +91,11 @@ export function cardKey(source: CardSource): string {
 function cardAbout(source: CardSource): string {
   if (source.kind === "ask" && source.card) return source.card.about;
   return source.kind === "ask"
-    ? `${source.item.who} asks: ${firstLine(source.item.text, 400) || NEEDS_ANSWER}`
+    ? `${askTitle(source.item)}: ${firstLine(source.item.text, 400) || NEEDS_ANSWER}`
     : `Blocked task ${beadLabel(source.news.id, false)}: ${source.news.title}`;
 }
 
-const cardTitle = (source: CardSource) => (source.kind === "ask" ? (source.card ? source.card.about : `${source.item.who}'s question`) : source.news.title);
+const cardTitle = (source: CardSource) => (source.kind === "ask" ? (source.card ? source.card.about : isYokeNote(source.item.key) ? askTitle(source.item) : `${source.item.who}'s question`) : source.news.title);
 const inOtherCard = (source: CardSource) => source.kind === "ask" && !!source.card;
 
 /** Cards whose conversation is on its way to the main chat: closing and reopening one can't post it twice. */
@@ -525,7 +526,7 @@ function leadOf(source: CardSource, card: InboxCard | null): Lead {
 }
 
 function cardOf(source: CardSource): { title: string; where: string; card: InboxCard | null; note: string } {
-  if (source.kind === "ask") return { title: `${source.item.who} asks`, where: source.item.projectName, card: askCard(source.item.text, inOtherCard(source)), note: "" };
+  if (source.kind === "ask") return { title: askTitle(source.item), where: source.item.projectName, card: waitCard(source.item) ?? askCard(source.item.text, inOtherCard(source)), note: "" };
   const p = project(source.news.project);
   // Where its swarm runs too, so two projects of one name can't be confused.
   const where = p ? `${p.name} · ${kitchenLabel(p)}` : "This project isn't in Yoke any more.";

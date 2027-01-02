@@ -1,6 +1,6 @@
 // VOICE_SHOTS=DIR python3 scripts/check-ui.py --timeout 180 -- node dev/naturalLevels.check.mjs
-// A natural-voice reply's waveform comes from its own MP3, decoded in Chromium and WebKit, and
-// keeps moving while muted. Needs ffmpeg to encode the test clip.
+// A natural-voice reply's waveform comes from its own MP3, decoded in Chromium and WebKit.
+// Needs ffmpeg to encode the test clip.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';
@@ -20,6 +20,9 @@ for (const [name, engine, args] of [['chromium', chromium, ['--autoplay-policy=n
     const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
     await page.addInitScript((mp3_b64) => {
       localStorage.setItem('yoke-mock-natural-voice', 'on');
+      // WebKit only lets muted audio start without a gesture.
+      const play = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function () { this.muted = true; return play.call(this); };
       window.__naturalSpeech = () => ({ status: 'audio', clips: [{ mp3_b64, words: [] }] });
     }, clip);
     await page.goto(`${process.env.YOKE_MOCK_URL}?hooli=1&signedin=1&silent=1&update=none`);
@@ -39,10 +42,8 @@ for (const [name, engine, args] of [['chromium', chromium, ['--autoplay-policy=n
       const { createVoiceComposer } = await import('/src/voice/composer.ts');
       const { readStatus } = await import('/src/components/listenButton.ts');
       const { chatShown, readNewReply } = await import('/src/components/readAloudSwitch.ts');
-      const { onSpeechOutput, setRepliesMuted } = await import('/src/speech/playback.ts');
+      const { onSpeechOutput } = await import('/src/speech/playback.ts');
       await readStatus();
-      // WebKit only lets muted audio start without a gesture, which is the case to prove anyway.
-      setRepliesMuted(true);
       let emit;
       const vc = createVoiceComposer({
         prefs: { get: k => k === 'yoke.voice.mode' ? 'speak' : null, set() {} },
@@ -58,11 +59,11 @@ for (const [name, engine, args] of [['chromium', chromium, ['--autoplay-policy=n
       onSpeechOutput(state => { if (state.active) window.naturalLevels = state.levels; });
       readNewReply('natural-reply:new', Date.now() + 1000, 'natural-reply:new', () => body);
     });
-    await page.waitForFunction(() => document.querySelector('.vc-state')?.textContent === 'Muted' && window.naturalLevels.some(v => v > 0.3));
-    assert(await page.locator('.vc-level i.on').count() > 1, `${name} shows the waveform while muted`);
-    await page.screenshot({ path: join(out, `natural-muted-${name}.png`) });
+    await page.waitForFunction(() => document.querySelector('.vc-state')?.textContent === 'Responding' && window.naturalLevels.some(v => v > 0.3));
+    assert(await page.locator('.vc-level i.on').count() > 1, `${name} shows the waveform`);
+    await page.screenshot({ path: join(out, `natural-responding-${name}.png`) });
     assert.equal(await page.evaluate(() => window.__tts.filter(x => x[0] === 'tts_natural').length), 1);
     assert.equal(await page.evaluate(() => window.__tts.filter(x => x[0] === 'tts_speak').length), 0);
-    console.log(`${name}: decoded MP3 levels (tone ${tone[0].toFixed(3)}, silence ${silence[0].toFixed(4)}), muted waveform, one synthesis request PASS`);
+    console.log(`${name}: decoded MP3 levels (tone ${tone[0].toFixed(3)}, silence ${silence[0].toFixed(4)}), waveform, one synthesis request PASS`);
   } finally { await browser.close(); }
 }

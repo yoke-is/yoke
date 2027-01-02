@@ -28,7 +28,7 @@ import { forgetProjectDrafts } from "./settingsDrafts";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
 import { spelled } from "./spelledName";
-import { accountFailure, personEdited, recordedName, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
+import { accountFailure, canLogIn, personEdited, recordedName, shownName, signedIn, signInAgain, signedInPerson, startLogIn, startSignIn, type Person } from "./signin";
 import { typingNow } from "./typing";
 import { needsName, seenByOthers } from "./joinNameLogic";
 import { ALREADY_IN, askJoinName, askingName } from "./components/joinName";
@@ -283,7 +283,10 @@ export function showLater(id: string) {
 
 export const laterView = (p: Project) => h("main", { class: "empty web-later" },
   h("p", {}, `This project is still on ${p.kitchen.host}. It opens fully here once it moves to Yoke's server.`),
-  h("p", { class: "note" }, "Until then, use it in Yoke for Mac."));
+  h("p", { class: "note" }, "Until then, use it in Yoke for Mac."),
+  // Its key stays in the browser that joined it, and an app on an iPhone's home screen keeps its own.
+  h("p", { class: "note" }, "Joined it with an invite link in another browser? That link opens it here too. If it was for one use, ask for a new one."),
+  button("Open with an invite link", () => { webStep = "join"; setMode({ kind: "add" }); }, "btn"));
 
 let browserOpen = 0;
 let openingRoom: string | null = null;
@@ -437,15 +440,18 @@ function joinForm(joined: (room: string) => void, first = false): HTMLElement {
   // Not disabled, which would drop its focus to the page; the submit handler ignores a press meanwhile.
   if (busy) join.setAttribute("aria-disabled", "true");
   const waiting = state.relayUp ? null : h("p", { class: "note", role: "status" }, "Yoke hasn't reached its server yet. It keeps checking, and you can try Join now.");
-  const failed = joinError ? h("p", { class: "error" }, joinError) : null;
+  const failed = joinError ? h("p", { class: "error", id: "invite-link-error" }, joinError) : null;
+  // Read out with the field when it gets focus.
+  if (failed) link.setAttribute("aria-describedby", failed.id);
+  else link.removeAttribute("aria-describedby");
   const form = first ? h(
     "form",
     { class: "first-run-join" },
     h("label", { for: link.id }, "Have an invite link?"),
     h("div", { class: "row" }, link, join),
+    failed,
     h("p", { class: "note" }, "Your messages go to that project's agents, which run on their Mac; nothing runs on yours."),
     waiting,
-    failed,
   ) : h(
     "form",
     { class: "add-form" },
@@ -474,13 +480,30 @@ function joinForm(joined: (room: string) => void, first = false): HTMLElement {
     if (busy) return;
     // The invite on screen at the click: one that opens Yoke during sign-in waits for its own click.
     const invite = link.value;
+    if (!invite.trim()) {
+      joinError = "Paste the invite link you were sent.";
+      render();
+      link.focus();
+      link.form?.querySelector(".error")?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    joinError = null;
     if (browserGuest) {
-      try { await call("web_prepare_invite", { link: invite }); joinError = null; }
+      try { await call("web_prepare_invite", { link: invite }); }
       catch (error) { joinError = (error as UiError).message; render(); return; }
     }
     signedIn("join this project", () => void submit(invite));
   });
   return form;
+}
+
+/** On the first screen: Log in for someone who already has an account, or who is signed in. */
+function firstLogIn(): HTMLElement | null {
+  const person = signedInPerson();
+  if (person) return h("p", { class: "first-run-account" }, `You're signed in as ${shownName(person)}.`);
+  if (!canLogIn()) return null;
+  return h("p", { class: "first-run-account" }, "Have an account? ",
+    focusKeyed(button("Log in", startLogIn, "link"), "first-log-in", "setup-make"));
 }
 
 /** First launch: host projects on this Mac, or join someone's room. */
@@ -512,7 +535,9 @@ export function welcome(start: () => void): HTMLElement {
     h("h1", {}, "Good to have you here."),
     h("p", { class: "first-run-say" }, `${joins ? "Make a project and invite people to it, or join one you were invited to" : "Make a project on this Mac"}. You don't need agents to make one.`),
     hostError ? h("p", { class: "error" }, hostError) : null,
-    h("div", { class: "actions" }, hostButton(start, false, "btn first-run-main")),
+    h("div", { class: "actions" }, hostButton(start, false, "btn first-run-main"),
+      // Sign-in goes through Yoke's server, as joining does.
+      joins ? firstLogIn() : null),
     joins ? joinForm(start, true) : null,
   ], "How people and agents swarm together", ["handbook", "docs"]);
 }

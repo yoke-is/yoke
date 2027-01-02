@@ -112,7 +112,16 @@ input, select { font: inherit; color: inherit; }
   /* A card's id pill: the row under it moves down by the pill's extra reach, so nothing covers it. */
   .compact-guest .card .task-id-pill .pill-open { border-block: 15px solid transparent; margin-block: -15px; background-clip: padding-box; }
   .compact-guest .card .task-id-pill { margin-bottom: 15px; }
+  .compact-guest :is(.btn, .filter-btn, .thread-bar, .vc-send, .side .add, .side-home, .account-row, .account-menu .item, .theme-choices button, .task-places button) { min-height: 44px; }
+  .compact-guest :is(.vc-tool, .command-launch, .people-invite, .panel-add-agent, .panel-pictures, .panel .help-ask, .availability-modes button, .drawer .close, .drawer .refer, .thread-pin, .side-panel-close, .side-panel-head .secret-link-button) { min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
+  /* The marks beside a name keep their row's height: their reach goes over the space around it. */
+  .compact-guest .msg .who-tools :is(.copy, .message-reply, .more) { min-width: 44px; min-height: 44px; margin-block: -10px; display: inline-flex; align-items: center; justify-content: center; }
+  .compact-guest :is(.owner-head, .mac-head) { min-height: 44px; }
+  .compact-guest .fold-caret { position: relative; z-index: 1; }
+  .compact-guest .fold-caret::after { content: ""; position: absolute; inset: -15px; }
 }
+/* One line that ends in an ellipsis, where two would be cut through the second. */
+.compact-guest .vc-text[data-empty]::before { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Sidebar */
 .side { container: side / inline-size; grid-row: 1 / 3; background: var(--side); border-right: 1px solid var(--rule); display: flex; flex-direction: column; padding: 16px 10px 12px; min-height: 0; }
@@ -980,6 +989,8 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
 .msg.one-reading:focus { outline: none; }
 .msg.agent-needs-you { color: var(--ink); margin-top: 20px; padding: 8px 12px; border-radius: 6px; background: var(--side); }
 .agent-needs-label { color: var(--danger); }
+.agent-waits-label { color: var(--ink); }
+.agent-note-over { color: var(--muted); }
 .agent-needs-card { border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--paper); padding: 1px 8px; font-size: 12.5px; cursor: pointer; }
 .agent-needs-you .agent-chat-direction span { color: var(--ink); }
 .agent-needs-you .agent-chat-direction { max-width: 65%; }
@@ -1415,6 +1426,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .msg.pending .note { margin-top: 4px; }
 
 .no-agents .actions { flex-wrap: wrap; }
+:is(.project-storage-fold, .first-run-problem) > summary { width: fit-content; color: var(--muted); cursor: pointer; }
 .report .field { display: grid; gap: 4px; margin: 0 0 10px; font-weight: 500; }
 .report input:not([type=checkbox]), .report textarea { font: inherit; font-weight: 400; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .copy-logs .copy-logs-text { max-height: 320px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 6px; background: rgb(var(--tint) / 0.05); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }

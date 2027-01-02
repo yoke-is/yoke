@@ -2000,6 +2000,11 @@ pub fn threads_shared(
 /// Whether channel `id` may have been private with no one knowing when: its record was made anew
 /// (`recover`), or the room's keys can't be read or are of more times than `saved` says, or its log
 /// lacks its adding, can't be read, or has it turn private or open more often than that.
+pub(crate) fn may_have_been_private(dir: &Path, project: &str, id: &str) -> bool {
+    load(dir, project).map_or(true, |saved| past_unknown(dir, &saved, project, id))
+}
+
+/// `may_have_been_private`, as `saved` has it.
 fn past_unknown(dir: &Path, saved: &Saved, project: &str, id: &str) -> bool {
     let p = saved.private.get(id);
     let made = p.is_some_and(|p| p.ended.iter().any(|e| e.unsure.is_some()));
@@ -2071,15 +2076,19 @@ pub(crate) fn move_messages(
         return refused("Too many messages in this project have been moved to move more.".into());
     }
     let after = view_of(dir, project, saved.clone());
+    // A post counts by its own id as well as its message's, until it is moved itself: from then on it
+    // goes by the channel it is in.
+    let own = |e| shown_by(e).filter(|m| !before.moves.contains_key(*m));
+    let theirs = |m: &str| thread.contains(m);
+    let moves = |e| message_of(e).is_some_and(theirs) || own(e).is_some_and(theirs);
     let private = |view: &View| {
         let written = Written(saved.private.clone(), Names::new()).through(view, events);
-        (events.iter().enumerate()).any(|(at, e)| {
-            message_of(e).is_some_and(|m| thread.contains(m))
-                && private_at(view, &written, at, e).is_some()
-        })
+        (events.iter().enumerate())
+            .any(|(at, e)| moves(e) && private_at(view, &written, at, e).is_some())
     };
     let unsure = |c: &Channel| {
-        (c.id == from || c.id == to) && c.id != GENERAL && past_unknown(dir, &saved, project, &c.id)
+        let private = || c.people.is_some() || past_unknown(dir, &saved, project, &c.id);
+        (c.id == from || c.id == to) && c.id != GENERAL && private()
     };
     // Whose a name is goes by a time its channel was private, which means nothing in another one.
     let kept = |(name, given): &(String, Option<_>)| !name.is_empty() && given.is_some();

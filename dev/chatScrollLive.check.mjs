@@ -147,7 +147,7 @@ async function readAloud(engine) {
   const { browser, page, errors } = await open(engine, 'silent&voice', ['wait1'], new Promise((r) => { readTasks = r; }));
   try {
     await page.locator('[data-mode="speak"]').click();
-    await page.locator('.vc-mute').waitFor();
+    await page.locator('[data-mode="speak"][aria-pressed="true"]').waitFor();
     await page.evaluate(() => { const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight; });
     await watchFrames(page);
     const spoken = () => page.evaluate(() => window.__tts.filter((x) => x[0] === 'tts_speak').length);
