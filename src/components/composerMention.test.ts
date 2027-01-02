@@ -48,6 +48,17 @@ describe("@-mentions in the composer", () => {
     text.selectionStart = text.selectionEnd = text.value.length;
     text.dispatchEvent(new Event("input", { bubbles: true }));
     expect([...document.querySelectorAll(".mentions li b")].map((b) => b.textContent)).toContain("@improver");
+    // The Return that takes an input method's word, as WebKit sends it, picks nothing.
+    text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true }));
+    expect(text.value).toBe("@impro");
+    // Nor does an Escape or Backspace of its own reach the thread or window around the box.
+    const reached = vi.fn();
+    document.body.addEventListener("keydown", reached);
+    text.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true }));
+    expect(reached).not.toHaveBeenCalled();
+    text.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true, isComposing: true }));
+    expect(reached).toHaveBeenCalledOnce();
+    document.body.removeEventListener("keydown", reached);
     text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     expect(text.value).toBe("@improver ");
     const marks = () => [...document.querySelectorAll(".vc-ghost-draft .vc-mark")].map((m) => m.textContent);
@@ -65,7 +76,7 @@ describe("@-mentions in the composer", () => {
       const { hostOwnerAgents } = await import("../room");
       const state = app.state as unknown as Record<string, unknown>;
       state.role = role;
-      state.joined = role === "guest" ? { room: "p", member: "m-kim", name: "Kim", access: "collaborator" } : undefined;
+      state.joined = role === "guest" ? [{ room: "first", member: "m-dana", name: "Dana", access: "owner" }, { room: "p", member: "m-kim", name: "Kim", access: "collaborator" }] : [];
       app.state.status.set("p", { agents: [], owner_agents: [own("finch"), own("finley", true)] });
       state.relayUp = true;
       call.mockImplementation(async (cmd) => (cmd === "room_view" ? { members: [], links: [], held: [], owner_agents: [own("finch"), own("finley", true)] } : null));
@@ -87,13 +98,13 @@ describe("@-mentions in the composer", () => {
       app.state.status.set("p", { agents: [], owner_agents: [own("help")] });
       expect(knownMentions(p as never).filter((m) => m.handle.startsWith("help")).map((m) => m.handle)).toEqual(["help-dana"]);
     } finally {
-      Object.assign(app.state, { role: "host", joined: undefined, relayUp: undefined });
+      Object.assign(app.state, { role: "host", joined: [], relayUp: undefined });
       call.mockImplementation(plain);
     }
   });
   it("gives an Owner's agent another @name when one of the project's agents is shown under its own, the same in the menu, the draft, the send and the pill", async () => {
     const state = app.state as unknown as Record<string, unknown>;
-    Object.assign(state, { role: "guest", joined: { room: "p", member: "m-kim", name: "Kim", access: "collaborator", outbox: [] } });
+    Object.assign(state, { role: "guest", joined: [{ room: "p", member: "m-kim", name: "Kim", access: "collaborator", outbox: [] }] });
     app.state.status.set("p", { agents: [{ name: "cx-9", role: "eng", backend: "claude" }], owner_agents: [{ member: "m-dana", owner: "Dana", name: "finch", runtime: "codex" }] });
     const { agents } = await import("../agents");
     agents.aliases.p = { "cx-9": "Finch" };
@@ -120,7 +131,7 @@ describe("@-mentions in the composer", () => {
       expect(asked()).toEqual([["m-dana", "finch"]]);
     } finally {
       delete agents.aliases.p;
-      Object.assign(state, { role: "host", joined: undefined });
+      Object.assign(state, { role: "host", joined: [] });
     }
   });
   it("takes a whole pill away with one Backspace, and sends the words as typed", async () => {

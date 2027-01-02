@@ -59,6 +59,9 @@ async function run(engine) {
     };
     const read = async (up) => {
       await page.evaluate((up) => { const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight - t.clientHeight - up; }, up);
+      // The channel opened with its newest 30 messages. It draws the rest, all of them here, once the reader
+      // has left the end and is still: over a second later on a busy Mac, and their place is measured after.
+      await page.locator('.thread .chat-earlier').waitFor({ state: 'detached' });
       await settle();
       const at = await page.evaluate(place);
       assert.ok(at.msg && at.left > 500, `the reader is up the thread (${JSON.stringify(at)})`);
@@ -71,8 +74,8 @@ async function run(engine) {
     };
     const record = (event) => page.evaluate(async ([id, event]) => { await (await import('/src/app.ts')).call('chat_record', { id, event }); }, [HERE, event]);
 
-    // The channels were added behind the page's back: a project read again has them.
-    await page.evaluate(async () => { (await import('/@id/@tauri-apps/api/event')).emit?.('channels-changed', '01SEEDLOCAL'); });
+    // The channels were added behind the page's back: the page is told of each project's, as the app tells it.
+    await page.evaluate(async (ids) => { const { emit } = await import('/@id/@tauri-apps/api/event'); for (const id of ids) await emit('channels-changed', id); }, [HERE, OTHER]);
     for (const id of [OTHER, HERE]) {
       await project(id);
       await heard(id, 100);
@@ -149,8 +152,9 @@ async function run(engine) {
     await show('General');
     const gone = await show('launch');
     assert.equal(await page.locator(`.thread [data-msg="${launchAt.msg}"]`).count(), 0, `${engine.name()}: the message they were reading is gone`);
-    console.log(`${engine.name()}: ${launchAt.msg} deleted: scrollTop ${launchAt.scrollTop} -> ${gone.scrollTop}`);
-    assert.ok(Math.abs(gone.scrollTop - launchAt.scrollTop) < 400 && gone.scrollTop > 500, `${engine.name()}: near where they were once that message is gone (${JSON.stringify(gone)})`);
+    console.log(`${engine.name()}: ${launchAt.msg} deleted: ${launchAt.left}px from the end -> ${gone.left}px`);
+    // By the distance to the end: older messages drawn above meanwhile change scrollTop, not what is in view.
+    assert.ok(Math.abs(gone.left - launchAt.left) < 400 && gone.scrollTop > 500, `${engine.name()}: near where they were once that message is gone (${JSON.stringify(gone)})`);
 
     // Left at the end, a channel follows its end.
     await page.evaluate(() => { const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight; });

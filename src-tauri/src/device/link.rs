@@ -16,12 +16,20 @@ use super::code::Compared;
 use super::epochs::{Announcement, DeviceKeys, KeyRow, RowRefusal, Rows};
 use super::numbers::{Changed, Halt, RoomNumbers};
 use super::{
-    Accepted, Body, Claim, Countersign, DeviceKey, DevicePublic, HostChains, MemberView, Refusal,
-    Signer, Statement, Vault,
+    Accepted, Claim, Countersign, DeviceKey, DevicePublic, HostChains, MemberView, Refusal, Signer,
+    Statement, Vault,
 };
 use crate::seal::RoomKey;
 use serde::{Deserialize, Serialize};
 
+pub mod new;
+pub mod old;
+pub mod rooms;
+pub mod transfer;
+
+/// The signature covers every field of [`HandBody`] as this build writes them, so a build that
+/// knows one field more or less refuses the hand-over. Once a release has sent one, any change to
+/// the fields takes the next number here: the two Macs then need the same version of Yoke.
 const HAND_OVER: &[u8] = b"yoke-link-handover-v1\0";
 
 /// What the two Macs' exchange is for, in the code and its commitment: one person, by Clerk id,
@@ -67,6 +75,8 @@ pub struct Held<'a> {
     pub keys: &'a DeviceKeys,
     /// The host's countersignatures of this member's chain, in the order applied to `view`.
     pub chain: &'a [Countersign],
+    /// The revocations noted in `view` that still wait for the host, as they were signed.
+    pub waiting: &'a [Statement],
     pub hosted: bool,
 }
 
@@ -85,6 +95,9 @@ pub struct HandBody {
     pub countersigns: Vec<Countersign>,
     pub announcements: Vec<Announcement>,
     pub rows: Vec<KeyRow>,
+    /// Revocations that still wait for the host: the new Mac takes nothing from their targets
+    /// either, and hands them no key.
+    pub waiting: Vec<Statement>,
     pub statement: Statement,
 }
 
@@ -102,6 +115,8 @@ pub struct Opened {
     pub keys: DeviceKeys,
     /// The countersignatures `view` was built from, to hand on again.
     pub chain: Vec<Countersign>,
+    /// The revocations `view` refuses a device for while they wait for the host.
+    pub waiting: Vec<Statement>,
     /// For the host, which countersigns it: until then the member's other Macs don't trust
     /// this one.
     pub statement: Statement,
@@ -135,11 +150,11 @@ impl HandOver {
         if view.room != keys.room || view.member != keys.member || view.host != keys.host {
             return Err(LinkRefusal::BadChain);
         }
-        if view.accepted(&me.id()).is_none() {
-            return Err(LinkRefusal::NotTrusted);
-        }
         if view.refuses(&to.new.id()) {
             return Err(LinkRefusal::Revoked);
+        }
+        if view.accepted(&me.id()).is_none() {
+            return Err(LinkRefusal::NotTrusted);
         }
         let held = keys.announced_keys();
         if held.is_empty() {
@@ -150,19 +165,12 @@ impl HandOver {
             .map(|(k, _)| KeyRow::by_device(me, k, &view.room, &view.member, &to.new))
             .collect::<Result<Vec<_>, _>>()
             .map_err(LinkRefusal::Wrap)?;
-        let statement = Statement::sign(
-            me,
-            Body {
-                room: view.room.clone(),
-                member: view.member.clone(),
-                chain: view.chain.clone(),
-                claim: Claim::Add {
-                    device: to.new.clone(),
-                    name: name.into(),
-                    added_at: now,
-                },
-            },
-        );
+        let claim = Claim::Add {
+            device: to.new.clone(),
+            name: name.into(),
+            added_at: now,
+        };
+        let statement = view.sign(me, claim).ok_or(LinkRefusal::NotTrusted)?;
         let body = HandBody {
             code: to.code.clone(),
             room: view.room.clone(),
@@ -174,6 +182,7 @@ impl HandOver {
             countersigns: room.chain.to_vec(),
             announcements: keys.announcements(),
             rows,
+            waiting: room.waiting.to_vec(),
             statement,
         };
         Ok(HandOver {
@@ -218,6 +227,8 @@ impl HandOver {
         for c in &b.countersigns {
             view.apply(c).map_err(|_| LinkRefusal::BadChain)?;
         }
+        let mut waiting = b.waiting.clone();
+        waiting.retain(|s| view.note_revocation(s));
         let old = compared.other.id();
         if view.accepted(&old) != Some(&compared.other) {
             return Err(LinkRefusal::NotTrusted);
@@ -243,11 +254,10 @@ impl HandOver {
         let s = &b.statement;
         let adds_me = matches!(&s.body.claim, Claim::Add { device, .. } if *device == compared.new);
         let ok = adds_me
-            && s.signer == Signer::Device(old)
             && s.body.room == b.room
             && s.body.member == b.member
             && s.body.chain == b.chain
-            && s.verify(&compared.other);
+            && view.signed(s, &old);
         if !ok {
             return Err(LinkRefusal::BadStatement);
         }
@@ -255,6 +265,7 @@ impl HandOver {
             view,
             keys,
             chain: b.countersigns.clone(),
+            waiting,
             statement: s.clone(),
         })
     }
@@ -275,7 +286,8 @@ pub struct Linked {
 impl HostChains {
     /// The host takes a statement a member's old Mac signed for a new one (K3): checked and
     /// stored as a trust change (chunk 1a), then countersigned, and the new Mac gets a row of
-    /// the current epoch from `keys`. A statement the chain refuses changes nothing.
+    /// the current epoch from `keys`. A statement the chain refuses changes nothing. One it took
+    /// before changes nothing either, and what the host sends for it is made again.
     pub fn link<V: Vault>(
         &mut self,
         host: &DeviceKey,
@@ -294,24 +306,24 @@ impl HostChains {
         // that changes nothing, such as a held statement delivered again.
         let mut dry = self.clone();
         let value = dry.accept(host, s.clone()).map_err(Err)?;
-        if dry == *self {
-            let changed = Changed {
-                value,
-                released: Vec::new(),
-                keychain_error: None,
+        let changed = if dry == *self {
+            let released = match &value {
+                Accepted::Countersigned(c) if c.is_signed() => vec![c.clone()],
+                _ => Vec::new(),
             };
-            return Ok(Linked {
-                changed,
-                rows: Ok(Rows::default()),
-            });
-        }
-        let changed = self.change(host, numbers, save, now, |h, host| h.accept(host, s));
-        let changed = changed.map_err(Ok)?;
-        let value = changed.value.clone().map_err(Err)?;
-        let changed = Changed {
-            value,
-            released: changed.released,
-            keychain_error: changed.keychain_error,
+            Changed {
+                value,
+                released,
+                keychain_error: None,
+            }
+        } else {
+            let changed = self.change(host, numbers, save, now, |h, host| h.accept(host, s));
+            let changed = changed.map_err(Ok)?;
+            Changed {
+                value: changed.value.map_err(Err)?,
+                released: changed.released,
+                keychain_error: changed.keychain_error,
+            }
         };
         let rows = match (&changed.value, &changed.keychain_error) {
             (Accepted::Countersigned(_), None) => {

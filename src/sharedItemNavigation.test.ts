@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const state = { role: "host", setup: false, projects: [{ id: "01M9HVYV5NYG2WAZ2W2D2HCSFV" }], joined: null as unknown };
+const state = { role: "host", setup: false, projects: [{ id: "01M9HVYV5NYG2WAZ2W2D2HCSFV" }], joined: [] as unknown[] };
 const select = vi.fn();
 const showInChat = vi.fn();
 const openSharedBead = vi.fn();
 vi.mock("./app", () => ({ call: vi.fn(), select, setView: vi.fn(), state }));
 vi.mock("./board", () => ({ openSharedBead }));
-vi.mock("./role", () => ({ isGuestIn: () => false }));
+vi.mock("./role", () => ({ isGuestIn: () => false, joinedIn: () => undefined }));
 vi.mock("./components/chatView", () => ({ showInChat }));
 vi.mock("./components/toast", () => ({ toast: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -32,7 +32,7 @@ describe("a message link in the window", () => {
     expect(openSharedItem({ ...message, project: "01MZZZZZZZZZZZZZZZZZZZZZZZ" })).toBe(false);
     expect(select).not.toHaveBeenCalled();
     expect(showInChat).not.toHaveBeenCalled();
-    expect(notHere(message)).toBe("That message is in a project that isn't in Yoke on this Mac.");
+    expect(notHere(message)).toBe("That message is in a project this Mac doesn't host.");
     expect(notHere({ ...message, kind: "task" })).toBe("Open this project before opening the shared item.");
   });
 });

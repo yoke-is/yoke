@@ -422,6 +422,26 @@ mod tests {
     }
 
     #[test]
+    fn no_agent_claims_a_task_only_a_person_can_do() {
+        let Some(t) = real() else { return };
+        t.agent_runs("bd create 'Sign in on the iMac' -l human-only");
+        assert_eq!(
+            t.agent_runs(&crate::preamble::pull_order()),
+            "tt-1  P2  Water\n"
+        );
+    }
+
+    #[test]
+    fn no_agent_claims_a_support_ticket() {
+        let Some(t) = real() else { return };
+        t.agent_runs("bd create 'Ticket #12: the app will not open' -l ticket");
+        assert_eq!(
+            t.agent_runs(&crate::preamble::pull_order()),
+            "tt-1  P2  Water\n"
+        );
+    }
+
+    #[test]
     fn no_agent_is_offered_an_idea_by_this_version_or_a_released_one() {
         let Some(t) = real() else { return };
         let id = t.create("Pocket Yoke", "");
@@ -451,9 +471,8 @@ mod tests {
         );
         // With the task done, the project has nothing for an agent.
         t.agent_runs("bd close tt-1");
-        assert!(beads::is_idle(
-            &beads::list(&t.rig.bridge, &t.project).unwrap()
-        ));
+        let ready = beads::ready_work(&t.rig.bridge, &t.project).unwrap();
+        assert!(ready.is_empty(), "{}", ready.len());
     }
 
     #[test]

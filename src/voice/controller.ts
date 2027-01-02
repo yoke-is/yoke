@@ -9,6 +9,7 @@
 //          sounds) and then sends. Talking cancels it; typing or moving the caret pauses it, and
 //          it restarts from a full wait a second after the last keystroke. Saying "send it" at
 //          the end of an utterance sends at once. Auto-send off disables the countdown.
+import { used } from "../called";
 import {
   AUTO_SEND_STALE_MS,
   evaluate,
@@ -41,7 +42,7 @@ export interface LevelSample {
 }
 
 export interface ModelProgress {
-  stage: "download" | "unpack" | "verify" | "load";
+  stage: "download" | "load";
   fraction: number | null;
 }
 
@@ -93,11 +94,15 @@ export interface ControllerOptions {
   /** Rejecting hands the words back to the draft, unless `handOff()` ran meanwhile:
    *  then the draft is another conversation's and the words are the caller's to keep. */
   send: (text: string) => void | Promise<void>;
-  /** Whether Send may go with no words, because the message carries something else (an attachment). */
+  /** Whether the next Send can go without words; excludes items already being sent. */
   canSendEmpty?: () => boolean;
   /** Whether Send has to wait for the person to say where the words go: they stay in the draft,
    *  and neither Send, a pause nor a push to talk moves them until this is false. */
   waits?: () => boolean;
+  /** A send was asked for: it goes now, or once the one before it has. */
+  onSend?: () => void;
+  /** A send that was asked for won't run: what the caller noted for it isn't for the next one. */
+  onSendDropped?: () => void;
   /** Where words are being said: read as each utterance starts, and handed to `onWords` when its
    *  words reach the draft, which can be after the person has gone elsewhere. */
   place?: () => string | undefined;
@@ -243,8 +248,8 @@ export function joinTranscript(draft: string, text: string): string {
 }
 
 export class VoiceController {
-  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "place" | "onWords" | "thread" | "roomReplies">> &
-    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "place" | "onWords" | "thread">;
+  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "onSend" | "onSendDropped" | "place" | "onWords" | "thread" | "roomReplies">> &
+    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "onSend" | "onSendDropped" | "place" | "onWords" | "thread">;
   private s: VoiceView;
   private timer: AutoSendState = initialState();
   private unlisten: (() => void) | null = null;
@@ -256,8 +261,8 @@ export class VoiceController {
   private hold: { heard: string; downAt: number; upAt: number | null } | null = null;
   /** The words of each segment held as not the owner's voice, oldest first. */
   private heldTexts: { text: string; unchecked?: Unchecked; places: string[] }[] = [];
-  /** A send is in flight. Another one asked for meanwhile runs when it settles (if it
-   *  succeeded), sending the draft as it stands then, as pressing Send would. */
+  /** A send is in flight. A later Send with new words or attachments waits for it to
+   *  succeed, then sends the current draft. */
   private sending = false;
   private sendQueued = false;
   /** `handOff()` is waiting for the last words: nothing is sent from this draft. */
@@ -321,7 +326,7 @@ export class VoiceController {
     // An utterance under way was said here too, and goes on elsewhere.
     const here = this.o.place?.();
     if (this.s.speaking && here !== undefined) this.said.at(-1)?.push(here);
-    this.sendQueued = false;
+    this.dropSend();
     this.pttSendPending = false;
     this.command = null;
     if (this.s.draft.trim()) this.s.pauseWontSend = true;
@@ -417,6 +422,16 @@ export class VoiceController {
     this.changed();
   }
   private roomReplies: { at: number[] };
+
+  /** The person chose `mode` here. */
+  pickMode(mode: Mode): void {
+    // Speak picked again opens nothing.
+    if (mode !== this.s.mode) this.asked = mode === "speak";
+    this.setMode(mode);
+  }
+  /** The person asked for the mic and it hasn't opened since: Yoke also opens it by itself, as after
+   *  reading a reply aloud. */
+  private asked = false;
 
   setMode(mode: Mode): void {
     if (mode !== "send" && !this.s.available) return;
@@ -542,12 +557,13 @@ export class VoiceController {
     this.changed();
   }
 
-  /** Words written here before, such as a post that failed, go ahead of the draft and wait for
-   *  Send, as a failed send's do. */
-  handBack(text: string): void {
+  /** Words written here before, such as a post that failed, go ahead of the draft (or, with `last`,
+   *  after it) and wait for Send, as a failed send's do. */
+  handBack(text: string, last = false): void {
     if (!text.trim()) return;
-    if (this.utteranceFrom !== null) this.utteranceFrom += joinTranscript(text, this.s.draft).length - this.s.draft.length;
-    this.s.draft = joinTranscript(text, this.s.draft);
+    const draft = last ? joinTranscript(this.s.draft, text) : joinTranscript(text, this.s.draft);
+    if (this.utteranceFrom !== null) this.utteranceFrom += draft.length - this.s.draft.length;
+    this.s.draft = draft;
     this.command = null;
     this.s.pauseWontSend = true;
     this.timer = noteSpeechResumed(this.timer);
@@ -603,7 +619,7 @@ export class VoiceController {
     this.handingOff = true;
     this.handOffs += 1;
     // A queued send's words go back with the draft; it mustn't send the next one.
-    this.sendQueued = false;
+    this.dropSend();
     this.s.pttHeld = false;
     this.pttSendPending = false;
     this.hold = null;
@@ -653,6 +669,7 @@ export class VoiceController {
   pttDown(): void {
     if (this.s.mode !== "ptt" || !this.s.available) return;
     this.s.micFailed = false;
+    this.asked = true;
     this.s.pttHeld = true;
     this.pttSendPending = false;
     this.hold = { heard: "", downAt: this.o.now(), upAt: null };
@@ -930,6 +947,8 @@ export class VoiceController {
           try {
             this.newSession = true;
             await this.o.backend.start({ judge });
+            if (this.asked) used("voice_used");
+            this.asked = false;
             this.judging = judge;
             this.s.listening = true;
             if (this.s.problem?.kind !== "silent-mic") this.s.problem = null;
@@ -1020,15 +1039,25 @@ export class VoiceController {
     });
   }
 
-  private async doSend(): Promise<void> {
-    if (this.handingOff) return;
+  private dropSend(): void {
+    this.sendQueued = false;
+    this.o.onSendDropped?.();
+  }
+
+  /** `queued`: one asked for while another was being sent, whose turn it is now. */
+  private async doSend(queued = false): Promise<void> {
+    if (this.handingOff) return this.dropSend();
     if (this.sending) {
-      this.sendQueued = true;
+      if (this.s.draft.trim() || this.o.canSendEmpty?.()) {
+        this.sendQueued = true;
+        this.o.onSend?.();
+      }
       return;
     }
     const text = this.s.draft.trim();
-    if (!text && !this.o.canSendEmpty?.()) return;
+    if (!text && !this.o.canSendEmpty?.()) return this.dropSend();
     if (this.o.waits?.()) {
+      this.dropSend();
       this.command = null;
       this.s.pauseWontSend = true;
       this.timer = noteManualSend(this.timer);
@@ -1046,6 +1075,7 @@ export class VoiceController {
     this.updateCountdown();
     this.o.onDraftReplaced?.("");
     this.changed();
+    if (!queued) this.o.onSend?.(); // Now the box has its size without the words.
     try {
       await this.o.send(text);
       if (era === this.handOffs && this.s.problem?.kind === "send") {
@@ -1058,7 +1088,7 @@ export class VoiceController {
       if (era !== this.handOffs) return;
       // Give the words back rather than lose them, and let the user see why before
       // anything is sent again.
-      this.sendQueued = false;
+      this.dropSend();
       const spoken = this.s.draft;
       this.s.draft = joinTranscript(text, spoken);
       // Words spoken during the send now sit after the handed-back text.
@@ -1074,7 +1104,7 @@ export class VoiceController {
       this.sending = false;
       if (this.sendQueued) {
         this.sendQueued = false;
-        void this.doSend();
+        void this.doSend(true);
       }
     }
   }

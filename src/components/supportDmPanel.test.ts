@@ -50,6 +50,35 @@ describe("the Yoke team panel", () => {
     expect(panel()).toBe(first);
   });
 
+  it("takes the caret when a member is picked after @, once, also when their conversation is open", async () => {
+    const { s, panel } = await load();
+    s.offerSupportDm(() => {});
+    const pick = (await import("../supportTeam")).supportMentionAction()!;
+    const composer = document.createElement("textarea");
+    document.body.replaceChildren(composer);
+    const draw = async () => {
+      const p = panel();
+      if (!p.isConnected) document.body.append(p);
+      await Promise.resolve();
+      return p.querySelector("textarea")!;
+    };
+    composer.focus();
+    pick({ id: "p" } as never, DRODIO);
+    const box = await draw();
+    expect(document.activeElement).toBe(box);
+    // A later redraw leaves the caret where the person put it.
+    composer.focus();
+    await draw();
+    expect(document.activeElement).toBe(composer);
+    box.value = "Hi";
+    box.selectionStart = box.selectionEnd = 0;
+    pick({ id: "p" } as never, DRODIO);
+    await draw();
+    expect(document.activeElement).toBe(box);
+    expect(box.selectionStart).toBe(2);
+    document.body.replaceChildren();
+  });
+
   it("keeps unsent words for when the conversation opens again, and only there", async () => {
     const { s, panel } = await load();
     app.call.mockResolvedValueOnce(page([
@@ -159,6 +188,81 @@ describe("the Yoke team panel", () => {
     });
   });
 
+  it("shows the other person's name its owner's way, everywhere in the panel", async () => {
+    const { s, panel } = await load();
+    app.call.mockResolvedValueOnce(page([{ id: 7, as: "user", with: { ...DRODIO, name: "drodio" }, messages: [{ id: 1, from: "them", body: "hi", created_at: at }] }]));
+    await s.refreshSupport();
+    s.openSupportConversation(7);
+    expect(panel().querySelector("h3")!.textContent).toBe("DROdio");
+    expect(panel().querySelector("textarea")!.placeholder).toBe("Message DROdio");
+    expect(panel().outerHTML).not.toContain("drodio");
+  });
+
+  it("keeps the panel and what is typed when the message starts a new conversation in place of a deleted one", async () => {
+    const { s, panel } = await load();
+    const conv = (id: number, body: string) => ({ id, as: "user", with: DRODIO, messages: [{ id, from: "me", body, created_at: at }] });
+    app.call.mockResolvedValueOnce(page([conv(7, "Hey")]));
+    await s.refreshSupport();
+    s.openSupportConversation(7);
+    const first = panel();
+    first.querySelector("textarea")!.value = "typed while it went";
+    let list!: (v: unknown) => void;
+    app.call.mockResolvedValueOnce({ ok: true, conversation: 8, message: 8 }).mockReturnValueOnce(new Promise((r) => (list = r)));
+    const sending = s.sendSupport("Still there?");
+    await vi.waitFor(() => expect(app.call).toHaveBeenLastCalledWith("support_dm_list", expect.anything()));
+    // Drawn before the new conversation is read, and after.
+    expect(panel()).toBe(first);
+    expect(panel().querySelector("h3")!.textContent).toBe("DROdio");
+    list(page([conv(8, "Still there?")]));
+    await sending;
+    expect(panel()).toBe(first);
+    expect(first.querySelector("textarea")!.value).toBe("typed while it went");
+    expect([...first.querySelectorAll(".dm-text")].map((x) => x.textContent)).toEqual(["Still there?"]);
+  });
+
+  it("gives words closed while the message was on its way back in the new conversation", async () => {
+    const { s, panel } = await load();
+    const conv = (id: number, body: string) => ({ id, as: "user", with: DRODIO, messages: [{ id, from: "me", body, created_at: at }] });
+    app.call.mockResolvedValueOnce(page([conv(7, "Hey")]));
+    await s.refreshSupport();
+    s.openSupportConversation(7);
+    panel().querySelector("textarea")!.value = "Still there?";
+    let answer!: (v: unknown) => void;
+    app.call.mockReturnValueOnce(new Promise((r) => (answer = r))).mockResolvedValueOnce(page([conv(8, "Still there?")]));
+    panel().querySelector<HTMLButtonElement>(".support-dm-send")!.click();
+    panel().querySelector("textarea")!.value = "one more thing";
+    s.closeSupport();
+    panel();
+    answer({ ok: true, conversation: 8, message: 8 });
+    await new Promise((r) => setTimeout(r));
+    s.openSupportConversation(8);
+    expect(panel().querySelector("textarea")!.value).toBe("one more thing");
+  });
+
+  it("follows the new conversation in a panel closed and opened again while the message was on its way", async () => {
+    const { s, panel } = await load();
+    const conv = (id: number, body: string) => ({ id, as: "user", with: DRODIO, messages: [{ id, from: "me", body, created_at: at }] });
+    app.call.mockResolvedValueOnce(page([conv(7, "Hey")]));
+    await s.refreshSupport();
+    s.openSupportConversation(7);
+    panel();
+    let answer!: (v: unknown) => void;
+    app.call.mockReturnValueOnce(new Promise((r) => (answer = r))).mockResolvedValueOnce(page([conv(8, "Still there?")]));
+    const sending = s.sendSupport("Still there?");
+    s.closeSupport();
+    panel();
+    s.openSupportConversation(7);
+    const again = panel();
+    again.querySelector("textarea")!.value = "and";
+    answer({ ok: true, conversation: 8, message: 8 });
+    await sending;
+    expect(panel()).toBe(again);
+    expect(again.querySelector("textarea")!.value).toBe("and");
+    expect(again.querySelector("h3")!.textContent).toBe("DROdio");
+    expect([...again.querySelectorAll(".dm-text")].map((x) => x.textContent)).toEqual(["Still there?"]);
+    expect(again.querySelector<HTMLButtonElement>(".support-dm-send")!.disabled).toBe(false);
+  });
+
   it("marks a conversation read only once it is drawn", async () => {
     const { s, panel } = await load();
     app.call.mockResolvedValueOnce(page([{ id: 7, as: "user", with: DRODIO, messages: [{ id: 1, from: "them", body: "hi", created_at: at }] }]));
@@ -169,12 +273,13 @@ describe("the Yoke team panel", () => {
     expect(s.unreadSupportMessages()).toEqual([]);
   });
 
-  it("says plainly that yoke.is can read the conversation", async () => {
+  it("shows no notice about who can read the conversation above its box", async () => {
     const { s, panel } = await load();
     app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
     await s.writeToFounder("");
-    expect(panel().querySelector(".support-dm-notice")!.textContent).toBe(
-      "yoke.is keeps this conversation and can read it: unlike messages in a shared project, it isn't sealed. No agent sees it, and a message you send can't be recalled.");
+    const compose = panel().querySelector(".support-dm-compose")!;
+    expect(compose.firstElementChild!.matches("textarea.support-dm-box")).toBe(true);
+    expect(panel().textContent).not.toMatch(/yoke\.is|sealed|recalled/);
   });
 
   it("leaves a conversation unread while the window is in the background", async () => {

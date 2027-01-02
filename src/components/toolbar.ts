@@ -2,6 +2,7 @@ import { availabilityControl } from "./availability";
 import { boardFilters } from "../board";
 import { lastBuildView, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, withContext } from "../context";
+import { backToCatchUp, catchUpShown } from "./catchUpView";
 import { button, focusKeyed, h } from "../dom";
 import { chat } from "../chat";
 import { conciergeName } from "../agentLogic";
@@ -9,8 +10,9 @@ import type { Project } from "../logic";
 import { openDialog } from "./dialogs";
 import { draw, viewing } from "./attachments";
 import { ChatIcon, DiscussIcon, icon, SketchIcon, type Icon } from "./icons";
-import { inlineSketch, keepInlineSketch } from "./inlineSketch";
+import { inlineSketch } from "./inlineSketch";
 import { needsYouTasks } from "./needsYouTasks";
+import { projectView, showChat } from "./projectView";
 import { withShortcut } from "../shortcuts";
 import { browserGuest } from "../platform";
 import { Hammer, PackageCheck, Plus, UserPlus, Rocket } from "lucide";
@@ -18,25 +20,30 @@ import { inviteOffer } from "./inviteOffer";
 import { memberAvatars, type Member } from "../room";
 import { personPanelOpen, togglePersonPanel } from "./personPanel";
 import type { Author } from "../thread";
-import { admittedOwner, featuresIn, guestHere, guestShutOut } from "../role";
+import { admittedOwner, featuresIn, guestHere, guestShutOut, joinedIn } from "../role";
 import { roleName } from "../roleNames";
 import { shownPerson } from "./directoryView";
+import { memoryViewSwitch } from "./memoryView";
+import { searchInbox } from "./inboxView";
+import { spelled } from "../spelledName";
+import { ownName } from "../people";
 
 /** A project's bar: the Discuss | Build | Ship | Use tabs in its middle, "Project › Section" before
  *  them on Ship and Use, and after them the people in the project, with a plus to invite another,
  *  and Here/Away. Agents aren't among the people: the Agents panel shows each with its state and
  *  adds more. Every other page has a breadcrumb bar; People's also has Invite people, which the
  *  sidebar offers too, beside People.
- *  The Yoke logo stays in the sidebar; Chat | Sketch is in `buildBar`. */
+ *  The Yoke logo stays in the sidebar, where it opens the chat; Chat | Sketch is in `buildBar`. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
   const owner = !!admittedOwner(p?.id);
   const availability = () => availabilityControl(owner);
   const crumbs = pageCrumbs();
-  if (crumbs) return crumbBar(crumbs, availability());
+  if (crumbs) return crumbBar(crumbs, availability(), state.mode.kind === "view" && state.view === "memory" ? memoryViewSwitch() : null);
   if (!p || p.on_mac) return h("header", { class: "app-bar" }, h("h1", {}, p?.name ?? "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
   const guest = guestHere();
+  const room = joinedIn(p.id);
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
   const tab = (glyph: Icon, word: string, says: string, pressed: boolean, go: () => void, key?: string) => {
     // Each tab names itself: an icon alone is easy to miss.
@@ -67,7 +74,7 @@ export function toolbar(): HTMLElement {
         : h("h1", { class: "visually-hidden" }, p.name)),
     toggle,
     h("div", { class: "bar-side bar-end" },
-      guest && state.joined ? h("span", { class: "meta" }, h("span", { class: "meta-name" }, `You're ${state.joined.name}`), state.joined.access ? `, ${roleName(state.joined.access)}` : null) : null,
+      guest && room ? h("span", { class: "meta" }, h("span", { class: "meta-name" }, `You're ${spelled(room.name)}`), room.access ? `, ${roleName(room.access)}` : null) : null,
       guest ? null : memberAvatars(p, {
         open: (m) => togglePersonPanel(p, memberAuthor(m)),
         pressed: (m) => personPanelOpen(p.id, memberAuthor(m)),
@@ -109,7 +116,8 @@ function projectCrumb(p: Project): Crumb {
 }
 
 /** A top-level page shown with a breadcrumb instead of the project's bar: "Project › Page" for a page
- *  about one project (and "› Name" on a person's page), or "Yoke › Page" for one about none. */
+ *  about one project (and "› Name" on a person's page), the person's name for their own Inbox, or
+ *  "Yoke › Page" for one about none. */
 function pageCrumbs(): Crumb[] | null {
   const p = selectedProject() ?? null;
   const home: Crumb = {
@@ -123,7 +131,11 @@ function pageCrumbs(): Crumb[] | null {
   switch (state.mode.kind) {
     case "settings": return top("Settings", () => setMode({ kind: "settings" }));
     case "add": return top("Add project", () => setMode({ kind: "add" }));
-    case "inbox": return top("Inbox", () => setMode({ kind: "inbox" }));
+    case "inbox": {
+      const name = spelled(ownName());
+      // Pressing it brings back the whole Inbox: a search left in it is cleared.
+      return [{ label: name ? `${name}'s Inbox` : "Your Inbox", go: () => searchInbox(""), says: "Show your Inbox" }];
+    }
     case "people": {
       const everyone = () => setMode({ kind: "people" });
       const at = p ? of(p, "People", everyone) : top("People", everyone);
@@ -138,6 +150,7 @@ function pageCrumbs(): Crumb[] | null {
   }
   if (!p || p.on_mac) return null;
   if (state.view === "library") return of(p, "Library", () => setView("library"));
+  if (state.view === "catchup" && catchUpShown(p)) return of(p, "Catch up", () => setView("catchup"));
   if (state.view === "memory" && featuresIn(p.id).memory) return of(p, "Memory", () => setView("memory"));
   return null;
 }
@@ -160,9 +173,9 @@ function crumbNav(crumbs: Crumb[]): HTMLElement {
   return h("nav", { class: "page-breadcrumb", "aria-label": "Breadcrumb" }, ...parts);
 }
 
-/** The bar of a top-level page: its breadcrumb, then Here/Away on the right. */
-function crumbBar(crumbs: Crumb[], availability: HTMLElement | null): HTMLElement {
-  return h("header", { class: "app-bar" }, crumbNav(crumbs), h("span", { class: "spacer" }), peopleInvite(), availability);
+/** The bar of a top-level page: its breadcrumb and `beside` it the page's own switch, then Here/Away on the right. */
+function crumbBar(crumbs: Crumb[], availability: HTMLElement | null, beside: HTMLElement | null = null): HTMLElement {
+  return h("header", { class: "app-bar" }, crumbNav(crumbs), beside, h("span", { class: "spacer" }), peopleInvite(), availability);
 }
 
 /** On the People page, Invite people at the top right, beside Here/Away. */
@@ -185,18 +198,9 @@ function inviteButton(p: Project, content: Node[], cls: string): HTMLElement | n
   return withContext(b, controlContext(`Invite someone to ${p.name}'s chat`, p));
 }
 
-/** Chat or Board when one of them is open. A guest without Owner tabs falls back to Chat. */
-function projectView(): "chat" | "board" | null {
-  const { view, selected } = state;
-  if (view === "chat" || view === "board") return view;
-  if (view === "library" || (view === "memory" && featuresIn(selected).memory)) return null;
-  if (guestHere() && ((view !== "deploy" && view !== "shipped") || !admittedOwner(selected))) return "chat";
-  return null;
-}
-
 /** The bar under the app bar: Chat | Sketch on Discuss, the board's filters on Build. */
 export function buildBar(p: Project): HTMLElement {
-  if (projectView() === "board") return h("div", { class: "sub-bar build-bar" }, boardFilters(p.id));
+  if (projectView() === "board") return h("div", { class: "sub-bar build-bar" }, backToCatchUp(p), boardFilters(p.id));
   // A Viewer can't attach a sketch, and someone shut out has no message box to draw over.
   // The web app can't either: sketches are kept by Yoke for Mac.
   const canSketch = !browserGuest && !viewing(p.id) && !guestShutOut(p.id);
@@ -207,7 +211,7 @@ export function buildBar(p: Project): HTMLElement {
     b.setAttribute("aria-pressed", String(pressed));
     return withContext(b, controlContext(says, p));
   };
-  return h("div", { class: "sub-bar build-bar" },
+  return h("div", { class: "sub-bar build-bar" }, backToCatchUp(p),
     h("div", { class: "sub-seg discuss-views", role: "group", "aria-label": "Discuss views" },
       withShortcut(tab(ChatIcon, "Chat", `Show the chat with ${conciergeName(p)}`, !sketching, () => showChat(p)), "chat"),
       canSketch ? tab(SketchIcon, "Sketch", "Draw a sketch for your next message", sketching, () => void openSketch(p)) : null));
@@ -217,12 +221,6 @@ export function buildBar(p: Project): HTMLElement {
 function openSketch(p: Project): Promise<unknown> {
   if (state.view !== "chat") setView("chat");
   return draw(p);
-}
-
-/** Back to the chat from an open sketch, which is kept for the next press of Sketch. */
-function showChat(p: Project) {
-  keepInlineSketch(p.id);
-  setView("chat");
 }
 
 /** Puts that bar at the top of a project's Chat or Board; every other main is left as it is. */

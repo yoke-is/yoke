@@ -2,12 +2,13 @@
 // one line, but the newest, and what still asks or warns stays in view. Then someone reading further
 // up wheels on while a question above them is settled and folds, with news arriving at the end: the
 // scroll runs its full length and the message being read moves by nothing else, and news they have
-// on screen isn't folded under them. As host and as guest, in Chromium and WebKit.
+// on screen isn't folded under them. Nor is it once Send takes them to the end, while the rail's gray
+// dot can take them back to it. As host and as guest, in Chromium and WebKit.
 //   python3 scripts/check-ui.py --timeout 300 [--base origin/main] -- node dev/chatFoldPosts.check.mjs [OUT_DIR]
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { ID, record } from './threadFixture.mjs';
 
-const ID = '01SEEDLOCAL';
 const out = process.argv[2] ?? null;
 const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
 const failures = [];
@@ -41,6 +42,8 @@ function events(now) {
   ];
 }
 
+const seed = (page, list) => page.addInitScript(([key, list]) => localStorage.setItem(key, JSON.stringify(list)), [`yoke-mock-thread-${ID}`, list]);
+
 async function run(engine, view) {
   const name = `${engine.name()}-${view}`;
   const fail = (words) => failures.push(`${name}: ${words}`);
@@ -50,7 +53,7 @@ async function run(engine, view) {
     page.setDefaultTimeout(30_000);
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    await page.addInitScript(([key, list]) => localStorage.setItem(key, JSON.stringify(list)), [`yoke-mock-thread-${ID}`, events(Date.now())]);
+    await seed(page, events(Date.now()));
     await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none&members=3${view === 'guest' ? '&mode=guest' : ''}`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.locator('.thread [data-msg="ask2"]').waitFor({ state: 'attached' });
@@ -129,7 +132,59 @@ async function run(engine, view) {
   }
 }
 
+/** Someone with an agent's post on screen sends while newer posts wait below: the chat goes to its
+ *  end, and the gray dot puts that post back where it was, unfolded. */
+async function sendAndBack(engine) {
+  const at = (what) => `${engine.name()}: ${what}`;
+  const browser = await engine.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    page.setDefaultTimeout(30_000);
+    const lines = (n, what) => Array.from({ length: n }, (_, i) => `${what} ${i + 1} has its new wording.`).join('\n\n');
+    const now = Date.now() - 3_600_000;
+    await seed(page, Array.from({ length: 12 }, (_, i) => ({ type: 'sent', id: `q${i}`, at: now + i * 1000, to: ID, label: 'AD', text: lines(4, `Question ${i}, line`) })));
+    await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await page.locator('.thread [data-msg="q11"]').waitFor({ state: 'attached' });
+    await page.waitForTimeout(600);
+    const post = async (id, text) => {
+      await record(page, { type: 'posted', id, at: Date.now(), file: `${id}.md`, text });
+      await page.locator(`.thread [data-msg="${id}#0"]`).waitFor({ state: 'attached' });
+      await page.waitForTimeout(400);
+    };
+    const look = () => page.evaluate(() => {
+      const t = document.querySelector('.thread'), m = t.querySelector('[data-msg="n0#0"]');
+      return { fromEnd: Math.round(t.scrollHeight - t.clientHeight - t.scrollTop), top: m.getBoundingClientRect().top - t.getBoundingClientRect().top, folded: !!m.closest('.chat-fold') };
+    });
+    await post('n0', lines(20, 'The demo page, part'));
+    await page.locator('.thread').hover();
+    for (let i = 0; i < 12; i++) { await page.mouse.wheel(0, -30); await page.waitForTimeout(16); }
+    await page.waitForTimeout(600);
+    await post('n1', lines(12, 'The help page, part'));
+    await post('n2', lines(12, 'The price page, part'));
+    const reading = await look();
+    assert.ok(reading.fromEnd > 300 && reading.top > 0 && !reading.folded, at(`the post is on screen, further up (${JSON.stringify(reading)})`));
+    const box = page.locator('main.chat .vc-text');
+    await box.fill('Thanks, is that all?');
+    await box.press('Enter');
+    await page.locator('.thread .msg', { hasText: 'Thanks, is that all?' }).waitFor();
+    await page.waitForTimeout(1000);
+    const sent = await look();
+    const folds = await page.locator('.thread .of-posts [data-msg="n1#0"]').count();
+    await page.locator('.rail .rail-back').click();
+    await page.waitForTimeout(600);
+    const back = await look();
+    console.log(at(`sent ${JSON.stringify(sent)}, went back ${JSON.stringify(back)}`));
+    assert.ok(sent.fromEnd <= 1, at('Send goes to the end of a chat with folded posts'));
+    assert.equal(folds, 1, at('a post that was out of view folds'));
+    assert.ok(!back.folded && Math.abs(back.top - reading.top) <= 1.5, at('the gray dot puts the post that was on screen back where it was'));
+  } finally {
+    await browser.close();
+  }
+}
+
 for (const engine of [chromium, webkit]) for (const view of ['host', 'guest']) await run(engine, view).catch((e) => failures.push(`${engine.name()}-${view}: ${e.message.split('\n').slice(0, 3).join(' ')}`));
+for (const engine of [chromium, webkit]) await sendAndBack(engine).catch((e) => failures.push(e.message.split('\n').slice(0, 3).join(' ')));
 for (const f of failures) console.log(`FAIL ${f}`);
 assert.equal(failures.length, 0, `${failures.length} failed`);
 console.log('ok');

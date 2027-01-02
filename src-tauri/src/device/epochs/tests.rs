@@ -80,6 +80,7 @@ fn world() -> World {
             room: ROOM.into(),
             member: ANN.into(),
             chain,
+            admission: h.members[ANN].devices[&a.id()].admission.clone(),
             claim: Claim::Add {
                 device: b.public(),
                 name: "Ann's iMac".into(),
@@ -287,6 +288,7 @@ fn a_row_signed_outside_the_chain_or_by_a_revoked_device_is_not_opened() {
             room: ROOM.into(),
             member: ANN.into(),
             chain,
+            admission: w.h.members[ANN].devices[&w.a.id()].admission.clone(),
             claim: Claim::Revoke {
                 target: w.b.id(),
                 keep: vec![],
@@ -619,4 +621,54 @@ fn a_failed_keychain_write_says_so_with_try_again() {
     assert!(halt.try_again());
     w.kc.no_write.set(false);
     assert_eq!(h.try_again(&w.host, &n, |_| Ok(())).unwrap().len(), 1);
+}
+
+#[test]
+fn a_device_waiting_for_the_keychain_gets_no_row_until_its_release() {
+    let mut w = world();
+    let n = RoomNumbers::new(&w.kc);
+    let (key, new) = (RoomKey::random().at(1), DeviceKey::random());
+    let to = |h: &HostChains| -> Vec<String> {
+        let made = h.rows(&w.host, &n, &key).unwrap();
+        assert!(made.missed.is_empty());
+        made.rows.into_iter().map(|r| r.body.device).collect()
+    };
+    let admit = |h: &mut HostChains, d: &DeviceKey| {
+        h.change(
+            &w.host,
+            &n,
+            |_| Ok(()),
+            0,
+            |h, host| h.admit_device(host, ANN, d.public(), "Ann's Mac mini", 9),
+        )
+        .unwrap()
+    };
+    w.kc.no_write.set(true);
+    assert!(admit(&mut w.h, &new).released.is_empty());
+    assert_eq!(to(&w.h).len(), 3);
+    assert!(!to(&w.h).contains(&new.id()));
+    let own =
+        w.h.rows_for_new(&w.host, &n, ANN, &new.id(), std::slice::from_ref(&key))
+            .unwrap();
+    assert!(own.rows.is_empty());
+    // One the host already trusted, admitted once more meanwhile, keeps its place.
+    admit(&mut w.h, &w.a);
+    assert!(to(&w.h).contains(&w.a.id()));
+
+    w.kc.no_write.set(false);
+    assert_eq!(w.h.try_again(&w.host, &n, |_| Ok(())).unwrap().len(), 2);
+    assert!(to(&w.h).contains(&new.id()));
+
+    // Revoked, then admitted again: what it had before doesn't count.
+    w.h.change(
+        &w.host,
+        &n,
+        |_| Ok(()),
+        0,
+        |h, host| h.host_revoke(host, ANN, &new.id(), vec![], 10).unwrap(),
+    )
+    .unwrap();
+    w.kc.no_write.set(true);
+    admit(&mut w.h, &new);
+    assert!(!to(&w.h).contains(&new.id()));
 }

@@ -18,6 +18,7 @@ describe("log rows", () => {
   const row = (text: string, activity?: AgentChat["activity"]) => logRow({ ...agent, text, activity }, known);
 
   it("takes a ticket's task out of the text it opens with, by its id or its shown name", () => {
+    expect(row("## Testing\nNow")).toEqual({ task: null, text: "Testing Now" });
     expect(row("yoke-7k2.4: Detect **when** speech starts", "ticket")).toEqual({ task: "yoke-7k2.4", text: "Detect when speech starts" });
     expect(row("task-7k2.4 · Detect speech", "ticket")).toEqual({ task: "yoke-7k2.4", text: "Detect speech" });
   });
@@ -130,7 +131,7 @@ describe("Yoke's note that a message wasn't picked up", () => {
   const MARK = "<!-- yoke:needs-answer -->";
   const mine: ChatEvent = { type: "sent", id: "m1", at: 1, to: "p", label: "AP", text: "Fix the login page" };
   const toA: ChatEvent = { ...mine, label: "Cook A", cook: "Cook A" };
-  const asked: ChatEvent = { ...agent, id: "m1", from: { name: "AD", project: "p" }, to: { name: "Cook A", project: "p" }, text: "@Cook-A Review the relay", file: "ask.md" };
+  const asked: ChatEvent = { ...agent, id: "m1", from: { name: "DROdio", project: "p", person: true }, to: { name: "Cook A", project: "p" }, text: "@Cook-A Review the relay", file: "ask.md" };
   const note: ChatEvent = { type: "agent_chat", id: "not-picked-up-m1", at: 5, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false, text: `${MARK}\nNot picked up: AP isn't working on your message.` };
   const shown = async (events: ChatEvent[]) => {
     const { waitingOnYou } = await import("./thread");
@@ -151,7 +152,7 @@ describe("Yoke's note that a message wasn't picked up", () => {
     expect(await shown([mine, progress, note])).toBe(true);
   });
 
-  it("closes the same way for an agent's request", async () => {
+  it("closes the same way for the person's request to an agent", async () => {
     const back: ChatEvent = { ...agent, id: "r1", from: { name: "Cook A", project: "p" }, to: { name: "AD", project: "p" }, reply_to: "m1", file: "m1.1.md", is_final: false, text: "Looking" };
     expect(await shown([asked, note])).toBe(true);
     expect(await shown([asked, note, back])).toBe(false);

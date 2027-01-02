@@ -1,6 +1,6 @@
-import { joinedIn, channelGoneLine } from "./channelsLogic";
+import { joinedIn, channelGoneLine, guestChannels } from "./channelsLogic";
 import { describe, expect, it } from "vitest";
-import { channelTag, splitChannelTags, GENERAL, ONLY_GENERAL, channelAgent, channelAgentsLine, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, waitingByChannel, type ChannelsView } from "./channelsLogic";
+import { channelTag, hostOnlyLine, splitChannelTags, GENERAL, ONLY_GENERAL, channelAgent, channelAgentsLine, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, waitingByChannel, type ChannelsView } from "./channelsLogic";
 
 const launch = { id: "c-launch", name: "launch", at: 2 };
 const design = { id: "c-design", name: "design", at: 3 };
@@ -18,6 +18,17 @@ const turns = [
 ];
 
 describe("channels", () => {
+  it("keeps thread names, membership and moved state while naming the guest's owner", () => {
+    const channels = [...ONLY_GENERAL.channels, { ...launch, joined: ["m-ana"] }, design];
+    const result = guestChannels({
+      member: "m-ana", host: { name: "  " }, outbox: [{ id: "local", channel: design.id }],
+      channels: { ...view, channels, moved: true, threads: { m2: "Launch date" }, names: { "m-rui": "Rui" } },
+    })!;
+    expect(result.view).toEqual({ ...view, channels, moved: true, threads: { m2: "Launch date" }, placed: { ...view.placed, local: design.id } });
+    expect(joinedIn(result.view.channels[1], "m-ana")).toBe(true);
+    expect(result.people).toEqual([{ id: "host", label: "the owner" }, { id: "m-rui", label: "Rui" }]);
+  });
+
   it("keeps messages in the channel they were sent in", () => {
     expect(inChannel(turns, view, launch.id).map((t) => t.id)).toEqual(["m2", "m5"]);
     expect(inChannel(turns, view, design.id).map((t) => t.id)).toEqual(["m3"]);
@@ -52,12 +63,20 @@ describe("channels", () => {
 
   it("reads only a channel list that has General", () => {
     expect(readChannels(view)).toEqual(view);
+    expect(readChannels({ ...view, threads: { m1: "Launch date", m2: 3 } })).toEqual({ ...view, threads: { m1: "Launch date" } });
     expect(readChannels(undefined)).toBeNull();
     expect(readChannels({})).toBeNull();
     expect(readChannels({ channels: [launch], placed: {} })).toBeNull();
     expect(readChannels({ channels: [...ONLY_GENERAL.channels, { id: 3 }], placed: { m1: 2, m2: launch.id } })).toEqual({ channels: ONLY_GENERAL.channels, placed: { m2: launch.id } });
     expect(readChannels({ channels: ONLY_GENERAL.channels, placed: [] })).toBeNull();
     expect(readChannels({ channels: [...ONLY_GENERAL.channels, launch, { ...launch, name: "again" }], placed: {} })?.channels).toEqual([...ONLY_GENERAL.channels, launch]);
+  });
+
+  it("says why the host alone sees an answer, from when that began", () => {
+    const v = readChannels({ ...ONLY_GENERAL, host_only: { m1: 50, m2: "soon" } })!;
+    expect(v.host_only).toEqual({ m1: 50 });
+    const line = "Only you can see this answer: an older Yoke didn't keep who its message was for.";
+    expect([hostOnlyLine(v, "m1", 49), hostOnlyLine(v, "m1", 50), hostOnlyLine(v, "m2", 60), hostOnlyLine(ONLY_GENERAL, "m1", 60)]).toEqual([null, line, null, null]);
   });
 
   it("keeps a channel's chosen agents and names them as the agents panel does", () => {
@@ -83,8 +102,8 @@ describe("channels", () => {
     expect(v.channels[1].people).toEqual(["m1", "gone"]);
     const people = [{ id: "m1", label: "Bo" }];
     expect(channelPeopleLine(v.channels[0], people)).toBeNull();
-    expect(channelPeopleLine(v.channels[1], people)).toEqual({ short: "for you + 2", full: "you, Bo and someone who left" });
-    expect(channelPeopleLine(v.channels[2], people)).toEqual({ short: "for you", full: "you" });
+    expect(channelPeopleLine(v.channels[1], people)).toEqual({ short: "+2", full: "you, Bo and someone who left" });
+    expect(channelPeopleLine(v.channels[2], people)).toEqual({ short: "only you", full: "you" });
   });
 
   it("reads a channel's written name back as that channel, the longest name first", () => {

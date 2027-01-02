@@ -1,4 +1,5 @@
 import { ago } from "../agoLogic";
+import { spelled } from "../spelledName";
 
 /** One line of `deploys.jsonl`, as the Mac logs it (`site_deploy::Entry`). */
 export interface DeployEntry {
@@ -7,7 +8,7 @@ export interface DeployEntry {
   action: "deploy" | "roll_back" | "take_down";
   url?: string;
   ok: boolean;
-  reason?: string;
+  stopped?: boolean; reason?: string;
   undo?: string;
   skipped?: string[];
   by?: string;
@@ -42,5 +43,5 @@ export function historyLines(history: DeployEntry[], now: number): string[] {
 /** "Deployed 3f2a9c4 · Ada · 5 min ago · ydp-….workers.dev": what, at which commit, who, when, where. */
 export function historyLine(e: DeployEntry, now: number, did = DID[e.action]): string {
   const what = e.commit ? `${did} ${e.commit}` : did;
-  return [what, e.by, ago(now - e.at * 1000), e.url?.replace(/^https:\/\//, "")].filter(Boolean).join(" · ");
+  return [what, spelled(e.by ?? ""), ago(now - e.at * 1000), e.url?.replace(/^https:\/\//, "")].filter(Boolean).join(" · ");
 }

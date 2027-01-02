@@ -1,21 +1,25 @@
 // The chat's Channels panel: General, which every project starts with, the channels the host
 // added, and + to add one. An invited person has the ones they can read, as the host's app shares
-// them (`state.joined.channels`), and can't change them, only join and leave the public ones.
+// them (`GuestView.channels`), and can't change them, only join and leave the public ones.
+import { settingsUnderTask } from "../settingsFront";
 import { listen } from "@tauri-apps/api/event";
 import { call, render, state, type GuestView } from "../app";
 import { button, focusKeyed, h } from "../dom";
 import { refusedWhilePreparing, type Project, type UiError } from "../logic";
 import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, joinedIn, readChannels, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
-import { isGuestIn } from "../role";
+import { isGuestIn, joinedIn as joinedProject } from "../role";
+import { heldIn } from "../room";
 import type { ChatEvent } from "../thread";
-import { Settings, Lock, Hash } from "lucide";
-import { closeThreadList, listThreads, setThread, threadsListed } from "../threadOpen";
+import { HOST_ONLY } from "../imessageLogic";
+import { Settings, Lock, Hash, Pin, SquarePen, Users } from "lucide";
+import { closeThreadList, dropThread, heldAt, listThreads, openThread, setThread, threadsListed } from "../threadOpen";
 import { icon, ThreadIcon } from "./icons";
 import { sidePanel } from "./sidePanel";
 import { dmLists, dmName, dmOpen, openDm } from "../dm";
 import { dmRows } from "../dmLogic";
 import { shutOut } from "../role";
 import { putSettingsBehind, putSettingsInFront, settingsInFront } from "../settingsFront";
+import { parked } from "../threadOpen";
 
 const views = new Map<string, ChannelsView>();
 /** How often each project's `views` was set: a read begun before the last time may be older. */
@@ -32,6 +36,9 @@ export const swapWritten = (swap: (map: Map<string, string[]>) => void) => swap(
  *  asked for but not started stops, so only a new press sends. */
 let leaving: (project: string) => void = () => {};
 export const onLeaving = (f: (project: string) => void) => void (leaving = f);
+/** Told once a channel is opened from its row, so the message box can take the caret. */
+let opened: (project: string) => void = () => {};
+export const onOpened = (f: (project: string) => void) => void (opened = f);
 const loading = new Set<string>();
 /** When each project's channels were last asked for, so a failed read is tried again at most every half minute. */
 const asked = new Map<string, number>();
@@ -45,15 +52,39 @@ const reading = new Map<string, Promise<void>>();
 const lookedFor = new Map<string, Set<string>>();
 /** The channel the host added last in each project, which Undo removes while nothing was sent in it. */
 const added = new Map<string, string>();
+/** The channels removed from their settings in each project, which Undo adds back. */
+const removed = new Map<string, Channel[]>();
+const forgetRemoved = (project: string, was: Channel) => void removed.set(project, (removed.get(project) ?? []).filter((c) => c.id !== was.id));
+const keepRemoved = (project: string, was: Channel) => {
+  forgetRemoved(project, was);
+  removed.get(project)!.push(was);
+};
+/** The channels being removed now, by id. */
+const goingOut = new Set<string>();
+/** How many changes to its agents or people each channel has under way, by id. */
+const changing = new Map<string, number>();
+const change = (channel: string, by: 1 | -1) => {
+  const n = (changing.get(channel) ?? 0) + by;
+  if (n) changing.set(channel, n);
+  else changing.delete(channel);
+};
+/** Take what a change made here answers. A read begun before it may answer after it, without the
+ *  change, so the channels are read again. */
+function settle(project: string, view: ChannelsView | null) {
+  take(project, view);
+  if (loading.has(project)) again.add(project);
+}
+/** Whether `channel` is being changed, saved or removed, so removing it has to wait. */
+const inUse = (channel: string) => goingOut.has(channel) || changing.has(channel) || [...saving].some((s) => s.channel === channel);
 /** A choice of every one, or only those ticked: the ticks are kept while every one is chosen. */
 interface Pick {
   every: boolean;
   picked: string[];
 }
 const EVERY: Pick = { every: true, picked: [] };
-/** The project whose add form is open, its draft, the agents and people chosen and why the last
+/** The project whose add form is open, whether it adds a group (a channel for chosen people), its draft, the agents and people chosen and why the last
  *  add was refused. */
-let adding: { project: string; draft: string; agents: Pick; people: Pick; error?: string } | null = null;
+let adding: { project: string; group: boolean; draft: string; agents: Pick; people: Pick; error?: string } | null = null;
 /** What of a channel can be changed: the agents it holds, or the people it is for. */
 type Part = "agents" | "people";
 /** The channel whose settings panel is open, what is chosen there and why the last save was refused. */
@@ -84,16 +115,17 @@ const pickOf = (list: readonly string[] | undefined): Pick => (list ? { every: f
 /** Why the last Undo in a project was refused. */
 const problems = new Map<string, string>();
 
-/** The joined project's channels, worked out once per answer from the backend. */
-let guest: { of: GuestView; shared: ReturnType<typeof guestChannels> } | null = null;
+/** Each joined project's channels, worked out once per answer from the backend. */
+const guests = new Map<string, { of: GuestView; shared: ReturnType<typeof guestChannels> }>();
 /** Where an invited Owner's steers went, until the host's app says so. */
 const steered = new Map<string, Record<string, string>>();
 
 function guestShared(project: string) {
-  const of = state.joined;
-  if (!of || of.room !== project) return null;
+  const of = joinedProject(project);
+  if (!of) return null;
+  let guest = guests.get(project);
   if (guest?.of !== of) {
-    guest = { of, shared: guestChannels(of) };
+    guests.set(project, (guest = { of, shared: guestChannels(of) }));
     noteNames(project, guest.shared?.view);
   }
   return guest.shared;
@@ -106,8 +138,8 @@ export const hasChannels = (project: string) => !isGuestIn(project) || guestShar
 /** The panel for someone let in whose channels haven't come: they are on their way, or the project's
  *  Mac runs a Yoke too old to share them. A project on the server has no Mac to wait for. */
 export function missingChannels(project: string): HTMLElement | null {
-  const v = state.joined;
-  if (!v || v.room !== project || hasChannels(project)) return null;
+  const v = joinedProject(project);
+  if (!v || hasChannels(project)) return null;
   if (!v.admitted || v.server || shutOut(v) || v.not_let_in || v.other_account) return null;
   return h("nav", { class: "channels", "aria-label": "Channels" },
     h("div", { class: "channels-head" }, h("span", {}, "Channels")),
@@ -188,12 +220,22 @@ function known(project: string): ChannelsView | undefined {
   return mine ? { ...view, placed: { ...mine, ...view.placed } } : view;
 }
 
+/** The project's groups, as far as its channels were read: asking for them here would redraw a box
+ *  being written in. */
+export const groupsOf = (project: string): Channel[] => known(project)?.channels.filter((c) => c.people) ?? [];
+
 /** The project's channels; General alone until they are read. */
 export function channelsOf(project: string): ChannelsView {
   if (isGuestIn(project)) return known(project)!;
   const view = views.get(project);
   if (!view && !loading.has(project) && Date.now() - (asked.get(project) ?? -Infinity) >= RETRY_MS) void loadChannels(project);
   return view ?? ONLY_GENERAL;
+}
+
+/** Read the host's channels if they never were, so a message naming a group is known to name them in a
+ *  project they haven't opened yet. */
+export function haveChannels(project: string): void {
+  if (!isGuestIn(project) && !views.has(project) && !loading.has(project)) void loadChannels(project);
 }
 
 function loadChannels(project: string): Promise<void> {
@@ -235,9 +277,16 @@ export const currentChannel = (project: string): string => chosen.get(project) ?
 export const channelGone = (project: string, channel: string): boolean =>
   !(known(project) ?? ONLY_GENERAL).channels.some((c) => c.id === channel);
 
+/** The name of the channel on screen, by what was read already: none for someone whose panel lists no channels. */
+export const channelHere = (project: string): string | undefined =>
+  hasChannels(project) ? (known(project) ?? ONLY_GENERAL).channels.find((c) => c.id === currentChannel(project))?.name : undefined;
+
+/** What a channel gone before this launch is called: its name isn't kept. */
+const NAMELESS = "that channel";
+
 /** The name of a channel, as last read once it is gone. */
 export const channelName = (project: string, channel: string): string =>
-  known(project)?.channels.find((c) => c.id === channel)?.name ?? names.get(project)?.get(channel) ?? "that channel";
+  known(project)?.channels.find((c) => c.id === channel)?.name ?? names.get(project)?.get(channel) ?? NAMELESS;
 
 /** Whether the project's channels were read and this Mac never saw more than one, so there is nothing
  *  to choose. One left of several isn't that: the sketch may be from the one that went. An invited
@@ -245,7 +294,7 @@ export const channelName = (project: string, channel: string): string =>
 function oneChannel(project: string): boolean {
   if (everSeveral(project)) return false;
   if (!isGuestIn(project)) return views.get(project)?.channels.length === 1;
-  return state.joined?.room === project && (guestShared(project)?.view.channels.length ?? 1) === 1;
+  return !!joinedProject(project) && (guestShared(project)?.view.channels.length ?? 1) === 1;
 }
 
 /** The channel the message box's words are for, when Send has to wait for the person to choose
@@ -260,12 +309,12 @@ export function waitingWords(project: string): { channel: string; gone: boolean 
 }
 
 /** The channel Send asks about for a sketch whose own nobody knows, one kept before drafts had a
- *  channel or opened from the history: no channel has this id. */
+ *  channel or the history did: no channel has this id. */
 export const UNPLACED = "";
 
 /** Whether the message box holds such a sketch, and settling where it goes; told by the
  *  attachments, which own it, so a sketch taken out of the box stops being asked about. */
-let unplaced: { attached(project: string): boolean; place(project: string): void } = { attached: () => false, place: () => {} };
+let unplaced: { attached(project: string): boolean; place(project: string, channel: string): void } = { attached: () => false, place: () => {} };
 export const trackUnplaced = (t: typeof unplaced) => void (unplaced = t);
 
 /** Something in the message box was written in `channel`. */
@@ -289,10 +338,10 @@ function moveTo(project: string, channel: string) {
   turnTo(project, channel);
 }
 
-/** Open the thread under `root` in `channel` beside the list of threads, which stays. */
-export function openListed(project: string, channel: string, root: string) {
+/** Open the thread under `root` in `channel` beside the list of threads, which stays. `show`: the reply to bring into view. */
+export function openListed(project: string, channel: string, root: string, show?: string) {
   turnTo(project, channel);
-  setThread(project, root);
+  setThread(project, root, show);
   render();
 }
 
@@ -310,7 +359,7 @@ export function whereLine(project: string, was: { channel: string; gone: boolean
   const said = was.channel === UNPLACED
     ? "Yoke doesn’t know which channel this sketch was drawn in. Choose where your message goes:"
     : was.gone
-    ? `${name} is gone, or you’re not in it any more. ${words ? "Your message is still here and hasn’t been sent. Choose where it goes:" : "Choose another channel:"}`
+    ? `${name === NAMELESS ? "That channel" : name} is gone, or you’re not in it any more. ${words ? "Your message is still here and hasn’t been sent. Choose where it goes:" : "Choose another channel:"}`
     : `You wrote this message for ${name}. Choose where it goes:`;
   const channels = (known(project) ?? ONLY_GENERAL).channels.filter((c) => only === undefined || c.id === only);
   return h("div", { class: "words-for", role: "group", "aria-label": "Choose a channel" },
@@ -368,8 +417,8 @@ export const mentionChannels = {
       if (loading.has(project)) again.add(project);
       return loadChannels(project);
     }
-    const joined = await call<GuestView | null>("guest_view");
-    if (joined?.room === project && state.joined?.room === project) state.joined = joined;
+    const joined = await call<GuestView | null>("guest_view", { id: project });
+    if (joined?.room === project) state.joined = state.joined.map((v) => (v.room === project ? joined : v));
   },
 };
 
@@ -441,13 +490,14 @@ export function showChannel(project: string, channel: string) {
   render();
 }
 
-/** The person chose `channel`: the chat shows it, and what they are writing goes there. */
-export function choose(project: string, channel: string) {
+/** The person chose `channel`: the chat shows it, and the words kept under `words`, by default what
+ *  the message box holds, go there. */
+export function choose(project: string, channel: string, words = project) {
   if (channel !== currentChannel(project) || waitingWords(project)) leaving(project);
   closeThreadList();
   chosen.set(project, channel);
-  if (written.has(project)) written.set(project, [channel]);
-  unplaced.place(project);
+  if (written.has(words) || (words === project && unplaced.attached(project))) written.set(words, [channel]);
+  if (words === project) unplaced.place(project, channel);
   if (settings?.project === project && settings.channel !== channel) shutSettings();
   render();
 }
@@ -456,7 +506,12 @@ async function add(project: string) {
   if (!adding) return;
   const name = cleanChannelName(adding.draft);
   if (!name) {
-    adding = { ...adding, error: "Give the channel a name." };
+    adding = { ...adding, error: `Give the ${adding.group ? "group" : "channel"} a name.` };
+    render();
+    return;
+  }
+  if (adding.group && !adding.people.picked.length) {
+    adding = { ...adding, error: "Choose at least one person." };
     render();
     return;
   }
@@ -465,12 +520,12 @@ async function add(project: string) {
     const agents = chosenOf(form.agents);
     const people = chosenOf(form.people);
     const r = await call<{ channel: Channel; view: unknown }>("channel_add", { id: project, name, ...(agents ? { agents } : {}), ...(people ? { people } : {}) });
-    take(project, readChannels(r.view));
+    settle(project, readChannels(r.view));
     added.set(project, r.channel.id);
     moveTo(project, r.channel.id);
     adding = null;
   } catch (e) {
-    adding = { ...form, error: (e as UiError | null)?.message ?? "Couldn't add the channel." };
+    adding = { ...form, error: (e as UiError | null)?.message ?? `Couldn't add the ${form.group ? "group" : "channel"}.` };
   }
   render();
 }
@@ -483,16 +538,106 @@ function refused(project: string, channel: string, why: string) {
 }
 
 async function undo(project: string, channel: string) {
+  if (inUse(channel)) return;
+  goingOut.add(channel);
   problems.delete(project);
   delete settings?.error;
+  render();
   try {
-    take(project, readChannels(await call<unknown>("channel_remove", { id: project, channel })));
+    settle(project, readChannels(await call<unknown>("channel_remove", { id: project, channel })));
     added.delete(project);
     if (currentChannel(project) === channel) moveTo(project, GENERAL);
   } catch (e) {
-    refused(project, channel, (e as UiError | null)?.message ?? "Couldn't remove the channel.");
+    refused(project, channel, (e as UiError | null)?.message ?? "Couldn't remove it.");
+  } finally {
+    goingOut.delete(channel);
   }
   render();
+}
+
+/** Remove `channel` from its settings: the backend refuses once anything was sent in it. Not while who
+ *  is in it is being changed, or Undo could let back in someone just taken out. */
+async function removeChannel(project: string, channel: Channel) {
+  if (inUse(channel.id)) return;
+  goingOut.add(channel.id);
+  problems.delete(project);
+  if (settings) delete settings.error;
+  render();
+  try {
+    // From its server when the project moved to one: another Owner may have changed who is in it.
+    const latest = readChannels(await call<unknown>("channels_latest", { id: project, channel: channel.id }));
+    settle(project, latest);
+    const now = latest?.channels.find((c) => c.id === channel.id);
+    if (latest && !now) {
+      if (currentChannel(project) === channel.id) moveTo(project, GENERAL);
+      problems.set(project, `${channel.name} was already removed.`);
+      return;
+    }
+    const answer = await call<{ removed: Channel }>("channel_remove", { id: project, channel: channel.id });
+    // As it was when it was removed: someone else may have changed it since the button was drawn.
+    keepRemoved(project, answer.removed);
+    settle(project, readChannels(answer));
+    if (added.get(project) === channel.id) added.delete(project);
+    if (currentChannel(project) === channel.id) moveTo(project, GENERAL);
+  } catch (e) {
+    const why = (e as UiError | null)?.message ?? "Couldn't remove it.";
+    if (settings?.project === project && settings.channel === channel.id) settings.error = why;
+    else problems.set(project, `${channel.name}: ${why}`);
+  } finally {
+    goingOut.delete(channel.id);
+    render();
+  }
+}
+
+/** Undo of `removeChannel`: add it again as it was. It gets a new id, which the words written
+ *  for it follow; a sketch drawn for it asks where it goes. */
+async function putBack(project: string, was: Channel) {
+  if (!removed.get(project)?.includes(was)) return;
+  problems.delete(project);
+  forgetRemoved(project, was);
+  render();
+  try {
+    const r = await call<{ channel: Channel; view: unknown }>("channel_add", { id: project, name: was.name, ...(was.agents ? { agents: was.agents } : {}), ...(was.people ? { people: was.people } : {}), back: was.joined ? { joined: was.joined } : {} });
+    settle(project, readChannels(r.view));
+    for (const [box, words] of written) if (box === project || box.startsWith(parked(project, ""))) written.set(box, words.map((c) => (c === was.id ? r.channel.id : c)));
+    moveTo(project, r.channel.id);
+  } catch (e) {
+    keepRemoved(project, was);
+    problems.set(project, (e as UiError | null)?.message ?? "Couldn't add it back.");
+  }
+  render();
+}
+
+/** Under the list it was in, Channels or Groups, after a channel was removed from its settings. */
+function removedLine(project: string, was: Channel): HTMLElement | null {
+  const there = channelsOf(project).channels.find((c) => c.id === was.id || c.name.toLowerCase() === was.name.toLowerCase());
+  if (there) {
+    // Itself, from a read begun before it was removed: the next read takes it out again. Another of
+    // its name was added since, so there is nothing left to undo.
+    if (there.id !== was.id) forgetRemoved(project, was);
+    return null;
+  }
+  return !isGuestIn(project) ? h("p", { class: "channel-removed", role: "status" }, `Removed ${was.name}. `, button("Undo", () => void putBack(project, was), "link")) : null;
+}
+
+/** The end of a channel's settings: Remove while it has no message, delivered or waiting, else why it stays. */
+function removePart(project: string, channel: Channel): HTMLElement {
+  if (Object.values(channelsOf(project).placed).includes(channel.id)) return h("p", { class: "channel-note channel-stays" }, `Messages were sent in ${channel.name}, so it stays.`);
+  if (heldIn(project, channel.id)) return h("p", { class: "channel-note channel-stays" }, `A message sent in ${channel.name} is waiting in your Inbox, so it stays for now.`);
+  const going = goingOut.has(channel.id);
+  const b = button(going ? "Removing…" : channel.people ? "Remove group" : "Remove channel", () => void removeChannel(project, channel), "btn channel-remove");
+  b.disabled = inUse(channel.id);
+  return h("div", { class: "channel-remove-part" }, b, h("p", { class: "channel-note" }, "No message has arrived in it yet, so it can be removed."));
+}
+
+/** The name the host gave the thread under message `root`, as far as this person may see it. */
+export const threadNamed = (project: string, root: string): string => known(project)?.threads?.[root] ?? "";
+
+/** Name the thread under `root` (blank: as its answers name it). The name the host had given it before, which `undo` sets back. */
+export async function renameThread(project: string, root: string, name: string, undo: boolean): Promise<string> {
+  const r = await call<{ view: unknown; before?: string | null }>("thread_rename", { id: project, message: root, name, undo });
+  take(project, readChannels(r.view));
+  return r.before ?? "";
 }
 
 /** The same choice: both every one, or the same ids in any order. */
@@ -502,13 +647,17 @@ const same = (a: readonly string[] | null, b: readonly string[] | null) => (a ==
  *  change goes `into` its others, which it offers as one Undo once it has finished, and a refusal is
  *  the save's to show. With no `into` it sets back the last change, which has no Undo of its own. */
 async function setPart(project: string, channel: string, part: Part, list: string[] | null, into?: Change): Promise<string | null> {
+  // Its controls are off by now; Undo of the removal brings back the channel as last read.
+  if (goingOut.has(channel)) return "The channel is being removed.";
   problems.delete(project);
   const now = views.get(project)?.channels.find((c) => c.id === channel)?.[part] ?? null;
   // Nothing to change: no log line, and the last real change keeps its Undo.
   if (into && same(now, list)) return null;
+  change(channel, 1);
+  render();
   try {
-    const r = await call<{ view: unknown; before?: string[] | null }>(part === "agents" ? "channel_agents" : "channel_people", { id: project, channel, ...(list ? { [part]: list } : {}) });
-    take(project, readChannels(r.view));
+    const r = await call<{ view: unknown; before?: string[] | null }>(part === "agents" ? "channel_agents" : "channel_people", { id: project, channel, ...(list ? { [part]: list } : {}) }).finally(() => change(channel, -1));
+    settle(project, readChannels(r.view));
     // Made private on the project's server, it stays so: there is no way back to offer.
     const stays = part === "people" && !r.before && !!list && moved(project);
     if (stays) changed.delete(project);
@@ -554,8 +703,8 @@ async function setJoined(project: string, c: Channel, join: boolean) {
   try {
     await call("guest_channel_join", { id: project, channel: c.id, join });
     // Done either way: a view that can't be read now comes with the next change.
-    const view = await call<GuestView | null>("guest_view").catch(() => null);
-    if (view?.room === project && state.joined?.room === project) state.joined = view;
+    const view = await call<GuestView | null>("guest_view", { id: project }).catch(() => null);
+    if (view?.room === project) state.joined = state.joined.map((v) => (v.room === project ? view : v));
   } catch (e) {
     problems.set(project, `${c.name}: ${(e as UiError | null)?.message ?? (join ? "Couldn't join the channel." : "Couldn't leave the channel.")}`);
   } finally {
@@ -581,13 +730,17 @@ function leaveButton(project: string, c: Channel): HTMLElement {
   return b;
 }
 
+/** A pinned message: its words, the channel it is in and how its thread draws it (`show`). */
+export interface PinnedMessage { id: string; channel: string; about: string; show: string; hostOnly: boolean }
+
 /** The panel, left of the thread. `turns` and `waiting` (ids of messages waiting on the person)
  *  mark each channel that holds one, so none of them is out of sight; `mentioned` (ids of
  *  messages that @-mention the person, not opened yet) gives each such channel a blue count. `cooks`
  *  are the agents a channel can hold, and `people` those admitted to the project's room, whom it
  *  can be for. `unreadThreads` counts the threads they are in with new replies. An invited person
- *  joins and leaves the public ones: adding a channel and changing one are the host's. */
-export function channelsPanel(p: Project, turns: readonly { id: string }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = [], mentioned: ReadonlySet<string> = new Set(), unreadThreads = 0): HTMLElement {
+ *  joins and leaves the public ones: adding a channel or group and changing one are the host's.
+ *  `newChat` opens New chat, for someone who can start one. `pins` are the messages they pinned. */
+export function channelsPanel(p: Project, turns: readonly { id: string }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = [], mentioned: ReadonlySet<string> = new Set(), unreadThreads = 0, newChat?: () => void, pins: readonly PinnedMessage[] = []): HTMLElement {
   const view = channelsOf(p.id);
   const invited = isGuestIn(p.id);
   if (invited) people = guestShared(p.id)?.people ?? [];
@@ -601,23 +754,28 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
   const roster = !!status && typeof status === "object" && "agents" in status;
   offered.set(p.id, { cooks, people });
   if (settings?.project === p.id && !view.channels.some((c) => c.id === settings!.channel)) shutSettings();
-  const rows = view.channels.map((c) => {
+  const draw = (c: Channel) => {
     const n = c.id === current ? 0 : counts.get(c.id) ?? 0;
     // The open channel's too: with Yoke in the back, or scrolled away from them, they aren't read yet.
     const m = mentions.get(c.id) ?? 0;
     const only = channelAgentsLine(c, cooks);
     const whom = channelPeopleLine(c, people);
     const row = button(
-      [h("span", { class: "channel-hash", "aria-hidden": "true" }, "#"), h("span", { class: "channel-name", "data-name": c.name }, c.name), whom ? h("span", { class: "channel-people" }, whom.short) : null, only ? h("span", { class: "channel-agents" }, only) : null, n ? h("span", { class: "channel-waiting", title: `${n} waiting on you` }, String(n)) : null, m ? channelMentions(m) : null],
-      () => choose(p.id, c.id),
+      [h("span", { class: "channel-hash", "aria-hidden": "true" }, c.people ? icon(Users, 13) : "#"), h("span", { class: "channel-name", "data-name": c.name }, c.name), whom ? h("span", { class: "channel-people" }, whom.short) : null, only ? h("span", { class: "channel-agents" }, only) : null, n ? h("span", { class: "channel-waiting", title: `${n} waiting on you` }, String(n)) : null, m ? channelMentions(m) : null],
+      () => {
+        // The message box is the open thread's while there is one: a click here is to write in the channel.
+        dropThread();
+        // The channel's own words go along. A reply being written in the thread stays with the thread.
+        choose(p.id, c.id, heldAt(p.id, ""));
+        opened(p.id);
+      },
       c.id === current ? "channel-row current" : "channel-row",
     );
     row.dataset.channel = c.id;
     const titles = [whom ? (invited ? `Only ${whom.full} can read what's said here.` : `Meant for ${whom.full}. ${ONLY_THEM}`) : "", only ? `Only ${only} can be asked here.` : ""].filter(Boolean);
     if (titles.length) row.title = titles.join(" ");
     if (c.id === current) row.setAttribute("aria-current", "true");
-    // The relay carries no ask of a Viewer's, who can read every public channel anyway.
-    const mine = invited && state.joined?.access !== "viewer" ? joinedIn(c, state.joined?.member ?? "") : null;
+    const mine = invited ? joinedIn(c, joinedProject(p.id)?.member ?? "") : null;
     const leave = mine && c.id === current ? leaveButton(p.id, c) : null;
     const gear = !invited && c.id === current && c.id !== GENERAL ? button([icon(Settings)], () => openChannelSettings(p.id, c.id), "channel-settings") : null;
     if (gear) {
@@ -631,24 +789,56 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
     const gone = roster ? channelGoneLine(c, cooks) : null;
     // The host's rows all keep the gear's place at their end, so opening one moves nothing.
     return h("li", {}, h("div", { class: invited ? "channel-row-line" : "channel-row-line with-gear" }, row, beside), gone ? h("p", { class: "channel-note channel-gone" }, gone) : null, old ? h("p", { class: "channel-note channel-old" }, old) : null, leave ? h("div", { class: "channel-row-actions" }, leave) : null);
-  });
-  const open = adding?.project === p.id;
-  const form = open ? addForm(p, cooks, people) : null;
-  const plus = button("+", () => {
-    adding = open ? null : { project: p.id, draft: "", agents: { ...EVERY }, people: { ...EVERY } };
-    render();
-  }, "channel-add");
-  plus.title = "Add a channel";
-  plus.setAttribute("aria-label", "Add a channel");
-  plus.setAttribute("aria-expanded", String(open));
-  return h("nav", { class: "channels", "aria-label": "Channels" },
+  };
+  const [groups, rest] = [view.channels.filter((c) => c.people), view.channels.filter((c) => !c.people)];
+  const section = (group: boolean) => {
+    const open = adding?.project === p.id && adding.group === group;
+    // In words, under the list: a bare + beside General read as the way to write a message there.
+    const plus = button([h("span", { class: "channel-add-sign", "aria-hidden": "true" }, "+"), group ? "New group" : "New channel"], () => {
+      adding = open ? null : { project: p.id, group, draft: "", agents: { ...EVERY }, people: group ? { every: false, picked: [] } : { ...EVERY } };
+      render();
+    }, group ? "group-add" : "channel-add");
+    plus.setAttribute("aria-expanded", String(open));
+    return [
+      h("div", { class: "channels-head" }, h("span", {}, group ? "Groups" : "Channels")),
+      h("ul", {}, ...(group ? groups : rest).map(draw)),
+      invited ? null : plus,
+      open ? addForm(p, cooks, people) : null,
+      ...(removed.get(p.id) ?? []).filter((was) => !!was.people === group).map((was) => removedLine(p.id, was)),
+    ];
+  };
+  const compose = newChat ? focusKeyed(button([icon(SquarePen, 14), "New chat"], newChat, "new-chat"), `new-chat:${p.id}`) : null;
+  const nav = h("nav", { class: "channels", "aria-label": "Channels" },
+    compose,
     threadsRow(p.id, listed, unreadThreads),
+    pinSection(p.id, pins),
+    invited && !groups.length ? null : h("section", { class: "group-list", "aria-label": "Groups" }, ...section(true)),
     dmSection(p.id),
-    h("div", { class: "channels-head" }, h("span", {}, "Channels"), invited ? null : plus),
-    h("ul", {}, ...rows),
-    form,
+    ...section(false),
     problems.has(p.id) ? h("p", { class: "channel-error", role: "alert" }, problems.get(p.id)!) : null,
   );
+  nav.addEventListener("wheel", turnSideways, { passive: false });
+  return nav;
+}
+
+/** On one line the list scrolls only sideways and shows no scrollbar, so a mouse whose wheel only
+ *  turns up and down moves it along. At either end the wheel is left alone. */
+export function turnSideways(e: WheelEvent) {
+  const list = e.currentTarget as HTMLElement;
+  if (e.deltaX || !e.deltaY || e.ctrlKey || list.scrollWidth <= list.clientWidth || list.scrollHeight > list.clientHeight + 1) return;
+  const from = list.scrollLeft;
+  list.scrollLeft += e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1);
+  if (list.scrollLeft !== from) e.preventDefault();
+}
+
+/** Take the open marks off the gear and the conversation's row in `view` unless `shown`, the panel
+ *  that has the column on the right, is theirs: either can be open under another panel. */
+export function markOnlyShown(view: HTMLElement, shown: string | undefined) {
+  if (shown !== "channel-settings") view.querySelector(".channel-settings")?.setAttribute("aria-expanded", "false");
+  if (shown !== "dm") for (const row of view.querySelectorAll(".dm-row[aria-current]")) {
+    row.classList.remove("current");
+    row.removeAttribute("aria-current");
+  }
 }
 
 /** Above everything, the way to the threads the person is in, in every channel. */
@@ -658,12 +848,34 @@ function threadsRow(project: string, listed: boolean, unread: number): HTMLEleme
     [icon(ThreadIcon, 14), h("span", { class: "threads-name" }, "Threads"), unread ? h("span", { class: "threads-unread", role: "img", title: said, "aria-label": said }, unread > 99 ? "99+" : String(unread)) : null],
     () => {
       listThreads(project);
+      // None of this project's channels is on screen now, so neither are its settings.
+      if (settings?.project === project) shutSettings();
       render();
     },
     listed ? "threads-row current" : "threads-row",
   ), `threads:${project}`);
   if (listed) row.setAttribute("aria-current", "true");
   return row;
+}
+
+/** The messages the person pinned, in every channel; each opens its thread. */
+function pinSection(project: string, pins: readonly PinnedMessage[]): HTMLElement | null {
+  // Until the channels are read, every message looks to be in General and would open there.
+  if (!pins.length || (!known(project) && loading.has(project))) return null;
+  return h("section", { class: "dm-list pin-list", "aria-label": "Pinned" },
+    h("div", { class: "channels-head" }, h("span", {}, "Pinned")),
+    h("ul", {}, ...pins.map((m) => {
+      const current = openThread(project)?.root === m.id;
+      const row = focusKeyed(button(
+        [h("span", { class: "channel-hash", "aria-hidden": "true" }, icon(Pin, 13)), h("span", { class: "threads-name" }, m.about)],
+        () => openListed(project, m.channel, m.id, m.show),
+        current ? "channel-row pin-row current" : "channel-row pin-row",
+      ), `pin:${project}|${m.id}`);
+      row.title = `${m.about}\n#${channelName(project, m.channel)}`;
+      if (m.hostOnly) row.setAttribute(HOST_ONLY, "");
+      if (current) row.setAttribute("aria-current", "true");
+      return h("li", {}, row);
+    })));
 }
 
 /** This project's direct-message conversations, above its channels; each opens beside the chat. */
@@ -720,12 +932,17 @@ function picker(cls: string, legend: string, everyLabel: string | null, everyCla
 /** Said beside every choice of people: the room seals such a channel for its people alone. */
 const ONLY_THEM = "From now on, only you and the people chosen can read what's said here.";
 
+/** Said when making a group. Its agents can be changed in its settings. */
+const GROUP_NOTE = "Only you, the people chosen and the project's agents can read what's said here.";
+
 const STAYS = "Once it's only for the people chosen, it can't be opened to everyone again.";
 
 const OLD_YOKE = "Anyone marked “needs newest Yoke” can't read this channel until they open this project in the newest Yoke for Mac.";
 
 function addForm(p: Project, cooks: Cooks, people: People): HTMLElement {
-  const input = h("input", { type: "text", class: "channel-input", placeholder: "Channel name", maxlength: "40", "aria-label": "Channel name" }) as HTMLInputElement;
+  const group = !!adding?.group;
+  const named = group ? "Group name" : "Channel name";
+  const input = h("input", { type: "text", class: "channel-input", placeholder: named, maxlength: "40", "aria-label": named }) as HTMLInputElement;
   input.value = adding?.draft ?? "";
   input.addEventListener("input", () => {
     if (adding) adding.draft = input.value;
@@ -736,8 +953,9 @@ function addForm(p: Project, cooks: Cooks, people: People): HTMLElement {
       render();
     }
   });
-  const agents = adding && cooks.length ? picker("channel-agents-choice", "Agents in it", "Every agent", "channel-every", "channel-agent", cooks.map((c) => ({ id: c.name, label: c.label })), adding.agents) : null;
-  const whom = adding && people.length ? picker("channel-people-choice", "People in it", "Everyone in the project", "channel-everyone", "channel-person", people, adding.people, moved(p.id) ? `${ONLY_THEM} ${STAYS}` : ONLY_THEM) : null;
+  const agents = adding && !group && cooks.length ? picker("channel-agents-choice", "Agents in it", "Every agent", "channel-every", "channel-agent", cooks.map((c) => ({ id: c.name, label: c.label })), adding.agents) : null;
+  const whom = adding && people.length ? picker("channel-people-choice", "People in it", group ? null : "Everyone in the project", "channel-everyone", "channel-person", people, adding.people, group ? (moved(p.id) ? `${GROUP_NOTE} ${STAYS}` : GROUP_NOTE) : moved(p.id) ? `${ONLY_THEM} ${STAYS}` : ONLY_THEM)
+    : group ? h("p", { class: "channel-note" }, "Invite people to the project first: a group is for some of them.") : null;
   const form = h("form", { class: "channel-form" }, input, agents, whom, button("Add", () => void add(p.id), "btn primary"),
     adding?.error ? h("p", { class: "channel-error", role: "alert" }, adding.error) : null);
   form.addEventListener("submit", (e) => {
@@ -755,7 +973,7 @@ function addForm(p: Project, cooks: Cooks, people: People): HTMLElement {
 export function openChannelSettings(project: string, channel: string) {
   const c = channelsOf(project).channels.find((x) => x.id === channel);
   if (!c) return;
-  const behind = settings?.project === project && settings.channel === channel && !settingsInFront(project);
+  const behind = settings?.project === project && settings.channel === channel && (!settingsInFront(project) || settingsUnderTask());
   if (!behind) settings = { project, channel, agents: pickOf(c.agents), people: pickOf(c.people), opened: { agents: c.agents ?? null, people: c.people ?? null } };
   putSettingsInFront(project);
   moveTo(project, channel);
@@ -775,6 +993,7 @@ export function dropChannelSettings() {
 /** What a public and a private channel are, said beside the switch. */
 export const PUBLIC_NOTE = "Everyone in the project can see this channel and read what's said here.";
 export const PRIVATE_NOTE = "Only the people chosen here, and you, can see this channel. No one else is shown it.";
+const UNSURE_NOTE = "Yoke can't tell who some earlier messages here were for. Any it hadn't shared yet go only to people who were in this channel each time it may have been private, or to no one.";
 
 /** The open channel's settings, on the right of the chat: Public or Private first, who a private
  *  one is for, and which agents it holds. Changes go when Save is pressed. */
@@ -790,6 +1009,7 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
     shutSettings();
     return null;
   }
+  if (settingsUnderTask()) return null;
   const { cooks, people } = offered.get(p.id) ?? { cooks: [], people: [] };
   const isPrivate = !now.people.every;
   const there = moved(p.id);
@@ -808,12 +1028,13 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
   const access = h("fieldset", { class: "channel-access" },
     h("legend", {}, "Who can see it"),
     h("div", { class: "channel-access-switch", role: "group" }, side("public", "Public", Hash, there && channel.people ? STAYS : null), side("private", "Private", Lock, !people.length && !isPrivate ? "Invite people to the project first: a private channel is for some of them." : null)),
-    h("p", { class: "channel-note" }, isPrivate ? (there && !channel.people ? `${PRIVATE_NOTE} ${STAYS}` : PRIVATE_NOTE) : PUBLIC_NOTE));
+    h("p", { class: "channel-note" }, isPrivate ? (there && !channel.people ? `${PRIVATE_NOTE} ${STAYS}` : PRIVATE_NOTE) : PUBLIC_NOTE),
+    views.get(p.id)?.unsure?.includes(channel.id) ? h("p", { class: "channel-note channel-unsure" }, UNSURE_NOTE) : null);
   const whom = isPrivate ? picker("channel-people-choice", "People in it", null, "channel-everyone", "channel-person", people, now.people) : null;
   const agentItems: Item[] = [...cooks.map((c) => ({ id: c.name, label: c.label })), ...goneAgents({ agents: channel.agents }, cooks).map((a) => ({ id: a, label: a, gone: true }))];
   const agents = agentItems.length || channel.agents ? picker("channel-agents-choice", "Agents in it", "Every agent", "channel-every", "channel-agent", agentItems, now.agents) : null;
   const save = async () => {
-    if (now.saving) return;
+    if (now.saving || goingOut.has(now.channel)) return;
     now.saving = true;
     saving.add(now);
     delete now.error;
@@ -856,19 +1077,21 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
     e.preventDefault();
     void save();
   });
-  const panel = sidePanel({ name: "channel-settings", label: `${channel.name} settings`, kicker: "Channel settings", icon: channel.people ? Lock : Hash, title: channel.name, onClose: closeChannelSettings }, form);
+  form.append(removePart(p.id, channel));
+  if (goingOut.has(channel.id)) for (const b of form.querySelectorAll<HTMLButtonElement>(".channel-settings-actions button")) b.disabled = true;
+  const panel = sidePanel({ name: "channel-settings", label: `${channel.name} settings`, kicker: channel.people ? "Group settings" : "Channel settings", icon: channel.people ? Users : Hash, title: channel.name, onClose: closeChannelSettings }, form);
   panel.classList.add("channel-settings-panel");
   return panel;
 }
 
 /** Undo of what was last done to `channel`: its last change, or adding it while nothing is said in
- *  it. Not during a settings save: Undo would mix its changes with the save's, which brings its own. */
+ *  it. Not while it is being removed, nor during a settings save: Undo would mix its changes with the save's, which brings its own. */
 function settingsUndo(project: string, channel: string): HTMLElement | null {
-  if ([...saving].some((s) => s.project === project)) return null;
+  if (goingOut.has(channel) || [...saving].some((s) => s.project === project)) return null;
   const last = changed.get(project);
   const undos = [
     last?.channel === channel ? button("Undo change", () => void undoChange(project, last), ["link", ...last.parts.map((x) => `channel-${x.part}-undo`)].join(" ")) : null,
-    added.get(project) === channel && !Object.values(channelsOf(project).placed).includes(channel) ? button("Undo adding it", () => void undo(project, channel), "link channel-undo") : null,
+    added.get(project) === channel && !Object.values(channelsOf(project).placed).includes(channel) && !heldIn(project, channel) && !inUse(channel) ? button("Undo adding it", () => void undo(project, channel), "link channel-undo") : null,
   ].filter((x) => x !== null);
   return undos.length ? h("div", { class: "channel-settings-undo" }, ...undos) : null;
 }

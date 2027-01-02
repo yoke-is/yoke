@@ -1,5 +1,6 @@
-// Headless check: opening another project's task from the Inbox names that project over its Board and
-// its chat, in a wide and a narrow window, and Back to Inbox returns to the same search and scroll.
+// Headless check: another project's task opens over the Inbox, and a link in it that leaves the Inbox
+// names that project over its chat, in a wide and a narrow window; Back to Inbox returns to the same
+// search and scroll.
 //   python3 scripts/check-ui.py -- node dev/inboxArrival.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -16,7 +17,7 @@ try {
     await page.addInitScript(() => localStorage.setItem('yoke-mock-thread-01SEEDSHARED', JSON.stringify([
       { type: 'sent', id: 'a', at: Date.now() - 3_600_000, to: '01SEEDSHARED', label: 'Concierge', text: 'Can we ship the pricing page this week?' },
     ])));
-    await page.goto(`${process.env.YOKE_MOCK_URL}?shared&drodio=needs&needs=30&signedin=1&silent=1&update=none`);
+    await page.goto(`${process.env.YOKE_MOCK_URL}?shared&orchard=needs&needs=30&signedin=1&silent=1&update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     // A project's tasks are read once it has been opened (or a minute after launch): open the other, then the first.
     await page.evaluate(async () => {
@@ -27,7 +28,7 @@ try {
     });
     await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
     const list = page.locator('main.inbox');
-    const theirs = list.locator("section[aria-label='Tasks that need you'] .inbox-item").filter({ has: page.locator('.inbox-project', { hasText: /^DROdio$/ }) }).first();
+    const theirs = list.locator("section[aria-label='Tasks that need you'] .inbox-item").filter({ has: page.locator('.inbox-project', { hasText: /^Orchard$/ }) }).first();
     await theirs.waitFor();
     const bar = page.locator('.inbox-arrival');
 
@@ -40,21 +41,20 @@ try {
     });
     await page.screenshot({ path: `${out}/${width}-1-inbox${tag}.png` });
     await theirs.click();
-    await page.locator('main.board').waitFor();
-    // The card opens once the Board has read its tasks.
     await page.locator('.drawer').first().waitFor();
     await page.screenshot({ path: `${out}/${width}-2-task${tag}.png` });
     if (tag === '-before') { await page.close(); continue; }
     assert.ok(top > 100, `the Inbox was scrolled (${top})`);
-    assert.equal(await bar.locator('strong').textContent(), 'DROdio');
+    assert.equal(await list.count(), 1, 'the task is over the Inbox');
+    assert.equal(await bar.count(), 0);
+    await page.locator('.drawer button.refer').click();
+    await page.locator('main.chat').waitFor();
+    assert.equal(await bar.locator('strong').textContent(), 'Orchard');
     const seen = await bar.locator('strong').evaluate((el) => {
       const r = el.getBoundingClientRect();
       return { shown: el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)), size: parseFloat(getComputedStyle(el).fontSize) };
     });
     assert.deepEqual(seen, { shown: true, size: 20 }, 'the name is on top, in large type');
-    await page.getByRole('button', { name: 'Discuss', exact: true }).click();
-    await page.locator('main.chat').waitFor();
-    assert.equal(await bar.locator('strong').textContent(), 'DROdio', 'it stays over the chat');
     await page.screenshot({ path: `${out}/${width}-3-chat${tag}.png` });
     await page.locator('main.chat [data-msg="a"]').waitFor();
     // A thread opens over the chat's right, under the strip, so Back stays in reach.
@@ -82,18 +82,20 @@ try {
     await page.screenshot({ path: `${out}/${width}-4-back${tag}.png` });
 
     // Searched: leaving the Inbox ends its search, and Back brings it back.
-    await list.getByRole('searchbox').fill('DROdio');
+    await list.getByRole('searchbox').fill('Orchard');
     const rows = await list.locator('.inbox-item').count();
     await theirs.click();
+    await page.locator('.drawer button.refer').click();
     await bar.waitFor();
     await bar.getByRole('button', { name: 'Back to Inbox' }).click();
-    assert.equal(await list.getByRole('searchbox').inputValue(), 'DROdio');
+    assert.equal(await list.getByRole('searchbox').inputValue(), 'Orchard');
     assert.equal(await list.locator('.inbox-item').count(), rows);
     await list.getByRole('searchbox').fill('');
 
     // An item in the project that was already open says nothing.
     await list.locator("section[aria-label='Tasks that need you'] .inbox-item").filter({ has: page.locator('.inbox-project', { hasText: /^Yoke$/ }) }).first().click();
-    await page.locator('main.board').waitFor();
+    await page.locator('.drawer button.refer').click();
+    await page.locator('main.chat').waitFor();
     assert.equal(await bar.count(), 0, 'no strip for the project already open');
 
     // A project's own row opens it on whatever view was up: the strip has its row over each of them.
@@ -104,7 +106,7 @@ try {
         app.setView(v);
         app.setMode({ kind: 'inbox' });
       }, view);
-      await list.locator("section[aria-label='Projects that need you'] .inbox-item").filter({ hasText: /DROdio/ }).click();
+      await list.locator("section[aria-label='Projects that need you'] .inbox-item").filter({ hasText: /Orchard/ }).click();
       await bar.waitFor();
       const at = await page.evaluate(() => {
         const box = (s) => document.querySelector(s).getBoundingClientRect();
@@ -126,12 +128,11 @@ try {
       await (await import('/src/components/hands.ts')).refreshHands(true);
     });
     const only = list.locator("section[aria-label='Only you can do']");
-    await only.locator('.needs-toggle').click();
     await only.locator('[data-hands-id="token"] .pill-open').first().click();
-    await page.locator('main.board').waitFor();
-    assert.equal(await bar.locator('strong').textContent(), 'DROdio', 'Only you can do names it too');
-    await bar.getByRole('button', { name: 'Back to Inbox' }).click();
-    await only.waitFor();
+    await page.locator('.drawer[data-card="dro-2"]').waitFor();
+    assert.equal(await only.count(), 1, 'Only you can do opens it over the Inbox too');
+    await page.keyboard.press('Escape');
+    await page.locator('.drawer').waitFor({ state: 'detached' });
     assert.equal(await page.evaluate(async () => (await import('/src/app.ts')).state.selected), '01SEEDLOCAL');
     assert.deepEqual(errors, []);
     await page.close();

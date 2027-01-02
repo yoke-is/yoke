@@ -2,10 +2,12 @@ import { readableEvents } from './channels';
 import fixture from '../../test-fixtures/guest-channels.json';
 import { afterEach, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
+import { channelOf } from '../channelsLogic';
 import { SEALED_KEPT } from './channels';
 import { encode, open, parseKey, seal } from './seal';
 import { BrowserStore } from './store';
 import { createGuestBridge } from './tauri';
+import { LONGEST_TO, toPeople } from './channels';
 
 /** No test here reaches the real server: opening a project asks it for the project list. */
 const fetch = (async () => { throw new Error('offline'); }) as typeof globalThis.fetch;
@@ -13,6 +15,8 @@ const fetch = (async () => { throw new Error('offline'); }) as typeof globalThis
 const room = 'a'.repeat(32), relay = 'https://yoke.is', person = 'sam', { host, member } = fixture;
 const key = new Uint8Array(32).fill(7);
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+/** What a message written in a private channel says of when that was. */
+const noted = expect.stringMatching(/^channel_people:[0-9a-f]{16}$/);
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const done of cleanups.splice(0)) done(); });
 
@@ -60,6 +64,24 @@ it('shows the channels and the thread the Mac app shows for the same frames', as
   expect((await g.thread())[1]).not.toHaveProperty('channel');
 });
 
+it("shows an agent's post in the channel it names, in General when it names none, and not at all once they can't read that channel", async () => {
+  const g = await joined();
+  await play(g, 1);
+  const post = (id: string, more = {}) => ({ type: 'posted', id, at: 1, file: `${id}.md`, text: id, ...more });
+  g.frame('event', 'e6', post('p-launch', { channel: 'c-launch' }));
+  g.frame('channel', 'e7', post('p-plans'), parseKey(step(1).frames[1].key!)!);
+  g.frame('event', 'e8', post('p-general'));
+  await g.settled();
+  const posts = async () => {
+    const { channels } = await g.view(), thread = await g.thread();
+    return Object.fromEntries(thread.filter(e => e.type === 'posted').map(e => [e.id, channelOf(e as { id: string }, channels)]));
+  };
+  expect(await posts()).toEqual({ 'p-launch': 'c-launch', 'p-plans': 'c-plans', 'p-general': 'general' });
+  // Out of Plans: a post there is left out as a message there is, rather than shown in General.
+  await play(g, 2);
+  expect(await posts()).toEqual({ 'p-launch': 'c-launch', 'p-general': 'general' });
+});
+
 it('sends a message in the channel it names, and refuses one they were not told of', async () => {
   const g = await joined();
   await play(g, 0); await play(g, 1);
@@ -68,7 +90,7 @@ it('sends a message in the channel it names, and refuses one they were not told 
   await send('plans', { channel: 'c-plans', cook: 'app' });
   await send('to all', { channel: 'general' });
   const bodies = g.sent.filter(f => f.type === 'send').map(f => JSON.parse(new TextDecoder().decode(open(key, 'guest', 'send', room, f.body).plain)));
-  expect(bodies).toEqual([{ text: 'for launch', channel: 'c-launch' }, { text: 'plans', cook: 'app', channel: 'c-plans' }, { text: 'to all' }]);
+  expect(bodies).toEqual([{ text: 'for launch', channel: 'c-launch' }, { text: 'plans', cook: 'app', channel: 'c-plans', to: noted }, { text: 'to all' }]);
   expect((await g.view()).outbox.map((p: any) => p.channel)).toEqual(['c-launch', 'c-plans', undefined]);
   await expect(send('hi', { channel: 'c-hiring' })).rejects.toThrow('That channel is gone');
   for (const cook of [undefined, 'sous', 'rev']) await expect(send('hi', { channel: 'c-plans', cook })).rejects.toThrow('Only @app can be asked in Plans.');
@@ -81,6 +103,63 @@ it('sends a message in the channel it names, and refuses one they were not told 
   const now = await g.view();
   expect(now.outbox.map((p: any) => p.text)).toEqual(['for launch', 'to all']);
   expect(now.channels.placed.s9).toBe('c-plans');
+});
+
+it('tells which private time a message is of as the Mac app does', () => {
+  // The same key and words as in guest.rs.
+  const key = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=';
+  const record = { shared: { channels: [{ id: 'c1', name: 'Plans', at: 0, people: ['m1'] }, { id: 'c2', name: 'Open', at: 0 }], names: {}, placed: {} }, channel_keys: { c1: ['older', key] } } as any;
+  expect(toPeople(record, 'c1', true)).toBe('channel_people:905f28def18eaac0');
+  expect(LONGEST_TO).toHaveLength(toPeople(record, 'c1', true)!.length);
+  expect(toPeople(record, 'c1')).toBe('channel_people');
+  expect([toPeople(record, 'c2', true), toPeople(record, undefined, true)]).toEqual([undefined, undefined]);
+});
+
+it('counts what it says of a private channel in the size of a message', async () => {
+  const g = await joined();
+  await play(g, 1);
+  // Fits only without it.
+  const text = 'x'.repeat(196_540 - JSON.stringify({ text: '', channel: 'c-plans' }).length);
+  await expect(g.bridge.invoke('chat_send', { id: room, text, channel: 'c-plans' })).rejects.toThrow('too long to send');
+  expect((await g.store.rooms(person))[0].outbox ?? []).toEqual([]);
+});
+
+it('says a message was written in a private channel, though it goes after the channel is opened', async () => {
+  const g = await joined();
+  await play(g, 1);
+  const bodies = () => g.sent.filter(f => f.type === 'send').map(f => JSON.parse(new TextDecoder().decode(open(key, 'guest', 'send', room, f.body).plain)));
+  const opened = structuredClone(step(1).frames[0].plain) as any;
+  delete opened.shared.channels.find((c: any) => c.id === 'c-plans').people;
+  g.sockets.at(-1).onclose({ code: 1006, reason: '' });
+  await vi.waitFor(async () => expect((await g.view()).connected).toBe(false));
+  await g.bridge.invoke('chat_send', { id: room, text: 'plans', channel: 'c-plans', cook: 'app' });
+  // One an app that didn't note it left in the browser: the list it kept still says it is private.
+  await g.store.updateRoom(person, (await g.store.rooms(person))[0], r => { r.outbox!.push({ id: 'older', text: 'older', at: 0, channel: 'c-plans' }); });
+  expect(bodies()).toEqual([]);
+  await vi.waitFor(() => expect(g.sockets).toHaveLength(2), { timeout: 4000 });
+  g.hello();
+  await vi.waitFor(() => expect(bodies()).toHaveLength(2));
+  expect(bodies().map(b => b.to)).toEqual([noted, 'channel_people']);
+  // The list says it is open now, and the connection is lost before the answer: it still says so.
+  g.frame('dm', 'dk-9', opened); await g.settled();
+  expect((await g.view()).channels.channels.find((c: any) => c.id === 'c-plans').people).toBeUndefined();
+  g.sockets.at(-1).onclose({ code: 1006, reason: '' });
+  await vi.waitFor(() => expect(g.sockets).toHaveLength(3), { timeout: 4000 });
+  g.hello();
+  await vi.waitFor(() => expect(bodies()).toHaveLength(4));
+  expect(bodies()[3].to).toBe('channel_people');
+  expect(bodies()[2]).toEqual({ text: 'plans', cook: 'app', channel: 'c-plans', to: noted });
+  // What is written in it from now on is everyone's.
+  await g.bridge.invoke('chat_send', { id: room, text: 'all', channel: 'c-plans', cook: 'app' });
+  await vi.waitFor(() => expect(bodies()).toHaveLength(5));
+  expect(bodies()[4]).toEqual({ text: 'all', cook: 'app', channel: 'c-plans' });
+  // And stays so though the channel is private again before it is sent.
+  g.frame('dm', 'dk-10', step(1).frames[0].plain); await g.settled();
+  g.sockets.at(-1).onclose({ code: 1006, reason: '' });
+  await vi.waitFor(() => expect(g.sockets).toHaveLength(4), { timeout: 4000 });
+  g.hello();
+  await vi.waitFor(() => expect(bodies()).toHaveLength(8));
+  expect(bodies().slice(5).map(b => [b.text, b.to])).toEqual([['plans', noted], ['older', 'channel_people'], ['all', undefined]]);
 });
 
 it('takes channels only from the host, whole and addressed to this person', async () => {
@@ -119,7 +198,7 @@ it('tells the host it reads private channels: once admitted, every six hours, an
   expect(word).toMatchObject({ v: 1, to: host });
   const { id, plain } = open(key, 'guest', 'dm', room, word.body);
   expect(id).toMatch(/^dc-/);
-  expect(JSON.parse(new TextDecoder().decode(plain))).toEqual({ kind: 'reads', from: member, to: host });
+  expect(JSON.parse(new TextDecoder().decode(plain))).toEqual({ kind: 'reads', from: member, to: host, browser: true });
   // Each hello is followed by a message that has to arrive, so a second word would have been said by then.
   let n = 0;
   const after = async (count: number) => { g.hello(); g.frame('event', `e${++n}`, { type: 'sent', id: `s${n}` }); await g.settled(); expect(g.said()).toHaveLength(count); };
