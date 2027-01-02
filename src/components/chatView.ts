@@ -729,7 +729,7 @@ function pinnedMessages(p: Project): PinnedMessage[] {
     const channel = channelOf(root, view);
     const there = threads.get(channel) ?? channelThreads(p, turns.filter((t) => channelOf(t, view) === channel));
     threads.set(channel, there);
-    return [{ id, channel, about: threadTitle(p, id, there).name, show: topKey([root], id), hostOnly: hostOnly.has(id) }];
+    return [{ id, channel, about: threadTitle(p, id, there).name, hostOnly: hostOnly.has(id) }];
   });
 }
 
