@@ -260,12 +260,8 @@ fn owners_other_names(bridge: &KitchenBridge, project: &Project) -> Result<HashS
     let mut names: HashSet<String> = plow.keys().map(|a| mention_key(a)).collect();
     let all = store.load_projects()?.unwrap_or_default();
     for p in all.iter().filter(|p| p.id != project.id) {
-        names.extend(
-            [&p.name, &p.chief]
-                .map(|n| handles(n).into_iter().next())
-                .into_iter()
-                .flatten(),
-        );
+        names.insert(super::agent::slug(&p.name));
+        names.extend(handles(&p.chief).into_iter().next());
         let agents = bridge.agent_names(p).unwrap_or_default();
         names.extend(agents.iter().map(|n| mention_key(n)));
     }
@@ -401,10 +397,10 @@ fn agents_answer_to(
     bridge: &KitchenBridge,
     project: &Project,
 ) -> Option<(HashSet<String>, Vec<String>)> {
-    let lead = ["Concierge", project.chief.as_str(), project.name.as_str()];
-    let mut agents: HashSet<String> = lead
+    let mut agents: HashSet<String> = ["Concierge", project.chief.as_str()]
         .into_iter()
         .flat_map(|n| handles(n).into_iter().next())
+        .chain([super::agent::slug(&project.name)])
         .collect();
     let mut spoken_to = bridge.agent_names(project)?;
     // And the names they are shown under in this project.
@@ -431,7 +427,7 @@ fn agents_answer_to(
 /// first name, or the whole one where the first is someone else's too, by the rules of
 /// `personMentions` in src/peopleMentionLogic.ts in the owner's window, where the most names are
 /// taken. Empty when nobody else is let in, or when the agents' names aren't known. Anyone whose
-/// @name can't be worked out here ([`handles`] says whose) is left out, so each one given does
+/// @name can't be worked out here ([`as_written`] says whose) is left out, so each one given does
 /// reach them.
 pub(crate) fn names_to_mention(bridge: &KitchenBridge, project: &Project) -> Vec<String> {
     let mac = bridge.host_author().name;
@@ -465,8 +461,9 @@ fn names_to_mention_by(bridge: &KitchenBridge, project: &Project, owner: String)
     }
     used.insert("help".into());
     let mut seen = HashSet::new();
-    let names: Vec<&String> = (names.iter())
+    let names: Vec<String> = (names.iter())
         .filter(|n| seen.insert(n.trim().to_lowercase()))
+        .map(|n| spaced_as_handle(n))
         .collect();
     let keys: Vec<Vec<String>> = names.iter().map(|n| handles(n)).collect();
     // Whole names first, so a first name is never someone else's whole name.
@@ -474,7 +471,7 @@ fn names_to_mention_by(bridge: &KitchenBridge, project: &Project, owner: String)
         .map(|k| k.first().is_some_and(|w| used.insert(w.clone())))
         .collect();
     let mut out = Vec::new();
-    for (i, name) in names.into_iter().enumerate() {
+    for (i, name) in names.iter().enumerate() {
         let firsts = keys.iter().enumerate();
         let shared = (firsts.filter(|(j, _)| *j != i)).any(|(_, k)| k.last() == keys[i].last());
         let first = keys[i].get(1).filter(|_| !shared);
@@ -491,8 +488,39 @@ fn names_to_mention_by(bridge: &KitchenBridge, project: &Project, owner: String)
     out
 }
 
-/// `name` as one @name, in its own letters and case ("Zoë O'Neil" is `Zoë-O-Neil`), or None when the
-/// app might write it another way: one that isn't in Latin letters and has a space or a mix of scripts.
+/// `name` with its words apart where its handle has a hyphen, as `fullHandle` in
+/// src/peopleMentionLogic.ts has it: a space inside a Chinese or Korean name goes, and letters of
+/// two scripts come apart.
+fn spaced_as_handle(name: &str) -> String {
+    static CJK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[\p{scx=Han}\p{scx=Hangul}]{2}$").unwrap());
+    let mut out = String::new();
+    let (mut last, mut space) = (None::<char>, false);
+    for c in name.trim().chars() {
+        if c.is_whitespace() {
+            space = true;
+            continue;
+        }
+        if let Some(l) = last {
+            let pair = format!("{l}{c}");
+            let letters = l.is_alphabetic() && c.is_alphabetic();
+            let two_scripts = letters && !super::agent::one_script(&pair);
+            if two_scripts || (space && !CJK.is_match(&pair)) {
+                out.push(' ');
+            }
+        }
+        out.push(c);
+        space = false;
+        if !is_combining_mark(c) {
+            last = Some(c);
+        }
+    }
+    out
+}
+
+/// `name` ([`spaced_as_handle`]) as one @name, in its own letters and case ("Zoë O'Neil" is
+/// `Zoë-O-Neil`), or None when the app might write it another way: one of several words that isn't in
+/// Latin letters.
 fn as_written(name: &str) -> Option<String> {
     static LATIN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\p{Latin}\p{N}_-]+$").unwrap());
     // Zero-width joiners belong inside some Persian and Indic names.
@@ -673,6 +701,9 @@ mod tests {
                 vec!["Pat", "Mark-Smith", "Mark"],
             ),
             (vec!["李雷", "李 雷", "Иван"], vec!["Pat", "李雷", "Иван"]),
+            // A name that isn't given still keeps others from its @name.
+            (vec!["李 雷", "李雷"], vec!["Pat", "李雷"]),
+            (vec!["Mark雷", "Mark Smith"], vec!["Pat", "Mark-Smith"]),
             (
                 vec!["ليلى", "علی\u{200C}رضا", "प्रिया", "マーク", "あい子"],
                 vec!["Pat", "ليلى", "علی\u{200C}رضا", "प्रिया", "マーク"],
@@ -720,6 +751,20 @@ mod tests {
                 "Dana"
             ]
         );
+        // A project goes by its slug, here the whole name of someone whose first name is shared.
+        let named = |p: &Project| Project {
+            name: "Lee_Wong".into(),
+            ..p.clone()
+        };
+        let_in(&s, &["Lee Wong", "Lee Smith"]);
+        let given = |p: &Project| names_to_mention_by(&s.rig.bridge, p, "Pat Host".into());
+        store
+            .save_projects(&[s.project.clone(), named(&other)])
+            .unwrap();
+        assert_eq!(given(&s.project), ["Pat", "Lee-Smith"]);
+        store.save_projects(&[s.project.clone()]).unwrap();
+        assert_eq!(given(&s.project), ["Pat", "Lee-Wong", "Lee-Smith"]);
+        assert_eq!(given(&named(&s.project)), ["Pat", "Lee-Smith"]);
     }
 
     #[test]
