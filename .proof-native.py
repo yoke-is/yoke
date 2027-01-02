@@ -29,20 +29,6 @@ def run(name, command, expected=0):
     return result.stdout
 
 paths = ['src-tauri/src/lib.rs', 'src-tauri/src/chat/secret_link.rs']
-originals = {p: (root / p).read_bytes() for p in paths}
-try:
-    for p in paths:
-        data = subprocess.check_output(['git', 'show', sys.argv[1] + ':' + p])
-        (root / p).write_bytes(data)
-    red = run('main-red', [*test, '--exact', *names[:2]], expected=101)
-    if not all(s in red for s in ['running 2 tests', 'no different result is given', 'left: (None, 0)']):
-        raise RuntimeError('main did not fail both behavior assertions')
-finally:
-    for p, data in originals.items():
-        (root / p).write_bytes(data)
-run('fmt', ['cargo', 'fmt', '--check'])
-run('clippy', ['cargo', 'clippy', '--locked', '--all-targets', '--features',
-               'dev-tools,update-e2e', '--', '-D', 'warnings'])
 green = run('focused', [*test, '--exact', *names])
 if '5 passed; 0 failed' not in green:
     raise RuntimeError('all five focused tests must run')

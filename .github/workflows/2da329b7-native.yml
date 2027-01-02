@@ -12,7 +12,6 @@ jobs:
       CARGO_TERM_COLOR: never
       RUST_TEST_THREADS: 4
       BD_DISABLE_METRICS: 1
-      GIT_CONFIG_GLOBAL: /dev/null
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,6 +38,22 @@ jobs:
           cache: npm
       - run: npm ci
       - run: git diff --exit-code 6fe599d0da4d5fb89ab45cc4574eafb63215eaef -- . ':(exclude).github/workflows/2da329b7-native.yml' ':(exclude).proof-native.py'
+      - name: Install bd
+        env:
+          BD_VERSION: 1.4.0
+        run: |
+          asset="beads_${BD_VERSION}_darwin_$(uname -m | sed 's/x86_64/amd64/').tar.gz"
+          base="https://github.com/gastownhall/beads/releases/download/v${BD_VERSION}"
+          dir="$RUNNER_TEMP/bd"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 --retry-all-errors -o "$dir/$asset" "$base/$asset"
+          curl -fsSL --retry 3 --retry-all-errors -o "$dir/checksums.txt" "$base/checksums.txt"
+          sum=$(awk -v a="$asset" '$2 == a' "$dir/checksums.txt")
+          [ -n "$sum" ] || { echo "checksums.txt has no line for $asset"; exit 1; }
+          (cd "$dir" && printf '%s\n' "$sum" | shasum -a 256 -c -)
+          tar -xzf "$dir/$asset" -C "$dir"
+          echo "$dir" >> "$GITHUB_PATH"
+          "$dir/bd" version
       - run: python3 .proof-native.py 4840fe96eb29982e5781e46f08bb392e8d516be5
       - uses: actions/upload-artifact@v4
         if: always()
