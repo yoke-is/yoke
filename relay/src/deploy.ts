@@ -1,6 +1,7 @@
 import { userNames, verifyToken } from "./clerk";
 import { creditAccount, noVerifiedEmail } from "./creditAccount";
 import type { Env } from "./index";
+import { MAX_WAITING, WISH_ID } from "./wishes";
 import { DEPLOY_CREDITS_PER_MONTH } from "./deployPrice";
 import { DEPLOY_ACCESS, PREVIEW_ACCESS_WORKER, type DeployAccess } from "./deployAccess";
 import type { DeployMeter } from "./deployMeter";
@@ -560,6 +561,46 @@ async function links(request: Request, env: Env, project: string, id?: string, c
   }
 }
 
+const strings = (value: unknown, shape: RegExp): value is string[] => Array.isArray(value) && value.length <= MAX_WAITING && value.every((v) => typeof v === "string" && shape.test(v));
+
+/** /api/deploys/<project>/wishes: GET gives the caller's app what people wished for in the caller's own
+ * product, `<project>` as in `links`, and POST …/taken says which of it is saved. PUT …/open turns wishes on
+ * or off, and PUT or DELETE …/blocked/<person> stops one person's new ones, or undoes that. */
+async function wishes(request: Request, env: Env, project: string, path: string): Promise<Response> {
+  const blocked = path.match(/^\/blocked\/(p_[0-9a-f]{16})$/)?.[1];
+  const methods = path === "" ? ["GET"] : path === "/open" ? ["PUT"] : path === "/taken" ? ["POST"] : blocked ? ["PUT", "DELETE"] : null;
+  if (!methods) return json({ error: "not_found" }, 404);
+  if (!methods.includes(request.method)) return json({ error: "method_not_allowed" }, 405);
+  const person = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], env);
+  if (!person) return json({ error: "unauthorized" }, 401);
+  const meter = env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(await scriptName(person.user, project)));
+  const done = () => new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
+  try {
+    if (path === "") return json(await meter.waitingWishes(), 200);
+    if (blocked) { await meter.blockWisher(blocked, request.method === "PUT"); return done(); }
+    const read = await jsonWithin<{ open?: unknown; ids?: unknown; deleted?: unknown }>(request, 128 * 1024);
+    if (read instanceof Response) return read;
+    if (path === "/taken") {
+      const { ids, deleted } = read.body ?? {};
+      if (!strings(ids, WISH_ID) || !strings(deleted, WISH_ID)) return json({ error: "invalid_request" }, 400);
+      await meter.wishesTaken(ids, deleted);
+      return done();
+    }
+    const open = read.body?.open;
+    if (typeof open !== "boolean") return json({ error: "invalid_request" }, 400);
+    // Turning them off is never held up, as with taking a link back.
+    if (open) {
+      if (!allowed(env, person.user)) return json({ error: "not_allowed" }, 403);
+      if (env.DEPLOY_ENABLED !== "1") return json({ error: "deploys_off" }, 503);
+      if (await env.CREDITS.get(env.CREDITS.idFromName(person.user)).deployBlocked()) return json({ error: "blocked" }, 403);
+    }
+    return await meter.openWishes(person.user, open) ? json({ open }, 200) : json({ error: "nothing_live" }, 404);
+  } catch (e) {
+    console.error("wishes failed", e instanceof Error ? e.name : "error");
+    return json({ error: "wishes_unavailable" }, 502);
+  }
+}
+
 /** GET /api/deploys lists the caller's own previews that are up, each by its id with its address and
  * billing. The relay never has a product's name or folder, so none is listed. A Mac that closed after
  * the relay published a first upload, before it logged it, finds that preview here. */
@@ -589,6 +630,8 @@ async function hosted(request: Request, env: Env): Promise<Response> {
  * of its own, with its own Worker, live place, access and charges. */
 export async function deploys(request: Request, env: Env, path: string, ctx?: ExecutionContext): Promise<Response> {
   if (path === "") return hosted(request, env);
+  const wished = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)\/wishes(\/.*)?$/);
+  if (wished) return wishes(request, env, wished[1], wished[2] ?? "");
   const blocked = path.match(/^\/block\/(user_[A-Za-z0-9]{1,64})$/)?.[1];
   if (blocked) return block(request, env, blocked);
   const [, shared, id, close, someone] = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)\/links(?:\/([0-9a-f]{32})(?:\/(close)|\/people\/([0-9a-f]{32}))?)?$/) ?? [];

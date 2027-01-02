@@ -1,9 +1,10 @@
 import { APP_KEY, matchable, MAX_APP_VALUE_BYTES, type AppDataAsk } from "./appData";
-import { jsonWithin, textWithin } from "./body";
+import { jsonWithin, MAX_JSON_BYTES, textWithin } from "./body";
 import { verifyToken, verifyPreviewSession } from "./clerk";
 import { verifyHostingCheck } from "./hostingCheck";
 import type { Env } from "./index";
 import { signInPage } from "./sign-in";
+import { WISH_ID, wishWords, type WishAsk } from "./wishes";
 import previewScript from "./preview-open-client.js";
 
 /** `permissioned` is the project's people; `admins` only its owner and Admins (the stored role `owner`). */
@@ -86,6 +87,38 @@ export async function previewData(request: Request, env: Env, name: string, key?
     return reply(answer.entries ? { entries: answer.entries } : { ok: true }, 200, answer.version);
   } catch (e) {
     console.error("app data failed:", e instanceof Error ? e.name : "error");
+    return reply({ error: "unavailable" }, 503);
+  }
+}
+
+const WISH_STATUS = { sign_in_required: 403, private_only: 403, blocked: 403, paused: 402, not_found: 404, wishes_off: 404, id_used: 409, full: 409, too_many: 429 } as const;
+
+/** `/api/preview-wishes/<name>[/<id>]`, for the hosting dispatcher alone: the wishes the person whose session
+ * the request carries sent from the hosted app `name`. */
+export async function previewWishes(request: Request, env: Env, name: string, id?: string): Promise<Response> {
+  const reply = (body: unknown, status: number) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
+  const sent = request.method === "POST" ? await textWithin(request, MAX_JSON_BYTES) : null;
+  if (sent instanceof Response) return sent;
+  if (!await verifyHostingCheck(request, env.DEPLOY_HOSTING_CHECK_KEY, Date.now(), sent ? sent.text ?? "" : undefined)) return reply({ error: "not_found" }, 404);
+  let ask: WishAsk;
+  if (id === undefined && request.method === "GET") ask = { op: "list" };
+  else if (id !== undefined && request.method === "DELETE") ask = { op: "take_back", id };
+  else if (id === undefined && sent) {
+    let said: { id?: unknown; wish?: unknown } | null = null;
+    try { said = JSON.parse(sent.text ?? ""); } catch { /* Refused below. */ }
+    const words = wishWords(said?.wish);
+    if (words === null || typeof said?.id !== "string" || !WISH_ID.test(said.id)) return reply({ error: "invalid_wish" }, 400);
+    ask = { op: "send", id: said.id, wish: words };
+  } else return reply({ error: "method_not_allowed" }, 405);
+  const token = request.headers.get("x-yoke-preview-grant") ?? "";
+  try {
+    if (ask.op === "send" && env.LINK_RL && !(await env.LINK_RL.limit({ key: `app-wish:${token ? await accessHash(token) : name}` })).success) return reply({ error: "too_many" }, 429);
+    const answer = await env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name)).wish(token, ask);
+    if (!answer.ok) return reply({ error: answer.error }, WISH_STATUS[answer.error]);
+    if (ask.op === "take_back") return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
+    return ask.op === "send" ? reply({ status: "kept" }, answer.fresh ? 201 : 200) : reply(answer.mine, 200);
+  } catch (e) {
+    console.error("wishes failed:", e instanceof Error ? e.name : "error");
     return reply({ error: "unavailable" }, 503);
   }
 }

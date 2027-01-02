@@ -6,6 +6,7 @@ import { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS } from "./deployPrice";
 import { accessHash, GRANT_MS, LINK_MS, PREVIEW_SESSION_MS, type DeployAccess } from "./deployAccess";
 import { randomHex, type Room } from "./room";
 import { pacificDay, pacificDayEnd, type VisitorDay } from "./visitorDay";
+import { Wishes, type Waiting, type WishAnswer, type WishAsk } from "./wishes";
 
 export { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS };
 /** How soon a renewal that couldn't reach the ledger or Cloudflare tries again. */
@@ -45,6 +46,7 @@ const uncounted = (e: unknown): undefined => { console.error("visitor secret not
  * charge never debits twice. The lock is held across the ledger call (another Durable Object)
  * and the paused-page upload, which `pause` caps at 10 s, so it stays far under the 30 s limit. */
 export class DeployMeter extends DurableObject<MeterEnv> {
+  private wishes = new Wishes(this.ctx.storage);
   async namespaceTarget(): Promise<{ script: string; tenant: string } | null> {
     return await this.ctx.storage.get<{ script: string; tenant: string }>("namespace_current") ?? null;
   }
@@ -124,10 +126,14 @@ export class DeployMeter extends DurableObject<MeterEnv> {
   async previewUrl(): Promise<string | null> { return await this.ctx.storage.get<string>("preview_url") ?? null; }
   /** Resolve authorization and its build under one gate, so an ACL change cannot be paired
    * with a different upload between two RPCs. Identity fetches have a bounded deadline.
-   * `counting` adds the day's visitor secret, for the dispatcher to count this view with. */
-  async resolveAccess(token: string, counting = false): Promise<{ status: number; script?: string; tenant?: string; visitors?: VisitorDay }> {
+   * `counting` adds the day's visitor secret, for the dispatcher to count this view with. `wishes` says
+   * whether a Private app's people can send wishes, or could once: none of it for an app that never took any. */
+  async resolveAccess(token: string, counting = false): Promise<{ status: number; script?: string; tenant?: string; visitors?: VisitorDay; wishes?: "open" | "closed" }> {
     return this.ctx.blockConcurrencyWhile(async () => {
-      if (await this.checkAccess(token)) return { status: 200, ...await this.namespaceTarget(), ...(counting ? { visitors: await this.visitorDay().catch(uncounted) } : {}) };
+      if (await this.checkAccess(token)) {
+        const open = await this.access() === "public" ? null : await this.wishes.isOpen();
+        return { status: 200, ...await this.namespaceTarget(), ...(open === null ? {} : { wishes: open ? "open" as const : "closed" as const }), ...(counting ? { visitors: await this.visitorDay().catch(uncounted) } : {}) };
+      }
       return { status: await this.refusal() };
     });
   }
@@ -145,13 +151,18 @@ export class DeployMeter extends DurableObject<MeterEnv> {
     await this.ctx.storage.put("visitor_day", made);
     return made;
   }
-  /** Sets the one alarm for the renewal, or for the end of the day while there is a visitor secret to
-   * delete. It replaces an alarm that may be due, so a secret whose day is over goes now. */
+  /** Sets the one alarm for the renewal, or sooner for the end of the day while there is a visitor secret
+   * to delete, or for wishes nobody came for. It replaces an alarm that may be due, so a secret whose day is over goes now. */
   private async wakeFor(renewal: number): Promise<void> {
     const now = Date.now(), visitors = await this.ctx.storage.get<VisitorDay>("visitor_day");
     const today = visitors?.day === pacificDay(now);
     if (visitors && !today) await this.ctx.storage.delete("visitor_day");
-    await this.ctx.storage.setAlarm(today ? Math.min(renewal, pacificDayEnd(now)) : renewal);
+    await this.ctx.storage.setAlarm(Math.min(renewal, today ? pacificDayEnd(now) : Infinity, await this.wishes.due() ?? Infinity));
+  }
+  /** The alarm of an app that isn't up, so has nothing to renew: for wishes that wait, if any do. */
+  private async wakeForWishes(): Promise<void> {
+    const due = await this.wishes.due();
+    if (due === null) await this.ctx.storage.deleteAlarm(); else await this.ctx.storage.setAlarm(due);
   }
   /** Why someone was refused: the preview is paused (402) or nobody can open it (404), else it isn't open to them (403). */
   async refusal(): Promise<402 | 403 | 404> {
@@ -357,16 +368,62 @@ export class DeployMeter extends DurableObject<MeterEnv> {
    * person saves would go to the sender. That refuses a screenshot's too, whose picture others may see. */
   async appData(token: string, ask: AppDataAsk): Promise<AppDataAnswer> {
     return this.ctx.blockConcurrencyWhile(async () => {
-      const meter = await this.open();
-      if (!meter) return { ok: false as const, error: (await this.status()).state === "paused" ? "paused" as const : "not_found" as const };
-      if (await this.access() === "public") return { ok: false as const, error: "private_only" as const };
-      const grant = await this.readGrant(token);
-      if (!grant || grant.kind !== "session" || !grant.own || !await this.member(grant.user)) return { ok: false as const, error: "sign_in_required" as const };
-      return answerAppData(this.ctx.storage, grant.user, ask, () => this.env.CREDITS.get(this.env.CREDITS.idFromName(grant.user)).noteAppData(meter.name));
+      const asked = await this.asking(token);
+      return asked.ok ? answerAppData(this.ctx.storage, asked.user, ask, asked.note) : asked;
     });
   }
+  /** Who a request about a person's own things is from, by the rules above. `note` puts the app on the list
+   * their account deletion goes by, and is false for an account that is being deleted. */
+  private async asking(token: string): Promise<{ ok: true; user: string; note: () => Promise<boolean> } | { ok: false; error: "paused" | "not_found" | "private_only" | "sign_in_required" }> {
+    const meter = await this.open();
+    if (!meter) return { ok: false, error: (await this.status()).state === "paused" ? "paused" : "not_found" };
+    if (await this.access() === "public") return { ok: false, error: "private_only" };
+    const grant = await this.readGrant(token);
+    if (!grant || grant.kind !== "session" || !grant.own || !await this.member(grant.user)) return { ok: false, error: "sign_in_required" };
+    return { ok: true, user: grant.user, note: () => this.env.CREDITS.get(this.env.CREDITS.idFromName(grant.user)).noteAppData(meter.name) };
+  }
+  /** One request about the signed-in person's own wishes, under the rules of `appData`. An app that never
+   * had them on says so before it asks anyone to sign in. */
+  async wish(token: string, ask: WishAsk): Promise<WishAnswer> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      if (await this.wishes.isOpen() === null) return { ok: false as const, error: ask.op === "send" ? "wishes_off" as const : "not_found" as const };
+      const asked = await this.asking(token);
+      if (!asked.ok) return asked;
+      return this.wishes.answer(asked.user, ask, async (until) => {
+        if (!await asked.note()) return false;
+        // The alarm first, so no words are kept without one to drop them.
+        const due = await this.ctx.storage.getAlarm();
+        if (due === null || due > until) await this.ctx.storage.setAlarm(until);
+        return true;
+      });
+    });
+  }
+  /** False when `owner` has no app up or paused here, or one from before the hosting server, which has no
+   * page for wishes. */
+  async openWishes(owner: string, open: boolean): Promise<boolean> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const meter = await this.meter();
+      if (meter?.user !== owner || !["live", "paused"].includes(meter.state) || !await this.namespaceConfig()) return false;
+      await this.wishes.setOpen(open);
+      return true;
+    });
+  }
+  /** What waits for the owner's app, also once the product is down: ids taken back before then. */
+  async waitingWishes(): Promise<Waiting> {
+    return this.ctx.blockConcurrencyWhile(() => this.wishes.waiting());
+  }
+  async wishesTaken(ids: string[], deleted: string[]): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => this.wishes.taken(ids, deleted));
+  }
+  async blockWisher(person: string, blocked: boolean): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => this.wishes.block(person, blocked));
+  }
+  /** Everything this app keeps for one person, when their account goes. */
   async eraseAppData(user: string): Promise<void> {
-    await this.ctx.blockConcurrencyWhile(() => eraseAppData(this.ctx.storage, user));
+    await this.ctx.blockConcurrencyWhile(async () => {
+      await eraseAppData(this.ctx.storage, user);
+      await this.wishes.erase(user);
+    });
   }
   /** Once the app is down there is nothing to renew: the alarm, if any, is for deleting its data. The time to
    * keep it starts when a live app goes down (`fresh`), and a deploy that fails after that doesn't move it. */
@@ -443,9 +500,9 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       const meter = await this.meter();
       if (!meter || was === "live") return;
       await this.ctx.storage.put("meter", { ...meter, state: was });
-      if (was !== "paused") await this.clearAccess();
+      if (was !== "paused") { await this.clearAccess(); await this.wishes.clear(); }
       await this.ctx.storage.delete("visitor_day");
-      if (was === "down") await this.wakeForData(); else await this.ctx.storage.deleteAlarm();
+      if (was === "down") await this.wakeForData(); else await this.wakeForWishes();
     });
   }
 
@@ -455,6 +512,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       const meter = await this.meter();
       if (meter) await this.ctx.storage.put("meter", { ...meter, state: "down" });
       await this.clearAccess();
+      await this.wishes.clear();
       await this.ctx.storage.delete("visitor_day");
       await this.wakeForData(meter?.state !== "down");
     });
@@ -484,7 +542,8 @@ export class DeployMeter extends DurableObject<MeterEnv> {
     return { state: meter?.state ?? "none", paid_until: meter?.paid_until || null, price_credits: DEPLOY_CREDITS_PER_MONTH };
   }
 
-  /** At the end of a Pacific day: delete its visitor secret. At the end of a paid period: charge the
+  /** At the end of a Pacific day: delete its visitor secret. Once wishes have waited long enough: drop their
+   * words. At the end of a paid period: charge the
    * next one, or put up the paused page. A preview taken down some other way (a
    * takedown that didn't reach this object) is left down and never charged. */
   override async alarm(): Promise<void> {
@@ -498,13 +557,15 @@ export class DeployMeter extends DurableObject<MeterEnv> {
         await eraseAppData(this.ctx.storage);
         await this.ctx.storage.delete("app_data_until");
       }
-      if (!meter || meter.state !== "live") return;
+      await this.wishes.expire(now);
+      if (!meter || meter.state !== "live") return this.wakeForWishes();
       if (meter.paid_until > now) { await this.wakeFor(meter.paid_until); return; }
       try {
         const account = this.env.CREDITS.get(this.env.CREDITS.idFromName(meter.user));
         if (!(await account.isDeployLive(meter.project))) {
           await this.ctx.storage.put("meter", { ...meter, state: "down" });
           await this.clearAccess();
+          await this.wishes.clear();
           await this.ctx.storage.delete("visitor_day");
           await this.wakeForData(true);
           return;
@@ -526,6 +587,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
         } else await pause(this.env, meter.name);
         await this.ctx.storage.put("meter", { ...meter, state: "paused" });
         await this.ctx.storage.delete("visitor_day");
+        await this.wakeForWishes();
       } catch (e) {
         console.error("deploy renewal failed", e instanceof Error ? e.message : e);
         await this.wakeFor(now + RENEW_RETRY_MS);

@@ -15,7 +15,7 @@ import { sharedItemPage, sharedItemSignIn, sharedVideoPage } from "./sharedItemP
 import { messageLinkPage } from "./messageLinkPage";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
 import { deploys, type DeployEnv } from "./deploy";
-import { previewAccess, previewData, previewLogin } from "./deployAccess";
+import { previewAccess, previewData, previewLogin, previewWishes } from "./deployAccess";
 import { verifyHostingCheck } from "./hostingCheck";
 import { DeployMeter, type MeterEnv } from "./deployMeter";
 import { ClerkUnavailable, OrgRefused, membership, ownOrg, verifyToken, type ClerkEnv } from "./clerk";
@@ -212,6 +212,8 @@ const handler = {
     }
     const appData = pathname.match(/^\/api\/preview-data\/(ydp-[0-9a-f]{20})(?:\/([^/]+))?$/);
     if (appData) return previewData(request, env, appData[1], appData[2]);
+    const wishes = pathname.match(/^\/api\/preview-wishes\/(ydp-[0-9a-f]{20})(?:\/([0-9a-f]{16,32}))?$/);
+    if (wishes) return previewWishes(request, env, wishes[1], wishes[2]);
     if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env, { search, home: SIGN_IN_HOME.get(origin), webHome: SIGN_IN_HOME.has(origin) }) : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/sign-in/verify-email") return request.method === "GET" ? signInPage(env, { verify: true }) : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/sign-in/connect-github") return request.method === "GET" ? connectGithubPage(env, origin, search) : json({ error: "method_not_allowed" }, 405);
