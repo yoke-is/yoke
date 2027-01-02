@@ -194,13 +194,14 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146097 + doe - 719468
 }
 
-/// Delete the account's token; one that isn't there is fine.
-pub fn delete_token(id: &str) {
-    let _ = Command::new("/usr/bin/security")
+/// Delete the account's token, and say whether it is gone: `security` exits 44 when none is there.
+pub fn delete_token(id: &str) -> bool {
+    Command::new("/usr/bin/security")
         .args(["delete-generic-password", "-s", SERVICE, "-a", id])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .status()
+        .is_ok_and(|s| s.success() || s.code() == Some(44))
 }
 
 fn write_exec(path: &Path, text: &str) -> io::Result<()> {
@@ -352,10 +353,7 @@ pub fn set_kitchen_identity(
     let path = root.join("kitchen.json");
     let mut v: Value = read_json(&path)?.unwrap_or_default();
     let entry = v.get_mut("accounts").and_then(|a| a.get_mut(&acc.id));
-    let Some(entry) = entry.filter(|e| {
-        let launcher = e["launcher"].as_array();
-        launcher.is_some_and(|l| l.windows(2).any(|w| w[0] == SERVICE && w[1] == acc.id))
-    }) else {
+    let Some(entry) = entry.filter(|e| entry_on_token(e, &acc.id)) else {
         return Ok(());
     };
     let identity = crate::accounts::token_identity(store, acc)?;
@@ -364,6 +362,36 @@ pub fn set_kitchen_identity(
         write_private(&path, &v)?;
     }
     Ok(())
+}
+
+/// Whether an entry of `kitchen.json` starts its agents on account `id`'s token.
+fn entry_on_token(entry: &Value, id: &str) -> bool {
+    let argv = entry["launcher"].as_array().into_iter().flatten();
+    let argv = argv.map(|a| a.as_str().unwrap_or_default().to_string());
+    on_token(&argv.collect::<Vec<_>>(), id)
+}
+
+/// Whether a launcher's command line is on account `id`'s token.
+pub fn on_token(argv: &[String], id: &str) -> bool {
+    argv.windows(2).any(|w| w[0] == SERVICE && w[1] == id)
+}
+
+/// Whether any agent is set to start on account `id`'s token, under whatever name; yes when a file
+/// that says so can't be read.
+pub fn token_routed(store: &Store, root: &Path, id: &str) -> bool {
+    let kitchen = read_json::<Value>(&root.join("kitchen.json"));
+    let cooks = read_json::<CookAccounts>(&store.dir().join(COOK_ACCOUNTS));
+    let (Ok(kitchen), Ok(cooks)) = (kitchen, cooks) else {
+        return true;
+    };
+    let kitchen = kitchen.unwrap_or_default();
+    let mut entries = kitchen["accounts"].as_object().into_iter().flatten();
+    let cooks = cooks.unwrap_or_default();
+    entries.any(|(_, e)| entry_on_token(e, id))
+        || cooks
+            .values()
+            .flat_map(|c| c.values())
+            .any(|a| on_token(a, id))
 }
 
 /// Set the account `id` in the global `kitchen.json`, which is private.
@@ -387,7 +415,7 @@ fn put_kitchen_account(root: &Path, id: &str, want: Value) -> io::Result<()> {
 }
 
 /// Write `v` to `path` as JSON readable by its owner only, from the first byte.
-fn write_private(path: &Path, v: &Value) -> io::Result<()> {
+pub(crate) fn write_private<T: serde::Serialize>(path: &Path, v: &T) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -562,9 +590,9 @@ pub fn has_cook_accounts(store: &Store) -> bool {
         .is_some_and(|all| !all.is_empty())
 }
 
-/// Stop routing any cook through `launch`, the launcher of an account being removed: those
+/// Stop routing any cook through a launcher `gone` picks, one of an account being removed: those
 /// cooks run on their kitchen's usual login from their next start.
-pub fn forget_launcher(store: &Store, launch: &[String]) -> io::Result<()> {
+pub fn forget_launcher(store: &Store, gone: impl Fn(&[String]) -> bool) -> io::Result<()> {
     let _g = store.lock();
     let file = store.dir().join(COOK_ACCOUNTS);
     let Some(mut all) = read_json::<CookAccounts>(&file)? else {
@@ -575,7 +603,7 @@ pub fn forget_launcher(store: &Store, launch: &[String]) -> io::Result<()> {
     for (instance, cooks) in all.iter_mut() {
         let pruned: BTreeMap<String, Vec<String>> = cooks
             .iter()
-            .filter(|(_, argv)| argv.as_slice() != launch)
+            .filter(|(_, argv)| !gone(argv))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         if pruned.len() == cooks.len() {
@@ -1051,13 +1079,13 @@ mod tests {
         set_cook_account(&s, &instance, "eng-1", Some(&a)).unwrap();
         set_cook_account(&s, &instance, "eng-2", Some(&b)).unwrap();
         assert!(has_cook_accounts(&s));
-        forget_launcher(&s, &a).unwrap();
+        forget_launcher(&s, |argv| argv == a).unwrap();
         let text = std::fs::read_to_string(instance.join("bin/claude")).unwrap();
         assert!(
             !text.contains("'eng-1'") && text.contains("'eng-2'"),
             "{text}"
         );
-        forget_launcher(&s, &b).unwrap();
+        forget_launcher(&s, |argv| argv == b).unwrap();
         assert!(!instance.join("bin/claude").exists());
         assert!(!has_cook_accounts(&s));
     }
@@ -1071,7 +1099,7 @@ mod tests {
         set_cook_account(&s, &two, "eng-1", Some(&a)).unwrap();
         // Someone replaced the first kitchen's claude in the meantime.
         std::fs::write(one.join("bin/claude"), "#!/bin/sh\necho theirs\n").unwrap();
-        assert!(forget_launcher(&s, &a).is_err());
+        assert!(forget_launcher(&s, |argv| argv == a).is_err());
         assert!(!two.join("bin/claude").exists());
         // The kitchen that couldn't be rewritten is still on record for a later try.
         let all: CookAccounts = read_json(&s.dir().join(COOK_ACCOUNTS)).unwrap().unwrap();

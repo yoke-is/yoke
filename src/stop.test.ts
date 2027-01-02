@@ -122,6 +122,17 @@ describe("the stop bar's errors", () => {
     expect(stopBar()!.textContent).toContain("Everything is stopped");
   });
 
+  it("names the queue jump Resume waits for, and nothing once it has ended", () => {
+    stop.state = { ...running, stopped: true, at: 1, settled: false, finishing: ["a pull request's move to the front of the merge queue"] };
+    const bar = stopBar()!;
+    expect(bar.textContent).toContain("Not everything stopped");
+    expect(bar.querySelector("li.stop-waits")!.textContent).toBe("Stop is waiting for a pull request's move to the front of the merge queue to end. You can Resume after that.");
+    expect(bar.querySelector<HTMLButtonElement>("button.stop-resume")!.disabled).toBe(true);
+    stop.state = { ...running, stopped: true, at: 1, settled: true };
+    expect(stopBar()!.querySelector("li.stop-waits")).toBeNull();
+    expect(stopBar()!.textContent).toContain("Everything is stopped");
+  });
+
   it("clears an old error when the next stop works", async () => {
     stop.error = "Couldn't stop: no reply";
     call.mockResolvedValueOnce({ ...running, stopped: true, at: 1 });

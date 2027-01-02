@@ -53,7 +53,10 @@ const SERVER = {
 // the Keychain, on this Mac or the person's own Macs over SSH. accounts_list, agent_hire and setup_status
 // also ask the agents' own vendor (`claude auth status`, Anthropic's spend cap), as the agents do.
 // bd_mirror_now reaches the project server only for a project moved there (bd_mirror::kept_here),
-// which isn't solo use; hands_refresh's review tickets the person's own Concierge.
+// which isn't solo use; hands_refresh's review tickets the person's own Concierge. repair_asks reads
+// what a Fix with Claude session waits for, kept in memory, and project_links the links between this
+// Mac's own projects. check_in is left out on purpose: it tells the people in a shared project that the
+// person is there, so a project nobody shares never calls it.
 const LOCAL = new Set(`
   accounts_list add_project agent_aliases agent_brief agent_hire agent_last_move agent_models
   agent_prompts app_mode app_version auth_available autoscale_kept autoscale_state bd_mirror_now
@@ -61,8 +64,8 @@ const LOCAL = new Set(`
   chat_send claude_pointer_offer dm_conversations ensure_project_swarms front_desks get_settings
   hands_list hands_refresh has_beads host_name item_shares_made_before jobs_list jobs_status
   kitchen_status last_project_action library_list list_projects memories_list message_timing_read node_agents
-  plugin:event|listen plugin:event|unlisten presence_state project_accountable
-  session_members set_badge set_title setup_status stop_state take_join_link team_shared_choice
+  plugin:event|listen plugin:event|unlisten presence_state project_accountable project_links
+  repair_asks session_members set_badge set_title setup_status stop_state take_join_link team_shared_choice
   update_schedule urgent_look usage_view voice_status voice_talk_key
 `.split(/\s+/).filter(Boolean));
 

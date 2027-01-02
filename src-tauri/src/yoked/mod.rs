@@ -24,6 +24,7 @@ pub mod kitchen;
 pub mod log;
 pub mod pairing;
 pub mod quarantine;
+mod raise;
 pub mod server;
 pub mod tree;
 pub mod uplink;
@@ -420,11 +421,7 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
         return Err(format!("{} isn't running.", a.name));
     }
     if Some(to) > a.autonomy {
-        shared.confirm.confirm(&format!(
-            "let {} act at {} in its project, with less asking you first",
-            a.name,
-            to.name()
-        ))?;
+        raise::ask(&*shared.confirm, shared.accounts.dir(), &a, to)?;
     }
     // The prompt can stay open a long time: read again what it asked about before changing it.
     let mut s = shared.lock();
@@ -508,6 +505,10 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
         found
     };
     let found = found.map(|a| confirmed(shared, a));
+    // One that fails too is gone on with anew.
+    if let Some(tag) = found.as_ref().and_then(|a| a.tag.as_ref()) {
+        shared.lock().retries.remove(tag);
+    }
     let listed = shared.lock().agents.listing();
     let (outcome, ended) = match agents::stop_listing(found.as_ref(), shared.grace, listed) {
         Ok(stopped) => stopped,
@@ -529,6 +530,39 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
 fn not_ended(shared: &Shared, id: &str, why: &str) -> (State, String) {
     shared.lock().work.keep_ending(id, why);
     (State::Failed, why.into())
+}
+
+/// How often the node goes on by itself with a Stop that failed partway, each wait twice the last,
+/// from [`Shared::grace`]: over 75 seconds, at the usual 5.
+const RETRIES: u32 = 4;
+
+/// Go on with each Stop that failed partway, as saved, so also after a restart. What it suspended
+/// stays so between tries, and can't end and take with it what leads to the rest. One with no start
+/// or tag saved is left to a person: nothing tells its processes from another program's.
+fn retry_stops(shared: &Arc<Shared>) {
+    let (mut s, now) = (shared.lock(), Instant::now());
+    let left = |a: &&Agent| a.unstopped && a.life == Life::Running && a.started.is_some();
+    let left: Vec<Agent> = s.agents.saved().filter(left).cloned().collect();
+    for a in left {
+        let Some(tag) = a.tag.clone() else { continue };
+        let first = (0, now + shared.grace);
+        let (tries, at) = s.retries.entry(tag).or_insert(first);
+        if *tries < RETRIES && *at <= now {
+            *tries += 1;
+            *at = now + shared.grace * 2u32.pow(*tries);
+            let sh = shared.clone();
+            // one-shot: one more try at one Stop.
+            std::thread::spawn(move || retry_stop(&sh, &a));
+        }
+    }
+}
+
+/// End `a` as it was saved, never by its id, which an agent started since can have.
+fn retry_stop(shared: &Shared, a: &Agent) {
+    let listed = shared.lock().agents.listing();
+    if let Ok((outcome, ended)) = agents::stop_listing(Some(a), shared.grace, listed) {
+        record_stop(shared, a, outcome, ended);
+    }
 }
 
 /// `a`, recorded as running first when it was unconfirmed and a process shows it did start.
@@ -563,19 +597,20 @@ fn confirmed_by(shared: &Shared, a: Agent, procs: &[tree::Proc]) -> Agent {
 fn record_stop(shared: &Shared, a: &Agent, outcome: Outcome, ended: bool) {
     let mut s = shared.lock();
     let now = s.agents.get(&a.id).map(|now| now.life.clone());
+    // Another Stop ended all of it meanwhile, or an agent started since has its id.
+    let since = |now: &Agent| now.life == Life::Stopped || now.tag != a.tag;
+    if s.agents.get(&a.id).is_some_and(since) {
+        return;
+    }
     let life = match (outcome, &a.life, ended) {
         (Outcome::Cancelled, _, true) => Life::Stopped,
         (Outcome::AlreadyFinished, Life::Unconfirmed, true) => Life::Stopped,
         // Nothing of it was left to end: it had ended by itself.
         (Outcome::AlreadyFinished, Life::Running, true) => Life::Exited,
         // Its own process's end may have been recorded meanwhile, or before this Stop read it,
-        // while something it started runs. A later Stop that ended everything stands.
+        // while something it started runs.
         (Outcome::Cancelled, Life::Running, false)
-        | (Outcome::AlreadyFinished, Life::Exited, false)
-            if now.as_ref().is_some_and(|now| *now != Life::Stopped) =>
-        {
-            Life::Running
-        }
+        | (Outcome::AlreadyFinished, Life::Exited, false) => Life::Running,
         // Still known by its tag alone, its row stays as it was: only the log says more.
         (Outcome::Cancelled, Life::Unconfirmed, false) if now == Some(Life::Unconfirmed) => {
             Life::Unconfirmed
