@@ -5615,7 +5615,10 @@ impl HostRoom {
 
     /// This Mac's copy of the project's direct messages.
     pub fn dms(&self) -> crate::dm::Store {
+        // One who waits for Admit, as from a second Mac, is still in the project.
+        let members = (self.room.members.iter()).filter(|m| !self.room.revoked.contains(&m.id));
         crate::dm::Store::new(&self.store_dir, &self.room.project)
+            .with_members(members.map(|m| m.id.clone()).collect())
     }
 
     /// The host's own member id, once the relay has said it.
@@ -5647,14 +5650,61 @@ impl HostRoom {
         ))
     }
 
-    /// The host's own message `id` to `to` again, for one not delivered: the other Mac keeps it
-    /// once and answers with a receipt either way.
-    pub fn dm_again(&mut self, to: &str, id: &str) -> Result<Frame, String> {
+    /// `draft` from the host: kept here, and a frame for each of
+    /// its people let in.
+    pub fn dm_group(&mut self, draft: &crate::dm::Draft) -> Result<Vec<Frame>, String> {
         use crate::dm;
         let me = match (&self.me, self.dm_relay, self.closed || self.cut_off) {
             (Some(me), true, false) => me.clone(),
             _ => return Err(dm::NO_RELAY.into()),
         };
+        let mut group = dm::Group::new(&me, &draft.people, draft.name.as_deref())?;
+        let store = self.dms();
+        let had = store.group(&group.id()).map_err(|e| e.to_string())?;
+        let to: Vec<String> = group
+            .others(&me)
+            .filter(|p| self.let_in(p))
+            .cloned()
+            .collect();
+        // One they already have goes on without someone since removed; a new one doesn't start.
+        if to.is_empty() || (had.is_none() && to.len() + 1 < group.people.len()) {
+            return Err(dm::NOT_MEMBER.into());
+        }
+        group.name = group.name.or_else(|| had.and_then(|g| g.name));
+        let now = crate::chat::now_ms();
+        let m = dm::compose_to_group(&me, group, &draft.text, now)?
+            .with_picture(draft.picture.clone())?;
+        store.keep(&me, &m, now).map_err(|e| e.to_string())?;
+        Ok(self.dm_frames(&m, &to))
+    }
+
+    fn dm_frames(&self, m: &crate::dm::Message, to: &[String]) -> Vec<Frame> {
+        m.copies(to)
+            .map(|s| crate::dm::seal(&self.key, Sender::Host, &self.room.room, &s))
+            .collect()
+    }
+
+    /// The host's own message `id` to `to`, a person or a conversation of several, again for one
+    /// not delivered: each Mac keeps it once and answers with a receipt either way.
+    pub fn dm_again(&mut self, to: &str, id: &str) -> Result<Vec<Frame>, String> {
+        use crate::dm;
+        let me = match (&self.me, self.dm_relay, self.closed || self.cut_off) {
+            (Some(me), true, false) => me.clone(),
+            _ => return Err(dm::NO_RELAY.into()),
+        };
+        if dm::is_group(to) {
+            let (m, mut left) = self
+                .dms()
+                .unsure(&me, to, id)
+                .map_err(|e| e.to_string())?
+                .ok_or(dm::NO_SUCH)?;
+            let all = left.len();
+            left.retain(|p| self.let_in(p));
+            if left.is_empty() && all > 0 {
+                return Err(dm::NOT_MEMBER.into());
+            }
+            return Ok(self.dm_frames(&m, &left));
+        }
         if !self.let_in(to) {
             return Err(dm::NOT_MEMBER.into());
         }
@@ -5663,12 +5713,12 @@ impl HostRoom {
             .sent(&me, to, id)
             .map_err(|e| e.to_string())?
             .ok_or(dm::NO_SUCH)?;
-        Ok(dm::seal(
+        Ok(vec![dm::seal(
             &self.key,
             Sender::Host,
             &self.room.room,
             &dm::Sealed::Message(m),
-        ))
+        )])
     }
 
     /// A direct message, or a receipt for one, from an invited person to the host.
@@ -5683,11 +5733,14 @@ impl HostRoom {
         let store = self.dms();
         match dm::open(&self.key, Sender::Guest, &self.room.room, from, &me, body) {
             Ok(dm::Sealed::Message(m)) => {
-                // A Viewer only answers: their first word to the host waits for the host's.
-                let viewer = self
-                    .member(from)
-                    .is_some_and(|m| m.role == RoomRole::Viewer);
-                if viewer && !store.wrote_to(&me, from).unwrap_or(false) {
+                // A Viewer only answers: their first word to the host waits for the host's, and in a
+                // conversation of several for that of someone who may start one.
+                let viewer = |id: &str| self.member(id).is_some_and(|m| m.role == RoomRole::Viewer);
+                let answers = || match &m.group {
+                    Some(g) => store.group_started(&g.id(), |p| !viewer(p)),
+                    None => store.wrote_to(&me, from),
+                };
+                if viewer(from) && !answers().unwrap_or(false) {
                     eprintln!("yoke: refused a Viewer's direct message that answers nothing");
                     return Vec::new();
                 }
@@ -5700,8 +5753,10 @@ impl HostRoom {
                 };
                 vec![dm::seal(&self.key, Sender::Host, &self.room.room, &receipt)]
             }
-            Ok(dm::Sealed::Receipt { of, picture, .. }) => {
-                if let Err(e) = store.delivered(&me, from, &of, picture) {
+            Ok(dm::Sealed::Receipt {
+                of, picture, group, ..
+            }) => {
+                if let Err(e) = store.delivered(&me, from, &of, picture, group) {
                     eprintln!("yoke: noting a direct message delivered: {e}");
                 }
                 Vec::new()

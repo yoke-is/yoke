@@ -478,7 +478,9 @@ const peopleDemo = params.has("people");
 /** Notes to oneself (self_dm_*). */
 const mockSelf: { notes: { id: string; text: string; when: number }[]; deleted: { id: string; text: string; when: number }[] | null } = { notes: [], deleted: null };
 /** Direct messages: project → the other member → the messages, oldest first; and what was read. */
-type MockDm = { id: string; from: string; to: string; text: string; at: number; delivered: boolean; when: number; picture?: string; picture_unconfirmed?: boolean };
+type MockDm = { id: string; from: string; to: string; text: string; at: number; delivered: boolean; when: number; picture?: string; picture_unconfirmed?: boolean; waiting?: string[]; apart?: string[] };
+/** Conversations of several, by id: everyone but the person here, and the name. */
+const mockDmGroups = new Map<string, { people: string[]; name?: string }>();
 const mockDms = new Map<string, Map<string, MockDm[]>>();
 const mockDmRead = new Map<string, number>();
 /** Conversations deleted from this Mac, kept for Undo: "project|with" → its messages. */
@@ -3476,6 +3478,7 @@ mockIPC(async (cmd, args) => {
     case "dm_conversation":
     case "dm_read":
     case "dm_send":
+    case "dm_send_group":
     case "dm_resend":
     case "dm_forget":
     case "dm_unforget": {
@@ -3485,7 +3488,7 @@ mockIPC(async (cmd, args) => {
       const shown = (m: MockDm) => ({ ...m });
       if (cmd === "dm_conversations") {
         const conversations = [...of].filter(([, ms]) => ms.length).map(([w, ms]) => ({
-          with: w, last: shown(ms[ms.length - 1]),
+          with: w, ...mockDmGroups.get(w), last: shown(ms[ms.length - 1]),
           unread: ms.filter((m) => m.from !== me && m.when > (mockDmRead.get(`${a.id}|${w}`) ?? 0)).length,
         })).sort((x, y) => y.last.when - x.last.when);
         return { me, conversations };
@@ -3514,11 +3517,33 @@ mockIPC(async (cmd, args) => {
         of.set(a.with, [...kept, ...since.filter((m) => !kept.some((k) => k.id === m.id))]);
         return true;
       }
+      if (cmd === "dm_send_group") {
+        const { people, name, text } = a.draft as unknown as { people: string[]; name: string | null; text: string };
+        const id = `dmg-${[...people].sort().join("-")}`;
+        const was = mockDmGroups.get(id);
+        if (guestIn(a.id) && params.get("access") === "viewer" && !was) throw { kind: "invalid", message: "A Viewer can answer a direct message but can't start one" };
+        mockDmGroups.set(id, { people, name: name ?? was?.name });
+        const now = Date.now();
+        const m: MockDm = { id: `dm-${now}`, from: me, to: id, text: text.trim(), at: now, delivered: false, when: now, waiting: [...people] };
+        of.set(id, [...(of.get(id) ?? []), m]);
+        // "OFFLINE": the last of them isn't on. "OLDYOKE": theirs is from before conversations of several.
+        setTimeout(() => {
+          m.waiting = text.includes("OFFLINE") ? people.slice(-1) : undefined;
+          m.apart = text.includes("OLDYOKE") ? people.slice(-1) : undefined;
+          m.delivered = !m.waiting;
+        }, 1200);
+        // "ANSWER": each of them writes back.
+        if (text.includes("ANSWER")) people.forEach((from, i) => setTimeout(() => {
+          const at = Date.now();
+          of.set(id, [...of.get(id)!, { id: `dm-${at}-${i}`, from, to: me, text: i ? "Works for me too." : "Yes, noon works.", at, delivered: true, when: at }]);
+        }, 1500 + 300 * i));
+        return null;
+      }
       const list = of.get(a.to) ?? [];
       if (cmd === "dm_resend") {
         const m = list.find((x) => x.id === a.message && x.from === me);
         if (!m) throw { kind: "invalid", message: "That message isn't one you sent here" };
-        setTimeout(() => { m.delivered = true; m.picture_unconfirmed = false; }, 1200);
+        setTimeout(() => { m.delivered = true; m.picture_unconfirmed = false; m.waiting = m.apart = undefined; }, 1200);
         return null;
       }
       const text = String(a.text ?? "").trim();

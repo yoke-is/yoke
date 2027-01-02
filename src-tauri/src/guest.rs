@@ -2565,7 +2565,48 @@ impl GuestRoom {
         Ok(())
     }
 
-    /// This person's own message `id` to `to` again, for one not delivered.
+    /// `draft` from this person: a frame for each of its people. A Viewer may only answer in a
+    /// conversation of several.
+    pub fn queue_dm_group(&mut self, draft: &crate::dm::Draft) -> Result<(), String> {
+        use crate::dm;
+        if self.j.removed {
+            return Err(self.ended().into());
+        }
+        self.let_in().map_err(|_| dm::NOT_IN.to_string())?;
+        if !self.connected || !self.dm_relay {
+            return Err(dm::NO_RELAY.into());
+        }
+        let me = self.j.member.clone();
+        let mut group = dm::Group::new(&me, &draft.people, draft.name.as_deref())?;
+        let store = self.dms();
+        let id = group.id();
+        if self.j.access == crate::room::RoomRole::Viewer
+            && !store.group_heard(&me, &id).map_err(|e| e.to_string())?
+        {
+            return Err(dm::VIEWER_STARTS.into());
+        }
+        if group.name.is_none() {
+            let had = store.group(&id).map_err(|e| e.to_string())?;
+            group.name = had.and_then(|g| g.name);
+        }
+        let to: Vec<String> = group.others(&me).cloned().collect();
+        let now = now_ms();
+        let m = dm::compose_to_group(&me, group, &draft.text, now)?
+            .with_picture(draft.picture.clone())?;
+        store.keep(&me, &m, now).map_err(|e| e.to_string())?;
+        self.queue_dm_copies(&m, &to);
+        Ok(())
+    }
+
+    fn queue_dm_copies(&mut self, m: &crate::dm::Message, to: &[String]) {
+        for s in m.copies(to) {
+            self.dm_out
+                .push_back(crate::dm::seal(&self.key, Sender::Guest, &self.j.room, &s));
+        }
+    }
+
+    /// This person's own message `id` to `to`, a person or a conversation of several, again for
+    /// one not delivered.
     pub fn queue_dm_again(&mut self, to: &str, id: &str) -> Result<(), String> {
         use crate::dm;
         if self.j.removed {
@@ -2574,6 +2615,15 @@ impl GuestRoom {
         self.let_in().map_err(|_| dm::NOT_IN.to_string())?;
         if !self.connected || !self.dm_relay {
             return Err(dm::NO_RELAY.into());
+        }
+        if dm::is_group(to) {
+            let (m, left) = self
+                .dms()
+                .unsure(&self.j.member, to, id)
+                .map_err(|e| e.to_string())?
+                .ok_or(dm::NO_SUCH)?;
+            self.queue_dm_copies(&m, &left);
+            return Ok(());
         }
         let m = self
             .dms()
@@ -2645,8 +2695,10 @@ impl GuestRoom {
                 self.dm_out
                     .push_back(dm::seal(&self.key, Sender::Guest, &self.j.room, &receipt));
             }
-            Ok(dm::Sealed::Receipt { of, picture, .. }) => {
-                if let Err(e) = store.delivered(&me, from, &of, picture) {
+            Ok(dm::Sealed::Receipt {
+                of, picture, group, ..
+            }) => {
+                if let Err(e) = store.delivered(&me, from, &of, picture, group) {
                     eprintln!("yoke: noting a direct message delivered: {e}");
                 }
             }
@@ -4704,6 +4756,13 @@ impl Guest {
         Ok(())
     }
 
+    /// Send `draft` directly to its people in the joined project.
+    pub fn dm_send_group(&self, id: &str, draft: &crate::dm::Draft) -> Result<(), String> {
+        self.with(id, |r| r.queue_dm_group(draft))??;
+        self.wake(id);
+        Ok(())
+    }
+
     /// Send this person's message `message` to `to` again, for one not delivered.
     pub fn dm_again(&self, id: &str, to: &str, message: &str) -> Result<(), String> {
         self.with(id, |r| r.queue_dm_again(to, message))??;
@@ -6511,6 +6570,294 @@ pub(crate) mod tests {
             assert_eq!(h.on_frame(f, &sous, &members).len(), 1);
         }
         assert_eq!(h.dms().conversation("host-1", "m1").unwrap().len(), 2);
+    }
+
+    /// The host's app and the Yokes of Sam (`m1`) and Kim (`m2`), let in, on a relay that carries
+    /// direct messages to the one each is for.
+    struct Three {
+        dir: tempfile::TempDir,
+        host: HostRoom,
+        sam: GuestRoom,
+        kim: GuestRoom,
+        sous: FakeSous,
+        members: crate::room::tests::FakeMembers,
+        seq: u64,
+    }
+
+    impl Three {
+        fn new(sam: RoomRole, kim: RoomRole) -> Three {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut host, mut s) = pair(dir.path());
+            let link = secret_link(&host.room, "inv-secret");
+            let other = dir.path().join("kim");
+            let relay = "https://relay.test";
+            let mut k = join_first(&other, &link, "Kim", relay, &FakeRelay, &tokens()).unwrap();
+            k.j.member = "m2".into();
+            k.j.name = "Kim".into();
+            let (sous, members) = (FakeSous::default(), people(sam, kim));
+            host.refresh(&members).unwrap();
+            host.admit("m1", &sous, &members).1.unwrap();
+            host.admit("m2", &sous, &members).1.unwrap();
+            let hello = Frame {
+                dm: Some(true),
+                ..host_hello_as("host-1")
+            };
+            host.on_frame(hello, &sous, &members);
+            for (g, role) in [(&mut s, sam), (&mut k, kim)] {
+                g.hello(true, Some("host-1"), Some(role));
+                g.set_dm_relay(true);
+                dms_out(g);
+            }
+            Three {
+                dir,
+                host,
+                sam: s,
+                kim: k,
+                sous,
+                members,
+                seq: 0,
+            }
+        }
+
+        /// Deliver `frames` from `from`, and every answer to them, each to the one it is for.
+        fn carry(&mut self, frames: Vec<Frame>, from: &str) {
+            for f in relayed(frames, from, &mut self.seq) {
+                let to = f.to.clone().expect("a direct message names who it is for");
+                let answers = match to.as_str() {
+                    "host-1" => self.host.on_frame(f, &self.sous, &self.members),
+                    "m1" | "m2" => {
+                        let g = if to == "m1" {
+                            &mut self.sam
+                        } else {
+                            &mut self.kim
+                        };
+                        g.on_frame(f, Instant::now());
+                        dms_out(g)
+                    }
+                    other => panic!("sent to {other}"),
+                };
+                self.carry(answers, &to);
+            }
+        }
+
+        fn host_says(&mut self, name: Option<&str>, text: &str) {
+            let to = ["m1".to_string(), "m2".to_string()];
+            let mut draft = draft(&to, text);
+            draft.name = name.map(Into::into);
+            let frames = self.host.dm_group(&draft).unwrap();
+            assert_eq!(frames.len(), 2, "one for each");
+            self.carry(frames, "host-1");
+        }
+
+        fn guest_says(&mut self, who: &str, text: &str) -> Result<(), String> {
+            let (g, other) = match who {
+                "m1" => (&mut self.sam, "m2"),
+                _ => (&mut self.kim, "m1"),
+            };
+            g.queue_dm_group(&draft(&["host-1".into(), other.into()], text))?;
+            let out = dms_out(g);
+            self.carry(out, who);
+            Ok(())
+        }
+
+        /// The conversation of the three on each Mac: who wrote what.
+        fn read(&self) -> [Vec<(String, String)>; 3] {
+            let id = crate::dm::Group::new("host-1", &["m1".into(), "m2".into()], None);
+            let id = id.unwrap().id();
+            [
+                (self.host.dms(), "host-1"),
+                (self.sam.dms(), "m1"),
+                (self.kim.dms(), "m2"),
+            ]
+            .map(|(store, me)| {
+                let all = store.conversation(me, &id).unwrap();
+                let said = |s: crate::dm::Shown| {
+                    assert!(s.delivered || s.message.from != me, "{:?}", s.waiting);
+                    (s.message.from, s.message.text)
+                };
+                all.into_iter().map(said).collect()
+            })
+        }
+    }
+
+    fn draft(people: &[String], text: &str) -> crate::dm::Draft {
+        crate::dm::Draft {
+            people: people.to_vec(),
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+
+    /// The files under `dir` that hold `words`.
+    fn files_with(dir: &Path, words: &str) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for e in std::fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                found.extend(files_with(&path, words));
+            } else if String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains(words) {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_host_and_an_invited_person_each_start_one_with_two_others_and_all_three_read_it() {
+        for starts in ["host-1", "m1"] {
+            let mut t = Three::new(RoomRole::Collaborator, RoomRole::Collaborator);
+            // It names an agent, which would take it from a channel.
+            let words = "@Concierge lunch at noon, zebra";
+            if starts == "m1" {
+                t.guest_says("m1", words).unwrap();
+            } else {
+                t.host_says(Some("Lunch"), words);
+            }
+            t.guest_says("m2", "yes, zebra").unwrap();
+            t.host_says(None, "good, zebra");
+            let all: Vec<_> = [
+                (starts, words),
+                ("m2", "yes, zebra"),
+                ("host-1", "good, zebra"),
+            ]
+            .map(|(who, text)| (who.to_string(), text.to_string()))
+            .into();
+            let [host, sam, kim] = t.read();
+            for (mac, mut got) in [("host", host), ("Sam", sam), ("Kim", kim)] {
+                // Written within a millisecond here, they can tie.
+                got.sort();
+                let mut all = all.clone();
+                all.sort();
+                assert_eq!(got, all, "{mac}, started by {starts}");
+            }
+            for (store, me) in [
+                (t.host.dms(), "host-1"),
+                (t.sam.dms(), "m1"),
+                (t.kim.dms(), "m2"),
+            ] {
+                let list = store.conversations(me).unwrap();
+                assert_eq!(list.len(), 1, "one conversation, not one a person");
+                let name = (starts == "host-1").then_some("Lunch");
+                assert_eq!((list[0].people.len(), list[0].name.as_deref()), (2, name));
+            }
+
+            // No agent, thread or anything an agent reads got a word of it.
+            assert!(t.sous.sent.borrow().is_empty());
+            assert!(t.sous.to_cook.borrow().is_empty());
+            assert!(t.sous.steered.borrow().is_empty());
+            assert!(t.sous.contexts.borrow().is_empty());
+            assert!(t.sous.events.borrow().is_empty());
+            assert!(t.host.take_canvas().asks.is_empty());
+            assert!(t.sam.j.events.is_empty() && t.kim.j.events.is_empty());
+            let files = files_with(t.dir.path(), "zebra");
+            assert_eq!(files.len(), 3, "{files:?}");
+            for f in files {
+                assert!(f.components().any(|c| c.as_os_str() == "dm"), "{f:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_viewer_answers_in_a_conversation_of_several_but_cant_start_one() {
+        let mut t = Three::new(RoomRole::Viewer, RoomRole::Collaborator);
+        let refused = t.guest_says("m1", "unasked");
+        assert_eq!(refused, Err(crate::dm::VIEWER_STARTS.into()));
+        // A Viewer's Yoke that skipped its own check: the host still drops it, though the Viewer
+        // wrote to the host in a conversation of their own.
+        let frames = t.host.dm("m1", "a question", None).unwrap();
+        t.carry(vec![frames], "host-1");
+        let to = ["host-1".to_string(), "m2".to_string()];
+        let g = crate::dm::Group::new("m1", &to, None).unwrap();
+        let id = g.id();
+        let m = crate::dm::compose_to_group("m1", g, "unasked", 1).unwrap();
+        let first = m.copies(&to[..1]).next().unwrap();
+        let forged = crate::dm::seal(&t.sam.key, Sender::Guest, ROOM, &first);
+        t.carry(vec![forged], "m1");
+        assert!(t.host.dms().conversation("host-1", &id).unwrap().is_empty());
+
+        t.guest_says("m2", "shall we?").unwrap();
+        t.guest_says("m1", "an answer").unwrap();
+        assert_eq!(t.read().map(|c| c.len()), [2, 2, 2]);
+    }
+
+    #[test]
+    fn a_conversation_of_several_goes_on_without_someone_removed_and_none_starts_with_them() {
+        let mut t = Three::new(RoomRole::Collaborator, RoomRole::Collaborator);
+        t.host_says(None, "hello");
+        t.host.room.revoked.push("m2".into());
+        let to = ["m1".to_string(), "m2".to_string()];
+        let sent = t.host.dm_group(&draft(&to, "to Sam")).unwrap();
+        let ends: Vec<_> = sent.iter().map(|f| f.to.as_deref()).collect();
+        assert_eq!(ends, [Some("m1")]);
+        // What the host sees: it isn't on its way to them, and goes again only to who is left.
+        let id = crate::dm::Group::new("host-1", &to, None).unwrap().id();
+        let last = |t: &Three| {
+            t.host.dms().conversations("host-1").unwrap()[0]
+                .last
+                .clone()
+        };
+        let (gone, left) = (["m2".to_string()], ["m1".to_string()]);
+        let before = last(&t);
+        assert_eq!(
+            (&before.gone[..], &before.waiting[..]),
+            (&gone[..], &left[..])
+        );
+        let again = t.host.dm_again(&id, &before.message.id).unwrap();
+        let ends: Vec<_> = again.iter().map(|f| f.to.as_deref()).collect();
+        assert_eq!(ends, [Some("m1")]);
+        t.carry(sent, "host-1");
+        let after = last(&t);
+        assert!(after.delivered && after.waiting.is_empty());
+        assert_eq!(after.gone, gone);
+
+        // One who waits for Admit again hasn't left, and gets nothing until then.
+        t.host.dm_group(&draft(&to, "again")).unwrap();
+        let sam = t.host.room.members.iter_mut().find(|m| m.id == "m1");
+        sam.unwrap().admitted = false;
+        let waits = last(&t);
+        assert_eq!(
+            (&waits.gone[..], &waits.waiting[..]),
+            (&gone[..], &left[..])
+        );
+        let refused = t.host.dm_again(&id, &waits.message.id).unwrap_err();
+        assert_eq!(refused, crate::dm::NOT_MEMBER);
+
+        let mut t = Three::new(RoomRole::Collaborator, RoomRole::Collaborator);
+        t.host.room.revoked.push("m2".into());
+        let refused = t.host.dm_group(&draft(&to, "hello")).unwrap_err();
+        assert_eq!(refused, crate::dm::NOT_MEMBER);
+        assert!(t.host.dms().conversations("host-1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn one_to_several_is_sent_again_only_to_those_who_havent_it() {
+        let mut t = Three::new(RoomRole::Collaborator, RoomRole::Collaborator);
+        let to = ["m1".to_string(), "m2".to_string()];
+        let frames = t.host.dm_group(&draft(&to, "hello")).unwrap();
+        t.carry(vec![frames[0].clone()], "host-1");
+        let id = crate::dm::Group::new("host-1", &to, None).unwrap().id();
+        let last = |t: &Three| {
+            t.host.dms().conversations("host-1").unwrap()[0]
+                .last
+                .clone()
+        };
+        assert_eq!(last(&t).waiting, ["m2"]);
+        let again = t.host.dm_again(&id, &last(&t).message.id).unwrap();
+        assert_eq!(again.len(), 1);
+        t.carry(again, "host-1");
+        assert!(last(&t).delivered);
+        assert_eq!(t.read().map(|c| c.len()), [1, 1, 1]);
+
+        // An invited person's too, to the two others.
+        let others = ["host-1".to_string(), "m2".to_string()];
+        t.sam.queue_dm_group(&draft(&others, "lost")).unwrap();
+        assert_eq!(dms_out(&mut t.sam).len(), 2);
+        let lost = t.sam.dms().conversations("m1").unwrap()[0].last.clone();
+        t.sam.queue_dm_again(&id, &lost.message.id).unwrap();
+        let again = dms_out(&mut t.sam);
+        assert_eq!(again.len(), 2);
+        t.carry(again, "m1");
+        assert_eq!(t.read().map(|c| c.len()), [2, 2, 2]);
     }
 
     #[test]

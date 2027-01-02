@@ -551,18 +551,6 @@ async function add(project: string) {
   render();
 }
 
-/** The group already here with just `people` in it, and called `name` when one is given. */
-export const groupWith = (project: string, people: readonly string[], name = ""): Channel | undefined =>
-  groupsOf(project).find((c) => c.people!.length === people.length && people.every((id) => c.people!.includes(id)) && (!name || c.name.toLowerCase() === name.toLowerCase()));
-
-/** Make a group called `name` of `people`, with every agent; its settings offer Undo while it is empty. */
-export async function makeGroup(project: string, name: string, people: readonly string[]): Promise<Channel> {
-  const r = await call<{ channel: Channel; view: unknown }>("channel_add", { id: project, name, people });
-  settle(project, readChannels(r.view));
-  added.set(project, r.channel.id);
-  return r.channel;
-}
-
 /** Say why an Undo on `channel` was refused: in its settings, where it was pressed, while they're
  *  open, else under the Channels list. */
 function refused(project: string, channel: string, why: string) {
@@ -998,7 +986,7 @@ function dmSection(project: string): HTMLElement | null {
       const name = dmName(project, r.with);
       const said = `${r.unread} unread`;
       const row = button(
-        [h("span", { class: "dm-row-name" }, name), r.unread ? h("span", { class: "dm-row-unread", role: "img", title: said, "aria-label": said }, String(r.unread)) : null],
+        [r.people ? h("span", { class: "dm-row-people", role: "img", title: `${r.people + 1} people`, "aria-label": `${r.people + 1} people` }, icon(Users, 13), String(r.people + 1)) : null, h("span", { class: "dm-row-name" }, name), r.unread ? h("span", { class: "dm-row-unread", role: "img", title: said, "aria-label": said }, String(r.unread)) : null],
         () => openDm(project, r.with),
         r.current ? "dm-row current" : "dm-row",
       );

@@ -1,7 +1,7 @@
 // python3 scripts/check-ui.py -- node dev/newChat.check.mjs OUT_DIR
 // Groups: made under Threads with a name and people, and offered by @. New chat, above Threads:
 // a page with a To field: writes to a group, to one person under what they said before, and to two
-// people in one conversation. In a narrow window too.
+// people in one direct message. In a narrow window too.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -95,16 +95,34 @@ try {
     await page.keyboard.press('Enter');
     assert.deepEqual(await chat.locator('.new-chat-tag').evaluateAll((all) => all.map((t) => t.lastChild.previousSibling.textContent)), ['Sam Ortiz', 'Priya Nair']);
     await message.fill('Lunch at noon?');
-    await chat.getByText('the group you already have with them').waitFor();
+    await chat.getByText('Starts one conversation with all of them. Only you and they can see it, and no agent does.').waitFor();
     await chat.getByRole('textbox', { name: 'Name the conversation' }).fill('Lunch');
-    await chat.getByText('Starts a group with them.').waitFor();
     await fits('to two people');
     await shot('to-people');
     await send.click();
     await chat.waitFor({ state: 'detached' });
-    await nav.locator('.group-list .channel-row.current', { hasText: 'Lunch' }).waitFor();
-    await page.locator('.msg', { hasText: 'Lunch at noon?' }).first().waitFor();
+    const panel = page.locator('.dm-panel');
+    await panel.getByRole('heading', { name: 'Lunch' }).waitFor();
+    await panel.locator('.dm-line.mine', { hasText: 'Lunch at noon?' }).getByText('Delivered', { exact: true }).waitFor();
+    assert.equal(await page.locator('.msg', { hasText: 'Lunch at noon?' }).count(), 0, `${name}: it isn't in the chat agents read`);
+    await nav.locator('.dm-row', { hasText: 'Lunch' }).waitFor();
     await shot('people-sent');
+
+    // The same two again, in another order: what was said shows, and the next goes there too.
+    await compose.click();
+    for (const who of ['priya', 'sam']) {
+      await page.keyboard.type(who);
+      await page.keyboard.press('Enter');
+    }
+    await chat.getByText('Goes in the conversation you already have with them.').waitFor();
+    await chat.locator('.dm-line', { hasText: 'Lunch at noon?' }).waitFor();
+    await message.fill('ANSWER: or one?');
+    await fits('to two people again');
+    await shot('to-people-again');
+    await send.click();
+    await panel.locator('.dm-line:not(.mine)', { hasText: 'Works for me too.' }).waitFor();
+    assert.equal(await nav.locator('.dm-row', { hasText: 'Lunch' }).count(), 1, `${name}: one conversation`);
+    await shot('people-answered');
     assert.deepEqual(errors, [], `${name}: page errors`);
     await page.close();
   }

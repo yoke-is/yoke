@@ -4,7 +4,7 @@ import { chat } from "./chat";
 import { channelsOf } from "./components/channelsPanel";
 import { HOST_HERE } from "./channelsLogic";
 import { dmLists, dmName, openDm, sendPictureDm, UNNAMED } from "./dm";
-import { mayWrite } from "./dmLogic";
+import { andList, mayWrite } from "./dmLogic";
 import type { Project } from "./logic";
 import { projectPeople } from "./people";
 import { NO_NAME } from "./peopleMentionLogic";
@@ -14,6 +14,8 @@ import { spelled } from "./spelledName";
 import { connectionsRunning } from "./stopSignal";
 import { toast } from "./components/toast";
 import type { SketchDraft } from "./components/inlineSketch";
+
+export { andList };
 
 export interface DmPerson {
   id: string;
@@ -49,7 +51,7 @@ export function dmPeople(p: Project): DmPerson[] {
   if (room) {
     // The host names only people let in.
     for (const id of Object.keys(room.channels?.names ?? {})) add(id, dmName(p.id, id));
-    for (const c of list?.conversations ?? []) add(c.with, dmName(p.id, c.with));
+    for (const c of list?.conversations ?? []) for (const id of c.people ?? [c.with]) add(id, dmName(p.id, id));
     // An invited person knows the others by the ids on their messages.
     for (const e of chat.threads.get(p.id) ?? []) {
       const by = (e as { author?: { id?: string } }).author?.id;
@@ -70,10 +72,6 @@ export function dmGroups(p: Project, people: readonly DmPerson[]): DmGroup[] {
     return here.length ? [{ id: c.id, name: c.name, people: here, size: all.length }] : [];
   });
 }
-
-/** Names as a sentence lists them: "Ada, Bo and Cy". */
-export const andList = (names: readonly string[]) =>
-  names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 
 /** Send one sketch's picture to people, each in their own conversation. Pressed again after some of
  *  them failed, it goes only to those it hasn't reached. */

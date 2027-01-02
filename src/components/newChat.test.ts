@@ -10,9 +10,8 @@ const m = vi.hoisted(() => ({
   markReadWith: vi.fn(async (_p: string, _w: string, _at: number) => true),
   old: [] as string[],
   showChannel: vi.fn(),
-  makeGroup: vi.fn(),
+  sendGroupDm: vi.fn(async (..._a: unknown[]): Promise<{ with?: string; error?: string }> => ({ with: "dmg-1" })),
   toast: vi.fn(),
-  guest: false,
   sendError: new Map<string, string>(),
   dmLists: new Map<string, unknown>([["p", { conversations: [] }]]),
   people: [] as { id: string; name: string }[],
@@ -20,20 +19,17 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock("../app", () => ({ call: vi.fn(), state: { selected: "p" }, render: () => draw() }));
 vi.mock("../chat", () => ({ chat: { sendError: m.sendError }, sendMessage: m.sendMessage }));
-vi.mock("../dm", () => ({ dmLists: m.dmLists, markReadWith: m.markReadWith, openDm: m.openDm, readDm: m.readDm, refreshDms: m.refreshDms, sendDmTo: m.sendDmTo }));
-vi.mock("../role", () => ({ isGuestIn: () => m.guest }));
-vi.mock("../sketchDm", () => ({ dmPeople: () => m.people, andList: (n: string[]) => (n.length < 2 ? n.join("") : `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`) }));
+vi.mock("../dm", () => ({ dmLists: m.dmLists, markReadWith: m.markReadWith, openDm: m.openDm, readDm: m.readDm, refreshDms: m.refreshDms, sendDmTo: m.sendDmTo, sendGroupDm: m.sendGroupDm, dmName: (_p: string, id: string) => m.people.find((x) => x.id === id)?.name ?? "" }));
+vi.mock("../sketchDm", () => ({ dmPeople: () => m.people }));
 vi.mock("./dmPanel", () => ({ dmLine: (x: { text: string }) => Object.assign(document.createElement("li"), { textContent: x.text }) }));
 vi.mock("./toast", () => ({ toast: m.toast }));
 vi.mock("./channelsPanel", () => ({
   showChannel: m.showChannel,
-  makeGroup: m.makeGroup,
   channelPeople: () => m.people.map((x) => ({ id: x.id, label: x.name, old: m.old.includes(x.id) })),
-  groupWith: (_p: string, ids: string[], name = "") => m.channels.find((c) => c.people?.length === ids.length && ids.every((id) => c.people!.includes(id)) && (!name || c.name === name)),
   channelsOf: () => ({ channels: m.channels, placed: {} }),
 }));
 const { onUsed } = await import("../called");
-const { matching, nameFor, newChatPage, openNewChat, recipients } = await import("./newChat");
+const { matching, newChatPage, openNewChat, recipients } = await import("./newChat");
 const { closeThreadList, newChatShown } = await import("../threadOpen");
 const { setCmdReturnSends } = await import("../sendKey");
 
@@ -71,18 +67,12 @@ const shown = () => newChatShown("p");
 
 beforeEach(async () => {
   vi.clearAllMocks();
-  m.guest = false;
   m.old = [];
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   m.sendError.clear();
   m.dmLists.set("p", { conversations: [] });
   m.people = [{ id: "b", name: "Bo Ruiz" }, { id: "a", name: "Ana Bell" }];
   m.channels = [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "Engineering", at: 1, people: ["a"] }];
-  m.makeGroup.mockImplementation(async (_p: string, name: string, people: string[]) => {
-    const made = { id: "new", name, at: 2, people };
-    m.channels.push(made);
-    return made;
-  });
   await openNewChat(p);
   for (const x of document.querySelectorAll<HTMLElement>(".new-chat-untag")) x.click();
   write("");
@@ -262,10 +252,10 @@ it("doesn't mark a conversation read that arrives after New chat was left", asyn
   expect(m.markReadWith).not.toHaveBeenCalled();
 });
 
-it.each([["starts", ["ana", "bo"], "Starts a group with them."], ["chose", ["eng"], "Goes in Engineering."]] as const)("says who can't read a group it %s until they update", (_, names, goes) => {
+it("says who can't read the group chosen until they update", () => {
   m.old = ["a"];
-  for (const n of names) pick(n);
-  expect($(".new-chat-goes").textContent).toBe(`${goes} The project's agents can read it. Ana Bell can't read this until they open this project in the newest Yoke for Mac.`);
+  pick("eng");
+  expect($(".new-chat-goes").textContent).toBe(`Goes in Engineering. The project's agents can read it. Ana Bell can't read this until they open this project in the newest Yoke for Mac.`);
 });
 
 it("never shows one person's messages under another", async () => {
@@ -296,69 +286,47 @@ it("sends to one person and opens the conversation", async () => {
   expect(shown()).toBe(false);
 });
 
-it("starts one group for several people, under the name given", async () => {
+it("sends to several people in one direct message, under the name given, and opens it", async () => {
   expect($(".new-chat-name").hidden).toBe(true);
   pick("ana");
   expect($(".new-chat-name").hidden).toBe(true);
   pick("bo");
   expect($(".new-chat-name").hidden).toBe(false);
-  expect($(".new-chat-goes").textContent).toBe("Starts a group with them. You, they and the project's agents can read it.");
+  expect($(".new-chat-goes").textContent).toBe("Starts one conversation with all of them. Only you and they can see it, and no agent does.");
+  expect(m.readDm, "none with both yet").toHaveBeenCalledTimes(1);
   $<HTMLInputElement>(".new-chat-name").value = " Launch  crew ";
   write("Lunch?");
   await send();
-  expect(m.makeGroup.mock.calls).toEqual([["p", "Launch crew", ["a", "b"]]]);
-  expect(m.sendMessage.mock.calls[0][6]).toBe("new");
+  expect(m.sendGroupDm.mock.calls).toEqual([["p", ["a", "b"], "Launch crew", "Lunch?"]]);
   expect(m.sendDmTo).not.toHaveBeenCalled();
-  expect(m.showChannel).toHaveBeenCalledWith("p", "new");
-});
-
-it("names the group after its people when nobody does, and uses the one already there", async () => {
-  pick("ana");
-  pick("bo");
-  write("Lunch?");
-  m.sendMessage.mockResolvedValueOnce(false);
-  await send();
-  expect(m.makeGroup.mock.calls[0][1]).toBe("Ana Bell and Bo Ruiz");
-  expect($(".channel-error").textContent).toBe("Yoke couldn't send that.");
-  expect($(".new-chat-goes").textContent).toBe("Goes in Ana Bell and Bo Ruiz, the group you already have with them. You, they and the project's agents can read it.");
-  await send();
-  expect(m.makeGroup, "a second press makes no second group").toHaveBeenCalledTimes(1);
-  expect(m.sendMessage.mock.calls[1][7]).toBe(m.sendMessage.mock.calls[0][7]);
-});
-
-it("keeps a group's name short and its own", () => {
-  expect(nameFor(["Ana Bell", "Bo Ruiz"], ["ana bell and bo ruiz"])).toBe("Ana Bell and Bo Ruiz 2");
-  expect(nameFor(["Anastasia Bellweather", "Bo Ruiz-Hernandez"], [])).toBe("Anastasia and Bo");
-  expect(nameFor(["Anastasia B", "Bartholomew C", "Christopher D", "Dominique E"], [])).toBe("Anastasia and 3 others");
-  expect(nameFor([`${"x".repeat(50)} B`, "Bo"], [])).toBe("2 people");
-});
-
-it("says why the group couldn't be made, and keeps the words", async () => {
-  m.makeGroup.mockRejectedValueOnce({ kind: "invalid", message: "A project can have at most 50 channels." });
-  pick("ana");
-  pick("bo");
-  write("Lunch?");
-  await send();
-  expect($(".channel-error").textContent).toContain("at most 50 channels");
-  expect(m.sendMessage).not.toHaveBeenCalled();
-  expect($<HTMLTextAreaElement>("textarea").value).toBe("Lunch?");
-});
-
-it("sends an invited person's message to each, and a second press only to those it didn't reach", async () => {
-  m.guest = true;
-  m.sendDmTo.mockImplementation(async (_p, id) => (id === "b" && m.sendDmTo.mock.calls.length < 3 ? "Offline." : null));
-  pick("ana");
-  pick("bo");
-  expect($(".new-chat-name").hidden).toBe(true);
-  expect($(".new-chat-goes").textContent).toBe("Each person gets their own direct message.");
-  write("Lunch?");
-  await send();
-  expect($(".channel-error").textContent).toBe("Sent to Ana Bell. Not sent to Bo Ruiz: Offline.");
-  expect(tags()).toEqual(["BRBo Ruiz"]);
-  await send();
-  expect(m.sendDmTo.mock.calls.map((c) => c[1])).toEqual(["a", "b", "b"]);
-  expect(m.makeGroup).not.toHaveBeenCalled();
+  expect(m.sendMessage, "nothing goes in a channel, which agents read").not.toHaveBeenCalled();
+  expect(m.openDm).toHaveBeenCalledWith("p", "dmg-1");
   expect(shown()).toBe(false);
+});
+
+it("shows what the same people said before, whoever else each of them talks with", async () => {
+  m.people.push({ id: "c", name: "Cy Dunn" });
+  m.dmLists.set("p", { conversations: [{ with: "dmg-2", people: ["a", "b", "c"] }, { with: "dmg-1", people: ["b", "a"] }] });
+  pick("ana");
+  await settle();
+  m.readDm.mockResolvedValueOnce({ me: "me", messages: [{ id: "1", text: "Noon?" }] });
+  pick("bo");
+  await settle();
+  expect(m.readDm).toHaveBeenLastCalledWith("p", "dmg-1");
+  expect($(".new-chat-past").textContent).toBe("Noon?");
+  expect($(".new-chat-goes").textContent).toBe("Goes in the conversation you already have with them. Only you and they can see it, and no agent does.");
+});
+
+it("says why a message to several didn't go, and keeps it and who it was for", async () => {
+  m.sendGroupDm.mockResolvedValueOnce({ error: "Ana Bell isn't let in to this project." });
+  pick("ana");
+  pick("bo");
+  write("Lunch?");
+  await send();
+  expect($(".channel-error").textContent).toBe("Ana Bell isn't let in to this project.");
+  expect($<HTMLTextAreaElement>("textarea").value).toBe("Lunch?");
+  expect(tags()).toEqual(["ABAna Bell", "BRBo Ruiz"]);
+  expect(m.openDm).not.toHaveBeenCalled();
 });
 
 it("sends to a channel or group and opens it, counting only a message that went", async () => {

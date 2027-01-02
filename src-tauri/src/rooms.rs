@@ -1226,10 +1226,18 @@ impl Rooms {
         })
     }
 
+    /// Send `draft` from the host to its people in `project`.
+    pub fn dm_send_group(&self, project: &str, draft: &crate::dm::Draft) -> Result<(), String> {
+        self.with(project, |h, _, _| match h.dm_group(draft) {
+            Ok(frames) => (Ok(()), frames),
+            Err(e) => (Err(e), Vec::new()),
+        })
+    }
+
     /// Send the host's message `id` to `to` again, for one not delivered.
     pub fn dm_again(&self, project: &str, to: &str, id: &str) -> Result<(), String> {
         self.with(project, |h, _, _| match h.dm_again(to, id) {
-            Ok(f) => (Ok(()), vec![f]),
+            Ok(frames) => (Ok(()), frames),
             Err(e) => (Err(e), Vec::new()),
         })
     }

@@ -109,4 +109,51 @@ describe("direct message state", () => {
     expect(await dm.markReadWith("p", "bo", 5)).toBe(true);
     expect(app.call).toHaveBeenCalledWith("dm_read", { id: "p", with: "bo", at: 5 });
   });
+
+  describe("with several people", () => {
+    const said = (id: string, from: string, over = {}) => ({ id, from, to: "dmg-1", text: id, at: 1, delivered: true, when: 1, ...over });
+    const group = (over = {}) => ({ me: "me", conversations: [{ with: "dmg-1", people: ["ann", "bo"], last: said("hi", "ann"), unread: 1, ...over }] });
+    let listed: unknown;
+    beforeEach(() => {
+      listed = group();
+      app.call.mockImplementation((cmd: string) => Promise.resolve(cmd === "dm_conversations" ? listed : cmd === "dm_conversation" ? { me: "me", messages: [] } : null));
+    });
+
+    it("starts one with everyone picked, whatever the order, and gives it to open", async () => {
+      const dm = await import("./dm");
+      expect(await dm.sendGroupDm("p", ["bo", "ann"], "Lunch", "Noon?")).toEqual({ with: "dmg-1" });
+      expect(app.call).toHaveBeenCalledWith("dm_send_group", { id: "p", draft: { people: ["bo", "ann"], name: "Lunch", text: "Noon?" } });
+      expect(app.call).not.toHaveBeenCalledWith("dm_send", expect.anything());
+    });
+
+    it("sends the next to all of them, also once this Mac's copy is deleted", async () => {
+      const dm = await import("./dm");
+      await dm.refreshDms();
+      dm.openDm("p", "dmg-1");
+      listed = { me: "me", conversations: [] };
+      await dm.forgetDm();
+      expect(await dm.sendDm("Still on?")).toBeNull();
+      expect(app.call).toHaveBeenCalledWith("dm_send_group", { id: "p", draft: { people: ["ann", "bo"], name: null, text: "Still on?" } });
+    });
+
+    it("is called by its name, else its people's as this Mac knows them, and never as a message in it calls them", async () => {
+      const dm = await import("./dm");
+      listed = group({ names: { ann: "Dan", bo: "Dan" } });
+      await dm.refreshDms();
+      expect([dm.dmName("p", "dmg-1"), dm.dmName("p", "ann")]).toEqual(["2 people in this project", dm.UNNAMED]);
+      listed = group({ name: "Lunch" });
+      await dm.refreshDms();
+      expect(dm.dmName("p", "dmg-1")).toBe("Lunch");
+      const { chat } = await import("./chat");
+      chat.threads.set("p", [{ author: { id: "bo", name: "Robert" } }] as never);
+      expect([dm.dmName("p", "ann"), dm.dmName("p", "bo"), dm.dmName("p", "cy")]).toEqual([dm.UNNAMED, "Robert", dm.UNNAMED]);
+      chat.threads.clear();
+    });
+
+    it("says why one didn't go", async () => {
+      const dm = await import("./dm");
+      app.call.mockRejectedValue({ kind: "invalid", message: "That person isn't let in to this project" });
+      expect(await dm.sendGroupDm("p", ["ann", "bo"], "", "hi")).toEqual({ error: "That person isn't let in to this project" });
+    });
+  });
 });

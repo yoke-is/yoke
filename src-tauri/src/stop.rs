@@ -1444,6 +1444,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("blog_undo", "delete a blog draft"),
     ("dm_resend", "send a direct message again"),
     ("dm_send", "send a direct message"),
+    ("dm_send_group", "send a direct message"),
     ("hands_refresh", "checking tasks for the daily checklist"),
     ("log_link_make", "make a log link"),
     ("pull_request", "read pull request state"),

@@ -1,24 +1,23 @@
 // New chat, a page in place of the channel: type who it goes to, a channel, a group, or one or more
-// people, and write the message. One person's past conversation shows under them. Several people
-// share one conversation, a group, where the person here can make one.
+// people, and write the message. What they said before shows under them. Several people share one
+// direct message, which only they see.
 import { Users } from "lucide";
 import { used } from "../called";
 import { call, render, state } from "../app";
 import { channelOldLine, cleanChannelName, type Channel } from "../channelsLogic";
 import { chat, sendMessage } from "../chat";
-import { dmLists, markReadWith, openDm, readDm, refreshDms, sendDmTo } from "../dm";
-import { readUpTo, sameThread, type DmThread } from "../dmLogic";
+import { dmLists, dmName, markReadWith, openDm, readDm, refreshDms, sendDmTo, sendGroupDm } from "../dm";
+import { conversationWith, readUpTo, sameThread, type DmThread } from "../dmLogic";
 import { h } from "../dom";
 import { plainSentence, type Project } from "../logic";
 import { initials } from "../memberAvatarsLogic";
 import { newMessageId } from "../messageIdLogic";
 import { memberAvatar, photoAt } from "../photos";
-import { isGuestIn } from "../role";
 import { composing, sendKeyHint, sendsNow } from "../sendKey";
-import { andList, dmPeople } from "../sketchDm";
+import { dmPeople } from "../sketchDm";
 import { closeThreadList, newChatShown, showNewChat } from "../threadOpen";
 import { pointTo } from "./activeOption";
-import { channelPeople, channelsOf, groupWith, makeGroup, showChannel } from "./channelsPanel";
+import { channelPeople, channelsOf, showChannel } from "./channelsPanel";
 import { dmLine } from "./dmPanel";
 import { icon } from "./icons";
 import { toast } from "./toast";
@@ -50,15 +49,6 @@ export function matching(all: readonly Recipient[], to: readonly Recipient[], ty
 }
 
 const MAX_NAME = 40;
-/** What a group of `names` is called when nobody named it, unlike any of `taken`. */
-export function nameFor(names: readonly string[], taken: readonly string[]): string {
-  const first = names.map((n) => n.split(" ")[0]);
-  const said = [andList(names), andList(first), `${first[0]} and ${names.length - 1} others`].find((n) => n.length <= MAX_NAME) ?? `${names.length} people`;
-  const used = new Set(taken.map((n) => n.toLowerCase()));
-  let name = said;
-  for (let i = 2; used.has(name.toLowerCase()); i++) name = `${said.slice(0, MAX_NAME - 4)} ${i}`;
-  return name;
-}
 
 interface Page {
   el: HTMLElement;
@@ -88,10 +78,10 @@ export function newChatPage(p: Project): HTMLElement {
 
 const RETRY_MS = 5000;
 
-/** Who can read a group of `people`: `all`, unless one of them needs a newer Yoke to. */
-function readers(p: Project, people: Channel["people"], all: string): string {
+/** Who can read a group of `people`, and who needs a newer Yoke to. */
+function readers(p: Project, people: Channel["people"]): string {
   const old = channelOldLine({ people }, channelPeople(p));
-  return old ? `The project's agents can read it. ${old}` : all;
+  return old ? `The project's agents can read it. ${old}` : "Its people and the project's agents can read it.";
 }
 
 const label = (r: Recipient) => (r.kind === "channel" ? `#${r.name}` : r.name);
@@ -126,9 +116,9 @@ function make(p: Project): Page {
   const problem = h("p", { class: "channel-error", role: "alert" });
   const sendButton = h("button", { type: "submit", class: "btn primary" }, "Send");
 
-  const shared = () => to.length > 1 && !isGuestIn(p.id);
   const ids = () => to.map((r) => r.id);
-  const groupNamed = () => groupWith(p.id, ids(), cleanChannelName(name.value));
+  /** The direct message with just those chosen: one person's always is, several's once begun. */
+  const said = () => (to[0]?.kind !== "person" ? undefined : to.length === 1 ? to[0].id : conversationWith(dmLists.get(p.id), ids())?.with);
 
   function pick(r: Recipient | undefined) {
     if (!r || sending) return;
@@ -164,27 +154,27 @@ function make(p: Project): Page {
       : to.length && to[0].kind !== "person" ? `A message to ${label(to[0])} goes only there. Remove it to write to someone else.` : "No matches";
   }
 
-  /** What was said with the one person chosen, read again when it changed. */
+  /** What was said with just those chosen, read again when it changed. */
   function drawPast() {
-    const one = to.length === 1 && to[0].kind === "person" ? to[0] : null;
+    const one = said();
     if (!one) {
       past = null;
       before.replaceChildren();
       return;
     }
-    const of = JSON.stringify(dmLists.get(p.id)?.conversations.find((c) => c.with === one.id) ?? null);
-    if (past?.with === one.id && past.of === of) return;
-    const reading = (past = { with: one.id, of, got: past?.with === one.id ? past.got : null } as NonNullable<typeof past>);
+    const of = JSON.stringify(dmLists.get(p.id)?.conversations.find((c) => c.with === one) ?? null);
+    if (past?.with === one && past.of === of) return;
+    const reading = (past = { with: one, of, got: past?.with === one ? past.got : null } as NonNullable<typeof past>);
     const show = () => {
       const { got, error } = reading;
       before.replaceChildren(...(error && !got ? [h("li", { class: "note" }, error)]
         : !got ? [h("li", { class: "note" }, "Loading…")]
-        : got.messages.length ? got.messages.map((m) => dmLine(m, got.me, one.name))
-        : [h("li", { class: "note" }, `This is the start of your conversation with ${one.name}. Only you two see it, and no agent does.`)]));
+        : got.messages.length ? got.messages.map((m) => dmLine(m, got.me, (id) => dmName(p.id, id)))
+        : [h("li", { class: "note" }, `This is the start of your conversation with ${dmName(p.id, one)}. Only you two see it, and no agent does.`)]));
     };
     const had = reading.got;
     if (!had) show();
-    void readDm(p.id, one.id).then((got) => { reading.got = got; }, (e) => {
+    void readDm(p.id, one).then((got) => { reading.got = got; }, (e) => {
       reading.error = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't read this conversation." });
     }).then(() => {
       if (past !== reading) return;
@@ -229,12 +219,10 @@ function make(p: Project): Page {
   }
 
   function drawSend() {
-    const there = shared() ? groupNamed() : undefined;
     goes.textContent = !to.length || (to.length === 1 && to[0].kind === "person") ? ""
       : to[0].kind === "channel" ? `Goes in ${label(to[0])}.`
-      : to[0].kind === "group" ? `Goes in ${to[0].name}. ${readers(p, channelsOf(p.id).channels.find((c) => c.id === to[0].id)?.people, "Its people and the project's agents can read it.")}`
-      : !shared() ? "Each person gets their own direct message."
-      : `${there ? `Goes in ${there.name}, the group you already have with them.` : "Starts a group with them."} ${readers(p, ids(), "You, they and the project's agents can read it.")}`;
+      : to[0].kind === "group" ? `Goes in ${to[0].name}. ${readers(p, channelsOf(p.id).channels.find((c) => c.id === to[0].id)?.people)}`
+      : `${said() ? "Goes in the conversation you already have with them." : "Starts one conversation with all of them."} Only you and they can see it, and no agent does.`;
     text.readOnly = name.readOnly = find.readOnly = sending;
     sendButton.disabled = sending || !to.length || !text.value.trim();
     sendButton.textContent = sending ? "Sending…" : "Send";
@@ -248,7 +236,7 @@ function make(p: Project): Page {
       return h("span", { class: "new-chat-tag" }, face(r), label(r), x);
     }));
     find.placeholder = to.length ? "" : "A person, group or #channel";
-    name.hidden = !shared();
+    name.hidden = to.length < 2;
     drawOptions();
     drawPast();
     drawSend();
@@ -272,28 +260,14 @@ function make(p: Project): Page {
   /** Send to those chosen. Why it didn't go, or how to show where it went. */
   async function sendAll(words: string): Promise<string | (() => void)> {
     const [first] = to;
-    if (first.kind !== "person" || shared()) {
-      // Made once: after a send that failed, the next press finds it here.
-      const channel = first.kind !== "person" ? first.id
-        : (groupNamed() ?? await makeGroup(p.id, cleanChannelName(name.value) || nameFor(to.map((r) => r.name), channelsOf(p.id).channels.map((c) => c.name)), ids())).id;
-      return await sendIn(channel, words) ?? (() => showChannel(p.id, channel));
-    }
-    const alone = to.length === 1;
-    const sent: string[] = [];
-    const failed: string[] = [];
-    for (const r of [...to]) {
-      const why = await sendDmTo(p.id, r.id, words);
-      if (why) failed.push(`${r.name}: ${why}`);
-      else {
-        // Let go of, so a second press sends only to those it didn't reach.
-        sent.push(r.name);
-        to = to.filter((x) => x !== r);
-      }
-    }
-    if (failed.length) return `${sent.length ? `Sent to ${sent.join(", ")}. ` : ""}Not sent to ${failed.join(" ")}`;
+    if (first.kind !== "person") return await sendIn(first.id, words) ?? (() => showChannel(p.id, first.id));
+    const { with: other, error } = to.length > 1
+      ? await sendGroupDm(p.id, ids(), cleanChannelName(name.value), words)
+      : { with: first.id, error: await sendDmTo(p.id, first.id, words) };
+    if (error) return error;
     return () => {
       closeThreadList();
-      if (alone) openDm(p.id, first.id);
+      if (other) openDm(p.id, other);
       else render();
     };
   }
