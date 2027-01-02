@@ -1206,6 +1206,11 @@ impl Claimed {
     }
 }
 
+/// An outbox post's `text` as the thread records it.
+fn as_published(text: &str) -> String {
+    crate::reply_pictures::with_notes(&crate::reply_review::without_attention_markers(text))
+}
+
 impl Threads {
     pub fn new(app_dir: &Path) -> Self {
         Threads {
@@ -3149,7 +3154,14 @@ impl Threads {
                     };
                 }
                 let sender = from.as_deref().unwrap_or(agent::chief(project));
-                if crate::ask_gate::refuses(bridge, &project.id, sender, &text) {
+                // One shown before, whose file a failed ack left, is never refused after all.
+                let shown = || {
+                    self.outbox_index(thread, |seen| {
+                        seen.post(&post.file, &as_published(&text)).is_some()
+                    })
+                    .unwrap_or(true)
+                };
+                if crate::ask_gate::refuses(bridge, &project.id, sender, &text) && !shown() {
                     match self.ask_refused(bridge, project, sender, &post, &text, deliver) {
                         Ok(true) => {
                             files.push(post.file);
@@ -3176,9 +3188,7 @@ impl Threads {
                 .iter()
                 .map(|post| Outgoing {
                     file: post.file.clone(),
-                    text: crate::reply_pictures::with_notes(
-                        &crate::reply_review::without_attention_markers(&post.text),
-                    ),
+                    text: as_published(&post.text),
                 })
                 .collect();
             let shown: Vec<(String, String)> = published
@@ -6859,7 +6869,7 @@ exit 5
         };
         assert_eq!(post("stopped.md", &stops), 0);
         assert!(!sent("stopped.md"));
-        fs::remove_file(outbox.join("stopped.md")).unwrap();
+        fs::remove_file(outbox.join("claimed/stopped.md")).unwrap();
         // Kitchen took no ticket: the ask is shown, with no word that it wasn't.
         let fails = rig.dir.path().join("ticket-fails");
         let closed = "ERR_KITCHEN supervisor unavailable: k is not open; run kitchen open --resume";
@@ -6875,6 +6885,10 @@ exit 5
         fs::write(&fails, "connection lost").unwrap();
         assert_eq!(post("unsure.md", &|| true), 4);
         assert!(sent("unsure.md.why"));
+        // Read again, as after an ack that failed, one that was shown isn't refused.
+        fs::remove_file(&fails).unwrap();
+        assert_eq!(post("untold0.md", &|| true), 4);
+        assert!(!sent("untold0.md.why"));
     }
 
     #[test]
