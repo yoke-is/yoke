@@ -1834,7 +1834,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (["room_keys", "epochs", "device_chain"].some((table) => this.any(table))) return { error: "not_browser_made" };
     const now = Date.now();
     if (
-      this.any("invites WHERE expires > ? AND (reusable = 1 OR used = 0)", now) ||
+      this.any("invites WHERE expires > ? AND used = 0", now) ||
       this.any("item_shares WHERE visibility IS NOT NULL") || this.videos.any() || anyStream(this.sql, now)
     ) return { error: "has_links" };
     const open = this.sql.exec<{ domain: string }>("SELECT domain FROM domains ORDER BY created, rowid LIMIT 1").toArray()[0];
