@@ -1,6 +1,6 @@
 {
   "version": "0.1.59",
-  "source": "bd2571ba4dbc3922a74638fb2de6733fa1007540",
+  "source": "2446837c0f0d57d1068e51ac3007f58ba52eaccd",
   "images": [
     {
       "id": "instant-replies",
@@ -145,8 +145,8 @@
       "steps": [
         {
           "text": "Add files, or drop them here.",
-          "x": 56.1,
-          "y": 54.3
+          "x": 55.6,
+          "y": 64.4
         },
         {
           "text": "The file shows on the card for everyone.",
