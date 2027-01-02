@@ -161,7 +161,7 @@ it("shows an agent's question in the channel on screen, which draws it", async (
   app.call.mockImplementation(reads);
 });
 
-it("draws the cards of agents at a prompt in General alone, and counts those waiting on General's row elsewhere", async () => {
+it("draws the cards of agents at a prompt in General alone, and counts those waiting on General's row in every channel", async () => {
   const { chat } = await import("../chat");
   const { chatView, dropScrollers } = await import("./chatView");
   const { choose } = await import("./channelsPanel");
@@ -179,7 +179,7 @@ it("draws the cards of agents at a prompt in General alone, and counts those wai
   };
   drawn();
   await new Promise((done) => setTimeout(done));
-  expect(drawn()).toEqual({ cards: ["eng", "ops", "tip", "gone"], count: undefined });
+  expect(drawn()).toEqual({ cards: ["eng", "ops", "tip", "gone"], count: "2" });
   for (const other of ["c1", "c2"]) {
     choose("asked", other);
     expect(drawn(), other).toEqual({ cards: [], count: "2" });
@@ -192,6 +192,37 @@ it("draws the cards of agents at a prompt in General alone, and counts those wai
   choose("asked", "general");
   expect(drawn().cards).toEqual(["gone"]);
   prompts.closed.delete("asked");
+  app.call.mockImplementation(reads);
+});
+
+it("counts the threads that wait in a channel, opened or not, and drops each as it is settled", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, dropScrollers } = await import("./chatView");
+  const { choose } = await import("./channelsPanel");
+  dropScrollers(new Set());
+  const own = { ...p, id: "counted" };
+  app.call.mockImplementation((async (cmd: string) => (cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "bugs", at: 1 }], placed: { t0: "c1", t1: "c1", a: "c1", b: "c1", c: "c1" } } : null)) as never);
+  const post = (id: string, at: number, answers: string, text: string) => ({ type: "posted", id, at, file: `${id}.md`, text, answers }) as ChatEvent;
+  const ask = (id: string, at: number, answers: string) => post(id, at, answers, `${NEEDS_ANSWER_MARKER}\nWhich ${id}?`);
+  // Two questions in t0's thread, one in t1's, and t2 in General with none.
+  const asked = [...thread(3), ask("a", 60, "t0"), ask("b", 70, "t0"), ask("c", 80, "t1")];
+  const counts = (events: ChatEvent[]) => {
+    chat.threads.set("counted", events);
+    const view = chatView(own as never);
+    return ["general", "c1"].map((id) => view.querySelector(`[data-channel="${id}"] .channel-waiting`)?.textContent ?? null);
+  };
+  counts(asked);
+  await new Promise((done) => setTimeout(done));
+  expect(counts(asked)).toEqual([null, "2"]);
+  choose("counted", "c1");
+  expect(counts(asked)).toEqual([null, "2"]);
+  // One of a thread's two questions is over: the thread still waits. With its other one over, it doesn't.
+  const firstOver = asked.filter((e) => !("id" in e && e.id === "b"));
+  expect(counts(firstOver)).toEqual([null, "2"]);
+  expect(counts(firstOver.filter((e) => !("id" in e && e.id === "a")))).toEqual([null, "1"]);
+  expect(counts([...asked, { type: "sent", id: "mine", at: 90, to: "counted", label: "AD", text: "All answered." }])).toEqual([null, null]);
+  choose("counted", "general");
+  chat.threads.delete("counted");
   app.call.mockImplementation(reads);
 });
 

@@ -220,13 +220,14 @@ describe("the Channels panel", () => {
     saved = was;
   });
 
-  it("shows the chosen channel's messages and counts what waits on the person in the others", () => {
+  it("shows the chosen channel's messages and keeps a channel's count while it is open, until what waits is answered", () => {
     draw(["m2"]);
     expect(names()).toEqual([["General", "", true], ["launch", "1", false]]);
     expect(panel.channelTurns("p", turns).map((t) => t.id)).toEqual(["m1"]);
     document.querySelector<HTMLButtonElement>('[data-channel="c-launch"]')!.click();
     draw(["m2"]);
-    // On screen, it needs no count.
+    expect(names()).toEqual([["General", "", false], ["launch", "1", true]]);
+    draw();
     expect(names()).toEqual([["General", "", false], ["launch", "", true]]);
     expect(panel.channelTurns("p", turns).map((t) => t.id)).toEqual(["m2"]);
   });

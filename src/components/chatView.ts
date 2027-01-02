@@ -709,12 +709,40 @@ function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly 
   // Placed in no channel, so counted in General, where its card is.
   const atPrompt = realPrompts(p.id);
   // A message that @-mentions them is counted apart, in blue: it asks for their attention, not their answer.
-  const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...asks.map((e) => e.id), ...atPrompt.map((x) => x.id)]);
+  const waiting = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...asks.map((e) => e.id), ...atPrompt.map((x) => x.id)]);
+  const waitingIds = onePerThread(p, [...chatTurns(p), ...unsent, ...atPrompt], waiting);
   const mentionIds = new Set(unopenedMentions(p, chatTurns(p), answerIds).map((t) => t.id));
   const people = channelPeople(p);
   // A Viewer can't write in a channel or start a direct message.
   const viewer = isGuestIn(p.id) && joinedIn(p.id)?.access === "viewer";
   return channelsPanel(p, [...chatTurns(p), ...unsent, ...atPrompt], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length, viewer ? undefined : () => void openNewChat(p), pinnedMessages(p));
+}
+
+/** Each channel's threads, worked out once however many of its messages are asked about. */
+function threadsByChannel(p: Project, turns: readonly Turn[], view: ReturnType<typeof channelsOf>): (channel: string) => ReturnType<typeof channelThreads> {
+  const known = new Map<string, ReturnType<typeof channelThreads>>();
+  return (channel) => {
+    const there = known.get(channel) ?? channelThreads(p, turns.filter((t) => channelOf(t, view) === channel));
+    known.set(channel, there);
+    return there;
+  };
+}
+
+/** Of `ids`, the first in each thread, so a channel counts the threads that wait and not their messages.
+ *  A reply that didn't go is in the thread it was written in. */
+function onePerThread(p: Project, messages: readonly { id: string; context?: string }[], ids: ReadonlySet<string>): ReadonlySet<string> {
+  const turns = chatTurns(p), view = channelsOf(p.id);
+  const sent = new Set(turns.map((t) => t.id));
+  const threadsOfChannel = threadsByChannel(p, turns, view);
+  const first = new Map<string, string>();
+  for (const m of messages) {
+    if (!ids.has(m.id)) continue;
+    const channel = channelOf(m, view);
+    const { threads } = threadsOfChannel(channel);
+    const key = `${channel}/${sent.has(m.id) ? threads.top(m.id) : threads.goesTo(m.context) ?? m.id}`;
+    if (!first.has(key)) first.set(key, m.id);
+  }
+  return new Set(first.values());
 }
 
 /** The messages the viewer pinned that the chat has: one deleted, or in a channel they can't read, is left out. */
@@ -724,15 +752,12 @@ function pinnedMessages(p: Project): PinnedMessage[] {
   const turns = chatTurns(p);
   const view = channelsOf(p.id);
   const hostOnly = hostOnlyIds(chat.threads.get(p.id) ?? []);
-  // Each channel's threads once, however many of them are pinned.
-  const threads = new Map<string, ReturnType<typeof channelThreads>>();
+  const threadsOfChannel = threadsByChannel(p, turns, view);
   return ids.flatMap((id) => {
     const root = turns.find((t) => t.id === id);
     if (!root) return [];
     const channel = channelOf(root, view);
-    const there = threads.get(channel) ?? channelThreads(p, turns.filter((t) => channelOf(t, view) === channel));
-    threads.set(channel, there);
-    return [{ id, channel, about: threadTitle(p, id, there).name, show: topKey([root], id), hostOnly: hostOnly.has(id) }];
+    return [{ id, channel, about: threadTitle(p, id, threadsOfChannel(channel)).name, show: topKey([root], id), hostOnly: hostOnly.has(id) }];
   });
 }
 

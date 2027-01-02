@@ -839,8 +839,8 @@ function leaveButton(project: string, c: Channel): HTMLElement {
 /** A pinned message: its words, the channel it is in and how its thread draws it (`show`). */
 export interface PinnedMessage { id: string; channel: string; about: string; show: string; hostOnly: boolean }
 
-/** The panel, left of the thread. `turns` and `waiting` (ids of messages waiting on the person)
- *  mark each channel that holds one, so none of them is out of sight; `mentioned` (ids of
+/** The panel, left of the thread. `turns` and `waiting` (ids of messages waiting on the person,
+ *  one for each thread) give each channel that holds one a red count, until they are answered; `mentioned` (ids of
  *  messages that @-mention the person, not opened yet) gives each such channel a blue count. `cooks`
  *  are the agents a channel can hold, and `people` those admitted to the project's room, whom it
  *  can be for. `unreadThreads` counts the threads they are in with new replies. An invited person
@@ -862,8 +862,9 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
   offered.set(p.id, { cooks, people });
   if (settings?.project === p.id && !view.channels.some((c) => c.id === settings!.channel)) shutSettings();
   const draw = (c: Channel) => {
-    const n = c.id === current ? 0 : counts.get(c.id) ?? 0;
-    // The open channel's too: with Yoke in the back, or scrolled away from them, they aren't read yet.
+    const n = counts.get(c.id) ?? 0;
+    // Both counts show on the open channel too: opening it answers nothing, and with Yoke in the
+    // back, or scrolled away from them, its mentions aren't read yet.
     const m = mentions.get(c.id) ?? 0;
     const only = channelAgentsLine(c, cooks);
     const whom = channelPeopleLine(c, people);
