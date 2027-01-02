@@ -731,6 +731,14 @@ fn ask(bridge: &KitchenBridge, threads: &Threads, swarm: &str, tasks: &[Waiting]
     })?;
     let body = prompt(&covered, &first.policy, &id);
     let agent = crate::bridge::CHIEF_OF_STAFF;
+    let unsent = || -> Result<()> {
+        update_ticket(bridge, swarm, &id, None)?;
+        mark(&|review| {
+            review.id = review.earlier.take().unwrap_or_default();
+            review.retried = false;
+            review.sent = false;
+        })
+    };
     match bridge.send_review_to(&first.project, agent, &id, &body, threads) {
         Ok(queued) => {
             sent.ticket = queued.ticket_id();
@@ -738,15 +746,10 @@ fn ask(bridge: &KitchenBridge, threads: &Threads, swarm: &str, tasks: &[Waiting]
         }
         // The ticket may have gone before the connection did, so it is waited for like any other.
         Err(BridgeError::Unconfirmed(_)) => Ok(()),
-        // It never left this Mac, so it isn't one of the two tickets each task goes in.
-        Err(BridgeError::Unreachable(_)) => {
-            update_ticket(bridge, swarm, &id, None)?;
-            mark(&|review| {
-                review.id = review.earlier.take().unwrap_or_default();
-                review.retried = false;
-                review.sent = false;
-            })
-        }
+        // It never left this Mac, or a Stop held it back, so it isn't one of the two tickets each
+        // task goes in.
+        Err(BridgeError::Unreachable(_)) => unsent(),
+        Err(BridgeError::NotDelivered(_)) if !enabled(bridge) => unsent(),
         Err(_) => {
             update_ticket(bridge, swarm, &id, None)?;
             mark(&|review| review.sent = false)
@@ -1417,6 +1420,51 @@ mod failure_tests {
         swarm_says(&rig, "failed", "");
         age_ticket(&rig, ASK_SWARM_MS + 1);
         asleep();
+        let (_, review, hash) = of();
+        assert_eq!((&review.id, review.earlier), (&first.id, None));
+        assert!(!settled(&rig.bridge, &hash).unwrap());
+        scan(&rig, &threads, &task);
+        assert_eq!(sent(&rig).len(), 2);
+        assert_eq!(of().1.earlier, Some(first.id));
+    }
+
+    #[test]
+    fn a_stop_pressed_as_a_tasks_review_goes_uses_up_neither_of_its_two_tries() {
+        let (rig, project, threads, _) = setup();
+        let text = "Finish sign-in.";
+        let task = [(&project, text)];
+        let of = || record(&rig, &project, &format!("task/{text}"), text);
+        // The send waits for the lock, past every check its caller makes, as Stop is pressed.
+        let stopped_scan = || {
+            let lock = rig.send_lock("box", "chef", crate::bridge::CHIEF_OF_STAFF);
+            let held = lock.lock().unwrap();
+            std::thread::scope(|scope| {
+                let scanning = scope.spawn(|| scan(&rig, &threads, &task));
+                let since = std::time::Instant::now();
+                while !sent_tickets(&rig.bridge).is_ok_and(|all| {
+                    all.values()
+                        .any(|s| s.ticket.is_none() && s.at > crate::chat::now_ms() - 60_000)
+                }) {
+                    assert!(since.elapsed().as_secs() < 60, "the review never went");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                fs::write(rig.stop_file(), "").unwrap();
+                drop(held);
+                scanning.join().unwrap();
+            });
+            fs::remove_file(rig.stop_file()).unwrap();
+        };
+        stopped_scan();
+        assert_eq!(sent(&rig).len(), 0);
+        assert!(sent_tickets(&rig.bridge).unwrap().is_empty());
+        scan(&rig, &threads, &task);
+        assert_eq!(sent(&rig).len(), 1, "sent after Resume");
+
+        // The swarm lost that one; a Stop holds back the second try, which is still to come.
+        let (_, first, _) = of();
+        swarm_says(&rig, "failed", "");
+        age_ticket(&rig, ASK_SWARM_MS + 1);
+        stopped_scan();
         let (_, review, hash) = of();
         assert_eq!((&review.id, review.earlier), (&first.id, None));
         assert!(!settled(&rig.bridge, &hash).unwrap());

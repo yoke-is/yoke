@@ -592,7 +592,12 @@ impl Threads {
                     reply_to: None,
                     thread: None,
                     ..
-                } if file == &post.file && old.as_ref().is_none_or(|old| old == &hash) => Some(id),
+                } if file == &post.file
+                    && old.as_ref().is_none_or(|old| old == &hash)
+                    && !self.held_by_stop(id) =>
+                {
+                    Some(id)
+                }
                 _ => None,
             })?;
             let result_id = format!("not-delivered-{id}");
@@ -696,7 +701,7 @@ impl Threads {
         )[..32]
             .to_string();
         let sent = |events: &[Event], to: &AgentPeer| {
-            events.iter().any(|e| matches!(e, Event::AgentChat { thread: Some(p), to: t, reply_to: None, .. } if p == &post_id && t == to))
+            events.iter().any(|e| matches!(e, Event::AgentChat { id, thread: Some(p), to: t, reply_to: None, .. } if p == &post_id && t == to && !self.held_by_stop(id)))
         };
         let (routes, started, posts, since, open_copies) = self.outbox_index(&source.id, |seen| {
             let events = &seen.events;
@@ -958,6 +963,17 @@ impl Threads {
             self.append(&source.id, &[event])?;
         }
         match transport.send(&route.project, &route.cook, &message) {
+            // It certainly didn't go, so the file stays queued and goes under a new id after Resume,
+            // as one a Stop met before it was recorded.
+            Err(BridgeError::NotDelivered(_))
+                if !message.from.person
+                    && resend_of.is_none()
+                    && crate::remote_recovery::running(bridge).is_err() =>
+            {
+                crate::store::write_json(&self.dispatch_path(&id), &HELD)?;
+                self.held_note(&source.id, &id, &message.from)?;
+                return Ok(false);
+            }
             Err(error) => {
                 eprintln!("yoke: agent request {id}: {error}");
                 if let BridgeError::NotDelivered(cause) = &error {
@@ -1509,6 +1525,36 @@ impl Threads {
         Ok(())
     }
 
+    /// Closes request `id`, which a Stop held back, in `thread` for its sender `to`.
+    fn held_note(&self, thread: &str, id: &str, to: &AgentPeer) -> Result<()> {
+        let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        self.append(
+            thread,
+            &[Event::AgentChat {
+                id: format!("not-delivered-{id}"),
+                at: now_ms(),
+                from: AgentPeer {
+                    name: "Yoke".into(),
+                    project: thread.into(),
+                    mac: None,
+                    session: false,
+                    person: false,
+                },
+                to: to.clone(),
+                text: "Agent message was not delivered: everything was stopped. Yoke sends it after Resume, so don't submit it again.".into(),
+                file: None,
+                reply_to: Some(id.into()),
+                is_final: true,
+                request_hash: None,
+                activity: None,
+                observed: None,
+                resend_of: None,
+                thread: None,
+            }],
+        )?;
+        Ok(())
+    }
+
     /// Sends what `post` asks, and answers whether the file is done with. It isn't while its
     /// sender hasn't been told of an agent that didn't get it: a later read then only does that.
     pub(crate) fn agent_outbox_with_transport(
@@ -1594,6 +1640,7 @@ impl Threads {
             if file != &post.file
                 || old != &hash
                 || from.session
+                || self.held_by_stop(id)
                 || !(events.iter()).any(|e| matches!(e, Event::AgentChat { id, .. } if id == &note))
             {
                 continue;
@@ -1604,9 +1651,15 @@ impl Threads {
         Ok(())
     }
 
-    /// A receipt is `true` or `{"ticket": …}` once kitchen took the request, `false` otherwise.
+    /// A receipt is `true` or `{"ticket": …}` once kitchen took the request, [`HELD`] when a Stop
+    /// kept it from going, `false` otherwise.
     fn receipt(&self, id: &str) -> Option<serde_json::Value> {
         serde_json::from_slice(&fs::read(self.dispatch_path(id)).ok()?).ok()
+    }
+
+    /// Whether a Stop held request `id` back, so its file still has to go.
+    fn held_by_stop(&self, id: &str) -> bool {
+        self.receipt(id).is_some_and(|receipt| receipt == HELD)
     }
 
     /// The ticket request `id` became in its recipient's swarm, when the receipt names one.
@@ -1646,6 +1699,9 @@ const UNCERTAIN_NOTE: &str = "agent-uncertain-";
 pub(crate) fn uncertain_request(file: &str) -> Option<&str> {
     file.strip_prefix(UNCERTAIN_NOTE)?.strip_suffix(".md")
 }
+
+/// The receipt of a request a Stop kept from going.
+const HELD: &str = "held";
 
 /// How many one-shot agent requests still wait for an answer. Thread posts don't count.
 fn one_shot_in_flight(events: &[Event]) -> usize {
@@ -2728,6 +2784,53 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_a_stop_held_a_thread_post_from_isnt_said_to_have_missed_it_once_it_goes() {
+        use crate::agent_transport::{Message, Transport};
+        /// Presses Stop as the post goes to AQ, once.
+        struct StopsAtSecond<'a>(&'a crate::bridge::tests::Rig, std::cell::Cell<bool>);
+        impl Transport for StopsAtSecond<'_> {
+            fn send(&self, _: &Project, _: &str, m: &Message) -> Result<Option<String>> {
+                if m.to.name == "AQ" && !self.1.replace(true) {
+                    fs::write(self.0.stop_file(), "").unwrap();
+                    return Err(BridgeError::NotDelivered("Yoke is stopped.".into()));
+                }
+                Ok(Some("t1".into()))
+            }
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let second = rig.project("box", "aq", "/");
+        rig.bridge.store().set_chief(&second.id, "AQ").unwrap();
+        let claimed = claimed(&rig, &source);
+        let post = Outgoing {
+            file: "ask.md".into(),
+            text: format!(
+                "{MARKER}\n{{\"from\":\"AD\",\"text\":\"@AP @AQ plan it\",\"thread\":true}}"
+            ),
+        };
+        let t = Threads::new(rig.bridge.store().dir());
+        let transport = StopsAtSecond(&rig, std::cell::Cell::new(false));
+        let running = || !rig.stop_file().exists();
+        let read = || {
+            t.agent_outbox_with_transport(&rig.bridge, &source, &post, &running, &transport)
+                .unwrap()
+        };
+        assert_eq!(read(), Outcome::Stopped, "the file stays queued");
+        assert!(rig.stop_file().exists(), "Stop was pressed");
+        fs::remove_file(rig.stop_file()).unwrap();
+        assert_eq!(read(), Outcome::Settled);
+        let copies = |name: &str| {
+            (t.load(&source.id).unwrap().iter())
+                .filter(
+                    |e| matches!(e, Event::AgentChat { to, reply_to: None, .. } if to.name == name),
+                )
+                .count()
+        };
+        assert_eq!((copies("AP"), copies("AQ")), (1, 2));
+        assert!(!claimed.join("ask.md.why").exists());
+    }
+
+    #[test]
     fn a_corrected_request_of_the_same_name_isnt_told_of_the_first_ones_failure() {
         let rig = crate::bridge::tests::Rig::new();
         let source = pair(&rig);
@@ -2741,6 +2844,101 @@ mod tests {
         undelivered(&rig, &source, &t, &words("@Fern hello"));
         let why = fs::read_to_string(claimed.join("ask.md.why")).unwrap();
         assert!(why.contains("to Fern.") && !why.contains("AP"), "{why}");
+    }
+
+    #[test]
+    fn a_stop_pressed_during_a_send_keeps_the_request_from_the_other_agent() {
+        use crate::agent_transport::{Message, Ssh, Transport};
+        /// Presses Stop once every check before the send has passed.
+        struct Stopping<'a>(&'a crate::bridge::tests::Rig);
+        impl Transport for Stopping<'_> {
+            fn send(&self, to: &Project, cook: &str, m: &Message) -> Result<Option<String>> {
+                fs::write(self.0.stop_file(), "").unwrap();
+                Ssh::new(&self.0.bridge).send(to, cook, m)
+            }
+        }
+        for (host, thread, note) in [
+            ("local", false, "Yoke sends it after Resume"),
+            ("local", true, "Yoke sends it after Resume"),
+            ("box", false, "could not confirm delivery"),
+        ] {
+            let rig = crate::bridge::tests::Rig::new();
+            let source = rig.project(host, "ad", "/");
+            let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
+            let target = rig.project(host, "ap", "/");
+            rig.bridge.store().set_chief(&target.id, "AP").unwrap();
+            let t = Threads::new(rig.bridge.store().dir());
+            let post = Outgoing {
+                file: "ask.md".into(),
+                text: format!(
+                    "{MARKER}\n{{\"from\":\"AD\",\"text\":\"@AP check the login page\",\"thread\":{thread}}}"
+                ),
+            };
+            let running = || !rig.stop_file().exists();
+            let send = |to: &dyn Transport| {
+                t.agent_outbox_with_transport(&rig.bridge, &source, &post, &running, to)
+                    .unwrap()
+            };
+            if host == "local" {
+                assert_eq!(send(&Stopping(&rig)), Outcome::Stopped, "it stays queued");
+            } else {
+                rig.stop_while_connecting("check the login page");
+                assert_eq!(send(&Ssh::new(&rig.bridge)), Outcome::Settled);
+            }
+            assert!(rig.stop_file().exists(), "{host}: Stop was pressed");
+            assert_eq!(rig.tickets(), 0, "{host}");
+            let events = t.load(&source.id).unwrap();
+            assert!(
+                events.iter().any(|e| matches!(e,
+                    Event::AgentChat { text, .. } | Event::Posted { text, .. } if text.contains(note))),
+                "{host}: {events:?}"
+            );
+            // After Resume what certainly didn't go does, once; what may have gone doesn't.
+            fs::remove_file(rig.stop_file()).unwrap();
+            for _ in 0..2 {
+                assert_eq!(send(&Ssh::new(&rig.bridge)), Outcome::Settled, "{host}");
+                assert_eq!(rig.tickets(), usize::from(host == "local"), "{host}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_request_refused_while_handoffs_are_held_isnt_said_to_be_stopped_or_sent_again() {
+        use crate::agent_transport::{Message, Transport};
+        /// Handoffs are held as the recipient's swarm refuses the request.
+        struct Refused<'a>(&'a std::cell::Cell<bool>, std::cell::Cell<u8>);
+        impl Transport for Refused<'_> {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                self.0.set(true);
+                self.1.set(self.1.get() + 1);
+                Err(BridgeError::NotDelivered("refused".into()))
+            }
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let threads = Threads::new(rig.bridge.store().dir());
+        let post = Outgoing {
+            file: "ask.md".into(),
+            text: format!("{MARKER}\n{{\"from\":\"AD\",\"text\":\"@AP hello\"}}"),
+        };
+        let held = std::cell::Cell::new(false);
+        let transport = Refused(&held, std::cell::Cell::new(0));
+        let read = || {
+            let deliver = || !held.get();
+            threads
+                .agent_outbox_with_transport(&rig.bridge, &source, &post, &deliver, &transport)
+                .unwrap()
+        };
+        assert_eq!(read(), Outcome::Untold, "its sender hears of it later");
+        held.set(false);
+        assert_eq!(read(), Outcome::Settled);
+        assert_eq!(transport.1.get(), 1, "sent once");
+        let events = threads.load(&source.id).unwrap();
+        assert!(
+            events.iter().any(|e| matches!(e,
+                Event::AgentChat { text, .. } if text.contains("It was not resent automatically"))),
+            "{events:?}"
+        );
     }
 
     #[test]
