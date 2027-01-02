@@ -1,11 +1,10 @@
 // Share while signed out, headless: the Sign in step says why before the browser opens and what to do
 // while it waits, in both themes and at a narrow width, and once signed in the same Share window is there.
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
 import { chromium } from "playwright-core";
+import { screenshotFolder } from "./screenshotFolder.mjs";
 
-const out = process.argv[2] ?? "evidence/share-sign-in";
-mkdirSync(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
 const browser = await chromium.launch();
 try {
   for (const [name, width, colorScheme] of [["light", 1280, "light"], ["dark", 1280, "dark"], ["narrow", 760, "light"]]) {

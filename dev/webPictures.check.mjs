@@ -4,15 +4,15 @@
 // so nothing jumps. A picture still opens large and copies whole. Chromium and WebKit.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
 import { collectErrors, noNetwork, webBuild } from './webBuild.mjs';
+import { screenshotFolder } from './screenshotFolder.mjs';
 
 const dist = webBuild(), proxy = await noNetwork();
-const out = process.argv[2] ?? 'evidence/web/pictures';
 const { relay, issuer } = WEB_ORIGINS.production;
 const app = 'https://app.yoke.is', host = 'pictures-host', member = 'pictures-member', room = 'd'.repeat(32), COUNT = 64;
 const key = Buffer.alloc(32, 5), person = { sub: 'pictures-person', name: 'Sam Rivera' };
@@ -150,6 +150,6 @@ async function run(engine, name) {
   } finally { await browser.close(); }
 }
 
-await mkdir(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
 for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) await run(engine, name);
 console.log('web pictures check passed');
