@@ -82,6 +82,7 @@ async function run(type) {
       const app = await import('/src/app.ts');
       await app.call('deploy_note_save', { id, text });
       app.select(id);
+      localStorage.setItem('yoke.ship', 'deploys');
       await app.setView('deploy');
     }, [ID, card]);
     const render = () => ship.evaluate(async () => (await import('/src/app.ts')).render());

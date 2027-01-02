@@ -14,7 +14,7 @@ try {
     const page = await browser.newPage({ viewport: { width, height: 1000 } });
     await page.goto(process.env.YOKE_MOCK_URL + "?signedin=1&site=unlisted&silent=1&update=none");
     await page.waitForSelector("html[data-mock-ready]");
-    await page.evaluate(async () => { const app = await import("/src/app.ts"); app.setView("deploy"); });
+    await page.evaluate(async () => { const app = await import("/src/app.ts"); localStorage.setItem("yoke.ship", "deploys"); app.setView("deploy"); });
     const section = page.locator(".deploy-unlisted");
     await section.waitFor();
     assert.match(await section.innerText(), /Product missing from this Mac[\s\S]*To keep it, add a product with its old name\.[\s\S]*Paid through/);

@@ -761,6 +761,7 @@ export const SCENES = {
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 900 });
       await view(page, 'deploy');
+      await page.getByRole('button', { name: 'Deploys', exact: true }).click();
       const keys = page.getByRole('group', { name: 'Keys' });
       await keys.getByText('WEATHER_API_KEY').waitFor();
       await keys.getByRole('button', { name: 'Add a key' }).click();
@@ -952,6 +953,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await view(page, 'deploy');
+      await page.getByRole('button', { name: 'Deploys', exact: true }).click();
       await page.locator('.deploy-add-product').click();
       const form = page.getByRole('form', { name: 'Add a product' });
       await form.getByRole('textbox', { name: 'Name' }).fill('Customer portal');
@@ -3333,6 +3335,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await view(page, 'deploy');
+      await page.getByRole('button', { name: 'Deploys', exact: true }).click();
       const access = page.locator('.deploy-preview select[aria-label="Preview access"]').first();
       await access.waitFor();
       await access.selectOption('admins');
@@ -3594,6 +3597,7 @@ export const SCENES = {
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
       await view(page, 'deploy');
+      await page.getByRole('button', { name: 'Deploys', exact: true }).click();
       const panel = page.getByRole('region', { name: 'Merge queue' });
       await panel.locator('li[data-queued="129"] button').waitFor();
       await settled(page, '[data-queued="129"]');

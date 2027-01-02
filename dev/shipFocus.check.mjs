@@ -40,7 +40,7 @@ async function open(query, engine = browser) {
   const page = await (await engine.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
   await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none&${query}`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  await page.evaluate(async () => (await import('/src/app.ts')).setView('deploy'));
+  await page.evaluate(async () => { localStorage.setItem('yoke.ship', 'deploys'); (await import('/src/app.ts')).setView('deploy'); });
   await page.locator('.deploy-refresh', { hasText: 'Refresh' }).waitFor();
   await page.locator('.deploy-site:not(:disabled)').first().waitFor();
   return page;

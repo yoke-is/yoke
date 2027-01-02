@@ -24,7 +24,7 @@ for (const engine of [chromium, webkit]) {
       await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     };
     const view = async (v, ready) => {
-      await page.evaluate(async (to) => (await import('/src/app.ts')).setView(to), v);
+      await page.evaluate(async (to) => { localStorage.setItem('yoke.ship', 'deploys'); (await import('/src/app.ts')).setView(to); }, v);
       await page.locator(ready).first().waitFor({ state: 'attached' });
     };
     const library = () => view('library', '.lib-adders');

@@ -19,7 +19,7 @@ async function open(query, viewport = { width: 1180, height: 900 }) {
   await page.route("**/*", route => new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort());
   await page.goto(url.href);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
-  await page.evaluate(async () => (await import("/src/app.ts")).setView("deploy"));
+  await page.evaluate(async () => { localStorage.setItem("yoke.ship", "deploys"); (await import("/src/app.ts")).setView("deploy"); });
   const panel = page.getByRole("region", { name: "Merge queue" });
   await panel.locator("li").first().waitFor();
   const order = () => panel.locator("li[data-queued]").evaluateAll(rows => rows.map(row => Number(row.dataset.queued)));

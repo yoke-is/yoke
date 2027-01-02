@@ -31,7 +31,7 @@ async function visit(search, saved) {
 async function shipped(saved) {
   const page = await visit("signedin=1&silent=1&update=none&kwmode=off", saved);
   const host = await page.evaluate(async () => (await import("/src/app.ts")).call("host_name"));
-  await page.evaluate(async () => (await import("/src/app.ts")).setView("deploy"));
+  await page.evaluate(async () => { localStorage.setItem("yoke.ship", "deploys"); (await import("/src/app.ts")).setView("deploy"); });
   const section = page.getByRole("region", { name: "Shipped by person" });
   await section.locator("li[data-person]").first().waitFor();
   const mine = section.locator(`li[data-person="${host}"]`);

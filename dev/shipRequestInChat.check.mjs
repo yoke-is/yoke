@@ -15,7 +15,7 @@ for (const engine of [chromium, webkit]) {
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
   await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none&calm&shipping=unknown`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 90_000 });
-  const view = (name) => page.evaluate(async (v) => (await import('/src/app.ts')).setView(v), name);
+  const view = (name) => page.evaluate(async (v) => { localStorage.setItem('yoke.ship', 'deploys'); (await import('/src/app.ts')).setView(v); }, name);
   await view('deploy');
   await page.getByRole('button', { name: 'Ask Concierge to document deployment' }).click();
   const request = page.locator('.thread .msg', { hasText: 'Investigate how this project ships.' }).last();

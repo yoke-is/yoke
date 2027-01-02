@@ -13,7 +13,7 @@ try {
     const page = await browser.newPage({ viewport: { width, height: 1000 } });
     await page.goto(process.env.YOKE_MOCK_URL + "?signedin=1&site=worker&silent=1&update=none");
     await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
-    await page.evaluate(async () => { const app = await import("/src/app.ts"); app.setView("deploy"); });
+    await page.evaluate(async () => { const app = await import("/src/app.ts"); localStorage.setItem("yoke.ship", "deploys"); app.setView("deploy"); });
     const keys = page.getByRole("group", { name: "Keys" });
     await keys.getByText("WEATHER_API_KEY").waitFor();
     // The tab's reads end one after another as it opens, and each redraw can replace the section mid-shot.
