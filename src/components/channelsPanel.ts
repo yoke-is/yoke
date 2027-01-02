@@ -978,10 +978,13 @@ function addForm(p: Project, cooks: Cooks, people: People): HTMLElement {
     e.preventDefault();
     void add(p.id);
   });
-  // A redraw of a form already open leaves it where it is scrolled to.
-  const preventScroll = !!document.querySelector(`.channel-input[aria-label="${named}"]`);
+  // A redraw of a form already open leaves it where it is on screen, whatever came before it in the list.
+  const was = document.querySelector(`.channel-input[aria-label="${named}"]`)?.getBoundingClientRect();
   queueMicrotask(() => {
-    if (input.isConnected && document.activeElement?.tagName !== "INPUT") input.focus({ preventScroll });
+    if (!input.isConnected) return;
+    const now = input.getBoundingClientRect();
+    if (was) input.closest(".channels")?.scrollBy(now.left - was.left, now.top - was.top);
+    if (document.activeElement?.tagName !== "INPUT") input.focus({ preventScroll: !!was });
   });
   return form;
 }

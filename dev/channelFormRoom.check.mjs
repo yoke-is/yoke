@@ -70,13 +70,26 @@ await Promise.all([chromium, webkit].map(async (engine) => {
       await page.mouse.wheel(0, 600);
       await page.waitForTimeout(500);
       assert.ok(await inList('.channel-form .primary'), `${at}: the wheel brings Add into view`);
-      const put = () => page.locator('.channels').evaluate((l) => [l.scrollTop, l.scrollLeft].map(Math.round));
+      const put = () => page.evaluate(() => { const r = document.querySelector('.channel-form .primary').getBoundingClientRect(); return [r.top, r.left].map(Math.round); });
       const atAdd = await put();
-      for (const focused of ['the name', 'Add']) {
+      // A box scrolls by whole pixels, so each channel that comes can move it by part of one.
+      const stays = async (when) => {
+        const now = await put();
+        assert.ok(now.every((n, i) => Math.abs(n - atAdd[i]) <= 2), `${at}: ${when} leaves the form where it was on screen: ${now}, not ${atAdd}`);
+      };
+      for (const [focused, channel] of [['the name', 'interviews'], ['Add', 'customer-research']]) {
         if (focused === 'Add') await page.locator('.channel-form .primary').evaluate((b) => b.focus({ preventScroll: true }));
         await page.evaluate(async () => { (await import('/src/app.ts')).render(); });
         await page.waitForTimeout(500);
-        assert.deepEqual(await put(), atAdd, `${at}: a redraw with ${focused} focused leaves the form where it was scrolled to`);
+        await stays(`a redraw with ${focused} focused`);
+        await page.evaluate(async (name) => {
+          const { emit } = await import('/@id/@tauri-apps/api/event'), id = (await import('/src/app.ts')).state.selected;
+          await window.__TAURI_INTERNALS__.invoke('channel_add', { id, name });
+          await emit('channels-changed', id);
+        }, channel);
+        await page.locator('.channel-row', { hasText: channel }).waitFor({ state: 'attached' });
+        await page.waitForTimeout(500);
+        await stays(`a channel added before it, with ${focused} focused,`);
       }
 
       await name.press('Escape');
