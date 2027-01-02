@@ -2696,6 +2696,28 @@ pub(crate) fn behind_log(dir: &Path, project: &str, view: &View) -> Result<bool>
     Ok(!lost.is_empty())
 }
 
+/// Whether any channel of `project` is or was private, one since removed included. So when that
+/// can't be told: its channels or their log can't be read, or the log lacks a channel's adding.
+pub fn any_may_have_been_private(dir: &Path, project: &str) -> bool {
+    let read = || -> Result<bool> {
+        let saved = load(dir, project)?;
+        let log = match std::fs::read_to_string(file(dir, project)?.with_extension("jsonl")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            log => log?,
+        };
+        let lines: std::result::Result<Vec<serde_json::Value>, _> =
+            log.lines().map(serde_json::from_str).collect();
+        let lines = lines.map_err(|e| BridgeError::Failed(e.to_string()))?;
+        let added = |c: &Channel| {
+            (lines.iter()).any(|l| l["action"] == "channel_add" && l["channel"] == *c.id)
+        };
+        Ok(!saved.private.is_empty()
+            || (saved.channels.iter()).any(|c| c.people.is_some() || !added(c))
+            || (lines.iter()).any(|l| l["action"] == "channel_people" || l["people"].is_array()))
+    };
+    read().unwrap_or(true)
+}
+
 /// Forget the project's channels, and their log, with the project.
 pub fn forget(dir: &Path, project: &str) -> Result<()> {
     let saved = file(dir, project)?;
@@ -2812,6 +2834,31 @@ mod tests {
         );
         // Another project has its own.
         assert_eq!(view(d.path(), "p2").unwrap().channels.len(), 1);
+    }
+
+    #[test]
+    fn a_project_may_have_had_a_private_channel_unless_its_log_shows_it_never_did() {
+        let d = tempfile::tempdir().unwrap();
+        let had = |p: &str| any_may_have_been_private(d.path(), p);
+        assert!(!had("p1"));
+        add(d.path(), "p1", "Open", Some(vec!["a".into()]), None, "Ana").unwrap();
+        assert!(!had("p1"));
+        let (c, _) = add(d.path(), "p2", "Plans", None, Some(vec![]), "Ana").unwrap();
+        remove(d.path(), "p2", &c.id, "Ana").unwrap();
+        assert!(had("p2"), "removed, so only the log has it");
+
+        // Opened by a Yoke that kept no private times, a line cut short, and no line of its adding.
+        let log = d.path().join("channels/p1.jsonl");
+        let added = std::fs::read_to_string(&log).unwrap();
+        let opened = r#"{"action":"channel_people","people":null,"before":["m2"]}"#;
+        for unsure in [&format!("{added}{opened}"), &format!("{added}{{"), ""] {
+            std::fs::write(&log, unsure).unwrap();
+            assert!(had("p1"), "{unsure}");
+        }
+        std::fs::remove_file(&log).unwrap();
+        assert!(had("p1"), "no log of its adding");
+        std::fs::write(d.path().join("channels/p3.json"), "not json").unwrap();
+        assert!(had("p3"), "its channels can't be read");
     }
 
     #[test]
