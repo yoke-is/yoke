@@ -118,12 +118,18 @@ const PRESSED: Record<OfferAct, string> = { add: "Adding…", withdraw: "Withdra
  *  of sight of someone reading the newest messages. */
 const pressed = new Map<string, OfferAct>();
 const cameTo = new Map<string, { text: string; failed: boolean; stood: string }>();
+/** Withdraws that wait for the owner's Yoke, so its refusal is said once. */
+const waits = new Set<string>();
+/** Agents whose last press was by mouse (a click by keyboard has no `detail`). */
+const byMouse = new Set<string>();
 const offerKey = (p: Project, o: OwnerOffer) => `${p.id} ${o.name.toLowerCase()}`;
 const stands = (o: OwnerOffer | undefined) => JSON.stringify([o?.state, o?.chosen, o?.error]);
 
-async function press(p: Project, o: OwnerOffer, does: OfferAct) {
+async function press(p: Project, o: OwnerOffer, does: OfferAct, mouse: boolean) {
   const key = offerKey(p, o);
   if (pressed.has(key)) return;
+  if (mouse) byMouse.add(key);
+  else byMouse.delete(key);
   pressed.set(key, does);
   cameTo.delete(key);
   render();
@@ -133,7 +139,10 @@ async function press(p: Project, o: OwnerOffer, does: OfferAct) {
     const offers = await call<OwnerOffer[]>(does === "withdraw" ? "guest_withdraw_agent" : "guest_offer_agent", { id: p.id, name: o.name });
     const joined = joinedIn(p.id);
     if (joined) joined.offers = offers;
-    if (does === "add" && now()?.state === "approved") text = "Added. It can take messages now.";
+    const at = now();
+    if (does === "withdraw" && at) say(`${o.name}: ${callOwner(offerLine(at), p.id)}`);
+    if (does === "withdraw" && at?.state === "withdrawing") waits.add(key);
+    if (does === "add" && at?.state === "approved") text = "Added. It can take messages now.";
   } catch (e) {
     failed = true;
     text = `Couldn't ${does} ${o.name}: ${(e as { message?: string })?.message || "try again."}`;
@@ -155,22 +164,36 @@ function offerRow(p: Project, o: OwnerOffer): HTMLElement {
   const last = cameTo.get(key);
   const said = last?.stood === stands(o) ? last : undefined;
   if (last && !said) cameTo.delete(key);
+  if (o.state !== "withdrawing" && waits.delete(key) && o.state === "refused") say(`${o.name}: ${callOwner(offerLine(o), p.id)}`);
   const act = (does: OfferAct, label: string, cls: string, context: string) => {
-    const b = withContext(button(doing === does ? PRESSED[does] : label, () => void press(p, o, does), `btn ${cls}`), controlContext(context, p));
+    const b = withContext(button(doing === does ? PRESSED[does] : label, (e) => void press(p, o, does, e.detail > 0), `btn ${cls}`), controlContext(context, p));
     b.disabled = doing !== undefined;
-    // A press that takes its button away leaves the focus on the row's other one.
-    return focusKeyed(b, `offer:${does}:${key}`, ...(["withdraw", "offer"] as const).filter((x) => x !== does).map((x) => `offer:${x}:${key}`));
+    // After a Withdraw by mouse no ring would show that Offer again has the focus, and Space would undo it.
+    if (does === "withdraw" && doing === does && byMouse.has(key)) return focusKeyed(b, `offer:${does}:${key}`);
+    // A press that takes its button away leaves the focus on the row's other one, or on the row.
+    return focusKeyed(b, `offer:${does}:${key}`, ...["withdraw", "offer", "row"].filter((x) => x !== does).map((x) => `offer:${x}:${key}`));
   };
   const add = acts.add ? act("add", "Add", "owner-offer-add", `Add ${o.name}, your agent, to ${p.name} from this Mac`) : null;
   const withdraw = acts.withdraw ? act("withdraw", "Withdraw", "danger owner-offer-withdraw", `Withdraw ${o.name}, your agent, from ${p.name}`) : null;
   const again = acts.offerAgain ? act("offer", "Offer again", "owner-offer-again", `Offer ${o.name}, your agent, to ${p.name} again`) : null;
-  return h(
+  const li = h(
     "li",
     { class: `owner-agent owner-offer ${o.state}` },
     h("span", { class: "owner-agent-who" }, kind ? kindIcon(kind) : null, h("span", { class: "name" }, o.name), h("span", { class: "owner-offer-actions" }, add, withdraw, again)),
     h("span", { class: "note" }, callOwner(offerLine(o), p.id)),
     said ? h("span", { class: `note owner-offer-said${said.failed ? " error" : ""}` }, said.text) : null,
   );
+  if (add || withdraw || again) return li;
+  // With no button while a Withdraw waits, the row holds the focus, then hands it to Offer again, or
+  // to Withdraw if that was refused.
+  li.tabIndex = -1;
+  // A mouse press doesn't give it the focus: no ring would show where that is, and Space would then
+  // press Offer again.
+  li.addEventListener("mousedown", () => {
+    if (document.activeElement !== li) li.removeAttribute("tabindex");
+  });
+  li.setAttribute("aria-label", o.name);
+  return focusKeyed(li, `offer:row:${key}`, `offer:offer:${key}`, `offer:withdraw:${key}`);
 }
 
 /** A person's heading over their agents, with the counts of `agents`. */

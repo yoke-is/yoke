@@ -99,6 +99,8 @@ fn error_kind(e: &BridgeError) -> String {
 pub struct Brief {
     pub tickets: BTreeMap<String, String>,
     pub last_reports: BTreeMap<String, String>,
+    /// Cooks whose released turn still runs, which plain `status` shows as idle.
+    pub released: Vec<String>,
 }
 
 /// Cook names are kitchen's: letters, digits, `-` and `_`.
@@ -793,7 +795,7 @@ fn hire_in(
         }
         None => {
             args.extend(["--", name]);
-            crate::instructions::hire(b, &k, name, &args, &text)
+            crate::instructions::hire(b, &k, name, &args, &text, &|| Ok(()))
         }
     });
     if let Err(e) = started {
@@ -1370,7 +1372,11 @@ fn parse_brief(stdout: &str) -> Result<Brief> {
     #[derive(Deserialize)]
     struct Inner {
         #[serde(default)]
+        name: String,
+        #[serde(default)]
         active: Option<String>,
+        #[serde(default)]
+        released: Option<String>,
     }
     #[derive(Deserialize)]
     struct Ticket {
@@ -1399,6 +1405,9 @@ fn parse_brief(stdout: &str) -> Result<Brief> {
         .map_err(|e| BridgeError::Parse(format!("kitchen status --full: {e}")))?;
     let mut brief = Brief::default();
     for a in &f.agents {
+        if a.agent.released.is_some() {
+            brief.released.push(a.agent.name.clone());
+        }
         if let Some(id) = &a.agent.active {
             if let Some(t) = f.tickets.iter().find(|t| &t.id == id) {
                 brief.tickets.insert(id.clone(), summarize(&t.text));
@@ -1582,7 +1591,8 @@ mod tests {
         let json = r#"{
           "agents": [
             {"agent": {"name": "a", "active": "t2"}},
-            {"agent": {"name": "b", "active": null}}
+            {"agent": {"name": "b", "active": null, "released": "turn-1"}},
+            {"agent": {"name": "c", "active": null, "released": null}}
           ],
           "tickets": [
             {"id": "t1", "text": "Old ticket"},
@@ -1599,6 +1609,7 @@ mod tests {
         assert_eq!(b.tickets["t2"], "Make the board faster");
         assert_eq!(b.last_reports["b"], "Second report");
         assert_eq!(b.last_reports["a"], "Done with X");
+        assert_eq!(b.released, ["b"]);
     }
 
     #[test]

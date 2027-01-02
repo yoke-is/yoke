@@ -87,6 +87,16 @@ describe("the web app's window once signed in", () => {
     expect(laterView(onMac as never).textContent).toContain("This project is still on Dana's Mac. It opens fully here once it moves to Yoke's server.");
   });
 
+  it("takes someone who joined that project in another browser to the invite link's box", async () => {
+    const { landInBrowser, laterView } = await import("./guest");
+    app.state.projects = [onMac];
+    app.setMode.mockImplementation((mode: typeof app.state.mode) => { app.state.mode = mode; });
+    landInBrowser();
+    const open = [...laterView(onMac as never).querySelectorAll("button")].find((b) => b.textContent === "Open with an invite link")!;
+    open.click();
+    expect(welcome(() => {}).querySelector(".web-start-join")).not.toBeNull();
+  });
+
   it("offers the list instead when one on the server could be opened, and the first step with none", async () => {
     const { landInBrowser, webStartShown } = await import("./guest");
     app.state.projects = [onMac, onServer];
@@ -1099,6 +1109,69 @@ describe("welcome without the relay", () => {
     const up = welcome(() => {});
     expect(up.querySelector("label")!.textContent).toBe("Have an invite link?");
     expect(up.querySelector(".first-run-say")!.textContent).toBe("Make a project and invite people to it, or join one you were invited to. You don't need agents to make one.");
+  });
+
+  it("offers Log in to someone signed out, which goes straight to the browser's Log in, then says who is signed in", async () => {
+    let who: object | null = null;
+    app.call.mockImplementation(async (cmd: string) => (cmd === "auth_person" ? who : cmd === "auth_sign_in" ? (who = { user_id: "u1", name: "Sam Rivera", email: "sam@example.com", org: null, org_name: null }) : undefined));
+    Object.assign(app.state, { role: "fresh", relayUp: true });
+    const account = () => welcome(() => {}).querySelector(".first-run-account");
+    expect(account(), "nothing is said before the saved sign-in is read").toBeNull();
+    const { loadPerson, signInOverlay } = await import("./signin");
+    await loadPerson();
+    expect(account()!.textContent).toBe("Have an account? Log in");
+    account()!.querySelector("button")!.click();
+    expect(signInOverlay(), "the step is there to cancel from").not.toBeNull();
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "auth_sign_in")).toEqual([["auth_sign_in", { logIn: true }]]);
+    await vi.waitFor(() => expect(account()!.textContent).toBe("You're signed in as Sam Rivera."));
+    expect(signInOverlay()).toBeNull();
+    app.state.relayUp = false;
+    expect(account(), "no sign-in without Yoke's server").toBeNull();
+  });
+
+  it("Log in opens the browser at once when the saved sign-in couldn't be checked, and closing its step stops it", async () => {
+    app.call.mockImplementation((cmd: string) => (cmd === "auth_person" ? Promise.reject({ kind: "unchecked", message: "Couldn't reach sign-in." }) : cmd === "auth_sign_in" ? new Promise(() => {}) : Promise.resolve(undefined)));
+    Object.assign(app.state, { role: "fresh", relayUp: true });
+    const { loadPerson, signInOverlay } = await import("./signin");
+    await loadPerson();
+    welcome(() => {}).querySelector<HTMLButtonElement>(".first-run-account button")!.click();
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "auth_sign_in")).toEqual([["auth_sign_in", { logIn: true }]]);
+    signInOverlay()!.querySelector<HTMLButtonElement>("[aria-label=Close]")!.click();
+    expect(signInOverlay()).toBeNull();
+    expect(app.call.mock.calls.some(([cmd]) => cmd === "auth_cancel_sign_in")).toBe(true);
+  });
+
+  it("offers no Log in on a build that can't sign in", async () => {
+    app.call.mockImplementation(async (cmd: string) => (cmd === "auth_person" ? null : cmd === "auth_available" ? false : undefined));
+    Object.assign(app.state, { role: "fresh", relayUp: true });
+    await (await import("./signin")).loadPerson();
+    await vi.waitFor(() => expect(welcome(() => {}).querySelector(".first-run-account")).toBeNull());
+  });
+
+  it.each([["signed out", null, ""], ["signed out, only spaces", null, " \n "], ["signed in", { user_id: "u1", name: "Sam", email: "sam@example.com", org: null, org_name: null }, ""]])("Join with an empty box asks for the link: %s", async (_, who, typed) => {
+    app.call.mockImplementation(async (cmd: string) => (cmd === "auth_person" ? who : cmd === "guest_join" ? view({}) : undefined));
+    Object.assign(app.state, { role: "fresh", relayUp: true });
+    const { loadPerson, signInOverlay } = await import("./signin");
+    await loadPerson();
+    const page = welcome(() => {});
+    document.body.append(page);
+    const field = page.querySelector<HTMLTextAreaElement>("textarea[name=link]")!;
+    const join = () => page.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    field.value = typed;
+    join();
+    await new Promise((r) => setTimeout(r));
+    expect(signInOverlay()).toBeNull();
+    expect(app.call.mock.calls.some(([cmd]) => cmd === "guest_join")).toBe(false);
+    expect(document.activeElement).toBe(field);
+    const said = () => welcome(() => {}).querySelector(".first-run-join .error")?.textContent;
+    expect(said()).toBe("Paste the invite link you were sent.");
+    // With a link it goes on, and stops asking for one.
+    field.value = "https://yoke.is/join/r#k=x";
+    join();
+    await new Promise((r) => setTimeout(r));
+    expect(said()).toBeUndefined();
+    if (who) expect(app.call.mock.calls.some(([cmd]) => cmd === "guest_join")).toBe(true);
+    else expect(signInOverlay()).not.toBeNull();
   });
 
   it("joins on Return in the one-line link field", async () => {
