@@ -111,6 +111,21 @@ it("a merge's title opens its task over the Inbox, in its own project", async ()
   clearChatTask();
 });
 
+it("a redraw keeps the keyboard on a merge's title, apart from its Review", async () => {
+  const { inboxView } = await inbox();
+  const { keepingFocus } = await import("../dom");
+  const title = () => document.querySelectorAll<HTMLButtonElement>(".merge-ask-title button")[1];
+  const draw = () => document.body.replaceChildren(inboxView());
+  draw();
+  const was = title();
+  was.focus();
+  keepingFocus(draw);
+  expect(was.isConnected).toBe(false);
+  expect(document.activeElement === title()).toBe(true);
+  expect(title().dataset.inboxTask).toBe("p/t-1");
+  document.body.replaceChildren();
+});
+
 it("an approved merge leaves the section once its task is read again", async () => {
   const { inboxView } = await inbox();
   press(inboxView().querySelectorAll(".merge-ask")[1], "Review");

@@ -2,7 +2,7 @@ import { call, inboxShown, render, select, setMode, setView, state } from "../ap
 import { chat } from "../chat";
 import { listsPrompts, realPrompts, waitingAgents } from "../agentPrompts";
 import { promptCards } from "./promptCard";
-import { button, h, type Child } from "../dom";
+import { button, focusKeyed, h, type Child } from "../dom";
 import { connectionsRunning } from "../stopSignal";
 import { splitBeadIds } from "../thread";
 import { beadChip } from "./beadChip";
@@ -122,7 +122,7 @@ function handsRow(item: HandsItem, p: Priority, asks?: TaskAsks): HTMLElement {
   const inInbox = inboxShown();
   const task = taskOf(item);
   const decorate = (text: string) => splitBeadIds(text, chat.beadIds.get(item.project) ?? new Set()).map(run => run.bead ? beadChip(run.text, item.project, { inInbox }) : run.text);
-  const title = task ? opensInboxTask(button(item.need.title, () => (asks?.open ?? (inInbox ? openInboxTask : openProjectTask))(item.project, task, title as HTMLElement), "task-open"), item.project, task) : item.need.title;
+  const title = task ? focusKeyed(opensInboxTask(button(item.need.title, () => (asks?.open ?? (inInbox ? openInboxTask : openProjectTask))(item.project, task, title as HTMLElement), "task-open"), item.project, task), `inbox:hands:${item.id}`) : item.need.title;
   const say = (text: string, part: string) => markdown(text, decorate, undefined, `hands:${item.id}:${part}`, undefined, item.project);
   // A task's item is that task (or epic); any other came from a message in the chat.
   const kind = task ? beadKind(item.project, task) : "chat";
