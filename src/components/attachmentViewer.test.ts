@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
+import { LifeBuoy } from "lucide";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import shareBoxSvg from "../assets/share-box.svg?raw";
 import { openViewer, useViewerBackend } from "./attachmentViewer";
 import { attachmentTile, sentAttachmentStrip, useReveal } from "./attachmentTile";
-import { CanvasIcon, icon } from "./icons";
+import { icon, ScreenRecordIcon, SketchPencilIcon } from "./icons";
 import { createViewerAnnotation } from "./viewerAnnotation";
 
 vi.mock("./viewerAnnotation", () => ({ createViewerAnnotation: vi.fn() }));
@@ -38,6 +39,24 @@ describe("the attachment viewer", () => {
   });
   afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
 
+  it("shows what it was given to show under the picture, which can close it", async () => {
+    const under = document.createElement("section");
+    const button = document.createElement("button");
+    openViewer({ name: "Selection", picture: page(0), extra: (close) => { button.onclick = close; under.append(button); return under; } });
+    expect(document.querySelector(".image-scrim")!.contains(button)).toBe(true);
+    const reached = () => Array.from({ length: 12 }, () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+      return document.activeElement;
+    });
+    expect(reached()).toContain(button);
+    document.querySelector<HTMLElement>(".viewer-actions [aria-label^='Share']")!.click();
+    await flush();
+    expect(document.querySelector<HTMLElement>(".viewer-share-options")!.hidden).toBe(false);
+    expect(reached()).not.toContain(button);
+    button.click();
+    expect(document.querySelector(".image-scrim")).toBeNull();
+  });
+
   it("closes on Escape and gives focus back to what opened it", () => {
     const opener = document.body.appendChild(document.createElement("button"));
     openViewer({ name: "shot.png", picture: page(0) }, opener);
@@ -46,6 +65,44 @@ describe("the attachment viewer", () => {
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(document.querySelector(".image-scrim")).toBeNull();
     expect(document.activeElement).toBe(opener);
+  });
+
+  it("asks Help beside Chat, and gets support from a life-buoy set apart, each once with the image", () => {
+    const act = { copy: vi.fn(async () => {}), download: vi.fn(async () => true), chat: vi.fn() };
+    const help = vi.fn(() => expect(document.querySelector(".image-scrim")).toBeNull());
+    const bug = vi.fn();
+    const open = (more: object) => openViewer({ name: "Selection", picture: page(0) }, null, { ...act, ...more })!;
+    let viewer = open({ help, bug, video: vi.fn() });
+    const groups = [...viewer.querySelectorAll('.viewer-action-groups > [role="group"]')];
+    expect(groups.map((g) => [g.getAttribute("aria-label"), ...[...g.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))]))
+      .toEqual([["Image actions", "Copy", "Download", "Sketch", "Video", "Share", "Chat", "Ask Help"], ["Support", "Get support"]]);
+    const askHelp = viewer.querySelector<HTMLButtonElement>('[aria-label="Ask Help"]')!;
+    const support = groups[1].querySelector("button")!;
+    expect(support.querySelector("svg")!.innerHTML).toBe(icon(LifeBuoy).innerHTML);
+    expect(askHelp.querySelector("svg")!.innerHTML).not.toBe(icon(LifeBuoy).innerHTML);
+    expect(support.title).toBe("Get support: sends this picture and its text to Yoke's support team");
+    const tab = () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true })); return document.activeElement; };
+    const passed = Array.from({ length: 7 }, tab);
+    expect(passed).toContain(groups[0].querySelector(".camera-toggle input"));
+    expect(tab()).toBe(askHelp);
+    expect(tab()).toBe(support);
+    askHelp.click();
+    expect(help).toHaveBeenCalledExactlyOnceWith(page(0));
+    viewer = open({ help });
+    expect(viewer.querySelector(".viewer-support")).toBeNull();
+    viewer.querySelector<HTMLButtonElement>('[aria-label="Close image"]')!.click();
+    // With nothing in it to ask about, Ask Help says why; the picture alone is still worth a ticket.
+    viewer = open({ help, bug, requiresAnnotationToChat: true });
+    const off = viewer.querySelector<HTMLButtonElement>('[aria-label="Ask Help"]')!;
+    expect([off.title, off.getAttribute("aria-disabled")]).toEqual(["No text or labeled items in this selection.", "true"]);
+    off.click();
+    expect(viewer.isConnected).toBe(true);
+    const alone = viewer.querySelector<HTMLButtonElement>('[aria-label="Get support"]')!;
+    expect(alone.hasAttribute("aria-disabled")).toBe(false);
+    alone.click();
+    alone.click();
+    expect(bug).toHaveBeenCalledExactlyOnceWith(page(0));
+    expect(help).toHaveBeenCalledTimes(1);
   });
 
   it("closes on a click outside the picture, not on one inside it", () => {
@@ -62,9 +119,9 @@ describe("the attachment viewer", () => {
     const chat = vi.fn(() => expect(document.querySelector(".image-scrim")).toBeNull());
     const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy, download, chat })!;
     const buttons = [...viewer.querySelectorAll<HTMLButtonElement>(".viewer-actions button")];
-    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Annotate", "Share", "Chat"]);
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Sketch", "Share", "Chat"]);
     expect(buttons.slice(2, 4).map((b) => b.querySelector("svg")?.innerHTML))
-      .toEqual([icon(CanvasIcon).innerHTML, icon(shareBoxSvg).innerHTML]);
+      .toEqual([icon(SketchPencilIcon).innerHTML, icon(shareBoxSvg).innerHTML]);
     expect(buttons.every((b) => b.textContent === "" && b.title !== "")).toBe(true);
     expect(buttons[2].getAttribute("aria-disabled")).toBeNull();
     expect(buttons[3].getAttribute("aria-expanded")).toBe("false");
@@ -94,7 +151,10 @@ describe("the attachment viewer", () => {
     const video = vi.fn(() => expect(document.querySelector(".image-scrim")).toBeNull());
     const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy: vi.fn(), download: vi.fn(), chat: vi.fn(), video })!;
     const buttons = [...viewer.querySelectorAll<HTMLButtonElement>(".viewer-actions button")];
-    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Annotate", "Video", "Share", "Chat"]);
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Sketch", "Video", "Share", "Chat"]);
+    expect(buttons[3].querySelector("svg")!.innerHTML).toBe(icon(ScreenRecordIcon).innerHTML);
+    expect(buttons.map((b) => b.querySelector("svg")!.getAttribute("width"))).toEqual(["16", "16", "16", "20", "16", "16"]);
+    expect(buttons[3].querySelector("svg")!.getAttribute("height")).toBe("16");
     buttons[3].click();
     expect(video).toHaveBeenCalledOnce();
     expect(viewer.isConnected).toBe(false);
@@ -144,19 +204,59 @@ describe("the attachment viewer", () => {
     caption.dispatchEvent(new Event("input"));
   }
 
+  it("gives a picture opened without actions Copy, Download, Sketch and Share, and saves it under its name", async () => {
+    call.mockResolvedValue("/picked.png");
+    for (const [name, file] of [["Plan v2.jpeg", "Plan v2.png"], ["Before/after: the\nbar", "Before after the bar.png"], ["IMG_0421.HEIC", "IMG_0421.png"], ["Plan v2.1", "Plan v2.1.png"], ["", "Image.png"], ["a".repeat(300), `${"a".repeat(60)}.png`], [`${"a".repeat(59)}🌱 beds`, `${"a".repeat(59)}🌱.png`]]) {
+      const viewer = openViewer({ name, picture: page(0) })!;
+      expect([...viewer.querySelectorAll(".viewer-actions button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Sketch", "Share"]);
+      viewer.querySelector<HTMLElement>('[aria-label="Download"]')!.click();
+      await vi.waitFor(() => expect(noteOf(viewer)).toBe("Image saved."));
+      expect(call).toHaveBeenLastCalledWith("canvas_export", { name: file, png: page(0).split(",")[1] });
+      key("Escape");
+    }
+  });
+
+  it("saves a chat picture as the button on it does, until it is sketched on", async () => {
+    const gif = "data:image/gif;base64,R0lGODlh";
+    call.mockImplementation(async (cmd: string) => (cmd === "picture_download" ? ["Loop.gif"] : "/picked.png"));
+    const viewer = openViewer({ name: "Loop.gif", picture: gif, from: { project: "p", msg: "m1", path: "/a/Loop.gif" } })!;
+    const download = viewer.querySelector<HTMLElement>('[aria-label="Download"]')!;
+    download.click();
+    await vi.waitFor(() => expect(noteOf(viewer)).toBe("Saved Loop.gif to Downloads."));
+    expect(call).toHaveBeenCalledExactlyOnceWith("picture_download", { id: "p", pictures: [{ name: "Loop.gif", data: gif, msg: "m1", path: "/a/Loop.gif" }] });
+    // What a sketch leaves in its place is a picture of its own.
+    viewer.querySelector("img")!.src = page(1);
+    download.click();
+    await vi.waitFor(() => expect(noteOf(viewer)).toBe("Image saved."));
+    expect(call).toHaveBeenLastCalledWith("canvas_export", { name: "Loop.png", png: page(1).split(",")[1] });
+  });
+
+  it("says nothing when the save is dismissed, and says so when it fails", async () => {
+    const viewer = openViewer({ name: "Plan.png", picture: page(0) })!;
+    const download = viewer.querySelector<HTMLElement>('[aria-label="Download"]')!;
+    call.mockResolvedValueOnce(null);
+    download.click();
+    await flush();
+    expect(noteOf(viewer)).toBe("");
+    call.mockRejectedValueOnce(new Error("full"));
+    download.click();
+    await vi.waitFor(() => expect(noteOf(viewer)).toBe("Couldn't save the image. Try again."));
+  });
+
   it("opens and dismisses the share disclosure with focus inside the viewer", () => {
     const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
     const share = shareButton(viewer);
     expect(share.getAttribute("aria-expanded")).toBe("false");
     share.click();
     expect(share.getAttribute("aria-expanded")).toBe("true");
-    expect(document.activeElement).toBe(shareChoice(viewer, "Share via macOS"));
-    key("Tab");
+    // Left to right, top to bottom, as drawn; Copy caption waits for a caption.
+    for (const label of ["Copy image", "macOS", "X", "LinkedIn", "Facebook", "Blog"]) {
+      expect(document.activeElement).toBe(shareChoice(viewer, label));
+      key("Tab");
+    }
     expect(document.activeElement).toBe(captionField(viewer));
-    key("Tab");
-    expect(document.activeElement).toBe(shareChoice(viewer, "Open X composer"));
     key("Tab", true);
-    expect(document.activeElement).toBe(captionField(viewer));
+    expect(document.activeElement).toBe(shareChoice(viewer, "Blog"));
     key("Escape");
     expect(share.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(share);
@@ -172,62 +272,114 @@ describe("the attachment viewer", () => {
     const share = shareButton(viewer);
     vi.spyOn(share, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 20, 32, 32));
     share.click();
-    shareChoice(viewer, "Share via macOS").click();
+    setCaption(viewer, "Look");
+    shareChoice(viewer, "macOS").click();
     await flush();
     expect(call).toHaveBeenCalledExactlyOnceWith("share_image", {
-      picture: page(1), rect: { left: 10, top: 20, right: 42, bottom: 52 },
+      picture: page(1), caption: "Look", rect: { left: 10, top: 20, right: 42, bottom: 52 },
     });
     expect(share.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(share);
   });
 
-  it("opens the browser destinations without writing the clipboard or sending the image to them", async () => {
-    call.mockResolvedValue(undefined);
-    const write = vi.spyOn(navigator.clipboard, "write");
-    const writeText = vi.spyOn(navigator.clipboard, "writeText");
+  const SITES = [
+    { label: "X", site: "X", base: "https://x.com/intent/tweet#yoke-ab12cd34", filled: "https://x.com/intent/tweet?text=Look#yoke-ab12cd34" },
+    { label: "LinkedIn", site: "LinkedIn", base: "https://www.linkedin.com/feed/?shareActive=true", filled: "https://www.linkedin.com/feed/?shareActive=true&text=Look" },
+    { label: "Facebook", site: "Facebook", base: "https://www.facebook.com/post/create#yoke-ab12cd34", filled: "https://www.facebook.com/post/create#yoke-ab12cd34" },
+  ];
+  beforeEach(() => { vi.spyOn(crypto, "randomUUID").mockReturnValue("ab12cd34-0000-4000-8000-000000000000"); });
+  const noteOf = (viewer: HTMLElement) => viewer.querySelector(".viewer-note")?.textContent;
+
+  it.each(SITES)("copies the picture shown, opens $site, then floats the paste panel", async ({ label, site, filled }) => {
+    const done: unknown[] = [];
+    vi.spyOn(navigator.clipboard, "write").mockImplementation(async ([item]) => {
+      done.push(await (await item.getType("image/png")).text());
+    });
+    call.mockImplementation(async (cmd: string, args: unknown) => { done.push([cmd, args]); });
     const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
-    for (const [label, url] of [
-      ["Open X composer", "https://x.com/intent/tweet"],
-      ["Open LinkedIn composer", "https://www.linkedin.com/feed/?shareActive=true"],
-      ["Open Facebook", "https://www.facebook.com/"],
-    ]) {
-      shareButton(viewer).click();
-      shareChoice(viewer, label).click();
-      await flush();
-      expect(call).toHaveBeenLastCalledWith("open_url", { url });
-    }
-    expect(call).toHaveBeenCalledTimes(3);
-    expect(write).not.toHaveBeenCalled();
-    expect(writeText).not.toHaveBeenCalled();
-    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Add the image to your post in Facebook.");
+    viewer.querySelector("img")!.src = page(1);
+    shareButton(viewer).click();
+    setCaption(viewer, "Look");
+    const choice = shareChoice(viewer, label);
+    expect(choice.title).toBe("Copies the picture too");
+    expect(viewer.textContent).not.toContain("copy the picture too");
+    choice.click();
+    await flush();
+    expect(done).toEqual([
+      "page1",
+      ["open_url", { url: filled }],
+      ["share_hint", { site, picture: page(1), caption: site === "Facebook" ? "Look" : "", url: filled }],
+    ]);
+    expect(noteOf(viewer)).toBe("Picture copied. The small Yoke panel over your browser says what's next.");
   });
 
-  it("prefills X and LinkedIn and keeps the drafted caption out of Facebook's URL", async () => {
+  it.each(SITES)("opens $site without a caption, and still says what to do when the panel can't show", async ({ label, site, base }) => {
+    vi.spyOn(navigator.clipboard, "write").mockResolvedValue(undefined);
+    call.mockImplementation(async (cmd: string) => { if (cmd === "share_hint") throw new Error("no panel"); });
+    const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
+    shareButton(viewer).click();
+    shareChoice(viewer, label).click();
+    await flush();
+    expect(call.mock.calls).toEqual([
+      ["open_url", { url: base }],
+      ["share_hint", { site, picture: page(0), caption: "", url: base }],
+    ]);
+    expect(noteOf(viewer)).toBe(site === "LinkedIn"
+      ? "LinkedIn is open. Download the picture here, then add it with the picture icon there."
+      : `Picture copied. Press ⌘V in your post on ${site}.`);
+  });
+
+  it("says the picture is copied when the browser can't be opened, and floats no panel", async () => {
+    vi.spyOn(navigator.clipboard, "write").mockResolvedValue(undefined);
+    call.mockRejectedValue(new Error("no browser"));
+    const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
+    shareButton(viewer).click();
+    shareChoice(viewer, "X").click();
+    await flush();
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(noteOf(viewer)).toBe("Picture copied, but X couldn't be opened. Try again.");
+  });
+
+  it("opens nothing when the picture can't be copied, or the viewer closes or a sketch starts first", async () => {
+    const waiting: (() => void)[] = [];
+    vi.spyOn(navigator.clipboard, "write").mockRejectedValueOnce(new Error("Clipboard refused"))
+      .mockImplementation(() => new Promise((resolve) => { waiting.push(resolve); }));
+    const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
+    const picture = viewer.querySelector("img")!;
+    const press = () => { shareButton(viewer).click(); shareChoice(viewer, "X").click(); };
+    press();
+    await flush();
+    expect(noteOf(viewer)).toBe("Couldn't copy the picture, so X wasn't opened. Try again.");
+    press();
+    picture.hidden = true; // as startAnnotation does
+    waiting[0]();
+    await flush();
+    picture.hidden = false;
+    press();
+    picture.src = page(1); // as a finished sketch does
+    waiting[1]();
+    await flush();
+    press();
+    viewer.querySelector<HTMLButtonElement>('[aria-label="Close image"]')!.click();
+    waiting[2]();
+    await flush();
+    expect(waiting).toHaveLength(3);
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("keeps a caption with symbols whole in the X and LinkedIn links, and drops it with the viewer", async () => {
     call.mockResolvedValue(undefined);
-    const writeText = vi.spyOn(navigator.clipboard, "writeText");
+    vi.spyOn(navigator.clipboard, "write").mockResolvedValue(undefined);
     const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
     const text = "Yoke & friends #launch + demo\n東京 🎉";
-    const share = shareButton(viewer);
-    share.click();
+    shareButton(viewer).click();
     setCaption(viewer, text);
-    for (const [label, href] of [
-      ["Open X composer", "https://x.com/intent/tweet"],
-      ["Open LinkedIn composer", "https://www.linkedin.com/feed/?shareActive=true"],
-      ["Open Facebook", "https://www.facebook.com/"],
-    ]) {
-      expect(captionField(viewer).value).toBe(text);
+    for (const label of ["X", "LinkedIn"]) {
       shareChoice(viewer, label).click();
       await flush();
-      expect(call.mock.lastCall?.[0]).toBe("open_url");
-      const url = new URL(call.mock.lastCall?.[1].url);
-      const base = new URL(href);
-      expect(url.searchParams.get("text")).toBe(label === "Open Facebook" ? null : text);
-      url.searchParams.delete("text");
-      expect(url.href).toBe(base.href);
-      share.click();
+      expect(new URL(call.mock.lastCall?.[1].url).searchParams.get("text")).toBe(text);
+      shareButton(viewer).click();
     }
-    expect(writeText).not.toHaveBeenCalled();
-    expect(viewer.querySelector(".viewer-note")?.textContent).toContain("Use Copy caption");
     key("Escape");
     key("Escape");
     const next = openViewer({ name: "Another.png", picture: page(2) })!;
@@ -235,8 +387,9 @@ describe("the attachment viewer", () => {
     expect(captionField(next).value).toBe("");
   });
 
-  it("opens an unfilled composer for an oversized caption and keeps the complete text available to copy", async () => {
-    call.mockResolvedValue(undefined);
+  it("opens an unfilled post for a caption too long for the link, and keeps it to copy", async () => {
+    call.mockImplementation(async (cmd: string) => { if (cmd === "share_hint") throw new Error("no panel"); });
+    vi.spyOn(navigator.clipboard, "write").mockResolvedValue(undefined);
     const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
     const share = shareButton(viewer);
@@ -246,19 +399,20 @@ describe("the attachment viewer", () => {
     const text = "🎉".repeat(400);
     setCaption(viewer, text);
     expect(copy.disabled).toBe(false);
-    shareChoice(viewer, "Open X composer").click();
+    shareChoice(viewer, "X").click();
     await flush();
-    expect(call).toHaveBeenCalledExactlyOnceWith("open_url", { url: "https://x.com/intent/tweet" });
-    expect(viewer.querySelector(".viewer-note")?.textContent).toContain("too long");
-    expect(writeText).not.toHaveBeenCalled();
-
+    const base = "https://x.com/intent/tweet#yoke-ab12cd34";
+    expect(call.mock.calls).toEqual([
+      ["open_url", { url: base }],
+      ["share_hint", { site: "X", picture: page(0), caption: text, url: base }],
+    ]);
+    expect(noteOf(viewer)).toBe("Picture copied. Press ⌘V in your post on X. Then use Copy caption for your caption.");
     share.click();
     copy.click();
     expect(writeText).toHaveBeenCalledExactlyOnceWith(text);
     await flush();
     expect(share.getAttribute("aria-expanded")).toBe("true");
-    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Caption copied.");
-    expect(call).toHaveBeenCalledTimes(1);
+    expect(noteOf(viewer)).toBe("Caption copied.");
   });
 
   it("saves a draft with the picture on a ticked blog, in rich text, and Undo deletes it", async () => {
@@ -324,6 +478,30 @@ describe("the attachment viewer", () => {
     [...viewer.querySelectorAll<HTMLButtonElement>(".blog-result button")].find((b) => b.textContent === "Undo")!.click();
     await flush();
     expect(save.disabled).toBe(true);
+  });
+
+  it("opens the blogs from Blog, and gives the caption back when Blog closes them", async () => {
+    blogCall.mockImplementation(async (cmd: string) =>
+      cmd === "blog_list" ? [{ id: "b1", name: "Team blog", url: "https://example.com/mcp", can_undo: true }] : null);
+    const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
+    shareButton(viewer).click();
+    await flush();
+    const blogs = viewer.querySelector<HTMLElement>(".viewer-share-blogs")!;
+    const field = viewer.querySelector<HTMLElement>(".viewer-share-caption")!;
+    const blog = shareChoice(viewer, "Blog");
+    expect([blogs.hidden, blog.getAttribute("aria-expanded")]).toEqual([true, "false"]);
+    blog.click();
+    expect([blogs.hidden, blog.getAttribute("aria-expanded")]).toEqual([false, "true"]);
+    const pick = viewer.querySelector<HTMLInputElement>(".blog-picks input")!;
+    pick.checked = true;
+    pick.dispatchEvent(new Event("change"));
+    expect(field.hidden).toBe(true);
+    const editor = viewer.querySelector<HTMLElement>(".blog-editor")!;
+    editor.innerHTML = "<p>Written for the blog</p>";
+    editor.dispatchEvent(new Event("input"));
+    blog.click();
+    expect([blogs.hidden, blog.getAttribute("aria-expanded"), pick.checked, field.hidden]).toEqual([true, "false", false, false]);
+    expect(captionField(viewer).value).toBe("Written for the blog");
   });
 
   it("saves a post once on each blog: ticking another blog saves it only there", async () => {
@@ -447,13 +625,13 @@ describe("the attachment viewer", () => {
     })!;
     const share = shareButton(viewer);
     share.click();
-    viewer.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!.click();
+    viewer.querySelector<HTMLButtonElement>('[aria-label="Sketch"]')!.click();
     expect(share.getAttribute("aria-expanded")).toBe("false");
     expect(editor.mount).toHaveBeenCalledOnce();
 
     annotation.mock.lastCall?.[1](page(1));
     share.click();
-    shareChoice(viewer, "Share via macOS").click();
+    shareChoice(viewer, "macOS").click();
     await flush();
     expect(call).toHaveBeenCalledExactlyOnceWith("share_image", expect.objectContaining({ picture: page(1) }));
   });
@@ -466,7 +644,7 @@ describe("the attachment viewer", () => {
       copy: vi.fn(), download: vi.fn(), chat: ask, requiresAnnotationToChat: true,
     })!;
     const chat = viewer.querySelector<HTMLButtonElement>('[aria-label="Chat"]')!;
-    const annotate = viewer.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!;
+    const annotate = viewer.querySelector<HTMLButtonElement>('[aria-label="Sketch"]')!;
     expect(chat.getAttribute("aria-disabled")).toBe("true");
     chat.click();
     expect(ask).not.toHaveBeenCalled();
@@ -584,7 +762,7 @@ describe("attachment thumbnails", () => {
     ], "p", false, "msg", undefined, viewScreenshot));
     const [shot, photo] = strip.querySelectorAll<HTMLButtonElement>(".attach-open");
     shot.click();
-    expect(viewScreenshot).toHaveBeenCalledWith({ name: "Screenshot-1.png", picture: page(1) }, expect.any(Function));
+    expect(viewScreenshot).toHaveBeenCalledWith({ name: "Screenshot-1.png", picture: page(1) }, expect.any(Function), null);
     const opener = viewScreenshot.mock.calls[0][1] as () => HTMLElement;
     expect(opener()).toBe(shot);
     photo.click();

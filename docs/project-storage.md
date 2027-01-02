@@ -1,6 +1,6 @@
 # Choosing project storage
 
-In **Host setup** or **Add project**, choose a location for each component under **Project storage**. Keeping all three defaults needs no account or database. Opening a folder already in Yoke preserves its settings. These choices apply to the new project only. They do not migrate earlier records.
+In **Set up this Mac** or **Add project**, open **I'm technical, let me decide** and choose a location for each component under **Project storage**. Keeping all three defaults needs no account or database. Opening a folder already in Yoke preserves its settings. These choices apply to the new project only. They do not migrate earlier records.
 
 | Component | Local default | Postgres | Service |
 | --- | --- | --- | --- |
@@ -10,7 +10,7 @@ In **Host setup** or **Add project**, choose a location for each component under
 
 Beads runs where the project folder lives, including on a Mac reached over SSH. Yoke keeps Markdown in its application data folder under `saved-memories/<project id>/<key>.md`. The choice covers memories people explicitly save. Sparkle’s separate processing of chat and terminal sessions still has its own settings.
 
-The host Mac makes provider connections. It keeps credentials in the login Keychain. The add action records the providers and can be undone. Undo or removing a project disconnects storage and leaves the provider’s records intact. A new project gets a fresh ID even when reusing a folder. Save the old ID from the host’s `projects.json` before removing a project if you need its archive later.
+The Owner’s Mac makes provider connections. It keeps credentials in the login Keychain. The add action records the providers and can be undone. Undo or removing a project disconnects storage and leaves the provider’s records intact. A new project gets a fresh ID even when reusing a folder. Save the old ID from the Owner’s `projects.json` before removing a project if you need its archive later.
 
 ## Keeping a local task list quick
 
@@ -18,7 +18,7 @@ The host Mac makes provider connections. It keeps credentials in the login Keych
 
 ## Project environments
 
-Choose **Local (dev)**, **Staging** or **Prod** when adding a project. Existing projects start in Local (dev). The label goes with the project's details when it is shared. All three environments have the same storage options. Relabeling a project preserves its ID, providers and records.
+Choose **Local (dev)**, **Staging** or **Prod** when adding a project. Existing projects start in Local (dev). The label goes with the project's details when it is shared. All three environments have the same storage options. The Owner sees the label under **Project details** in the project's chat.
 
 Use separate projects with distinct folders or worktrees for parallel environments. Choose separate provider credentials if the environments should be isolated. A label alone cannot separate data on an external service.
 
@@ -40,7 +40,7 @@ The task document uses Beads fields such as `title`, `description`, `priority`, 
 
 ## Services
 
-**Linear** can no longer be connected. A project whose Board already uses Linear keeps working: Yoke uses the saved key on the host to read and update that team’s or project’s issues and comments. **Manage Linear**, on the Board or under **Project details → Tasks** in Chat, has **Switch back to Beads**, which removes the saved Linear credential for this project and reopens its local tasks. It copies no issues and changes no memories or chat, the issues stay in Linear, and you can’t switch to Linear again. If the saved key expires or is revoked, it can’t be replaced: the only way on is to switch back to Beads.
+**Linear** can no longer be connected. A project whose Board already uses Linear keeps working: Yoke uses the saved key on the Owner’s Mac to read and update that team’s or project’s issues and comments. **Manage Linear**, on the Board or under **Project details → Tasks** in Chat, has **Switch back to Beads**, which removes the saved Linear credential for this project and reopens its local tasks. It copies no issues and changes no memories or chat, the issues stay in Linear, and you can’t switch to Linear again. If the saved key expires or is revoked, it can’t be replaced: the only way on is to switch back to Beads.
 
 On a Board that uses Linear, add the `epic` label to an issue to represent an epic. Priority runs from P0 (Urgent) through P4 (no priority). Set up a Blocked workflow state to move a task to Blocked. An ambiguous member or state must be selected in Linear. Order epics in Linear.
 
@@ -52,18 +52,28 @@ On a Board that uses Linear, add the `epic` label to an issue to represent an ep
 
 ## Chat delivery and recovery
 
-Chat remains a local append-only JSONL delivery log, including images, context and agent messages. When Postgres or WebDAV is selected, Yoke also archives complete lines during project polling. Anyone with access to the destination can read the full log. Stop pauses new copies. A failed copy leaves the local log intact and shows a retry notice in Chat.
+Chat remains a local append-only JSONL delivery log, including images, context and agent messages. When Postgres or WebDAV is selected, Yoke also archives complete lines during project polling. Anyone with access to the destination can read everything archived there. Stop pauses new copies. A failed copy leaves the local log intact and shows a retry notice in Chat.
 
-The archive never gets the link of a support ticket that Help filed. Versions before that rule may have copied one, so Yoke reads each older batch once and puts “a private link” in its place, filled with spaces to the same length so the offsets still hold. Links people wrote themselves stay. Your iMessages, which are never archived, leave gaps that Yoke looks past. If any other WebDAV file or Postgres row is missing, Yoke stops there and doesn’t look at the ones after it.
+**What stays out.** Your iMessages, your messages that quote one, and the lines about them (answers, cancels, deliveries, reactions and Yoke’s notes) are never copied. Neither is the link of a support ticket that Help filed: “a private link” goes in its place, filled with spaces to the same length. Links people wrote themselves stay.
 
-To recover the archive, concatenate WebDAV files named `<project id>-<zero-padded byte offset>.jsonl` in filename order. For Postgres, concatenate the `events` bytes returned by the following query in order. Check that every offset equals the length of the data recovered so far. Keep the original log until you have verified the recovery.
+**Offsets.** The number in a WebDAV file’s name, or a Postgres row’s `byte_offset`, is where that batch starts in the log on this Mac, not in the archive. Yoke keeps how far it has got in the log in `chat-archive/<project id>.json`, in its data folder (`~/Library/Application Support/is.yoke.app/`), and the next batch starts there. That checkpoint counts the lines left out as well as the ones saved (`local_bytes` in `src-tauri/src/storage/chat.rs`). So a batch that left some out is shorter than the part of the log it covers, and the next offset is higher than the length saved so far. When a stretch of the log holds only lines that stay out, the checkpoint moves on and nothing is saved for it.
+
+**Older batches.** Earlier versions may have copied ticket links, but none copied iMessages: Yoke has left them out of the archive since it first brought them into the log. Yoke goes through the batches saved before it took ticket links out, once and in order, and replaces the links. To find where the next batch starts, it matches each batch with the log from that offset, first against every line, then against only the lines that may be copied. One that matches neither way is left as it is, and Chat shows a retry notice. Where nothing is saved at an offset, Yoke steps past the lines that stay out, one at a time, looking for a batch after each. If the next line is one that should have been saved, a batch is missing, and Yoke doesn’t look at the ones after it.
+
+**To recover the archive,** concatenate WebDAV files named `<project id>-<zero-padded byte offset>.jsonl` in filename order. For Postgres, concatenate the `events` bytes returned by the query below in order. The result is the log without the lines that stayed out, so it can be shorter than the log, and offsets don’t point into it. To check it:
+
+- Each offset must be at least the previous offset plus the length of the previous batch. A lower one means the batches overlap.
+- A higher one means lines were left out or a batch is missing, and the archive alone can’t say which. Compare the log on this Mac from the previous offset up to this one with the previous batch: every line the batch lacks should be one that stays out. Check the first batch’s offset, if it isn’t 0, and the log after the last batch up to the checkpoint the same way.
+- A line that held a ticket link differs from the log only in that link and the spaces at its end.
+
+Keep the original log until you have verified the recovery. It is the only copy of the lines that stayed out.
 
 ```sql
 SELECT byte_offset, events FROM yoke.chat
 WHERE project_id = $1 ORDER BY byte_offset;
 ```
 
-## Local web on the host Mac
+## Local web on the Owner’s Mac
 
 Keep the Mac app running. Enable local web with **Open Yoke** or **Open Plow** beside **Local web** under **Project details** in a project's chat. This opens and remembers your default browser profile on this Mac. The single-use code in the URL expires after one minute and is cleared from the address bar when the page opens.
 

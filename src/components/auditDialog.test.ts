@@ -38,7 +38,8 @@ beforeEach(() => {
     ["p", { agents: [agent("sous", "idle", "sous"), agent("dragon", "busy"), agent("vale", "idle")] }],
     [swarm.id, { agents: [agent("sous", "idle", "sous"), agent("vale", "idle")] }],
   ]);
-  call.mockImplementation(async (cmd: string) => cmd === "audit_log" ? { entries, broken_at: null }
+  call.mockImplementation(async (cmd: string) => cmd === "audit_page" ? { entries, from: 0, total: entries.length, broken_at: null, context: [] }
+    : cmd === "audit_log" ? { entries, broken_at: null }
     : cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }], placed: {} }
     : cmd === "audit_message" ? words : null);
 });
@@ -100,6 +101,53 @@ it("makes no pill of another project's agent in a reply, a steer or an interrupt
   expect(pills()).toEqual([]);
   const here = await open(entry({ link: "message:m2" }), entry({ kind: "reply", action: "vale answered a message", link: "message:m2" }), entry({ kind: "steer", action: "DROdio steered vale in p", link: "message:s3" }));
   expect(here.pills()).toEqual(["vale", "vale", "Concierge"]);
+});
+
+it("makes no pill of a person whose name an agent shares, wherever the entry names them", async () => {
+  state.status.set("p", { agents: [agent("Iris", "idle"), agent("vale", "idle"), agent("Iris-2", "idle")] });
+  const person = (name: string) => ({ name, kind: "person" });
+  const asked = await open(entry({ action: "Iris Chen asked vale in p", actor: person("Iris Chen"), requester: "Iris Chen", agent: "vale", agent_owner: { name: "Iris Ito" }, accountable: "Iris Ode" }));
+  expect(asked.pills()).toEqual(["vale", "vale"]);
+  expect(asked.el.querySelector(".audit-action")?.textContent).toBe("Iris Chen asked vale");
+  expect(asked.el.querySelector(".audit-who")?.textContent).toBe("By Iris Chen · Rvale (Iris Ito's agent) · AIris Ode");
+  const approved = await open(entry({ kind: "approval", action: "DROdio approved vale working on this for Iris Chen", actor: person("DROdio"), requester: "Iris Chen", agent: "vale" }));
+  expect(approved.pills()).toEqual(["vale", "vale"]);
+  const yolo = await open(entry({ kind: "approval", action: "Approved automatically: Iris answering Iris Chen", actor: { name: "Iris", kind: "agent" }, requester: "Iris Chen", agent: "Iris" }));
+  expect(yolo.pills()).toEqual(["Iris", "Iris"]);
+  const longer = await open(entry({ action: "Iris asked Iris-2 in p", actor: person("Iris"), requester: "Iris", agent: "Iris-2" }));
+  expect(longer.pills()).toEqual(["Iris-2", "Iris-2"]);
+  // The sentence can't say which vale is the agent; the line under it does.
+  const same = await open(entry({ action: "vale asked vale in p", actor: person("vale"), requester: "vale", agent: "vale" }));
+  expect(same.el.querySelector(".audit-action .agent-pill")).toBeNull();
+  expect(same.el.querySelector(".audit-who")?.textContent).toBe("By vale · Rvale");
+  expect(same.pills()).toEqual(["vale"]);
+});
+
+it("keeps the pills of agents that wrote, whoever is Accountable", async () => {
+  const { pills } = await open(entry({ kind: "agent_message", action: "dragon wrote to sous", actor: { name: "dragon", kind: "agent" }, agent: "dragon", requester: "dragon", accountable: "dragon", link: "agent:c1" }));
+  expect(pills()[0]).toBe("dragon");
+  expect(pills().filter((x) => x === "dragon")).toHaveLength(2);
+});
+
+it("makes no pill of an agent an Owner offered, from the ask to its end", async () => {
+  const bo = { name: "Bo", kind: "person" };
+  const offer = { agent: "vale", requester: "Bo" };
+  const { el, pills } = await open(
+    entry({ ...offer, kind: "request", action: "Bo asked to let their agent vale join", actor: bo, link: "message:o1" }),
+    entry({ ...offer, kind: "approval", action: "DROdio approved their agent vale joining for Bo", link: "message:o1" }),
+    entry({ ...offer, kind: "denial", action: "DROdio denied their agent vale joining for Bo", link: "message:o2" }),
+    entry({ ...offer, kind: "request", action: "Bo asked to let their agent vale join", actor: bo, link: "message:o3" }),
+    entry({ ...offer, kind: "withdrawal", action: "Withdrawn: Bo took their agent back", actor: bo, link: "message:o3" }),
+    entry({ agent: "vale", kind: "join", action: "Bo brought their own agent vale, which runs on their Mac", actor: bo, link: undefined }),
+  );
+  expect(el.querySelectorAll(".audit-row")).toHaveLength(6);
+  expect(pills()).toEqual([]);
+  // The host's own vale keeps its pill, in an entry with no link too.
+  const own = await open(
+    entry({ agent: "vale", kind: "join", action: "Bo brought their own agent vale, which runs on their Mac", actor: bo, link: undefined }),
+    entry({ agent: "vale", kind: "start", action: "Started vale on this Mac's node; Stop it ends it", link: undefined }),
+  );
+  expect(own.pills()).toEqual(["vale", "vale"]);
 });
 
 it("shows a Plow agent's words without its marks too", async () => {
@@ -164,4 +212,90 @@ it("opens an agent's panel from its pill, and leaves one already open as it is",
   agentPanelFor.mockReturnValue({ project: "p", cook: "dragon" });
   await press();
   expect(openAgentPanel).not.toHaveBeenCalled();
+});
+
+it("draws each recorded role as the chat's letter square, before its name", async () => {
+  const { el } = await open(entry({ kind: "request", action: "Megan asked dragon", actor: { name: "Megan", kind: "person" }, agent: "dragon", accountable: "DROdio" }));
+  const letters = [...el.querySelectorAll<HTMLElement>(".audit-who .arci")];
+  expect(letters.map((x) => [x.className, x.getAttribute("aria-label"), x.nextSibling?.textContent])).toEqual([
+    ["arci arci-r", "Responsible:", "dragon"],
+    ["arci arci-a", "Accountable:", "DROdio"],
+  ]);
+});
+
+it("shows an Accountable person the log doesn't know as the A and plain words, not as anyone's pill", async () => {
+  const { el, pills } = await open(entry({ kind: "request", action: "Megan asked dragon", actor: { name: "Megan", kind: "person" }, agent: "dragon", accountable: "Not known" }));
+  const who = el.querySelector(".audit-who")!;
+  expect(who.querySelector(".arci-a")?.getAttribute("aria-label")).toBe("Accountable:");
+  expect(who.textContent).toBe("By Megan · Rdragon · ANot known");
+  expect(pills()).toEqual(["dragon", "dragon"]);
+});
+
+it("reads older entries a page at a time, and the whole log only to download it", async () => {
+  const at = (i: number) => entry({ id: `e${i}`, kind: "steer", action: `DROdio steered agent${i} in p`, link: `message:m${i}` });
+  const pages: Record<string, unknown> = {
+    newest: { entries: [at(3), at(4)], from: 3, total: 5, broken_at: 1, context: [] },
+    3: { entries: [at(1), at(2)], from: 1, total: 5, broken_at: 1, context: [] },
+    1: { entries: [at(0)], from: 0, total: 5, broken_at: 1, context: [] },
+  };
+  let fail = false;
+  const saved: string[] = [];
+  call.mockImplementation(async (cmd: string, args: { before?: number | null; text?: string }) => {
+    if (cmd === "audit_page") {
+      if (fail) throw { kind: "failed", message: "disk gone" };
+      return pages[args.before ?? "newest"];
+    }
+    if (cmd === "audit_log") return { entries: [0, 1, 2, 3, 4].map(at), broken_at: 1 };
+    if (cmd === "audit_download") { saved.push(args.text!); return "log.md"; }
+    return { channels: [], placed: {} };
+  });
+  const { el } = await open();
+  const shown = () => [...el.querySelectorAll(".audit-action")].map((x) => x.textContent);
+  const older = el.querySelector<HTMLButtonElement>(".audit-older")!;
+  expect(shown()).toEqual(["DROdio steered agent4", "DROdio steered agent3"]);
+  expect(older.textContent).toBe("Show older entries (3 more)");
+  expect(el.querySelector(".error")?.textContent).toContain("from entry 2 of 5");
+  expect(call.mock.calls.some(([cmd]) => cmd === "audit_log")).toBe(false);
+
+  fail = true;
+  older.click();
+  await settle();
+  expect(el.textContent).toContain("Couldn't read older entries: disk gone");
+  fail = false;
+  // Pressed twice, it reads the page once.
+  older.click();
+  older.click();
+  await settle();
+  expect(el.textContent).not.toContain("disk gone");
+  expect(shown()).toEqual(["DROdio steered agent4", "DROdio steered agent3", "DROdio steered agent2", "DROdio steered agent1"]);
+  older.click();
+  await settle();
+  expect(shown()).toHaveLength(5);
+  expect(older.hidden).toBe(true);
+
+  el.querySelector<HTMLElement>(".audit-download")!.click();
+  await settle();
+  expect(saved[0]).toContain("5 entries, newest first.");
+});
+
+it("knows a reply went to another project's agent when its message is on an older page", async () => {
+  call.mockImplementation(async (cmd: string) => cmd === "audit_page" ? {
+    entries: [entry({ id: "e2", kind: "reply", action: "dragon answered a message", actor: { name: "dragon", kind: "agent" }, link: "message:m1" })],
+    from: 1, total: 2, broken_at: null,
+    context: [entry({ action: `DROdio asked dragon in ${swarm.id}`, link: "message:m1" })],
+  } : { channels: [], placed: {} });
+  const { el, pills } = await open();
+  expect(el.querySelectorAll(".audit-row")).toHaveLength(1);
+  expect(pills()).toEqual([]);
+});
+
+it("gives a joining agent no role when the ask to add it is on an older page", async () => {
+  const megan = { name: "Megan", kind: "person" };
+  call.mockImplementation(async (cmd: string) => cmd === "audit_page" ? {
+    entries: [entry({ id: "e2", kind: "withdrawal", action: "Megan withdrew their request", actor: megan, agent: "dragon", link: "ask:1" })],
+    from: 1, total: 2, broken_at: null,
+    context: [entry({ kind: "request", action: "Megan asked to add dragon", actor: megan, agent: "dragon", link: "ask:1" })],
+  } : { channels: [], placed: {} });
+  const { el } = await open();
+  expect(el.querySelector(".audit-who")?.textContent).toBe("By Megan · Agent dragon");
 });

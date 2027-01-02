@@ -1,72 +1,174 @@
 {
-  "version": "0.1.38",
-  "source": "1417c8a465de9418345d9743034f1d870cef304d",
+  "version": "0.1.59",
+  "source": "441c2f8af4f1b5a9a226e244f137ce3823bf6b9a",
   "images": [
     {
-      "id": "choose-option",
-      "file": "choose-option.png",
-      "alt": "A picture offered as Option B in a thread, chosen with its check mark",
+      "id": "instant-replies",
+      "file": "instant-replies.png",
+      "alt": "A chat where Yoke answers one question at once and names the agent that has the next one",
       "steps": [
         {
-          "text": "Point at the option you want and press the check mark. Your latest choice stays marked.",
-          "x": 66.8,
-          "y": 40.4
+          "text": "A question Yoke can answer gets its reply at once.",
+          "x": 54.6,
+          "y": 16.6
         },
         {
-          "text": "Or press Annotate to draw on it. Your reply names that option too.",
-          "x": 73.8,
-          "y": 40.4
+          "text": "For real work, it says who has it.",
+          "x": 50.9,
+          "y": 63.7
         }
       ]
     },
     {
-      "id": "keep-your-place",
-      "file": "keep-your-place.png",
-      "alt": "The Board after coming back to it, with the same card open and an unsent message in its box",
+      "id": "search-chats",
+      "file": "search-chats.png",
+      "alt": "Search chats open over the chat, listing the messages that match",
       "steps": [
         {
-          "text": "Come back to the Board, and the card you had open is open.",
-          "x": 71.7,
-          "y": 23.8
+          "text": "Type a few words you remember.",
+          "x": 48.6,
+          "y": 5.9
         },
         {
-          "text": "The message you hadn’t sent is still in its box.",
-          "x": 68.7,
-          "y": 86.7
+          "text": "Press a message to open it in its thread.",
+          "x": 50,
+          "y": 24.2
         }
       ]
     },
     {
-      "id": "epic-deploy",
-      "file": "epic-deploy.png",
-      "alt": "An epic’s Deploy section, with the project’s previews to choose from and a deploy button",
+      "id": "move-message",
+      "file": "move-message.png",
+      "alt": "A message’s menu with Move to channel open, listing the channels it can go to",
       "steps": [
         {
-          "text": "Choose which preview this epic goes to.",
-          "x": 32.6,
-          "y": 35
+          "text": "Open More on a message, then Move to channel.",
+          "x": 71,
+          "y": 23.7
         },
         {
-          "text": "Read who can open it and what it costs, then deploy.",
-          "x": 14.3,
-          "y": 72.7
+          "text": "Pick the channel. The replies go along.",
+          "x": 62.7,
+          "y": 32.5
         }
       ]
     },
     {
-      "id": "paired-macs",
-      "file": "paired-macs.png",
-      "alt": "Paired Macs in Settings, with this Mac first and two others",
+      "id": "answer-live",
+      "file": "answer-live.png",
+      "alt": "An agent’s live view with its question under the screen and a button for each answer",
       "steps": [
         {
-          "text": "Each Mac shows whether it’s online, or when it was last seen.",
-          "x": 10.3,
-          "y": 82.2
+          "text": "The agent’s screen, as it is now.",
+          "x": 67.7,
+          "y": 24.6
         },
         {
-          "text": "Unpair the Mac you’re using here.",
-          "x": 7.7,
-          "y": 56.6
+          "text": "Press an answer here. Yoke presses it for the agent.",
+          "x": 50.7,
+          "y": 77.3
+        }
+      ]
+    },
+    {
+      "id": "joined-inbox",
+      "file": "joined-inbox.png",
+      "alt": "The Inbox with a mention and a reply from a project someone else shared with you",
+      "steps": [
+        {
+          "text": "Someone mentioned you in a project you joined.",
+          "x": 59.7,
+          "y": 35.6
+        },
+        {
+          "text": "Someone answered you there.",
+          "x": 59.7,
+          "y": 47.2
+        }
+      ]
+    },
+    {
+      "id": "approve-inbox",
+      "file": "approve-inbox.png",
+      "alt": "Only you can do in the Inbox, with what blocks a task, the proposed fix and an Approve button",
+      "steps": [
+        {
+          "text": "What is in the way, and the fix your agent proposes.",
+          "x": 59.7,
+          "y": 72.2
+        },
+        {
+          "text": "Approve it here. Undo is beside it after.",
+          "x": 28,
+          "y": 87.4
+        }
+      ]
+    },
+    {
+      "id": "merge-queue",
+      "file": "merge-queue.png",
+      "alt": "The Ship tab’s merge queue, with Jump queue on the pull requests that wait",
+      "steps": [
+        {
+          "text": "What is being checked now, and what waits behind it.",
+          "x": 59.3,
+          "y": 77.4
+        },
+        {
+          "text": "Move one to the front. You have 10 seconds to undo.",
+          "x": 92.9,
+          "y": 94.8
+        }
+      ]
+    },
+    {
+      "id": "page-link-people",
+      "file": "page-link-people.png",
+      "alt": "A private page in In Use with one link that three people are in by, and places left",
+      "steps": [
+        {
+          "text": "One link, and how many places it has left.",
+          "x": 81.9,
+          "y": 62.6
+        },
+        {
+          "text": "Who is in by it. Remove one person, or stop new people.",
+          "x": 83,
+          "y": 66.4
+        }
+      ]
+    },
+    {
+      "id": "card-files-invited",
+      "file": "card-files-invited.png",
+      "alt": "A task’s card in a project you were invited to, with a file you added",
+      "steps": [
+        {
+          "text": "Add files, or drop them here.",
+          "x": 55.6,
+          "y": 64.4
+        },
+        {
+          "text": "The file shows on the card for everyone.",
+          "x": 56.1,
+          "y": 54.3
+        }
+      ]
+    },
+    {
+      "id": "mac-gets-app",
+      "file": "mac-gets-app.png",
+      "alt": "Adding a Mac, with the Yoke app in the list of what setup installed there",
+      "steps": [
+        {
+          "text": "The tools your agents need, as before.",
+          "x": 21.4,
+          "y": 18.7
+        },
+        {
+          "text": "Setup puts the latest Yoke app on that Mac too.",
+          "x": 13.5,
+          "y": 81.3
         }
       ]
     }

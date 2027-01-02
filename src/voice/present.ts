@@ -6,8 +6,7 @@ import { talkKeyShort } from "./talkKey";
 export const BACKGROUND = "Paused while Yoke is in the background";
 export const ELSEWHERE = "Paused. Click this box to talk here";
 export const OUTPUT_PAUSED = "Paused while Yoke speaks";
-/** Speak reads replies aloud, which uses credits whether or not reply audio is muted. */
-export const SPEAK_TIP = "Talk hands-free. Replies are read aloud and use credits, also while muted.";
+export const SPEAK_TIP = "Talk hands-free. Replies are read aloud and use credits, unless you turn that off in Settings.";
 
 export type Tone = "idle" | "busy" | "live" | "hearing" | "counting" | "muted" | "blocked" | "warn" | "responding";
 
@@ -31,12 +30,10 @@ export const MODE_LABEL: Record<Exclude<Mode, "ptt">, string> = { send: "Send", 
 
 const STAGE_LABEL = {
   download: "Downloading speech model",
-  unpack: "Unpacking speech model",
-  verify: "Checking speech model",
   load: "Loading speech model",
 } as const;
 
-export function barState(v: VoiceView, replyMuted = false): BarState {
+export function barState(v: VoiceView): BarState {
   const hidden: BarState = { visible: false, caption: "", tone: "idle", levels: false };
   if (!v.available || (v.mode === "send" && !v.listening)) return hidden;
   if (v.problem && v.problem.kind.startsWith("mic-")) {
@@ -52,7 +49,7 @@ export function barState(v: VoiceView, replyMuted = false): BarState {
   }
   if (v.muted) return { visible: true, caption: "Mic off", tone: "muted", levels: false };
   if (v.mode === "speak" && v.background) return { visible: true, caption: BACKGROUND, tone: "muted", levels: false };
-  if (v.outputPlaying) return { visible: true, caption: replyMuted ? "Muted" : "Responding", tone: "responding", levels: false };
+  if (v.outputPlaying) return { visible: true, caption: "Responding", tone: "responding", levels: false };
   if (v.starting) return { visible: true, caption: "Starting mic", tone: "busy", levels: false };
   if (v.listening) {
     if (v.problem?.kind === "silent-mic") return { visible: true, caption: "Mic is silent", tone: "warn", levels: true };

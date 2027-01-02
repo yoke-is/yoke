@@ -1,12 +1,13 @@
-// npm run build:web && node dev/webProject.check.mjs [evidence/web/project]
+// npm run build:web && node dev/webProject.check.mjs [OUT_DIR]
 // Someone with only an email address, start to finish: invited, signed in at app.yoke.is, joined, and at
 // work in a project that is on the server, in Chromium and WebKit at desktop and phone width. The web app
 // is the built one and the relay is the real Worker under `wrangler dev`, both on their production
 // addresses; only Clerk is stood in for. YOKE_RELAY_DIR runs another checkout's relay/; PART=landing runs only the signed-in landing.
+import { screenshotFolder } from './screenshotFolder.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { generateKeyPairSync, randomUUID, sign as signed } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
@@ -15,7 +16,6 @@ import worker, { WEB_ORIGINS } from '../web/worker.mjs';
 import { collectErrors, noNetwork, webBuild } from './webBuild.mjs';
 
 const dist = webBuild(), proxy = await noNetwork(), relayDir = resolve(process.env.YOKE_RELAY_DIR ?? 'relay');
-const out = process.argv[2] ?? 'evidence/web/project';
 const { relay, issuer } = WEB_ORIGINS.production;
 const app = 'https://app.yoke.is';
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.json': 'application/json' };
@@ -145,13 +145,15 @@ async function browserFor(type, viewport, who) {
   });
   const page = await context.newPage();
   collectErrors(page, problems);
-  return { browser, page, problems };
+  // What the page is still asking for is dropped with it: the relay may stop before it answers.
+  const close = async () => { await context.unrouteAll({ behavior: 'ignoreErrors' }); await browser.close(); };
+  return { close, page, problems };
 }
 
 async function check(name, type, viewport, host, visitor) {
   const size = `${viewport.width}x${viewport.height}`;
   const p = await project(host, 'collaborator');
-  const { browser, page, problems } = await browserFor(type, viewport, visitor);
+  const { close, page, problems } = await browserFor(type, viewport, visitor);
   const shot = what => page.screenshot({ path: `${out}/${name}-${size}-${what}.png` });
   const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing is wider than the window');
   const chat = page.locator('.thread, .messages, main').first();
@@ -188,9 +190,11 @@ async function check(name, type, viewport, host, visitor) {
     await fits(); await shot('4-board');
 
     // They work on it: a new task, then who has it, where it stands and a message about it.
+    await page.getByRole('button', { name: 'New task', exact: true }).click();
     await page.getByRole('textbox', { name: 'New task' }).fill('Paint the fence');
-    await page.getByRole('button', { name: 'Add task' }).click();
-    await page.locator('.card').getByText('Paint the fence').click();
+    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    // Adding it opens it.
+    await page.locator('.drawer .title-edit[title="Paint the fence"]').waitFor();
     await page.getByRole('combobox', { name: 'Responsible' }).selectOption('Vera Visitor');
     const made = async () => (await api(host, 'GET', `${p.at}/tasks`)).tasks.find(t => t.title === 'Paint the fence');
     await until('who has the task', async () => (await made()).assignee === 'Vera Visitor');
@@ -207,6 +211,16 @@ async function check(name, type, viewport, host, visitor) {
     await page.locator('.drawer').getByText('Thank you.').waitFor({ timeout: 15_000 });
     assert.equal(await page.getByText(/Concierge|project owner/).count(), 0, 'nothing speaks of a Mac this project is not on');
     await fits(); await shot('5-task');
+    // A task someone else adds redraws the panel: a title half typed there isn't saved until it is done.
+    const title = page.locator('.drawer .title-edit'), saves = [];
+    page.on('request', r => r.method() === 'PATCH' && saves.push(r.postDataJSON().title));
+    await title.evaluate(e => { e.focus(); e.setSelectionRange(e.value.length, e.value.length); window.typedIn = e; });
+    await page.keyboard.type(' whi');
+    await api(host, 'POST', `${p.at}/tasks`, { title: 'Rake the leaves' });
+    await until('the redraw', () => page.evaluate(() => !window.typedIn.isConnected));
+    await page.keyboard.type('te'); await page.keyboard.press('Enter');
+    await until('the whole title', async () => (await api(host, 'GET', `${p.at}/tasks`)).tasks.some(t => t.title === 'Paint the fence white'));
+    assert.deepEqual(saves, ['Paint the fence white']);
 
     // Agents on two Macs: one takes a task, its Mac goes, the other takes it over, and it is stopped and allowed again.
     await page.locator('.drawer button.close').click();
@@ -257,7 +271,7 @@ async function check(name, type, viewport, host, visitor) {
     await shot('10-removed');
     assert.deepEqual(problems, []);
     console.log(`${name} ${size}: invited, joined, chat, channel, board, its tasks, a takeover, a Stop, reload and removal passed.`);
-  } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size}: ${e.message}\n${problems.join('\n')}` }); } finally { await browser.close(); }
+  } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size}: ${e.message}\n${problems.join('\n')}` }); } finally { await close(); }
 }
 
 /** The person who made the project runs it from a browser too. */
@@ -265,7 +279,7 @@ async function creator(name, type, viewport, host, visitor) {
   const size = `${viewport.width}x${viewport.height}`;
   const p = await project(host, 'viewer');
   await api(host, 'PATCH', `${p.at}/name`, { name: `Orchard ${size} ${name}` });
-  const { browser, page, problems } = await browserFor(type, viewport, host);
+  const { close, page, problems } = await browserFor(type, viewport, host);
   const shot = what => page.screenshot({ path: `${out}/${name}-${size}-${what}.png` });
   try {
     await page.goto(app);
@@ -301,13 +315,122 @@ async function creator(name, type, viewport, host, visitor) {
     await until('the removal', async () => !(await api(host, 'GET', `${p.at}/members`)).members.some(m => m.id === 'user_visitor'));
     assert.deepEqual(problems, []);
     console.log(`${name} ${size}: the creator's own project, invite, withdraw and remove passed.`);
-  } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size} creator: ${e.message}\n${problems.join('\n')}` }); } finally { await browser.close(); }
+  } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size} creator: ${e.message}\n${problems.join('\n')}` }); } finally { await close(); }
 }
+
+
+/** A leave already on its way keeps the join made by the same person elsewhere. */
+async function leaveAgain(name, type, viewport, host, visitor) {
+  const p = await project(host, 'collaborator');
+  const { close, page, problems } = await browserFor(type, viewport, visitor);
+  const size = `${viewport.width}x${viewport.height}`;
+  const shot = what => page.screenshot({ path: `${out}/${name}-${size}-leave-${what}.png` });
+  let release;
+  try {
+    await page.goto(app);
+    await page.getByRole('button', { name: 'Sign up or log in', exact: true }).click();
+    await page.getByRole('button', { name: 'Log in', exact: true }).click();
+    await page.locator('.web-invites').getByRole('button', { name: 'Join Garden', exact: true }).click({ timeout: 20_000 });
+    await page.getByText('Welcome. The beds go in on Monday.', { exact: true }).waitFor({ timeout: 20_000 });
+    await shot('open');
+    let entered;
+    const asked = new Promise(r => { entered = r; });
+    const held = new Promise(r => { release = r; });
+    let first = true;
+    await page.route(`**/api/projects/${p.room}/leave`, async route => {
+      if (first) { first = false; entered(); await held; }
+      await route.fallback();
+    });
+    const leave = async () => {
+      const offer = page.getByRole('button', { name: 'Leave project…', exact: true });
+      if (await offer.count()) await offer.click();
+      await page.getByRole('button', { name: 'Leave project', exact: true }).click();
+    };
+    await leave();
+    await Promise.race([asked, new Promise((_, reject) => setTimeout(() => reject(new Error('the leave did not reach its gate')), 15_000))]);
+    await api(host, 'POST', `${p.at}/invites`, { email: 'vera@example.com', role: 'collaborator' });
+    const newer = await api(visitor, 'POST', `${p.at}/join`, {});
+    release();
+    await page.getByText("You joined this project again, so Yoke didn't leave it.", { exact: true }).first().waitFor({ timeout: 15_000 });
+    assert.equal((await api(visitor, 'GET', `${p.at}/members`)).membership, newer.membership);
+    await page.getByRole('button', { name: 'Leave project', exact: true }).waitFor();
+    await shot('joined-again');
+    await leave();
+    await until('the second leave removes that membership', async () => {
+      const members = (await api(host, 'GET', `${p.at}/members`)).members;
+      return !members.some(m => m.id === 'user_visitor');
+    });
+    await page.getByRole('button', { name: 'Leave project', exact: true }).waitFor({ state: 'detached' });
+    await shot('left');
+    assert.deepEqual(problems, []);
+    console.log(`${name} ${size}: the first Leave kept the newer join and showed why; the second left it.`);
+  } catch (e) { await shot('failed').catch(() => {}); throw e; }
+  finally { release?.(); await close(); }
+}
+
+/** A waiting join survives a page reload, then a Leave held while the person joins elsewhere. */
+async function waitingLeave(name, type, viewport, host, visitor) {
+  const { room } = await api(host, 'POST', 'rooms', { org: host.org, guest_scope: 'project' });
+  const at = `projects/${room}`;
+  const joinAgain = async () => {
+    const { secret } = await api(host, 'POST', `rooms/${room}/invites`, { role: 'collaborator', reusable: false });
+    return api(visitor, 'POST', `rooms/${room}/redeem`, { invite: secret, name: visitor.name });
+  };
+  const original = await joinAgain();
+  const imported = await api(host, 'POST', `${at}/import`, { tasks: [], first: true });
+  await api(host, 'POST', `${at}/import/finish`, imported);
+  await api(host, 'PATCH', `${at}/name`, { name: 'Garden' });
+  const { close, page, problems } = await browserFor(type, viewport, visitor);
+  const shot = what => page.screenshot({ path: `${out}/${name}-${viewport.width}x${viewport.height}-waiting-leave-${what}.png` });
+  let release;
+  try {
+    await page.goto(app);
+    await page.getByRole('button', { name: 'Sign up or log in', exact: true }).click();
+    await page.getByRole('button', { name: 'Log in', exact: true }).click();
+    await page.getByRole('button', { name: 'Garden', exact: true }).click({ timeout: 20_000 });
+    await page.getByRole('button', { name: 'Leave project…', exact: true }).waitFor({ timeout: 20_000 });
+    await page.reload();
+    await page.getByRole('button', { name: 'Leave project…', exact: true }).waitFor({ timeout: 20_000 });
+    assert.equal((await api(visitor, 'GET', 'projects')).projects.find(p => p.project === room).admitted, false);
+    await shot('reopened');
+    let entered;
+    const asked = new Promise(r => { entered = r; });
+    const held = new Promise(r => { release = r; });
+    let first = true;
+    await page.route(`**/api/rooms/${room}/leave`, async route => {
+      if (first) { first = false; entered(); await held; }
+      await route.fallback();
+    });
+    const leave = async () => {
+      const offer = page.getByRole('button', { name: 'Leave project…', exact: true });
+      if (await offer.count()) await offer.click();
+      await page.getByRole('button', { name: 'Leave project', exact: true }).click();
+    };
+    await leave();
+    await Promise.race([asked, new Promise((_, reject) => setTimeout(() => reject(new Error('the waiting leave did not reach its gate')), 15_000))]);
+    const newer = await joinAgain();
+    assert.notEqual(newer.membership, original.membership);
+    const answered = page.waitForResponse(r => r.url().endsWith(`/api/rooms/${room}/leave`) && r.request().method() === 'POST');
+    release();
+    assert.equal((await answered).status(), 409, 'a reopened waiting Leave must refuse the newer join');
+    await page.getByText("You joined this project again, so Yoke didn't leave it.", { exact: true }).first().waitFor({ timeout: 15_000 });
+    assert.equal((await api(visitor, 'GET', 'projects')).projects.find(p => p.project === room).membership, newer.membership);
+    await shot('joined-again');
+    await leave();
+    await until('the second waiting Leave removes that membership', async () => !(await api(host, 'GET', `${at}/members`)).members.some(m => m.id === 'user_visitor'));
+    await page.getByRole('button', { name: 'Leave project', exact: true }).waitFor({ state: 'detached' });
+    await shot('left');
+    assert.deepEqual(problems, []);
+    console.log(`${name} ${viewport.width}x${viewport.height}: after reload, a waiting project's first Leave kept the newer join; the second left it.`);
+  } catch (e) { await shot('failed').catch(() => {}); throw e; }
+  finally { release?.(); await close(); }
+}
+
 
 /** Someone signing in with no project, then with one on the server and one still on their Mac: always the app's own layout. */
 async function landing(name, type, viewport, host, gus) {
   const size = `${viewport.width}x${viewport.height}`, phone = viewport.width < 600;
-  const { browser, page, problems } = await browserFor(type, viewport, gus);
+  const { close, page, problems } = await browserFor(type, viewport, gus);
   const shot = what => page.screenshot({ path: `${out}/${name}-${size}-${what}.png` });
   const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing is wider than the window');
   const menu = page.locator('.project-menu');
@@ -390,19 +513,19 @@ async function landing(name, type, viewport, host, gus) {
       await other.page.reload();
       await other.page.locator('.vc-box').first().waitFor({ timeout: 20_000 });
       assert.deepEqual(other.problems, []);
-    } catch (e) { await other.page.screenshot({ path: `${out}/${name}-${size}-failed-create.png` }).catch(() => {}); throw e; } finally { await other.browser.close(); }
+    } catch (e) { await other.page.screenshot({ path: `${out}/${name}-${size}-failed-create.png` }).catch(() => {}); throw e; } finally { await other.close(); }
     await api(gus, 'POST', `${waiting.at}/join`, {});
     made.push([host, `${waiting.at}/members/user_guest`]);
     assert.deepEqual(problems, []);
     console.log(`${name} ${size}: the signed-in landing, with no project and with one on the server and one on a Mac, passed.`);
   } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size} landing: ${e.message}\n${problems.join('\n')}` }); } finally {
-    await browser.close();
+    await close();
     // The next round starts with no project again.
     for (const [who, path] of made) await api(who, 'DELETE', path);
   }
 }
 
-await mkdir(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
 try {
   run(process.execPath, ['scripts/fake-clerk.mjs', dir, String(clerkPort)]);
   const [host, visitor] = await until('the stand-in Clerk', () => Promise.all(['host.json', 'visitor.json'].map(async f => JSON.parse(await readFile(join(dir, f), 'utf8')))));
@@ -413,10 +536,18 @@ try {
   let first = true;
   for (const [name, type] of Object.entries({ chromium, webkit }))
     for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }])
-      if (!only || only === `${name}-${viewport.width}`) {
+      if ((!only || only === `${name}-${viewport.width}`) && (!['leave', 'waiting-leave'].includes(process.env.PART) || viewport.width === 1280)) {
         // One person asks for their projects in every round, and the relay takes 10 asks a minute.
         if (!first) await new Promise(r => setTimeout(r, 61_000));
         first = false;
+        if (process.env.PART === 'waiting-leave') {
+          await waitingLeave(name, type, viewport, host, { ...visitor, name: 'Vera Visitor' });
+          continue;
+        }
+        if (process.env.PART === 'leave') {
+          await leaveAgain(name, type, viewport, { ...host, name: 'Hana Host' }, { ...visitor, name: 'Vera Visitor' });
+          continue;
+        }
         await landing(name, type, viewport, { ...host, name: 'Hana Host' }, guest);
         if (process.env.PART === 'landing') continue;
         await check(name, type, viewport, { ...host, name: 'Hana Host' }, { ...visitor, name: 'Vera Visitor' });

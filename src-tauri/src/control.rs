@@ -6,8 +6,10 @@
 //! device, only on the commands below, and on each command id at most once.
 //! `stop` stops everything on the Mac, as its own key does; only the Mac resumes.
 
-use crate::asks::{self, Ask, Kind};
+use crate::agents::PromptRead;
+use crate::asks::{self, Ask, Kind, Picked};
 use crate::bridge::{AgentState, BridgeError, KitchenBridge};
+use crate::channels::{self, View, Written};
 use crate::chat::{Event, Role, Threads};
 use crate::mention::{handles, mention_key};
 use crate::seal::{valid_id, RoomKey, Sender};
@@ -27,12 +29,17 @@ use unicode_normalization::char::is_combining_mark;
 const DONE_MAX: usize = 500;
 /// Thread events a newly seen project sends; older ones stay on the Mac.
 const HISTORY: usize = 30;
+/// Events sent on each side of an older message the phone asks for.
+const AROUND: usize = 15;
+/// The most those come to, in bytes of JSON: sealed they grow by a third, and the relay refuses a
+/// frame whose body is over 256 KB.
+const AROUND_BYTES: usize = 160 * 1024;
 const TICK: Duration = Duration::from_secs(4);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
+/// What the phone is told when an agent's screen can't be read before an answer goes.
+const UNREAD: &str = "Yoke couldn't read the agent's screen, so nothing was pressed. Try again.";
 const DEAD_AFTER: Duration = Duration::from_secs(60);
 const PING_EVERY: Duration = Duration::from_secs(20);
-/// The longest `--expect` text handed to `kitchen press`.
-const EXPECT_MAX: usize = 200;
 /// Looks (about 4 s each) an answered prompt may stay on screen before it is asked again.
 const ANSWERED_LOOKS: u8 = 5;
 /// Looks (about 4 s each) an answer waits for its ask's project to be read.
@@ -57,26 +64,42 @@ pub trait Host {
     fn projects(&self) -> Result<Vec<(String, String)>, String>;
     /// The host's own name, to notice a person @-mentioning them.
     fn name(&self) -> String;
+    /// The agents of the project's swarm: the ones `held_prompts` and `press` can reach.
     fn agents(&self, project: &str) -> Result<Vec<AgentState>, String>;
+    /// The agents this Mac's own node may be running in each of `projects` that can have one, or
+    /// why they couldn't be read. One read answers for them all.
+    fn node_agents(
+        &self,
+        _projects: &[(String, String)],
+    ) -> BTreeMap<String, Result<Vec<AgentState>, String>> {
+        BTreeMap::new()
+    }
     /// The tasks to show: they can be `beads::LIST_GAP` behind what others changed.
     fn beads(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String>;
     /// The tasks as they are now, for a command that decides a write from one.
     fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String>;
     fn thread(&self, project: &str) -> Result<Vec<Event>, String>;
-    /// A message from the host to the project's Concierge.
-    fn send(&self, project: &str, text: &str) -> Result<(), String>;
+    /// The thread as last recorded, asking no agent for news. Only for a project in `projects`:
+    /// its id names the file.
+    fn saved_thread(&self, project: &str) -> Result<Vec<Event>, String>;
+    /// The project's channels, which one each message is in, and what was written in private.
+    fn channels(&self, project: &str) -> Result<(View, Written), String>;
+    /// A message from the host to the project's Concierge, `id` being the command's: the same
+    /// command again sends nothing more.
+    fn send(&self, project: &str, text: &str, id: &str) -> Result<(), String>;
     /// The desktop board's move: status, a comment, and a ticket to the Concierge.
     fn move_card(&self, project: &str, bead: &str, column: &str) -> Result<(), String>;
     /// The desktop board's comment: on the bead, and passed to the Concierge.
     fn comment(&self, project: &str, bead: &str, text: &str) -> Result<(), String>;
     fn screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String>;
-    /// A held agent's screen, to find what it waits on: past what Yoke clears by itself. An answer
-    /// is checked against `screen`, so it never meets a key of Yoke's own.
-    fn held_screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String> {
-        self.screen(project, agent)
-    }
+    /// The prompts `agents` are held at, past what Yoke clears by itself, each with whether the
+    /// project's lead has it (`prompt_route::read`). An answer is checked against `screen`, so it
+    /// never meets a key of Yoke's own.
+    fn held_prompts(&self, project: &str, agents: &[String]) -> Result<PromptRead, String>;
     /// Press `key` in `agent`'s pane while `expect` is on its screen.
     fn press(&self, project: &str, agent: &str, expect: &str, key: &str) -> Result<(), String>;
+    /// Whether everything is stopped.
+    fn stopped(&self) -> bool;
     /// The global stop, as the phone asked for it, and where it got within
     /// `STOP_REPORT_WAIT`. It halts this control room too.
     fn stop_all(&self) -> crate::stop::StopState;
@@ -124,6 +147,11 @@ enum Op {
         #[serde(default)]
         text: Option<String>,
     },
+    /// Read one message and what surrounds it. Changes nothing.
+    Message {
+        project: String,
+        message: String,
+    },
     /// Stop everything, once its `done` ack has gone out. Braced, so a field is refused.
     Stop {},
 }
@@ -142,6 +170,12 @@ pub enum Ack {
     Failed {
         error: String,
     },
+    /// The message asked for and what surrounds it, oldest first, as `event` frames carry them.
+    Found {
+        events: Vec<serde_json::Value>,
+    },
+    /// This Mac doesn't have the message, or keeps it to itself: the phone isn't told which.
+    NotHere,
 }
 
 /// The control room as kept in app support (`control.json`): the room key is
@@ -225,6 +259,7 @@ struct ProjectLook {
     id: String,
     name: String,
     agents: Result<Vec<AgentState>, String>,
+    /// Every prompt on its agents' screens, those its lead has included.
     prompts: Vec<Ask>,
     beads: Result<Vec<crate::beads::Bead>, String>,
     thread: Option<Vec<Event>>,
@@ -248,6 +283,7 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
         }
     };
     let me = host.name().trim().to_string();
+    let mut on_node = host.node_agents(&projects);
     let projects = projects
         .into_iter()
         .take_while(|_| go())
@@ -255,16 +291,23 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
             let agents = host.agents(&id);
             let mut prompts = Vec::new();
             let mut unread = agents.is_err();
-            for a in agents.iter().flatten().filter(|a| a.blocked.is_some()) {
-                match host.held_screen(&id, &a.name) {
-                    // An optional offer or tip waits on nobody: the phone isn't told of it.
-                    Ok(s) => prompts.extend(asks::prompt(&s).filter(|p| !p.optional).map(|p| {
-                        let p = p.answerable(|| a.backend.clone());
-                        asks::prompt_ask(&id, &a.name, &p)
-                    })),
+            let held = (agents.iter().flatten()).filter(|a| a.blocked.is_some());
+            let held: Vec<String> = held.map(|a| a.name.clone()).collect();
+            if !held.is_empty() {
+                match host.held_prompts(&id, &held) {
+                    Ok(read) => {
+                        unread |= !read.unread.is_empty();
+                        prompts = read.prompts;
+                    }
                     Err(_) => unread = true,
                 }
             }
+            // Both lists or neither: part of them would be a wrong count. A prompt above is the
+            // swarm's alone, so a node that can't be read hides no question.
+            let agents = agents.and_then(|mut all| {
+                all.extend(on_node.remove(&id).unwrap_or_else(|| Ok(Vec::new()))?);
+                Ok(all)
+            });
             let beads = host.beads(&id);
             unread |= beads.is_err();
             let thread = host.thread(&id).ok();
@@ -397,9 +440,90 @@ fn phone_event(e: &Event) -> Event {
         | Event::Cancelled { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
-        | Event::Delivery { .. } => {}
+        | Event::Delivery { .. }
+        | Event::Model { .. } => {}
     }
     e
+}
+
+/// Whether an older message's search passes over `e`, line `at` of the thread: the phone's chat
+/// never draws it, it was written while its channel was private, or it was sent in a channel the
+/// list no longer has, which may have been one.
+fn passed_over(view: &View, written: &Written, at: usize, e: &Event) -> bool {
+    let stray = channels::message_of(e).is_some_and(|m| view.placed.contains_key(m))
+        && channels::added_of(view, e).is_none();
+    let undrawn = match e {
+        Event::Interrupted { .. } => true,
+        Event::Reply { text, .. } | Event::Posted { text, .. } => crate::presence::unshown(text),
+        Event::Bot { role, text, .. } => role != "me" && crate::presence::unshown(text),
+        _ => false,
+    };
+    stray
+        || undrawn
+        || channels::private_at(view, written, at, e).is_some()
+        || crate::chat::stays_on_this_mac(e)
+}
+
+/// Message `id` for the phone: its newest answer, or itself, with the events next to it. One
+/// unbroken run of what the phone may show (`passed_over`), cut short on a side where the next
+/// event wouldn't fit. A message that stays on this Mac or was deleted counts as absent, and its
+/// answers with it. Needs a `written` that has been `through` the thread.
+fn around(events: &[Event], view: &View, written: &Written, id: &str) -> Ack {
+    let hidden: BTreeSet<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Cancelled {
+                id, deleted: true, ..
+            }
+            | Event::AgentChat { id, .. } => Some(id.as_str()),
+            Event::Sent { id, .. } if crate::chat::stays_on_this_mac(e) => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let private = crate::chat::private_ids(events);
+    let shown: Vec<&Event> = events
+        .iter()
+        .enumerate()
+        .filter(|(at, e)| !passed_over(view, written, *at, e))
+        .map(|(_, e)| e)
+        .filter(|e| !crate::chat::host_only(e, &private))
+        .filter(|e| !channels::message_of(e).is_some_and(|m| hidden.contains(m)))
+        .collect();
+    let is_it =
+        |e: &&Event| !matches!(e, Event::Cancelled { .. }) && channels::message_of(e) == Some(id);
+    let Some(at) = shown.iter().rposition(is_it) else {
+        return Ack::NotHere;
+    };
+    let mut left = AROUND_BYTES;
+    let mut fit = |e: &Event| {
+        let v = serde_json::to_value(phone_event(e)).ok()?;
+        left = left.checked_sub(v.to_string().len() + 1)?;
+        Some(v)
+    };
+    let Some(it) = fit(shown[at]) else {
+        return Ack::Failed {
+            error: "That message is too long to send to the phone.".into(),
+        };
+    };
+    let mut run = VecDeque::from([it]);
+    let mut before = shown[..at].iter().rev().take(AROUND);
+    let mut after = shown[at + 1..].iter().take(AROUND);
+    let (mut back, mut on) = (true, true);
+    while back || on {
+        if back {
+            match before.next().and_then(|e| fit(e)) {
+                Some(v) => run.push_front(v),
+                None => back = false,
+            }
+        }
+        if on {
+            match after.next().and_then(|e| fit(e)) {
+                Some(v) => run.push_back(v),
+                None => on = false,
+            }
+        }
+    }
+    Ack::Found { events: run.into() }
 }
 
 /// A value as it goes to the phone: each text in it through `phone_text`, since kitchen's
@@ -437,6 +561,19 @@ fn phone_agents(agents: &[AgentState]) -> Vec<AgentState> {
             ..a.clone()
         })
         .collect()
+}
+
+/// One of the node's agents as the roster lists it. Its state is the node's own word for it, such
+/// as `running` or `unconfirmed`; the node doesn't say whether it is busy.
+fn node_agent(a: &serde_json::Value) -> AgentState {
+    let word = |k: &str| a[k].as_str().unwrap_or_default().to_string();
+    AgentState {
+        name: word("name"),
+        role: word("role"),
+        state: word("life"),
+        backend: a["runtime"].as_str().map(str::to_string),
+        ..AgentState::default()
+    }
 }
 
 fn fresh_id() -> String {
@@ -689,6 +826,7 @@ impl Control {
         }
         let op = serde_json::from_slice::<Op>(&plain);
         let stopping = matches!(op, Ok(Op::Stop {}));
+        let reading = matches!(op, Ok(Op::Message { .. }));
         let unknown = matches!(&op, Ok(Op::Answer { ask, .. }) if self.unknown(ask));
         if unknown && wait > 0 {
             if !self.held.iter().any(|(_, h, _, _)| *h == id) {
@@ -710,7 +848,7 @@ impl Control {
                 },
                 Vec::new(),
             ),
-            Ok(op) => self.apply(op, host),
+            Ok(op) => self.apply(op, &id, host),
             Err(e) => (
                 Ack::Refused {
                     error: format!("not a command this Mac takes: {e}"),
@@ -719,7 +857,17 @@ impl Control {
             ),
         };
         let note = self.note.take();
-        self.write_log(&plain, &ack, note);
+        // The log says a message was read, not what it said.
+        let logged = match &ack {
+            Ack::Found { .. } => &Ack::Done,
+            ack => ack,
+        };
+        self.write_log(&plain, logged, note);
+        // Asked again, it is read again: what it found is never kept with the answered commands.
+        if reading {
+            out.insert(0, self.ack(&id, &ack));
+            return out;
+        }
         // Asked again (the phone never saw this ack), a stop has already been handled: the Mac
         // only gets the message once it has resumed.
         if stopping && ack == Ack::Done && !self.rec.stop_ids.contains(&id) {
@@ -770,7 +918,7 @@ impl Control {
         self.out("ack", id, &serde_json::json!({"id": id, "ack": ack}))
     }
 
-    fn apply(&mut self, op: Op, host: &dyn Host) -> (Ack, Vec<Wire>) {
+    fn apply(&mut self, op: Op, id: &str, host: &dyn Host) -> (Ack, Vec<Wire>) {
         let refuse = |e: &str| {
             (
                 Ack::Refused {
@@ -796,7 +944,7 @@ impl Control {
                 if !known(&project) {
                     return refuse("No such project on this Mac.");
                 }
-                done(host.send(&project, text.trim()))
+                done(host.send(&project, text.trim(), id))
             }
             Op::Move { project, bead, to } => {
                 if !COLUMNS.iter().any(|(c, _, _)| *c == to) {
@@ -825,6 +973,23 @@ impl Control {
                 }
                 done(r)
             }
+            Op::Message { project, message } => {
+                if !known(&project) {
+                    return (Ack::NotHere, Vec::new());
+                }
+                // The thread first: a message is placed in its channel before it is written there.
+                let read = host
+                    .saved_thread(&project)
+                    .and_then(|events| Ok((events, host.channels(&project)?)));
+                let ack = match read {
+                    Ok((events, (view, written))) => {
+                        let written = written.through(&view, &events);
+                        around(&events, &view, &written, &message)
+                    }
+                    Err(error) => Ack::Failed { error },
+                };
+                (ack, Vec::new())
+            }
             Op::Stop {} => {
                 self.rec.stop_pending = true;
                 (Ack::Done, Vec::new())
@@ -846,30 +1011,54 @@ impl Control {
                         };
                         let agent = a.agent.clone();
                         // The screen is read again: an answer only ever goes to the prompt it was for.
-                        let now = host
-                            .screen(&a.project, &agent)
-                            .ok()
-                            .and_then(|s| asks::prompt(&s))
-                            .map(|p| {
-                                p.answerable(|| {
-                                    let agents = host.agents(&a.project).ok()?;
-                                    agents.into_iter().find(|x| x.name == agent)?.backend
-                                })
-                            });
-                        let Some(p) =
-                            now.filter(|p| asks::prompt_ask(&a.project, &agent, p).id == a.id)
-                        else {
+                        let unread = |why: String| {
+                            let why = crate::secrets::redact(&why);
+                            crate::report::record(&format!(
+                                "yoke: couldn't read {agent}'s prompt: {why}"
+                            ));
+                            let error = UNREAD.into();
+                            (Ack::Failed { error }, Vec::new())
+                        };
+                        let screen = match host.screen(&a.project, &agent) {
+                            Ok(screen) => screen,
+                            Err(e) => return unread(e),
+                        };
+                        let mut missed = None;
+                        let is_it =
+                            |p: &asks::Prompt| asks::prompt_ask(&a.project, &agent, p).id == a.id;
+                        let now = asks::prompt(&screen).map(|p| {
+                            p.answerable(|| {
+                                let agents = host.agents(&a.project);
+                                let agents = agents.map_err(|e| missed = Some(e)).ok()?;
+                                agents.into_iter().find(|x| x.name == agent)?.backend
+                            })
+                        });
+                        if let Some(e) = missed {
+                            return unread(e);
+                        }
+                        let Some(p) = now.filter(is_it) else {
                             self.asks.retain(|x| x.id != a.id);
                             let gone = self.resolved(&a.id);
                             return (Ack::AlreadyHandled, vec![gone]);
                         };
-                        let expect: String = p.anchor.chars().take(EXPECT_MAX).collect();
+                        let expect: String = p.anchor.chars().take(asks::EXPECT_CHARS).collect();
                         self.note = Some(serde_json::json!({
                             "project": a.project, "agent": agent, "question": p.question,
                             "pressed": p.options[n - 1],
                         }));
-                        match host.press(&a.project, &agent, &expect, &n.to_string()) {
-                            Ok(()) => {
+                        let read = || host.screen(&a.project, &agent);
+                        let press =
+                            |expect: &str, key: &str| host.press(&a.project, &agent, expect, key);
+                        let running = || !host.stopped();
+                        let whose = format!(
+                            "{agent}'s prompt in {}, from the phone: {n}. {}",
+                            a.project,
+                            p.options[n - 1]
+                        );
+                        match asks::pick(
+                            &whose, &screen, n, &expect, &is_it, &read, &press, &running,
+                        ) {
+                            Ok(Picked::Done) => {
                                 self.asks.retain(|x| x.id != a.id);
                                 self.answered.push((
                                     a.id.clone(),
@@ -879,7 +1068,19 @@ impl Control {
                                 let gone = self.resolved(&a.id);
                                 (Ack::Done, vec![gone])
                             }
-                            Err(error) => (Ack::Failed { error }, Vec::new()),
+                            Ok(Picked::Stopped) => {
+                                let error = "Everything was stopped before the answer went.".into();
+                                (Ack::Failed { error }, Vec::new())
+                            }
+                            Ok(Picked::Still) => {
+                                let error = asks::STILL_UP.into();
+                                (Ack::Failed { error }, Vec::new())
+                            }
+                            // The cause is in Yoke's log.
+                            Ok(Picked::Unseen) | Err(_) => {
+                                let error = asks::UNSEEN.into();
+                                (Ack::Failed { error }, Vec::new())
+                            }
                         }
                     }
                     Kind::Task => {
@@ -1069,7 +1270,12 @@ impl Control {
             .filter(|a| !read(&a.project) && !found.iter().any(|f| f.id == a.id))
             .cloned()
             .collect();
-        let now: Vec<Ask> = found.into_iter().chain(kept).collect();
+        // One known to be the lead's is closed here even when the rest of its project couldn't be
+        // read, so the phone is notified afresh if the lead passes it on.
+        let (theirs, others): (Vec<Ask>, Vec<Ask>) = found.into_iter().partition(Ask::for_person);
+        let mut now: Vec<Ask> = theirs.into_iter().chain(kept).collect();
+        // The lead's words about a prompt stay on this Mac.
+        now.iter_mut().for_each(|a| a.route = None);
         let mut out = Vec::new();
         for a in &now {
             if self.sent.insert(a.id.clone()) {
@@ -1093,7 +1299,8 @@ impl Control {
             .rec
             .announced
             .iter()
-            .filter(|(id, p)| read(p) && !now.iter().any(|a| &a.id == id))
+            .filter(|(id, p)| read(p) || others.iter().any(|a| &a.id == id))
+            .filter(|(id, _)| !now.iter().any(|a| &a.id == id))
             .map(|(id, _)| id.clone())
             .collect();
         for id in closed {
@@ -1246,6 +1453,9 @@ pub fn qr_svg(link: &str) -> Result<String, String> {
         .build())
 }
 
+/// What the phone is told of a command whose message, already in the thread, didn't go.
+const NOT_SENT: &str = "That message didn't go. Send it again.";
+
 /// The real Mac: kitchen, bd and the project threads.
 pub struct AppHost {
     pub bridge: Arc<KitchenBridge>,
@@ -1261,7 +1471,12 @@ impl AppHost {
             .map_err(|e| e.to_string())
     }
 
+    /// Tell the Concierge of a change already made. A project without agents has none to tell, so
+    /// the change alone is what was asked.
     fn tell(&self, p: &crate::store::Project, text: &str) -> Result<(), String> {
+        if p.without_agents() {
+            return Ok(());
+        }
         self.threads
             .send_with(
                 &self.bridge,
@@ -1335,10 +1550,43 @@ impl Host for AppHost {
     }
     fn agents(&self, project: &str) -> Result<Vec<AgentState>, String> {
         let p = self.project(project)?;
-        self.bridge
-            .status(&p)
-            .map(|s| s.agents)
-            .map_err(|e| e.to_string())
+        match self.bridge.status(&p) {
+            Ok(s) => Ok(s.agents),
+            // A swarm that isn't running has no agents.
+            Err(e)
+                if crate::kitchen_revive::not_open(&e).is_some()
+                    || crate::bridge::unknown_kitchen(&e) =>
+            {
+                Ok(Vec::new())
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    fn node_agents(
+        &self,
+        projects: &[(String, String)],
+    ) -> BTreeMap<String, Result<Vec<AgentState>, String>> {
+        // Only a project on this Mac runs agents on its node.
+        let here: Vec<&String> = projects
+            .iter()
+            .map(|(id, _)| id)
+            .filter(|id| self.project(id).is_ok_and(|p| p.is_local()))
+            .collect();
+        if here.is_empty() {
+            return BTreeMap::new();
+        }
+        let live = crate::node_local::live_agents(&self.bridge.home());
+        here.into_iter()
+            .map(|id| {
+                let mine = live.as_ref().map_err(Clone::clone).map(|all| {
+                    all.iter()
+                        .filter(|a| a["project"] == id.as_str())
+                        .map(node_agent)
+                        .collect()
+                });
+                (id.clone(), mine)
+            })
+            .collect()
     }
     fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
         crate::beads::list(&self.bridge, &self.project(project)?).map_err(|e| e.to_string())
@@ -1358,15 +1606,41 @@ impl Host for AppHost {
             .map(|p| p.events)
             .map_err(|e| e.to_string())
     }
-    fn send(&self, project: &str, text: &str) -> Result<(), String> {
+    fn saved_thread(&self, project: &str) -> Result<Vec<Event>, String> {
+        self.threads.load(project).map_err(|e| e.to_string())
+    }
+    fn channels(&self, project: &str) -> Result<(View, Written), String> {
+        let dir = self.bridge.store().dir();
+        let view = channels::view(dir, project).map_err(|e| e.to_string())?;
+        let written = channels::written(dir, project).map_err(|e| e.to_string())?;
+        Ok((view, written))
+    }
+    fn send(&self, project: &str, text: &str, id: &str) -> Result<(), String> {
+        // Yoke quit after the thread had it and before the phone was told.
+        let id = Some(id).filter(|id| crate::bridge::check_id(id).is_ok());
+        match id.and_then(|id| self.threads.fate(project, id)) {
+            Some(crate::chat::Fate::Sent) => return Ok(()),
+            Some(crate::chat::Fate::NotSent) => return Err(NOT_SENT.into()),
+            None => {}
+        }
+        // Or after it failed: under this id its answer would stay hidden with it.
+        if let Some(id) = id {
+            let gone = self.threads.taken_back(project, id);
+            if gone.map_err(|e| e.to_string())? {
+                return Err(NOT_SENT.into());
+            }
+        }
         self.threads
-            .send_intake_with(
+            .send_from_room(
                 &self.bridge,
                 project,
                 &self.project(project)?,
+                None,
                 text,
                 None,
                 &self.bridge.host_author(),
+                true,
+                id.map(str::to_string),
             )
             .map(|_| ())
             .map_err(|e| e.to_string())
@@ -1426,9 +1700,9 @@ impl Host for AppHost {
             .map(|s| s.lines)
             .map_err(|e| e.to_string())
     }
-    fn held_screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String> {
-        crate::codex_update::screen(&self.bridge, &self.project(project)?, agent)
-            .map(|s| s.lines)
+    fn held_prompts(&self, project: &str, agents: &[String]) -> Result<PromptRead, String> {
+        let stopped = || self.stop.is_stopped();
+        crate::prompt_route::read(&self.bridge, &self.project(project)?, agents, &stopped)
             .map_err(|e| e.to_string())
     }
     fn press(&self, project: &str, agent: &str, expect: &str, key: &str) -> Result<(), String> {
@@ -1442,6 +1716,9 @@ impl Host for AppHost {
             )
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+    fn stopped(&self) -> bool {
+        self.stop.is_stopped()
     }
 }
 
@@ -1480,22 +1757,11 @@ pub struct Phones {
     pub devices: Vec<api::Device>,
     /// Why the list couldn't be read; unpairing works without it.
     pub error: Option<String>,
-    /// The pairing is on Yoke's test server while this app uses the live one. Its phones keep
-    /// working there; pairing again moves them, since the phone holds the relay from the code.
-    pub test_server: bool,
 }
 
 /// Why the phones of a pairing on a relay this app doesn't trust aren't listed.
 const OTHER_SERVER: &str =
     "this pairing is on a server Yoke doesn't use. Unpair, then pair your iPhone again";
-
-/// Whether a control room saved on `relay` sits on Yoke's test server while the app uses the
-/// live one (`base`), so pairing again moves it there.
-fn on_test_server(relay: &str, base: &str) -> bool {
-    let norm = |s: &str| s.trim_end_matches('/').to_ascii_lowercase();
-    norm(relay) == norm(crate::relay::STAGING_RELAY)
-        && norm(base) == norm(crate::relay::PRODUCTION_RELAY)
-}
 
 /// This Mac's control room, kept connected on its own thread once it exists.
 pub struct Controls {
@@ -1681,7 +1947,6 @@ impl Controls {
                     paired: false,
                     devices: Vec::new(),
                     error: None,
-                    test_server: false,
                 })
             }
             // The key may still be on disk: keep Unpair on offer, which removes it.
@@ -1692,7 +1957,6 @@ impl Controls {
                     paired: true,
                     devices: Vec::new(),
                     error: Some("the saved pairing couldn't be read. Unpair to clear it".into()),
-                    test_server: false,
                 });
             }
         };
@@ -1708,7 +1972,6 @@ impl Controls {
         };
         Ok(Phones {
             paired: true,
-            test_server: on_test_server(&relay, base),
             devices,
             error,
         })
@@ -1864,12 +2127,18 @@ fn stopped(st: &crate::stop::StopState) -> serde_json::Value {
             })
             .collect()
     };
-    serde_json::json!({
-        "settled": st.settled,
+    let mut report = serde_json::json!({
+        // Of the swarms alone: what else the stop waits for is in `finishing`, which a phone from
+        // before it doesn't read.
+        "settled": st.swept,
         "checked": st.checked && st.kitchens_problem.is_none(),
         "stopping": with(&|r| r == Outcome::Pending),
         "not_stopped": with(&|r| matches!(r, Outcome::Running | Outcome::Unreachable)),
-    })
+    });
+    if !st.finishing.is_empty() {
+        report["finishing"] = st.finishing.clone().into();
+    }
+    report
 }
 
 /// Carry out a stop the phone asked for, outside the control room's lock (the stop halts it),
@@ -1968,19 +2237,6 @@ fn pump(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_pairing_on_the_test_server_is_named_so_only_while_the_app_uses_another_relay() {
-        let (staging, live) = (crate::relay::STAGING_RELAY, crate::relay::PRODUCTION_RELAY);
-        assert!(on_test_server(staging, live));
-        assert!(on_test_server("https://Relay-Staging.yoke.is/", live));
-        // An app pointed at the test server pairs there on purpose.
-        assert!(!on_test_server(staging, staging));
-        assert!(!on_test_server(live, live));
-        assert!(!on_test_server("http://127.0.0.1:8787", live));
-        // Pairing again would go to a relay of the person's own, not the live server.
-        assert!(!on_test_server(staging, "http://127.0.0.1:8787"));
-    }
 
     #[test]
     fn reflected_host_ciphertext_cannot_become_a_phone_command() {
@@ -2362,6 +2618,7 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         agents: RefCell<serde_json::Value>,
+        node_error: RefCell<Option<String>>,
         beads: RefCell<serde_json::Value>,
         /// The tasks as an agent has since changed them, which `beads` doesn't show yet.
         changed: RefCell<Option<serde_json::Value>>,
@@ -2372,10 +2629,24 @@ mod tests {
         calls: RefCell<Vec<String>>,
         fail_beads: RefCell<bool>,
         fail_screen: RefCell<bool>,
+        /// An agent whose screen alone can't be read.
+        unread_agent: RefCell<Option<&'static str>>,
+        /// Where eng1's prompt is, when its project has a lead.
+        route: RefCell<Option<crate::prompt_route::Route>>,
         fail_press: RefCell<bool>,
+        /// The screen each key leaves, for a menu that changes as it is pressed.
+        after: Vec<(&'static str, String)>,
+        stopped: RefCell<bool>,
+        /// The key someone stops everything just after.
+        stops_on: Option<String>,
+        /// The key after which its screen can't be read.
+        unread_after: Option<String>,
         fail_move: RefCell<bool>,
         move_error: RefCell<Option<String>>,
         agents_error: RefCell<Option<String>>,
+        /// The added channels, and which one each message is in.
+        channels: RefCell<(Vec<channels::Channel>, BTreeMap<String, String>)>,
+        fail_channels: RefCell<bool>,
     }
 
     impl Fake {
@@ -2409,6 +2680,16 @@ mod tests {
             }
             Ok(serde_json::from_value(self.agents.borrow().clone()).unwrap())
         }
+        fn node_agents(
+            &self,
+            projects: &[(String, String)],
+        ) -> BTreeMap<String, Result<Vec<AgentState>, String>> {
+            let Some(e) = self.node_error.borrow().clone() else {
+                return BTreeMap::new();
+            };
+            let failed = projects.iter().map(|(id, _)| (id.clone(), Err(e.clone())));
+            failed.collect()
+        }
         fn beads(&self, _: &str) -> Result<Vec<crate::beads::Bead>, String> {
             if *self.fail_beads.borrow() {
                 return Err("bd failed".into());
@@ -2424,7 +2705,17 @@ mod tests {
         fn thread(&self, _: &str) -> Result<Vec<Event>, String> {
             Ok(self.thread.borrow().clone())
         }
-        fn send(&self, p: &str, text: &str) -> Result<(), String> {
+        fn saved_thread(&self, p: &str) -> Result<Vec<Event>, String> {
+            self.thread(p)
+        }
+        fn channels(&self, _: &str) -> Result<(View, Written), String> {
+            if *self.fail_channels.borrow() {
+                return Err("channels/P.json: expected value".into());
+            }
+            let (added, placed) = self.channels.borrow().clone();
+            Ok((channels::view_from(&added, placed), Written::default()))
+        }
+        fn send(&self, p: &str, text: &str, _: &str) -> Result<(), String> {
             self.calls.borrow_mut().push(format!("send {p} {text}"));
             Ok(())
         }
@@ -2446,15 +2737,29 @@ mod tests {
                 .push(format!("comment {p} {bead} {text}"));
             Ok(())
         }
-        fn screen(&self, _: &str, _: &str) -> Result<Vec<String>, String> {
-            if *self.fail_screen.borrow() {
+        fn screen(&self, _: &str, agent: &str) -> Result<Vec<String>, String> {
+            if *self.fail_screen.borrow() || *self.unread_agent.borrow() == Some(agent) {
                 return Err("kitchen peek failed".into());
             }
             Ok(self.screen.borrow().lines().map(String::from).collect())
         }
-        fn held_screen(&self, p: &str, agent: &str) -> Result<Vec<String>, String> {
+        fn held_prompts(&self, p: &str, agents: &[String]) -> Result<PromptRead, String> {
             *self.held_reads.borrow_mut() += 1;
-            self.screen(p, agent)
+            let roster = self.agents(p)?;
+            let (mut prompts, mut unread) = (Vec::new(), Vec::new());
+            for name in agents {
+                let Ok(s) = self.screen(p, name) else {
+                    unread.push(name.clone());
+                    continue;
+                };
+                let backend = || roster.iter().find(|a| a.name == *name)?.backend.clone();
+                let found = asks::prompt(&s).map(|x| x.answerable(backend));
+                prompts.extend(found.map(|x| asks::prompt_ask(p, name, &x)));
+            }
+            for a in prompts.iter_mut().filter(|a: &&mut Ask| a.agent == "eng1") {
+                a.route = self.route.borrow().clone();
+            }
+            Ok(PromptRead { prompts, unread })
         }
         fn press(&self, p: &str, agent: &str, expect: &str, key: &str) -> Result<(), String> {
             if *self.fail_press.borrow() {
@@ -2463,7 +2768,15 @@ mod tests {
             self.calls
                 .borrow_mut()
                 .push(format!("press {p} {agent} {key} expect={expect}"));
+            if let Some((_, next)) = self.after.iter().find(|(k, _)| *k == key) {
+                *self.screen.borrow_mut() = next.clone();
+            }
+            *self.fail_screen.borrow_mut() |= self.unread_after == Some(key.to_string());
+            *self.stopped.borrow_mut() |= self.stops_on == Some(key.to_string());
             Ok(())
+        }
+        fn stopped(&self) -> bool {
+            *self.stopped.borrow()
         }
         fn stop_all(&self) -> crate::stop::StopState {
             self.calls.borrow_mut().push("stop".into());
@@ -2691,7 +3004,13 @@ mod tests {
         fn thread(&self, _: &str) -> Result<Vec<Event>, String> {
             Ok(Vec::new())
         }
-        fn send(&self, _: &str, _: &str) -> Result<(), String> {
+        fn saved_thread(&self, _: &str) -> Result<Vec<Event>, String> {
+            Ok(Vec::new())
+        }
+        fn channels(&self, _: &str) -> Result<(View, Written), String> {
+            Err("no channels here".into())
+        }
+        fn send(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
             Ok(())
         }
         fn move_card(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
@@ -2703,8 +3022,14 @@ mod tests {
         fn screen(&self, _: &str, _: &str) -> Result<Vec<String>, String> {
             Ok(Vec::new())
         }
+        fn held_prompts(&self, _: &str, _: &[String]) -> Result<PromptRead, String> {
+            Err("no project here".into())
+        }
         fn press(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
             Ok(())
+        }
+        fn stopped(&self) -> bool {
+            self.stop.is_stopped()
         }
         fn stop_all(&self) -> crate::stop::StopState {
             let st = self.stop.stop_and_wait("phone", self.wait);
@@ -3012,6 +3337,25 @@ mod tests {
         assert_eq!(r["not_stopped"], serde_json::json!([]));
     }
 
+    #[test]
+    fn a_queue_jump_the_stop_waits_for_is_named_and_not_blamed_on_the_swarms() {
+        let d = tempfile::tempdir().unwrap();
+        let stop = Arc::new(crate::stop::Stop::load(d.path()));
+        stop.set_kitchens(swarms(&[(crate::store::LOCAL, "a")], None));
+        let _jump = stop.under_way(crate::merge_queue::MOVE);
+        let (c, got) = phone_stop(d.path(), &stop, Duration::from_millis(300));
+        assert_eq!(
+            report(&c, &got),
+            serde_json::json!({
+                "settled": true,
+                "checked": true,
+                "stopping": [],
+                "not_stopped": [],
+                "finishing": [crate::merge_queue::MOVE],
+            })
+        );
+    }
+
     /// Like `relay_once`, but once an ack arrives it resets the socket, as a dropped
     /// connection does, so the Mac's next send fails; then it opens `gate`.
     fn relay_reset_after_ack(l: &std::net::TcpListener, frame: Wire, gate: &Gate) -> Vec<Wire> {
@@ -3234,6 +3578,7 @@ mod tests {
                 result: crate::stop::Outcome::Running,
                 problem: None,
                 failed_at: None,
+                called: None,
             }],
             ..Default::default()
         };
@@ -3397,6 +3742,80 @@ mod tests {
     }
 
     #[test]
+    fn a_tap_on_a_menu_that_says_enter_confirm_is_done_once_the_menu_has_left() {
+        let menu = |at: usize| {
+            let row = |n: usize, label: &str| {
+                format!("{} {n}. {label}\n", if n == at { "›" } else { " " })
+            };
+            format!(
+                "  Hooks need review\n  4 hooks are new or changed.\n\n{}{}{}\n  enter confirm · esc skip",
+                row(1, "Review hooks"),
+                row(2, "Trust all and continue"),
+                row(3, "Continue without trusting (hooks won't run)")
+            )
+        };
+        let tap_with =
+            |after: Vec<(&'static str, String)>, stops_on: Option<&str>, breaks: &str| {
+                let d = tempfile::tempdir().unwrap();
+                let (mut c, mut h) = (control(d.path()), Fake::new());
+                (h.after, h.stops_on) = (after, stops_on.map(String::from));
+                *h.agents.borrow_mut() = serde_json::json!([{"name": "eng1", "state": "busy",
+                "backend": "codex", "blocked": {"reason": "permission prompt"}}]);
+                *h.screen.borrow_mut() = menu(1);
+                let out = c.tick(&h);
+                let ask = out.iter().find(|f| f.kind == "ask").unwrap();
+                let id = open(&c, ask)["ask"]["id"].clone();
+                match breaks {
+                    "screen" => *h.fail_screen.borrow_mut() = true,
+                    "agents" => *h.agents_error.borrow_mut() = Some("kitchen status failed".into()),
+                    key => h.unread_after = Some(key.into()),
+                }
+                let op = serde_json::json!({"op": "answer", "ask": id, "option": 2});
+                let out = c.on_frame(cmd(&c, 1, "a1", op), &h);
+                let keys: Vec<String> = h
+                    .calls()
+                    .iter()
+                    .map(|c| c.split(' ').nth(3).unwrap().to_string())
+                    .collect();
+                let closed = out.iter().any(|f| f.kind == "ask");
+                let ack = &acks(&c, &out)[0];
+                let said = ack["error"].as_str().or(ack["status"].as_str());
+                (said.unwrap().to_string(), keys, closed)
+            };
+        let tap = |after, stops_on| tap_with(after, stops_on, "");
+        // What it shows, or whose it is, can't be read: that isn't the prompt having gone.
+        for breaks in ["screen", "agents"] {
+            assert_eq!(
+                tap_with(Vec::new(), None, breaks),
+                (UNREAD.into(), Vec::new(), false)
+            );
+        }
+        let gone = || ("Enter", "› Ask Codex".to_string());
+        let (two, enter) = (|| ("2", menu(2)), || vec!["2".to_string(), "Enter".into()]);
+        assert_eq!(
+            tap(vec![two(), gone()], None),
+            ("done".into(), enter(), true)
+        );
+        // Return did nothing: the question stays open on the phone.
+        assert_eq!(
+            tap(vec![two()], None),
+            (asks::STILL_UP.into(), enter(), false)
+        );
+        let said = "Everything was stopped before the answer went.";
+        assert_eq!(
+            tap(vec![two(), gone()], Some("2")),
+            (said.into(), vec!["2".into()], false)
+        );
+        // A key went and nothing could be read since: it may have been the answer.
+        for (key, keys) in [("2", vec!["2".into()]), ("Enter", enter())] {
+            assert_eq!(
+                tap_with(vec![two(), gone()], None, key),
+                (asks::UNSEEN.into(), keys, false)
+            );
+        }
+    }
+
+    #[test]
     fn an_answer_to_a_prompt_that_changed_or_went_away_presses_nothing() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
@@ -3544,6 +3963,206 @@ mod tests {
         assert!(c.asks().is_empty());
     }
 
+    /// A roster of `others`, then willow at a permission prompt.
+    fn with_willow(others: &str) -> String {
+        format!(
+            r#"{{"kitchen_id":"i1","agents":[{others}{{"name":"willow","role":"eng","state":"busy","active":null,"blocked":{{"reason":"permission prompt"}}}}]}}"#
+        )
+    }
+
+    /// The app over `rig`, whose agents' screens show `PROMPT`, with its folder and its store's.
+    fn prompt_host(
+        rig: crate::bridge::tests::Rig,
+    ) -> (tempfile::TempDir, AppHost, std::path::PathBuf) {
+        rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let lines: Vec<&str> = PROMPT.lines().collect();
+        let screen = serde_json::json!({"agent": "x", "state": "busy", "lines": lines});
+        std::fs::write(rig.dir.path().join("peek.json"), screen.to_string()).unwrap();
+        let store = rig.bridge.store().dir().to_path_buf();
+        let crate::bridge::tests::Rig { dir, bridge } = rig;
+        let host = AppHost {
+            bridge: Arc::new(bridge),
+            threads: Arc::new(Threads::new(&store)),
+            stop: Arc::new(crate::stop::Stop::load(&store)),
+        };
+        (dir, host, store)
+    }
+
+    /// What the phone is sent of a permission prompt on willow's screen, look by look: the roster
+    /// `others` run beside it, and `then` changes what Yoke kept of the prompt after the first look.
+    fn prompt_looks(others: &str, then: impl Fn(&mut serde_json::Value)) -> [Vec<Wire>; 2] {
+        use crate::bridge::tests::Rig;
+        let (dir, host, store) = prompt_host(Rig::with_status(&with_willow(others)));
+        let mut c = control(dir.path());
+        let first = c.tick(&host);
+        let kept = store.join("prompt-routes.json");
+        if let Ok(text) = std::fs::read_to_string(&kept) {
+            let mut routes: serde_json::Value = serde_json::from_str(&text).unwrap();
+            routes.as_object_mut().unwrap().values_mut().for_each(then);
+            std::fs::write(&kept, routes.to_string()).unwrap();
+        }
+        let second = c.tick(&host);
+        let asked = |out: Vec<Wire>| -> Vec<Wire> {
+            let of = |f: &Wire| f.kind == "ask" || f.kind == "notify";
+            let mut out: Vec<Wire> = out.into_iter().filter(of).collect();
+            for f in &mut out {
+                f.body = Some(open(&c, f).to_string());
+            }
+            out
+        };
+        [asked(first), asked(second)]
+    }
+
+    #[test]
+    fn a_prompt_on_the_phone_stays_while_its_projects_lead_cant_be_read() {
+        // A lead then takes it as the phone looks, or between two looks, with the status unreadable
+        // again at the second.
+        for between in [false, true] {
+            stays_until_a_lead_has_it(between);
+        }
+    }
+
+    fn stays_until_a_lead_has_it(between: bool) {
+        use crate::bridge::tests::Rig;
+        let rig = Rig::with_status(&with_willow(""));
+        // Each look reads the agents, then the lead. In the look named `unread` only the first
+        // status read works; in the one named `led` a lead runs.
+        let dir = rig.dir.path().to_path_buf();
+        let led = with_willow(r#"{"name":"sous","role":"sous","state":"idle","active":null},"#);
+        rig.kitchen_cases(&format!(
+            "  status) case \"$(cat {d}/look)\" in\n\
+             unread) [ ! -e {d}/agents-read ] || {{ echo broken >&2; exit 1; }}; : > {d}/agents-read ;;\n\
+             led) printf '%s\\n' '{led}'; exit 0 ;;\n\
+             esac; exit 99 ;;",
+            d = dir.display()
+        ));
+        let (_dir, host, store) = prompt_host(rig);
+        let mut c = control(&dir);
+        let mut look = |named: &str| -> Vec<(String, serde_json::Value)> {
+            std::fs::write(dir.join("look"), named).unwrap();
+            let out = c.tick(&host);
+            let of = |f: &&Wire| f.kind == "ask" || f.kind == "notify";
+            (out.iter().filter(of))
+                .map(|f| (f.kind.to_string(), open(&c, f)["open"].clone()))
+                .collect()
+        };
+        let none = serde_json::Value::Null;
+        let shown = [
+            ("ask".to_string(), true.into()),
+            ("notify".to_string(), none),
+        ];
+        assert_eq!(look("none"), shown, "no lead runs");
+        assert_eq!(look("unread"), [], "whether one runs isn't known");
+        assert!(
+            dir.join("agents-read").exists(),
+            "that look read the agents"
+        );
+        assert_eq!(look("none"), [], "still none");
+        let closed = [("ask".to_string(), false.into())];
+        if !between {
+            assert_eq!(look("led"), closed, "a lead took it");
+            return;
+        }
+        std::fs::write(dir.join("look"), "led").unwrap();
+        let project = host.project(&host.projects().unwrap()[0].0).unwrap();
+        let read = crate::prompt_route::read(&host.bridge, &project, &["willow".into()], &|| false);
+        let route = read.unwrap().prompts[0].route.clone();
+        assert_eq!(route, Some(crate::prompt_route::Route::Lead));
+        // Due to be sent to the lead again, so the next look asks who the lead is.
+        let file = store.join("prompt-routes.json");
+        let kept = || -> serde_json::Map<String, serde_json::Value> {
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap()
+        };
+        let mut due = kept();
+        assert_eq!(due.len(), 1);
+        for k in due.values_mut() {
+            assert!(k["again"].as_u64().unwrap() > 1, "it was sent");
+            k["again"] = 1.into();
+        }
+        std::fs::write(&file, serde_json::to_string(&due).unwrap()).unwrap();
+        std::fs::remove_file(dir.join("agents-read")).unwrap();
+        assert_eq!(look("unread"), closed, "a lead has it");
+        assert!(dir.join("agents-read").exists());
+        assert_eq!(
+            kept(),
+            due,
+            "the lead couldn't be read, so nothing was sent"
+        );
+    }
+
+    #[test]
+    fn a_prompt_the_projects_lead_has_reaches_the_phone_only_once_it_is_the_persons() {
+        let lead = r#"{"name":"sous","role":"sous","state":"idle","active":null},"#;
+        // From the first look, before anything was kept of it.
+        let [first, second] = prompt_looks(lead, |_| {});
+        assert!(
+            first.is_empty() && second.is_empty(),
+            "{first:?} {second:?}"
+        );
+
+        let words = serde_json::json!({"at": "escalated", "doing": "Clear the build", "why": "It deletes", "recommendation": "Yes"});
+        let [first, second] = prompt_looks(lead, |k| k["route"] = words.clone());
+        assert!(first.is_empty(), "{first:?}");
+        assert_eq!(kinds(&second), ["ask", "notify"], "passed on");
+        let ask = second[0].body.as_deref().unwrap();
+        assert!(ask.contains("Do you want to run this?"), "{ask}");
+        assert!(!ask.contains("route"), "{ask}");
+
+        let [first, second] = prompt_looks("", |_| {});
+        assert_eq!(kinds(&first), ["ask", "notify"], "no lead runs");
+        assert!(second.is_empty(), "{second:?}");
+    }
+
+    #[test]
+    fn a_prompt_a_new_lead_takes_leaves_the_phone_though_the_rest_of_its_project_cant_be_read() {
+        use crate::prompt_route::{Escalation, Route};
+        for board in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut c, h) = (control(d.path()), Fake::new());
+            h.blocked(PROMPT);
+            let held = |name: &str| serde_json::json!({"name": name, "state": "busy", "blocked": {"reason": "permission prompt"}});
+            *h.agents.borrow_mut() = serde_json::json!([held("eng1"), held("eng2")]);
+            c.tick(&h);
+            let id = |c: &Control, agent: &str| {
+                let mut asks = c.asks().iter().filter(|a| a.agent == agent);
+                asks.next().map(|a| a.id.clone())
+            };
+            let (taken, other) = (id(&c, "eng1").unwrap(), id(&c, "eng2").unwrap());
+
+            *h.route.borrow_mut() = Some(Route::Lead);
+            *h.fail_beads.borrow_mut() = board;
+            *h.unread_agent.borrow_mut() = (!board).then_some("eng2");
+            let out = c.tick(&h);
+            let sent = |c: &Control, out: &[Wire], kind: &str| -> Vec<serde_json::Value> {
+                let of = out.iter().filter(|f| f.kind == kind);
+                of.map(|f| open(c, f)).collect()
+            };
+            assert_eq!(
+                sent(&c, &out, "ask"),
+                [serde_json::json!({"id": taken, "open": false})],
+                "board unread: {board}"
+            );
+            assert_eq!(id(&c, "eng2"), Some(other), "the other one stays");
+
+            *h.fail_beads.borrow_mut() = false;
+            *h.unread_agent.borrow_mut() = None;
+            *h.route.borrow_mut() = Some(Route::Escalated(Escalation {
+                doing: "Clear the build".into(),
+                why: "It deletes".into(),
+                recommendation: "Yes".into(),
+            }));
+            let out = c.tick(&h);
+            assert_eq!(
+                sent(&c, &out, "notify"),
+                [serde_json::json!({"project": "P", "ask": taken})],
+                "passed on, board unread: {board}"
+            );
+            let asks = sent(&c, &out, "ask");
+            assert_eq!((asks.len(), &asks[0]["open"]), (1, &true.into()));
+            assert!(asks[0]["ask"].get("route").is_none(), "{asks:?}");
+        }
+    }
+
     #[test]
     fn a_prompt_cut_off_after_it_was_offered_is_not_pressed() {
         let d = tempfile::tempdir().unwrap();
@@ -3587,6 +4206,8 @@ mod tests {
         let op = serde_json::json!({"op": "answer", "ask": id, "option": 1});
         let out = c.on_frame(cmd(&c, 1, "f1", op.clone()), &h);
         assert_eq!(acks(&c, &out)[0]["status"], "failed");
+        // Its cause goes to Yoke's log, not the phone.
+        assert_eq!(acks(&c, &out)[0]["error"], asks::UNSEEN);
         assert!(!kinds(&out).contains(&"ask"));
         *h.fail_press.borrow_mut() = false;
         let out = c.on_frame(cmd(&c, 2, "f1", op), &h);
@@ -4071,6 +4692,368 @@ mod tests {
             .any(|e| matches!(e, Event::Reply { text, .. } if *text == screen)));
     }
 
+    fn ev(v: serde_json::Value) -> Event {
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// What the phone gets for message `id` of project `p`.
+    fn asked(c: &mut Control, h: &Fake, seq: u64, p: &str, id: &str) -> serde_json::Value {
+        let op = serde_json::json!({"op": "message", "project": p, "message": id});
+        let out = c.on_frame(cmd(c, seq, &format!("r{seq}"), op), h);
+        assert_eq!(kinds(&out), ["ack"]);
+        acks(c, &out).remove(0)
+    }
+
+    fn ids(ack: &serde_json::Value) -> Vec<&str> {
+        let events = ack["events"].as_array().unwrap();
+        events.iter().map(|e| e["id"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_message_older_than_the_phone_holds_is_sent_with_what_surrounds_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let (head, _) = wrapped_key();
+        let secret = format!("{head}-api03-Q7xZ9kLmP2wR8tY4uV6bN1cD");
+        for n in 0..100 {
+            let text = if n == 20 {
+                format!("use {secret}")
+            } else {
+                format!("line {n}")
+            };
+            h.thread
+                .borrow_mut()
+                .push(sent(&format!("m{n}"), &text, Author::default()));
+        }
+        let first: Vec<String> = c
+            .tick(&h)
+            .iter()
+            .filter(|f| f.kind == "event")
+            .map(|f| open(&c, f)["event"]["id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(first.len(), 30);
+        assert!(!first.contains(&"m20".to_string()));
+
+        let ack = asked(&mut c, &h, 1, "P", "m20");
+        assert_eq!(ack["status"], "found");
+        let got = ids(&ack);
+        assert_eq!(
+            (got.len(), got[0], got[15], got[30]),
+            (31, "m5", "m20", "m35")
+        );
+        assert!(!ack.to_string().contains(&secret), "keys stay hidden");
+        // Neither the answered commands nor the log keeps the thread's words.
+        let kept = std::fs::read_to_string(path(d.path())).unwrap();
+        let log = std::fs::read_to_string(log_path(d.path())).unwrap();
+        assert!(!kept.contains("line 19") && !log.contains("line 19"));
+        assert!(log.contains("\"message\":\"m20\"") && log.contains("\"status\":\"done\""));
+        assert!(h.calls().is_empty(), "nothing was done");
+
+        // The phone sends the same id again when it missed the answer.
+        let op = serde_json::json!({"op": "message", "project": "P", "message": "m20"});
+        let again = c.on_frame(cmd(&c, 2, "r1", op), &h);
+        assert_eq!(acks(&c, &again), [ack]);
+    }
+
+    #[test]
+    fn an_answered_message_is_found_at_its_newest_answer() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let reply = |n: u32| {
+            ev(
+                serde_json::json!({"type": "reply", "id": "m1", "at": 2, "file": format!("m1.{n}.md"), "seq": n, "is_final": true, "text": "Done."}),
+            )
+        };
+        let mut events = vec![sent("m1", "Dig?", Author::default()), reply(1)];
+        events.extend((0..40).map(|n| sent(&format!("x{n}"), "hm", Author::default())));
+        events.push(reply(2));
+        *h.thread.borrow_mut() = events;
+        let ack = asked(&mut c, &h, 1, "P", "m1");
+        let got = ids(&ack);
+        assert_eq!((got.len(), got[0], got[15]), (16, "x25", "m1"));
+        assert_eq!(ack["events"][15]["file"], "m1.2.md");
+    }
+
+    #[test]
+    fn a_message_that_stays_on_the_mac_answers_as_one_it_never_had() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let notice = Author {
+            role: Role::Notice,
+            ..Author::default()
+        };
+        let peer = |n: &str| serde_json::json!({"project": "P", "name": n});
+        *h.thread.borrow_mut() = vec![
+            sent("a", "Before", Author::default()),
+            sent("notice", "Kept: task done", notice),
+            ev(
+                serde_json::json!({"type": "reply", "id": "notice", "at": 2, "file": "n.md", "seq": 1, "is_final": true, "text": "Kept: noted"}),
+            ),
+            ev(
+                serde_json::json!({"type": "agent_chat", "id": "peer", "at": 3, "from": peer("eng1"), "to": peer("eng2"), "text": "Kept: between agents"}),
+            ),
+            ev(
+                serde_json::json!({"type": "reaction", "id": "thumb", "at": 4, "target": "message|a", "emoji": "+1", "on": true}),
+            ),
+            sent("gone", "Kept: oops", Author::default()),
+            ev(serde_json::json!({"type": "cancelled", "id": "gone", "at": 5, "deleted": true})),
+            sent("b", "After", Author::default()),
+            ev(serde_json::json!({"type": "asked_again", "id": "b", "at": 6, "resent": false})),
+        ];
+        let absent = serde_json::json!({"status": "not_here"});
+        for (n, (project, id)) in [
+            ("P", "never-was"),
+            ("P", "notice"),
+            ("P", "peer"),
+            ("P", "thumb"),
+            ("P", "gone"),
+            ("another-project", "a"),
+            ("../P", "a"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                asked(&mut c, &h, n as u64 + 1, project, id),
+                absent,
+                "{project} {id}"
+            );
+        }
+        // Nor do they come along with a neighbour.
+        let ack = asked(&mut c, &h, 20, "P", "a");
+        assert_eq!(ids(&ack), ["a", "b"]);
+        assert!(!ack.to_string().contains("Kept"));
+    }
+
+    #[test]
+    fn the_hosts_imessages_and_what_is_about_them_are_neither_found_nor_a_neighbour() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let text = crate::chat::imessage_text(&from, "Kept: from the phone line");
+        *h.thread.borrow_mut() = vec![
+            sent("a", "Before", Author::default()),
+            sent("i", &text, Author::default()),
+            answer_to("i", 1, "Kept: its answer"),
+            ev(
+                serde_json::json!({"type": "posted", "id": "note", "at": 3, "file": "send-unconfirmed-i.md", "text": "Kept: not confirmed"}),
+            ),
+            sent("b", "After", Author::default()),
+        ];
+        let absent = serde_json::json!({"status": "not_here"});
+        for (n, id) in ["i", "note"].into_iter().enumerate() {
+            assert_eq!(asked(&mut c, &h, n as u64 + 1, "P", id), absent, "{id}");
+        }
+        let ack = asked(&mut c, &h, 3, "P", "a");
+        assert_eq!(ids(&ack), ["a", "b"]);
+        assert!(!ack.to_string().contains("Kept"));
+    }
+
+    fn answer_to(id: &str, n: u32, text: &str) -> Event {
+        ev(
+            serde_json::json!({"type": "reply", "id": id, "at": 2, "file": format!("{id}.{n}.md"), "seq": n, "is_final": true, "text": text}),
+        )
+    }
+
+    fn channel(id: &str, people: Option<Vec<String>>) -> channels::Channel {
+        channels::Channel {
+            id: id.into(),
+            name: id.into(),
+            at: 1,
+            agents: None,
+            people,
+            joined: None,
+        }
+    }
+
+    #[test]
+    fn a_private_channels_messages_are_never_fetched_nor_come_with_a_neighbour() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let post = |id: &str, text: &str| {
+            ev(
+                serde_json::json!({"type": "posted", "id": id, "at": 3, "file": format!("{id}.md"), "text": text}),
+            )
+        };
+        *h.thread.borrow_mut() = vec![
+            sent("before", "Before", Author::default()),
+            sent("private", "Kept: the offer", Author::default()),
+            answer_to("private", 1, "Kept: noted"),
+            post("private-post", "Kept: signed"),
+            sent("stray", "Kept: whose channel is gone", Author::default()),
+            sent("open", "In a channel for everyone", Author::default()),
+            ev(serde_json::json!({"type": "cancelled", "id": "private", "at": 4})),
+            post("after", "After"),
+        ];
+        let placed = [
+            ("private", "deal"),
+            ("private-post", "deal"),
+            ("stray", "gone"),
+            ("open", "launch"),
+        ];
+        *h.channels.borrow_mut() = (
+            vec![
+                channel("deal", Some(vec!["m1".into()])),
+                channel("launch", None),
+            ],
+            placed.map(|(m, c)| (m.into(), c.into())).into(),
+        );
+        let absent = serde_json::json!({"status": "not_here"});
+        for (n, id) in ["private", "private-post", "stray"].into_iter().enumerate() {
+            assert_eq!(asked(&mut c, &h, n as u64 + 1, "P", id), absent, "{id}");
+        }
+        let ack = asked(&mut c, &h, 10, "P", "before");
+        assert_eq!(ids(&ack), ["before", "open", "after"]);
+        assert!(!ack.to_string().contains("Kept"));
+
+        // Which messages are private can't be read: none is sent.
+        *h.fail_channels.borrow_mut() = true;
+        let ack = asked(&mut c, &h, 11, "P", "before");
+        assert_eq!(ack["status"], "failed");
+        assert!(!ack.to_string().contains("Before"));
+    }
+
+    #[test]
+    fn what_the_phones_chat_never_draws_is_neither_found_nor_a_neighbour() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let room = "<!-- yoke:room-conversation -->";
+        let mut events = vec![
+            sent("first", "First", Author::default()),
+            sent("m1", "Lunch?", Author::default()),
+            answer_to("m1", 1, "Noon."),
+            answer_to("m1", 2, &format!("{room}\nKept: between people")),
+            answer_to("m1", 3, "<!-- yoke:quiet -->"),
+            answer_to(
+                "m1",
+                4,
+                &format!(
+                    "{room}\nKept\n\n_Reviewer edit: not for them_\n\n**Original reply**\n\nKept"
+                ),
+            ),
+            ev(
+                serde_json::json!({"type": "posted", "id": "aside", "at": 3, "file": "a.md", "text": format!("_Unreviewed: reply review is paused._\n\n{room}\nKept: aside")}),
+            ),
+        ];
+        // More than fit on one side, so any of them counted would push out what is drawn.
+        events.extend((0..20).map(|n| {
+            ev(
+                serde_json::json!({"type": "interrupted", "id": format!("i{n}"), "at": 3, "to": "P", "label": "eng1", "cook": "eng1"}),
+            )
+        }));
+        events.push(sent("last", "Last", Author::default()));
+        *h.thread.borrow_mut() = events;
+
+        let ack = asked(&mut c, &h, 1, "P", "m1");
+        assert_eq!(ids(&ack), ["first", "m1", "m1", "last"]);
+        assert_eq!(ack["events"][2]["text"], "Noon.");
+        assert!(!ack.to_string().contains("Kept"));
+        for (n, id) in ["aside", "i0"].into_iter().enumerate() {
+            let ack = asked(&mut c, &h, n as u64 + 2, "P", id);
+            assert_eq!(ack, serde_json::json!({"status": "not_here"}), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_reply_that_quotes_the_marker_or_was_edited_out_of_it_is_still_found() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let room = "<!-- yoke:room-conversation -->";
+        let quoted = format!("Start with `{room}`.");
+        let edited = format!(
+            "For you.\n\n_Reviewer edit: they asked_\n\n**Original reply**\n\n{room}\nNot you."
+        );
+        for (n, text) in [quoted, edited].iter().enumerate() {
+            *h.thread.borrow_mut() = vec![
+                sent("m1", "Which?", Author::default()),
+                answer_to("m1", 1, text),
+            ];
+            let ack = asked(&mut c, &h, n as u64 + 1, "P", "m1");
+            assert_eq!(ack["events"][1]["text"], *text);
+        }
+    }
+
+    /// The Mac's own files: a private channel's placement, and the room's held messages.
+    #[test]
+    fn a_held_message_and_a_private_one_are_not_sent_from_the_macs_own_files() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        let crate::bridge::tests::Rig { dir: _dir, bridge } = rig;
+        let store = bridge.store().dir().to_path_buf();
+        let host = AppHost {
+            bridge: Arc::new(bridge),
+            threads: Arc::new(Threads::new(&store)),
+            stop: Arc::new(crate::stop::Stop::load(&store)),
+        };
+        let private = channels::add(&store, &p.id, "Deal", None, Some(vec!["m1".into()]), "Pat")
+            .unwrap()
+            .0;
+        channels::place(&store, &p.id, "private", &private.id).unwrap();
+        let people = Some(vec!["m1".into()]);
+        let opened = channels::add(&store, &p.id, "Opened", None, people, "Pat")
+            .unwrap()
+            .0;
+        channels::place(&store, &p.id, "earlier", &opened.id).unwrap();
+        let thread = [
+            sent("open", "Hello", Author::default()),
+            sent("private", "Kept: the offer", Author::default()),
+            sent(
+                "earlier",
+                "Kept: said before it was opened",
+                Author::default(),
+            ),
+        ]
+        .map(|e| serde_json::to_string(&e).unwrap() + "\n");
+        std::fs::create_dir_all(store.join("threads")).unwrap();
+        std::fs::write(
+            store.join("threads").join(format!("{}.jsonl", p.id)),
+            thread.concat(),
+        )
+        .unwrap();
+        channels::set_people(&store, &p.id, &opened.id, None, "Pat").unwrap();
+        std::fs::create_dir_all(store.join("rooms")).unwrap();
+        std::fs::write(
+            store.join("rooms").join(format!("{}.json", p.id)),
+            serde_json::json!({"held": [{"member": "m1", "id": "held", "text": "Kept: waiting"}]})
+                .to_string(),
+        )
+        .unwrap();
+
+        let d = tempfile::tempdir().unwrap();
+        let mut c = control(d.path());
+        for (n, id) in ["held", "private", "earlier", "open"]
+            .into_iter()
+            .enumerate()
+        {
+            let op = serde_json::json!({"op": "message", "project": p.id, "message": id});
+            let out = c.on_frame(cmd(&c, n as u64 + 1, id, op), &host);
+            let ack = acks(&c, &out).remove(0);
+            assert!(!ack.to_string().contains("Kept"), "{id}: {ack}");
+            let status = if id == "open" { "found" } else { "not_here" };
+            assert_eq!(ack["status"], status, "{id}");
+        }
+    }
+
+    #[test]
+    fn what_surrounds_a_message_stops_where_the_relay_would_refuse_the_frame() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let long = "word ".repeat(10_000);
+        *h.thread.borrow_mut() = (0..20)
+            .map(|n| sent(&format!("m{n}"), &long, Author::default()))
+            .collect();
+        let op = serde_json::json!({"op": "message", "project": "P", "message": "m10"});
+        let out = c.on_frame(cmd(&c, 1, "r1", op), &h);
+        assert!(out[0].body.as_ref().unwrap().len() < 256 * 1024);
+        assert_eq!(ids(&acks(&c, &out)[0]), ["m9", "m10", "m11"]);
+        *h.thread.borrow_mut() = vec![sent("big", &long.repeat(4), Author::default())];
+        assert_eq!(asked(&mut c, &h, 2, "P", "big")["status"], "failed");
+    }
+
     #[test]
     fn an_image_line_passes_to_the_phone_as_is_and_breaks_a_wrap() {
         let image = "![chart](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==)";
@@ -4197,6 +5180,19 @@ mod tests {
     }
 
     #[test]
+    fn a_coloured_key_in_the_chat_never_reaches_the_phone() {
+        let sent =
+            phone_text("It printed:\n\u{1b}[31mAKIAABCD\u{1b}[1mEFGHIJKLMNOP\u{1b}[0m\n(ok)");
+        assert_eq!(
+            sent,
+            format!(
+                "It printed:\n\u{1b}[31m{}\u{1b}[0m\n(ok)",
+                crate::secrets::MARKER
+            )
+        );
+    }
+
+    #[test]
     fn a_tasks_ids_reach_the_phone_as_they_are_however_long() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
@@ -4277,6 +5273,12 @@ mod tests {
             )
             .unwrap(),
         );
+        h.thread.borrow_mut().push(
+            serde_json::from_value(serde_json::json!({"type":"posted","id":"u","at":3,
+                "file":"send-unconfirmed-i.md",
+                "text":"Yoke couldn't confirm that AP got this message."}))
+            .unwrap(),
+        );
         h.thread
             .borrow_mut()
             .push(sent("human", "Public update", Author::default()));
@@ -4285,7 +5287,7 @@ mod tests {
         assert_eq!(
             events.len(),
             1,
-            "the message goes, the iMessage and its answer don't"
+            "the message goes, the iMessage, its answer and the note about it don't"
         );
         assert_eq!(open(&c, events[0])["event"]["id"], "human");
     }
@@ -4547,5 +5549,244 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// The phone's roster entry for a project on `host` whose `kitchen status` fails with `said`,
+    /// while this Mac's node lists `node` as its agents, if a node runs.
+    fn roster_of(host: &str, said: &str, node: Option<serde_json::Value>) -> serde_json::Value {
+        roster_when(host, Err(said), node)
+    }
+
+    /// [`roster_of`], with what `kitchen status` prints when it works or fails. An agent of the
+    /// node's that names no project is in this one.
+    fn roster_when(
+        host: &str,
+        status: Result<&str, &str>,
+        node: Option<serde_json::Value>,
+    ) -> serde_json::Value {
+        let rig = crate::bridge::tests::Rig::new();
+        let (Ok(said) | Err(said)) = status;
+        std::fs::write(rig.dir.path().join("said"), said).unwrap();
+        rig.kitchen_cases(if status.is_ok() {
+            "  status) cat \"$(dirname \"$0\")/said\" ;;"
+        } else {
+            "  status) cat \"$(dirname \"$0\")/said\" >&2; exit 1 ;;"
+        });
+        let p = rig.project(host, "chef", "/work/chef");
+        if let Some(mut agents) = node {
+            for a in agents.as_array_mut().into_iter().flatten() {
+                if a["project"].is_null() {
+                    a["project"] = p.id.clone().into();
+                }
+            }
+            answer_as_node(rig.dir.path(), agents);
+        }
+        let crate::bridge::tests::Rig { dir: _dir, bridge } = rig;
+        let store = bridge.store().dir().to_path_buf();
+        let host = AppHost {
+            bridge: Arc::new(bridge),
+            threads: Arc::new(Threads::new(&store)),
+            stop: Arc::new(crate::stop::Stop::load(&store)),
+        };
+        let mut c = control(&store);
+        let out = c.tick(&host);
+        let roster = out.iter().find(|f| f.kind == "agents").expect("a roster");
+        open(&c, roster)["projects"][0].clone()
+    }
+
+    #[test]
+    fn a_phones_move_and_comment_go_through_where_there_are_no_agents_to_tell() {
+        let rig = crate::bridge::tests::Rig::new();
+        let folder = rig.dir.path().join("proj");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut p = rig.project(crate::store::LOCAL, "", folder.to_str().unwrap());
+        p.kitchen = crate::store::KitchenRef::no_swarm(&p.id);
+        rig.bridge.store().save_projects(&[p.clone()]).unwrap();
+        std::fs::write(
+            rig.dir.path().join("show.json"),
+            r#"[{"id":"r-1","title":"T","status":"open","issue_type":"task","assignee":"Pat"}]"#,
+        )
+        .unwrap();
+        let crate::bridge::tests::Rig { dir, bridge } = rig;
+        let store = bridge.store().dir().to_path_buf();
+        // Each call the stand-in bd got is its arguments, each ended by a NUL.
+        let wrote = |start: &str| {
+            let log = std::fs::read_to_string(dir.path().join("kitchen.log")).unwrap();
+            log.split('\u{1e}').filter(|c| c.starts_with(start)).count()
+        };
+        let threads = Arc::new(Threads::new(&store));
+        let host = AppHost {
+            bridge: Arc::new(bridge),
+            threads: Arc::clone(&threads),
+            stop: Arc::new(crate::stop::Stop::load(&store)),
+        };
+        host.move_card(&p.id, "r-1", "in_progress").unwrap();
+        assert_eq!(wrote("update\0"), 1, "moved");
+        host.comment(&p.id, "r-1", "Looks good").unwrap();
+        assert!(
+            threads.load(&p.id).unwrap().is_empty(),
+            "nothing in the chat"
+        );
+    }
+
+    /// A stand-in for the node of the Mac whose home is `home`, running `agents`.
+    fn answer_as_node(home: &Path, agents: serde_json::Value) {
+        use crate::yoked::contract::{self, Message};
+        use std::io::{BufRead, BufReader, Write};
+        let dir = contract::dir(home);
+        std::fs::create_dir_all(&dir).unwrap();
+        let l = std::os::unix::net::UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
+        // one-shot: a test's stand-in node, which ends with the test process.
+        std::thread::spawn(move || {
+            for conn in l.incoming().flatten() {
+                let mut out = conn.try_clone().unwrap();
+                for line in BufReader::new(conn).lines().map_while(Result::ok) {
+                    if let Ok(Message::Request { id, .. }) = Message::parse(&line) {
+                        let m = Message::ok(&id, serde_json::json!({"agents": agents}));
+                        let _ = writeln!(out, "{}", m.to_line());
+                    }
+                }
+            }
+        });
+    }
+
+    const CLOSED: &str = "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open in /work/chef";
+    const SUSPENDED: &str = "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef";
+    const UNKNOWN: &str =
+        "ERR_KITCHEN unknown kitchen: chef; run kitchen open from that project folder first";
+
+    #[test]
+    fn a_project_whose_swarm_isnt_running_has_no_agents_on_the_phone() {
+        for host in [crate::store::LOCAL, "box"] {
+            for said in [CLOSED, SUSPENDED, UNKNOWN] {
+                let p = roster_of(host, said, None);
+                assert_eq!(p["agents"], serde_json::json!([]), "{host}: {said}");
+                assert_eq!(p["error"], serde_json::Value::Null, "{host}: {said}");
+            }
+        }
+        let ended = serde_json::json!([{"name": "sam", "life": "stopped"}, {"name": "kit", "life": "exited"}]);
+        assert_eq!(
+            roster_of("local", CLOSED, Some(ended))["agents"],
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn a_failed_read_of_a_projects_agents_still_shows_as_one_on_the_phone() {
+        for (host, said) in [
+            ("local", "ERR_KITCHEN supervisor unavailable: os error 35"),
+            (
+                "local",
+                "ERR_KITCHEN UNSUPPORTED: supervisor response uses kitchen format version 8",
+            ),
+            ("down", ""),
+        ] {
+            let p = roster_of(host, said, None);
+            assert_eq!(p["agents"], serde_json::Value::Null, "{host}: {said}");
+            assert!(p["error"].is_string(), "{host}: {said}");
+        }
+    }
+
+    const RUNNING: &str =
+        r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"}]}"#;
+
+    #[test]
+    fn the_phone_never_gets_an_agents_limits() {
+        let limits = r#""rate_limits":{"seven_day":{"used_percentage":61.7319,"resets_at":1999888777}},"state""#;
+        let p = roster_when("box", Ok(&RUNNING.replace(r#""state""#, limits)), None);
+        assert_eq!(named(&p), ["sous idle"]);
+        assert!(!p.to_string().contains("limits") && !p.to_string().contains("61.7319"));
+    }
+
+    /// Each agent in a roster entry as "name state".
+    fn named(p: &serde_json::Value) -> Vec<String> {
+        let agents = p["agents"].as_array();
+        agents
+            .unwrap_or_else(|| panic!("no agents: {p}"))
+            .iter()
+            .map(|a| {
+                format!(
+                    "{} {}",
+                    a["name"].as_str().unwrap(),
+                    a["state"].as_str().unwrap()
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_phone_lists_the_nodes_agents_that_may_still_run_beside_the_swarms() {
+        let node = serde_json::json!([
+            {"name": "sam", "life": "running", "runtime": "claude", "role": "worker"},
+            {"name": "kit", "life": "starting", "runtime": "claude"},
+            {"name": "lee", "life": "unconfirmed", "runtime": "claude"},
+            {"name": "old", "life": "exited", "runtime": "claude"},
+            {"name": "off", "life": "stopped", "runtime": "claude"},
+            {"name": "far", "life": "running", "runtime": "claude", "project": "another"},
+        ]);
+        let on_node = ["sam running", "kit starting", "lee unconfirmed"];
+        let p = roster_when("local", Ok(RUNNING), Some(node.clone()));
+        assert_eq!(named(&p), [&["sous idle"][..], &on_node].concat());
+        assert_eq!(p["agents"][1]["backend"], "claude");
+        assert_eq!(p["agents"][1]["role"], "worker");
+        assert_eq!(p["error"], serde_json::Value::Null);
+        // With no swarm running, the node's are all there is.
+        for said in [CLOSED, UNKNOWN] {
+            let p = roster_of("local", said, Some(node.clone()));
+            assert_eq!(named(&p), on_node, "{said}");
+            assert_eq!(p["error"], serde_json::Value::Null, "{said}");
+        }
+        // No node, so only the swarm's.
+        assert_eq!(
+            named(&roster_when("local", Ok(RUNNING), None)),
+            ["sous idle"]
+        );
+    }
+
+    #[test]
+    fn a_node_that_cant_say_what_it_runs_shows_as_a_failed_read_on_the_phone() {
+        for status in [Ok(RUNNING), Err(CLOSED)] {
+            let p = roster_when("local", status, Some("not a list".into()));
+            assert_eq!(p["agents"], serde_json::Value::Null, "{status:?}");
+            assert!(p["error"].as_str().unwrap().contains("node"), "{p}");
+            // This Mac's node runs nothing for a project on another Mac.
+            let p = roster_when("box", status, Some("not a list".into()));
+            assert!(p["agents"].is_array(), "{status:?}: {p}");
+        }
+    }
+
+    #[test]
+    fn a_swarm_that_cant_be_read_shows_as_a_failed_read_whatever_the_node_runs() {
+        let node = serde_json::json!([{"name": "sam", "life": "running"}]);
+        let p = roster_of(
+            "local",
+            "ERR_KITCHEN supervisor unavailable: os error 35",
+            Some(node),
+        );
+        assert_eq!(p["agents"], serde_json::Value::Null);
+        assert!(p["error"].as_str().unwrap().contains("os error 35"), "{p}");
+    }
+
+    #[test]
+    fn a_node_that_cant_be_read_neither_hides_nor_closes_an_agents_question() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        *h.node_error.borrow_mut() = Some("the node didn't answer".into());
+        h.blocked(PROMPT);
+        let asks = |c: &Control, out: &[Wire]| -> Vec<serde_json::Value> {
+            let asks = out.iter().filter(|f| f.kind == "ask");
+            asks.map(|f| open(c, f)["open"].clone()).collect()
+        };
+        let out = c.tick(&h);
+        assert_eq!(asks(&c, &out), [true]);
+        let roster = out.iter().find(|f| f.kind == "agents").expect("a roster");
+        let p = open(&c, roster)["projects"][0].clone();
+        assert_eq!(p["agents"], serde_json::Value::Null);
+        assert_eq!(p["error"], "the node didn't answer");
+        // Answered on the Mac: its close still reaches the phone.
+        *h.agents.borrow_mut() = serde_json::json!([{"name": "eng1", "state": "busy"}]);
+        *h.screen.borrow_mut() = String::new();
+        let out = c.tick(&h);
+        assert_eq!(asks(&c, &out), [false]);
     }
 }

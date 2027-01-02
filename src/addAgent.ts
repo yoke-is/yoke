@@ -136,6 +136,14 @@ export function modelLabel(id: string): string {
   return /^[a-z]+$/.test(id) ? id[0].toUpperCase() + id.slice(1) : id;
 }
 
+/** A model as a runtime's session log names it, short: "claude-opus-5-5" → "Opus 5.5", any of
+ *  OpenAI's → "Codex"; one it doesn't know stays as it is. */
+export function writtenBy(id: string): string {
+  const claude = /^(?:.*[./])?claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?![\d])/.exec(id);
+  if (claude) return `${modelLabel(claude[1])} ${claude[2]}${claude[3] ? `.${claude[3]}` : ""}`;
+  return /^(?:gpt|codex|o\d)\b/.test(id) ? "Codex" : id;
+}
+
 export function effortLabel(id: string): string {
   return EFFORT_WORDS[id] ?? id;
 }
@@ -151,32 +159,50 @@ export function modelText(model?: string | null, effort?: string | null): string
  *  runs itself (`setup`), else `commands` to run in Terminal, one each. */
 export type Hire = { state: "hired" } | { state: "problem"; message: string; commands: string[]; setup: SetupFix | null };
 
-/** What an Owner guest's `guest_hire` came to: started, or waiting for the host's Approve. */
-export type GuestHire = { state: "added" | "waiting"; name: string };
+/** What an Owner guest's `guest_hire` came to: started, starting by itself, or waiting for the
+ *  host's Approve, which an older Yoke on their Mac asks for. */
+export type GuestHire = { state: "added" | "starting" | "waiting"; name: string };
 
-/** An Owner guest's new agent the host kept for their Approve, and how it went. */
-export type HeldHire = { id: string; name: string } & ({ state: "waiting" } | { state: "added" } | { state: "refused"; error: string });
+/** An Owner guest's new agent the host kept until it starts, and how it went. */
+export type HeldHire = { id: string; name: string } & ({ state: "waiting" } | { state: "starting" } | { state: "room" } | { state: "added" } | { state: "refused"; error: string });
 
 /** What Add agents says about one of those. */
 export function heldHireText(x: HeldHire): string {
   if (x.state === "waiting") return `${x.name} waits for the owner's approval.`;
-  if (x.state === "added") return `The owner approved ${x.name}. It shows under Agents when it's ready.`;
+  if (x.state === "starting") return `${x.name} starts on the owner's Mac when it's its turn.`;
+  if (x.state === "room") return `${x.name} waits for room on the owner's Mac and starts by itself.`;
+  if (x.state === "added") return `Added ${x.name} on the owner's Mac. It shows under Agents when it's ready.`;
   return `${x.name} wasn't added: ${x.error}`;
 }
 
 /** What Add agents says once the host's Yoke has answered `guest_hire`. */
 export function guestHireText(r: GuestHire): string {
+  if (r.state === "starting") return `${r.name} starts by itself on the owner's Mac. How it went shows here.`;
   return r.state === "added"
     ? `Added ${r.name} on the owner's Mac. It shows under Agents when it's ready.`
     : `Asked the owner to add ${r.name}. Nothing starts until they approve it; their answer shows here.`;
 }
 
+/** The two places an Owner guest's new agent can run: their own Mac, or the host's, which is a request. */
+export const whoseMac = {
+  mine: ["On my Mac", "Runs here, on your own Claude or Codex login. Nobody has to approve it."],
+  theirs: ["Ask for one on the owner's Mac", "A request. It runs there, on the owner's login, not yours."],
+  request: "This sends the owner a request for an agent on their Mac, not on yours. It would run there on their Claude or Codex login, and their Yoke notes that you asked. It starts by itself, or once their Mac has room for it. If their Yoke asks them first, this window says so.",
+} as const;
+
 /** What Add agents says of the person's own agent, for the joined project `project`. */
 export function ownAgentHelp(project: string): string {
-  return `Your own agent runs on this Mac, on your own Claude login, in a project of yours. It joins ${project} under your name, with nobody to ask. People there can write to it with @ and its name; Settings → Autonomy says whether each message waits for your Approve.`;
+  return `Your own agent runs on this Mac, on your own Claude or Codex login, in a new folder unless you choose another. It joins ${project} under your name, with nobody to ask. People there can write to it with @ and its name; Settings → Autonomy says whether each message waits for your Approve.`;
 }
 
-/** What Add agents says once `name` has started in the person's own project `at`. */
+/** A folder as Works in lists it: its own name first, which a narrow list still shows. */
+export function folderLabel(path: string): string {
+  const parts = path.split("/").filter(Boolean);
+  const name = parts.pop();
+  return name ? `${name} (/${parts.join("/")})` : path;
+}
+
+/** What Add agents says once `name` has started in `at`, a folder or a project of the person's own. */
 export function ownAgentStarted(name: string, at: string, project: string): string {
   return `Started ${name} on this Mac, in ${at}. It shows in ${project} under your name once the Yoke that runs ${project} takes it in. `;
 }
@@ -198,6 +224,8 @@ export type Signin =
   | { state: "open"; provider: HireBackend; url: string; code: string | null }
   | { state: "needs_name"; provider: HireBackend }
   | { state: "saved"; account: { id: string; provider: HireBackend; label: string }; signed_in_as?: string }
+  /** Signed in on another of the person's Macs, which now has `logins` Claude logins. */
+  | { state: "saved_there"; host: string; logins: number }
   | { state: "failed"; provider: HireBackend; message: string };
 
 /** What an account picker needs of an account (a subset of Settings' `AccountView`). */
@@ -254,8 +282,10 @@ export interface CodexAccounts {
 }
 
 /** The accounts a `backend` cook can be hired on: this Mac's login first, then the saved ones.
- * `codex` is unknown until the project's swarm has been asked, and offers no saved Codex account. */
-export function accountChoices(accounts: PickableAccount[], backend: HireBackend, nowSec: number, codex?: CodexAccounts): AccountChoice[] {
+ * `codex` is unknown until the project's swarm has been asked, and offers no saved Codex account.
+ * With `onNode`, this Mac's login can't be picked while it is signed out, says its email, and is its
+ * saved account's id where it is signed in to one: the agent keeps that account if the login changes. */
+export function accountChoices(accounts: PickableAccount[], backend: HireBackend, nowSec: number, codex?: CodexAccounts, onNode = false): AccountChoice[] {
   const mine = accounts.filter((a) => a.provider === backend);
   const own = mine.find((a) => !a.dir);
   const usage = (a: PickableAccount) => {
@@ -267,8 +297,8 @@ export function accountChoices(accounts: PickableAccount[], backend: HireBackend
   // Settings shows one card. It keeps this Mac's login, the folder its agents already run in,
   // and its usage, which Accounts gives both names alike.
   const twin = own ? savedTwin(own, mine) : undefined;
-  const ownText = twin ? `${twin.label}${who(twin)}` : (own?.label ?? `This Mac's ${backend === "claude" ? "Claude" : "Codex"} login`);
-  const choices: AccountChoice[] = [{ id: own?.id ?? `${backend}-default`, text: `${ownText}${own ? usage(own) : ""}`, disabled: null }];
+  const ownText = twin ? `${twin.label}${who(twin)}` : own ? `${own.label}${onNode ? who(own) : ""}` : `This Mac's ${backend === "claude" ? "Claude" : "Codex"} login`;
+  const choices: AccountChoice[] = [{ id: (onNode ? twin?.id : undefined) ?? own?.id ?? `${backend}-default`, text: `${ownText}${own ? usage(own) : ""}`, disabled: onNode && own && own.sign_in !== "unchecked" && (!own.logged_in || own.sign_in === "out") ? "signed out" : null }];
   for (const a of mine) {
     if (!a.dir || a === twin) continue;
     // A check that couldn't run says nothing about the account, so it stays the person's to pick.
@@ -315,27 +345,34 @@ export function busyByAccount(kitchens: { kitchen_id: string; agents: Pick<Agent
   return busy;
 }
 
-/** The choice to start on: this Mac's login, unless its usage is known and a usable saved
- * account has more headroom, counting usage plus `BUSY_AGENT_POINTS` for each agent with work
- * on it (`busy`). A person still confirms it with Add. */
+/** The choice to start on: this Mac's login, unless a usable saved account has more headroom,
+ * counting usage (none read yet counts as empty) plus `BUSY_AGENT_POINTS` for each agent with
+ * work on it (`busy`). A tie keeps this Mac's login. A person still confirms it with Add. */
 export function preselect(choices: AccountChoice[], accounts: PickableAccount[], nowSec: number, busy: Record<string, number> = {}): string {
   const used = (id: string) => {
     const a = accounts.find((x) => x.id === id);
-    // An account whose sign-in couldn't be checked is the person's to pick.
-    const u = a && a.sign_in !== "unchecked" ? usedPercent(a, nowSec) : null;
+    // An account whose sign-in couldn't be checked is the person's to pick. One with no reading
+    // yet counts as empty, as the limit mover counts it: only an agent's reply reads a login.
+    if (!a || a.sign_in === "unchecked") return null;
+    const u = usedPercent(a, nowSec) ?? 0;
     // This Mac's login offered as its saved account carries that account's agents too.
-    const twin = a ? savedTwin(a, accounts.filter((x) => x !== a && x.provider === a.provider)) : undefined;
+    const twin = savedTwin(a, accounts.filter((x) => x !== a && x.provider === a.provider));
     const agents = (busy[id] ?? 0) + (twin ? (busy[twin.id] ?? 0) : 0);
-    return u === null ? null : u + agents * BUSY_AGENT_POINTS;
+    return u + agents * BUSY_AGENT_POINTS;
   };
   let best = choices[0].id;
-  let least = used(best);
+  let least = choices[0].disabled ? Infinity : used(best);
   if (least === null) return best;
   for (const c of choices.slice(1)) {
     const u = used(c.id);
     if (!c.disabled && u !== null && u < least) [best, least] = [c.id, u];
   }
   return best;
+}
+
+/** The words for a sign-in made to start the person's own agent, which a press on Start does. */
+export function ownSigninText(s: Signin): string {
+  return s.state === "saved" ? `Saved ${s.account.label}. Press Start on this Mac to start your agent.` : signinText(s);
 }
 
 /** The words for a sign-in in progress. `codexUsable`: agents can run on a saved Codex account. */
@@ -356,6 +393,8 @@ export function signinText(s: Signin, codexUsable = false): string {
       return s.account.provider === "codex" && !codexUsable
         ? `Saved ${s.account.label}. Swarms use this Mac's Codex login for now, so agents can use ${s.account.label} once multiple Codex accounts are supported.`
         : `Saved ${s.account.label}. New agents can use it from now on.`;
+    case "saved_there":
+      return `Signed in on ${s.host}. It now has ${s.logins} Claude logins its agents can start on.`;
     case "failed":
       return s.message;
   }

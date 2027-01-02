@@ -8,14 +8,15 @@ import { SquareTerminal, X } from "lucide";
 import { iconButton } from "./icons";
 import { agents, refreshBrief } from "../agents";
 import { enterFailed, typedOutcome, type Typed, agentName, heldTone, clockSeconds, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
-import { atTip, leadAgents } from "../agentPrompts";
+import { atTip, leadAgents, prompts, rereadPrompts } from "../agentPrompts";
 import { levelName } from "../agentAutonomyLogic";
 import { controlContext, withContext } from "../context";
 import { blobToBase64 } from "../base64";
 import { button, h, keepingFocus } from "../dom";
 import { liveOwnerLine, ownerTitle } from "../ownerLogic";
 import { markdown } from "./markdownView";
-import type { AgentState, Project, UiError } from "../logic";
+import { isKitchenText } from "../kitchenWords";
+import { logLeftOut, type AgentState, type Project, type UiError } from "../logic";
 import { macOverChat } from "./macOverChat";
 import { callOwner, isGuestIn } from "../role";
 import { openAutonomy } from "./dialogs";
@@ -24,6 +25,7 @@ import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { resumeBox } from "./pausedThread";
 import { questionsLink } from "./agentQuestions";
+import { livePrompts, livePromptsKey } from "./promptCard";
 import { withoutStatusLine } from "../previewLogic";
 import { attachInTerminal } from "./terminalDrawer";
 
@@ -44,6 +46,9 @@ interface Live {
   headerText?: string;
   title: HTMLElement;
   autonomy: HTMLElement;
+  /** The agent's own prompts, with a button per option. */
+  asks: HTMLElement;
+  asksKey: string;
   error: HTMLElement;
   /** Says the box below doesn't resume a paused agents' thread. */
   paused: HTMLElement;
@@ -95,6 +100,7 @@ export function openLive(p: Project, cook: string) {
     if (state.selected !== p.id) select(p.id);
     openAutonomy(p.id, cook, who);
   }, "btn live-autonomy");
+  const asks = h("div", { class: "live-prompts" });
   const error = h("p", { class: "live-error", role: "status" });
   // The pop-out's own note: each screen read clears `error`, which would wipe it.
   const popNote = h("p", { class: "live-error live-pop-note", role: "status" });
@@ -107,6 +113,7 @@ export function openLive(p: Project, cook: string) {
       { class: "live-view entering", "aria-label": `Live view of ${who}` },
       h("header", {}, title, autonomy, popOut(p, cook, who, popNote), iconButton(X, "Close the live view", () => { closeLive(); render(); }, "live-close"), header),
       screen,
+      asks,
       error,
       popNote,
       paused,
@@ -115,7 +122,7 @@ export function openLive(p: Project, cook: string) {
     controlContext(`Live view of ${who}'s screen; the box below types into it`, p),
   );
   el.addEventListener("animationend", () => el.classList.remove("entering"), { once: true });
-  live = { project: p, cook, el, screen, header, title, autonomy, error, paused, control, timer: 0, briefTimer: 0, peeking: false, lastState: null, follow: true, top: 0, fresh: false, clock: null };
+  live = { project: p, cook, el, screen, header, title, autonomy, asks, asksKey: "", error, paused, control, timer: 0, briefTimer: 0, peeking: false, lastState: null, follow: true, top: 0, fresh: false, clock: null };
   live.timer = window.setInterval(() => void peek(), PEEK_MS);
   live.briefTimer = window.setInterval(() => void refreshBrief(p.id), BRIEF_MS);
   void peek();
@@ -130,6 +137,7 @@ async function freshStatus(l: Live) {
   if (live === l) {
     l.fresh = true;
     paint();
+    void rereadPrompts(l.project);
   }
 }
 
@@ -192,6 +200,15 @@ function paint() {
   const kind = kindOf(a?.backend);
   live.title.className = `live-name ${a ? `${heldTone(a, atTip(live.project, a.name) || leadAgents(live.project).includes(a.name))} mark-${markColor(live.project, a).color}` : "idle mark-gray"}`;
   const shown = agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id]);
+  const asksKey = livePromptsKey(live.project, live.cook, shown);
+  if (asksKey !== live.asksKey) {
+    live.asksKey = asksKey;
+    live.asks.replaceChildren(...livePrompts(live.project, live.cook));
+    // They take their room from the screen above.
+    restoreScroll(live);
+    // The screen shows what they ask, so it catches up with them now.
+    void peek();
+  }
   const opened = live.project;
   const box = resumeBox(state.projects.find((x) => x.id === opened.id) ?? opened);
   live.paused.hidden = !box;
@@ -242,7 +259,11 @@ async function peek() {
     const s = await call<Screen>("agent_peek", { id: l.project.id, cook: l.cook, full: true });
     if (live !== l) return;
     const text = withoutStatusLine(s.lines).join("\n");
-    if (l.screen.textContent !== text) l.screen.textContent = text;
+    if (l.screen.textContent !== text) {
+      l.screen.textContent = text;
+      // A held agent's screen that changed may ask something else now.
+      if (s.state === "blocked" || prompts.open.get(l.project.id)?.some((x) => x.agent === l.cook)) void rereadPrompts(l.project);
+    }
     restoreScroll(l);
     if (l.lastState !== null && l.lastState !== s.state) {
       // Started or finished a ticket: pick up what it's on now.
@@ -356,6 +377,7 @@ function typeBox(p: Project, cook: string, who: string): HTMLElement {
         const t = await call<Typed>("agent_type", { id: p.id, cook, text: line });
         // Typed either way: the line is in the agent's box, so don't offer it again.
         input.value = "";
+        if (t.detail && isKitchenText(t.detail)) logLeftOut(call, t.kind ?? "failed", t.detail);
         const o = typedOutcome(who, t);
         pend(o.retry ? line : "", o.text);
       } catch (e) {

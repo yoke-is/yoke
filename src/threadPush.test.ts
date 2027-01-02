@@ -186,3 +186,34 @@ it("holds back only what the running read of the tasks can't settle, however bus
   expect(unsettled()).toEqual([]);
   expect(chat.beadReadPending.has("p")).toBe(false);
 });
+
+it("takes in how handoffs stand from each read of the thread, and a reply as it is written", async () => {
+  let stage = "sent";
+  const line = () => [{ id: "m1", stage, to: "sous", ask: false }];
+  app.call.mockImplementation(async (cmd: string, args: { since?: number }) => {
+    if (cmd === "chat_history" || cmd === "chat_poll") return { ...read(args.since), handoffs: line() };
+    throw { message: cmd };
+  });
+  file.push({ type: "sent", id: "m1", at: Date.now(), text: "Why is it slow?", to: "p", label: "Dragon" } as ChatEvent);
+  const { saved, startPolling } = await opened();
+  const { handoffOf, beingWritten } = await import("./frontLine");
+  const stands = () => handoffOf("p", "m1")?.stage;
+  expect(stands()).toBe("sent");
+  stage = "picked_up";
+  saved();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(stands()).toBe("picked_up");
+  expect(app.render).toHaveBeenCalledWith(expect.objectContaining({ project: "p", saved: true }));
+  app.render.mockClear();
+  const writes = (text: string) => heard.get("front-line-text")!({ payload: { thread: "p", id: "m1", text } as never });
+  writes("Passing");
+  expect(app.render.mock.calls).toEqual([[expect.objectContaining({ project: "p", saved: true })]]);
+  // The same words again change nothing.
+  writes("Passing");
+  expect(app.render).toHaveBeenCalledTimes(1);
+  expect(beingWritten({ id: "m1", answered: false, replies: [] })).toBe("Passing");
+  stage = "findings_in";
+  startPolling();
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(stands()).toBe("findings_in");
+});

@@ -32,17 +32,30 @@ export function hostOnlyIds(events: readonly ChatEvent[]): Set<string> {
 const known = new WeakMap<readonly ChatEvent[], Set<string>>();
 function readHostOnly(events: readonly ChatEvent[]): Set<string> {
   const ids = new Set(events.flatMap((e) => (e.type === "sent" && ((e.author?.role ?? "host") === "host" ? readOnce(e, e.text, "imessage", (t) => t.includes("<!-- yoke:imessage ")) : e.author?.role === "notice" && e.text.startsWith("<!-- yoke:imessage undelivered -->")) ? [e.id] : [])));
-  if (ids.size) for (const e of events) if (e.type === "agent_chat" && e.reply_to && ids.has(e.reply_to)) ids.add(e.id);
+  if (ids.size) for (const e of events) if (ids.has(lineAbout(e) ?? "")) ids.add(e.id);
   return ids;
 }
+
+/** The id of the message that `e`, a line with an id of its own, is about: an agent's or Yoke's line
+ *  about one, or Yoke's note that one may not have arrived or couldn't be sent, or that what it asked for shipped (`about_message` in src-tauri/src/chat.rs). */
+export const lineAbout = (e: ChatEvent): string | undefined =>
+  e.type === "agent_chat" ? e.reply_to : e.type === "posted" ? /^(?:send-(?:unconfirmed|refused)-(.+)|shipped-([0-9A-Za-z]+)-.+)\.md$/.exec(e.file)?.slice(1).find(Boolean) : undefined;
 
 /** How many words in a row, the same as in a line only the host sees, make some words a copy of it. */
 const COPIED_WORDS = 5;
 /** A shorter line counts when all of it is there, if it has this many words. */
 const SHORT_LINE_WORDS = 3;
-/** In lower case, without punctuation. Scripts that don't space words apart count each character. */
+/** Without punctuation. Scripts that don't space words apart count each character. */
 const wordsOf = (text: string): string[] =>
-  text.toLowerCase().match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]|[\p{L}\p{N}]+/gu) ?? [];
+  text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]|[\p{L}\p{N}]+/gu) ?? [];
+/** The words of `text` in lower case, as written and in one form: no unseen characters, a Turkish İ or ı as
+ *  a plain i, and each accent joined to its letter. As written too, since in Persian or Khmer an unseen
+ *  character can be what parts two words. */
+function readingsOf(text: string): string[][] {
+  const written = text.toLowerCase();
+  const one = written.replace(/\p{Default_Ignorable_Code_Point}+/gu, "").replace(/i\u0307|ı/g, "i").normalize();
+  return (one === written ? [written] : [written, one]).map(wordsOf);
+}
 const runsOf = (words: string[]): string[] => words.slice(COPIED_WORDS - 1).map((_, i) => words.slice(i, i + COPIED_WORDS).join(" "));
 
 /** Whether `said` repeats words of a line in `events` that only the host sees, or of an answer to
@@ -51,13 +64,14 @@ const runsOf = (words: string[]): string[] => words.slice(COPIED_WORDS - 1).map(
 export function repeatsHostOnly(events: readonly ChatEvent[], said: string): boolean {
   const ids = hostOnlyIds(events);
   if (!ids.size) return false;
-  const words = wordsOf(said);
-  const all = ` ${words.join(" ")} `;
-  const runs = new Set(runsOf(words));
+  const words = readingsOf(said);
+  const all = words.map((w) => ` ${w.join(" ")} `).join("\n");
+  const runs = new Set(words.flatMap(runsOf));
+  const spoken = new Set(words.flat());
   return events.some((e) => {
     if (!(e.type === "sent" || e.type === "reply" || (e.type === "agent_chat" && e.from.name !== "Yoke")) || !ids.has(e.id)) return false;
-    const line = wordsOf(withoutImessageMark(e.text).replace(/<!--[\s\S]*?-->/g, ""));
-    return line.length < COPIED_WORDS ? line.length >= SHORT_LINE_WORDS && all.includes(` ${line.join(" ")} `) : runsOf(line).some((r) => runs.has(r));
+    return readOnce(e, e.text, "words", (t) => readingsOf(withoutImessageMark(t).replace(/<!--[\s\S]*?-->/g, ""))).some((line) =>
+      line.length < COPIED_WORDS ? line.length >= SHORT_LINE_WORDS && all.includes(` ${line.join(" ")} `) : line.some((w, i) => spoken.has(w) && runs.has(line.slice(i, i + COPIED_WORDS).join(" "))));
   });
 }
 
