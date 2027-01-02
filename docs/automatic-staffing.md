@@ -16,7 +16,7 @@ How much free disk a task needs depends on whether it builds:
 - A task labelled `disk:light`, one that compiles no app or Rust code, needs 14 GiB.
 - A task without that label counts as a build, so one nobody labelled never starts on a disk that may be too full for it.
 
-An agent's claim, the idle check, the backlog drain and staffing's count of ready tasks all follow this. When only disk stops the tasks that are left, the claim says so ("No room: disk 15 GiB free, needs 20 GiB to build"), and Settings → Your Macs shows that Mac's disk line.
+An agent's claim, the idle check, the backlog drain and staffing's count of ready tasks all follow this. When only disk stops the tasks that are left, the claim says so ("No room: disk 15 GiB free, needs 20 GiB to build"), and Settings → Macs, under Agents and room on your Macs, shows that Mac's disk line.
 
 Only open, unassigned tasks without an open blocker count as ready. Epics, tasks with an open child task, deferred tasks, retro lessons and tasks labeled `needs-you`, `human-only`, `needs-access`, `risk:very-high`, `one-reading`, `discussion`, `yoke:idea`, `ticket` (a support ticket), `blocked` or `stalled` do not, since agents never take those on their own. An existing idle worker covers one ready task before Yoke adds another. When several projects on a Mac have work waiting, the next agent goes to the one you have been most active in, and between equally active ones to the longest queue. A quieter project goes next once it has been passed over three times for each other project waiting on that Mac, so the quieter ones together still get about every fourth place and none waits forever. Nothing running is stopped to make room, and no amount of activity adds an agent past the Mac's budget or room.
 
