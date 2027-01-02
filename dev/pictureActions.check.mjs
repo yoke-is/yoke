@@ -43,7 +43,7 @@ try {
   const msg = page.locator(".thread-panel .msg").filter({ hasText: "Five concepts for the landing page." }).last();
   const media = msg.locator(".message-media");
   await media.nth(4).waitFor();
-  await media.nth(0).scrollIntoViewIfNeeded();
+  // Hover scrolls too, and retries if a redraw replaces the picture while it is settling.
   await media.nth(0).hover();
   await page.waitForTimeout(250);
   await page.screenshot({ path: `${out}/picture-actions-${tag}.png` });
