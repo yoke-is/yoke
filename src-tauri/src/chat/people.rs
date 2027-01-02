@@ -197,7 +197,7 @@ pub(crate) fn context_for_agents(
         _ => {}
     }
     let names = |id: &str| match &quote {
-        Some(q) => q["id"] == id || q["source"] == format!("message|{id}"),
+        Some(q) => quotes(q, id),
         None => context.contains(id),
     };
     let hidden = match threads.load(thread) {
@@ -215,7 +215,36 @@ pub(crate) fn context_for_agents(
     }
     let mut quote = quote.unwrap_or_else(|| serde_json::json!({}));
     quote["text"] = WORDS_LEFT_OUT.into();
+    // Which of its pictures was picked goes with the words.
+    if let Some(quote) = quote.as_object_mut() {
+        quote.remove("image");
+        quote.remove("option");
+    }
     Some(format!("{QUOTE_START}{quote}{QUOTE_END}"))
+}
+
+/// Takes the words of the messages no agent was given out of `events`, a thread an agent is about to
+/// read with `author`'s message, by the rule of [`context_for_agents`]: only one the host chose to
+/// quote, in `context`, keeps them.
+pub(crate) fn leave_out_words_for_people(
+    events: &mut [Event],
+    context: Option<&str>,
+    author: &Author,
+) {
+    let chosen =
+        (context.and_then(quoted)).filter(|q| author.role == Role::Host && q["unchosen"] != true);
+    for e in events.iter_mut().filter(|e| given_to_no_agent(e)) {
+        if let Event::Sent { id, text, .. } = e {
+            if !chosen.as_ref().is_some_and(|q| quotes(q, id)) {
+                *text = WORDS_LEFT_OUT.into();
+            }
+        }
+    }
+}
+
+/// Whether `quote` is of message `id` itself.
+fn quotes(quote: &serde_json::Value, id: &str) -> bool {
+    quote["id"] == id || quote["source"] == format!("message|{id}")
 }
 
 /// Whether `context` leaves a message free to be for people: there is none, it quotes what a person
@@ -1111,6 +1140,7 @@ mod tests {
             "h1.a",
             &lee,
             Some(&context),
+            None,
             "Handed on.",
             "ok, go ahead",
             false,
@@ -1118,6 +1148,236 @@ mod tests {
         .unwrap();
         assert!(handed.contains(WORDS_LEFT_OUT) && !handed.contains("old bucket"));
         assert!(handed.contains("@Dana, @Lee. Mention them"), "{handed}");
+    }
+
+    /// An agent asked in a thread gets a file of what was said there.
+    #[test]
+    fn a_threads_file_leaves_out_the_words_no_agent_was_given() {
+        let s = shared();
+        let (b, id) = (&s.rig.bridge, &s.project.id);
+        let in_thread = |id: &str, text: &str, unchosen: bool| {
+            let mut q = serde_json::json!({"id": id, "source": format!("message|{id}"), "from": "X", "text": text, "thread": true});
+            if unchosen {
+                q["unchosen"] = true.into();
+            }
+            quoted_as(q)
+        };
+        let ours = "@Lee please delete the old bucket ![key](data:image/png;base64,YQ==)";
+        let first = (s.threads)
+            .post_to_people(b, &s.project, ours, None, &guest(), Some("w1".into()))
+            .unwrap();
+        assert!(given_to_no_agent(&first));
+        let said = "the old bucket is gone";
+        let under = in_thread("w1", ours, true);
+        (s.threads)
+            .post_to_people(
+                b,
+                &s.project,
+                &format!("@Lee {said}"),
+                Some(&under),
+                &guest(),
+                Some("w2".into()),
+            )
+            .unwrap();
+        let lee = Author::guest("m2", "Lee Wong");
+        // What the agent reads: its ticket, and the file the ticket names.
+        let read = |author: &Author, context: &str| {
+            let before = s.rig.calls().len();
+            send(&s, author, "ok, go ahead", Some(context));
+            let calls = s.rig.calls().split_off(before);
+            let ticket = calls.into_iter().find(|c| c[0] == "ticket").unwrap();
+            let who = match author.role {
+                Role::Host => "host".to_string(),
+                _ => {
+                    use sha2::Digest;
+                    format!("guest-{:x}", sha2::Sha256::digest(author.id.as_bytes()))
+                }
+            };
+            let files = s.rig.dir.path().join(".yoke/thread-context").join(id);
+            let file = std::fs::read_to_string(files.join(&who).join("w1.json"))
+                .unwrap_or_else(|e| panic!("{who}: {e}"));
+            (ticket.join(" "), file)
+        };
+        let mut picture: serde_json::Value =
+            quoted(&in_thread("w1", "[Image 1: key]", false)).unwrap();
+        picture["image"] = 1.into();
+        for (author, context) in [
+            (&Author::default(), under.clone()),
+            (&lee, under.clone()),
+            (&lee, in_thread("w1", ours, false)),
+            (&lee, in_thread("w2", said, false)),
+            (&lee, quoted_as(picture)),
+        ] {
+            let (ticket, file) = read(author, &context);
+            for words in [&ticket, &file] {
+                assert!(
+                    !words.contains("old bucket") && !words.contains("key]"),
+                    "{words}"
+                );
+            }
+            assert!(ticket.contains(WORDS_LEFT_OUT), "{ticket}");
+            // Both messages are still there, so the agent knows that something was said.
+            assert_eq!(file.matches(r#""text":"(Yoke left"#).count(), 2, "{file}");
+        }
+        // The owner picked one of them: that one shows, and the other still doesn't.
+        let (ticket, file) = read(&Author::default(), &in_thread("w2", said, false));
+        assert!(
+            ticket.contains(said) && file.contains(said),
+            "{ticket}{file}"
+        );
+        assert!(!file.contains("delete the old bucket"), "{file}");
+        // The front desk and a helper it hands on to have the same file.
+        let e = send(&s, &lee, "ok, go ahead", Some(&under));
+        let desk = front_desk::desk_prompt(b, id, &s.project, &e).unwrap();
+        assert!(
+            desk.contains(WORDS_LEFT_OUT) && !desk.contains("old bucket"),
+            "{desk}"
+        );
+    }
+
+    #[test]
+    fn a_threads_file_holds_only_what_its_writer_may_read_once_a_private_channel_opens() {
+        let s = shared();
+        let (b, id) = (&s.rig.bridge, &s.project.id);
+        let dir = b.store().dir();
+        let dana = Some(vec!["m1".to_string()]);
+        let (c, _) = crate::channels::add(dir, id, "Plans", None, dana, "Pat").unwrap();
+        crate::channels::place(dir, id, "s1", &c.id).unwrap();
+        let under = quoted_as(serde_json::json!({
+            "id": "s1", "source": "message|s1", "from": "Pat", "text": "x", "thread": true
+        }));
+        let line = |v: serde_json::Value| -> Event { serde_json::from_value(v).unwrap() };
+        let sent = |id: &str, at: u64, text: &str, context: Option<&str>| {
+            line(
+                serde_json::json!({"type": "sent", "id": id, "at": at, "text": text, "to": "p", "label": "AD", "context": context}),
+            )
+        };
+        let answer = |id: &str, at: u64, text: &str| {
+            line(
+                serde_json::json!({"type": "reply", "id": id, "at": at, "file": format!("{at}.md"), "seq": null, "is_final": true, "text": text}),
+            )
+        };
+        let early = [
+            sent("s1", 1, "The early plan", None),
+            answer("s1", 2, "An early answer"),
+        ];
+        s.threads.add_from_server(id, &early).unwrap();
+        crate::channels::set_people(dir, id, &c.id, None, "Pat").unwrap();
+        for m in ["s2", "next"] {
+            crate::channels::place(dir, id, m, &c.id).unwrap();
+        }
+        let late = [
+            answer("s1", 3, "A late answer"),
+            sent("s2", 4, "Open to everyone", Some(&under)),
+            answer("s2", 5, "An open answer"),
+        ];
+        s.threads.add_from_server(id, &late).unwrap();
+        let selected = quoted_as(serde_json::json!({
+            "id": "s2", "source": "message|s2", "from": "Pat", "text": "Open to everyone", "thread": true
+        }));
+        let read = |author: &Author, folder: &str, root: &str| {
+            b.thread_context_for_ticket(
+                &s.project,
+                id,
+                "next",
+                Some(&selected),
+                author,
+                &s.threads,
+            )
+            .unwrap()
+            .unwrap();
+            let files = s.rig.dir.path().join(".yoke/thread-context").join(id);
+            let file = std::fs::read(files.join(folder).join(format!("{root}.json"))).unwrap();
+            let file: serde_json::Value = serde_json::from_slice(&file).unwrap();
+            let rows = file["messages"].as_array().unwrap().clone();
+            (rows.iter().map(|r| r["text"].as_str().unwrap().to_string())).collect::<Vec<_>>()
+        };
+        let folder = |id: &str| {
+            use sha2::Digest;
+            format!("guest-{:x}", sha2::Sha256::digest(id.as_bytes()))
+        };
+        let all = [
+            "The early plan",
+            "An early answer",
+            "A late answer",
+            "Open to everyone",
+            "An open answer",
+        ];
+        assert_eq!(read(&Author::default(), "host", "s1"), all);
+        assert_eq!(read(&guest(), &folder("m1"), "s1"), all);
+        // Lee was never in it while it was private: an answer to what was said then isn't theirs either.
+        let lee = Author::guest("m2", "Lee Wong");
+        assert_eq!(
+            read(&lee, &folder("m2"), "s2"),
+            ["Open to everyone", "An open answer"]
+        );
+    }
+
+    #[test]
+    fn the_host_can_write_under_an_answer_only_their_window_shows() {
+        let s = shared();
+        let (b, id) = (&s.rig.bridge, &s.project.id);
+        let dir = b.store().dir();
+        let dana = Some(vec!["m1".to_string()]);
+        let (c, _) = crate::channels::add(dir, id, "Plans", None, dana, "Pat").unwrap();
+        // Written in private, and with two such times nothing kept which.
+        for people in [None, Some(vec!["m2".to_string()])] {
+            crate::channels::set_people(dir, id, &c.id, people, "Pat").unwrap();
+        }
+        let m = crate::channels::place_held(dir, id, Some(&c.id), true, None);
+        let m = m.unwrap().unwrap();
+        crate::channels::place(dir, id, "next", &c.id).unwrap();
+        let view = crate::channels::view(dir, id).unwrap();
+        assert!(view.host_only.contains_key(&m));
+        let at = crate::chat::now_ms() + 60_000;
+        let line = |v: serde_json::Value| -> Event { serde_json::from_value(v).unwrap() };
+        let events = [
+            line(
+                serde_json::json!({"type": "sent", "id": m, "at": 1, "text": "The plan?", "to": "p", "label": "AD"}),
+            ),
+            line(
+                serde_json::json!({"type": "reply", "id": m, "at": at, "file": "r.md", "seq": null, "is_final": true, "text": "Only for the host"}),
+            ),
+            line(
+                serde_json::json!({"type": "bot", "id": m, "at": at, "from": "AP", "alias": "AP", "role": "bot", "text": "Hi\n![chart](data:image/png;base64,YQ==)"}),
+            ),
+        ];
+        s.threads.add_from_server(id, &events).unwrap();
+        let context = |source: String, text: &str| {
+            quoted_as(serde_json::json!({
+                "id": m, "source": source, "from": "AD", "text": text, "thread": true, "unchosen": true
+            }))
+        };
+        let file = |context: &str| {
+            b.thread_context_for_ticket(
+                &s.project,
+                id,
+                "next",
+                Some(context),
+                &Author::default(),
+                &s.threads,
+            )
+            .unwrap()
+        };
+        // Sent with its ordinary quote, and no file.
+        let answer = context(format!("reply|{m}|r.md"), "Only for the host");
+        assert!(file(&answer).is_none());
+        // The window's copy has the picture by reference, and its source is made from that.
+        let window = s.threads.history(id).unwrap();
+        let shown = (window.iter().find_map(|e| match e {
+            Event::Bot { text, .. } => Some(text.clone()),
+            _ => None,
+        }))
+        .unwrap();
+        assert!(!shown.contains("data:image"));
+        let hash = shown.encode_utf16().fold(2_166_136_261u32, |h, c| {
+            (h ^ u32::from(c)).wrapping_mul(16_777_619)
+        });
+        let len = shown.encode_utf16().count();
+        let bot = context(format!("bot|{m}|{at}|\"AP\"|{len}:{hash}"), "Hi");
+        assert!(file(&bot).is_none());
+        // Under the message itself there is a file, without them.
+        assert!(file(&context(format!("message|{m}"), "The plan?")).is_some());
     }
 
     #[test]

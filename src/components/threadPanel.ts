@@ -139,7 +139,8 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   const now = rows(d.list).filter((m) => !m.classList.contains("progress"));
   if (known) d.unseen.push(...now.filter((m) => !known.has(idOf(m)) && !m.classList.contains("me")).map(idOf));
   d.known = new Set(now.map(idOf));
-  mount(d.box, [composer(p, open.root)]);
+  // Opened with the keyboard for the thread itself, the box doesn't take it.
+  mount(d.box, [composer(p, open.root, !open.focus)]);
   redrawListen(d.list);
   // Once the panel is on the page.
   queueMicrotask(() => watchMentions());

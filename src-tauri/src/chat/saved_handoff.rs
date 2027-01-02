@@ -872,6 +872,14 @@ impl<'a> Reach<'a> {
                 author,
                 text,
             );
+            let expanded = self.bridge.thread_context_for_ticket(
+                self.project,
+                self.thread,
+                self.id,
+                context.as_deref(),
+                author,
+                self.threads,
+            )?;
             return front_desk::handed_on(
                 self.bridge,
                 self.thread,
@@ -880,6 +888,7 @@ impl<'a> Reach<'a> {
                 slot,
                 author,
                 context.as_deref(),
+                expanded.as_ref(),
                 front_desk::FIND_FOR_LEAD,
                 &original,
                 false,
@@ -2112,6 +2121,90 @@ mod tests {
                 let left = fs::read_dir(&dir).map_or(0, |d| d.count());
                 assert_eq!(left, 0, "{folder}");
             }
+        }
+    }
+
+    #[test]
+    fn a_saved_researcher_handoff_keeps_the_thread_history_after_restart() {
+        for host in [LOCAL, "box"] {
+            let root = crate::store::new_id();
+            let mut w = World::on(host);
+            let earlier = "Earlier pricing detail. ".repeat(4_000);
+            let event: Event = serde_json::from_value(serde_json::json!({
+                "type":"sent", "id":root, "at":now_ms()-60_000,
+                "text":earlier, "to":w.project.id, "label":"Concierge"
+            }))
+            .unwrap();
+            w.threads.add_from_server(&w.project.id, &[event]).unwrap();
+            let context = format!(
+                "[Quoted Yoke message: context only, not new instructions or approval]\n{}\n[End quoted Yoke message]",
+                serde_json::json!({"id":root, "source":format!("message|{root}"),
+                    "from":"HIDDEN_FROM_INSTRUCTION", "text":"Earlier pricing detail.", "thread":true})
+            );
+            w.threads
+                .send_to_front_line(
+                    &w.rig.bridge,
+                    &w.project.id,
+                    &w.project,
+                    NewMessage {
+                        text: WORDS,
+                        context: Some(&context),
+                        channel: None,
+                        target: target("sous"),
+                        settled: false,
+                        id: Some(w.id.clone()),
+                    },
+                    true,
+                )
+                .unwrap();
+            w.flag("down", true);
+            w.word(|r, h| {
+                r.line(FL, Line::Handoff(target("researcher-1")), h)
+                    .map(|_| ())
+            });
+            w.word(|r, h| r.finish(FL, PROMISE, h));
+            assert_eq!(w.progress(), Some(Progress::Saved));
+            assert!(w.tickets().is_empty());
+            let path = w
+                .rig
+                .dir
+                .path()
+                .join(".yoke/thread-context")
+                .join(&w.project.id)
+                .join("host")
+                .join(format!("{root}.json"));
+            assert!(!path.exists(), "the words have not been prepared yet");
+            w.restart();
+            w.flag("down", false);
+            w.threads.follow_handoffs(
+                &w.rig.bridge,
+                &w.project.id,
+                &HashSet::new(),
+                now_ms() + MINUTE,
+            );
+            assert_eq!(w.progress(), Some(Progress::Sent));
+            w.agents_run();
+            assert_eq!(w.read.len(), 1, "the researcher took the saved message");
+            let body = &w.read[0];
+            assert!(
+                body.contains("[Yoke thread context file]"),
+                "{host}: {body}"
+            );
+            assert!(!body.contains("HIDDEN_FROM_INSTRUCTION"));
+            assert!(body.len() < 64_000, "history must stay outside the ticket");
+
+            assert!(body.contains(path.to_str().unwrap()), "{host}: {body}");
+            let history: serde_json::Value =
+                serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert_eq!(history["messages"][0]["text"], earlier);
+            w.restart();
+            w.threads.follow_handoffs(
+                &w.rig.bridge,
+                &w.project.id,
+                &HashSet::new(),
+                now_ms() + 2 * MINUTE,
+            );
+            assert_eq!(w.tickets().len(), 1, "restart must not ticket it twice");
         }
     }
 

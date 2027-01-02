@@ -240,7 +240,7 @@ function greyed(why: string, name = why, above: HTMLElement | null = null): HTML
 }
 
 /** `place`: the thread to write in. The one box moves to the open thread, so the channel says so. */
-export function composer(p: Project, place = ""): HTMLElement {
+export function composer(p: Project, place = "", caret = true): HTMLElement {
   const joined = isGuestIn(p.id) ? joinedIn(p.id) : undefined;
   const ended = joined && shutOutWhy(joined);
   if (ended) return greyed(callOwner(ended, p.id));
@@ -257,6 +257,10 @@ export function composer(p: Project, place = ""): HTMLElement {
   }
   built ??= build();
   const moved = shown?.id !== p.id || shownPlace !== place;
+  if (moved && place && caret) {
+    aim = { project: p.id, at: Infinity, place };
+    queueMicrotask(() => { if (built) aimBox(built); });
+  }
   shown = p;
   shownPlace = place;
   if (moved) movedOn();
@@ -727,15 +731,16 @@ export function replyTo(p: Project, ref: ReplyReference, channel = currentChanne
   else aim = null;
 }
 
-/** Where the caret goes once the composer is writing to that project. Used once: by
- *  `referTo` itself, or by the switch under way, whichever project that lands on. */
-let aim: { project: string; at: number } | null = null;
+/** Where the caret goes once the composer has moved. A thread target keeps a delayed move from
+ *  focusing the channel's box after the thread was closed. */
+let aim: { project: string; at: number; place?: string } | null = null;
 function aimBox(b: Built) {
   if (!aim || switching) return;
   const a = aim;
   aim = null;
   if (current?.id !== a.project || !b.text.isConnected) return;
-  b.text.focus();
+  if (a.place !== undefined && placeOf(a.project) !== a.place) return;
+  b.text.focus({ preventScroll: true });
   const at = Math.min(a.at, b.text.value.length);
   b.text.setSelectionRange(at, at);
 }
@@ -1020,7 +1025,7 @@ function build(): Built {
       const messageId = retry?.same === same && !takenBack && Date.now() - retry.at < RETRY_MS ? retry.id : newMessageId();
       try {
         const sketches = outgoing.sent.flatMap((f) => f.path !== undefined && f.sketch ? [f.sketch] : []);
-        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches, true, messageId, !!place);
+        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply, !!place) : undefined, true, text, sketches, true, messageId, !!place);
       } catch (error) {
         failed = { error };
       }

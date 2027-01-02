@@ -202,6 +202,7 @@ pub mod team;
 pub mod terminal;
 #[cfg(test)]
 mod test_git;
+mod thread_context;
 mod tracker_upkeep;
 mod transcripts;
 pub mod unblock_replacement;

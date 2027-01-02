@@ -26,6 +26,8 @@ pub struct Scope {
     /// The block that goes ahead of a person's words, such as what they selected. Kept apart from
     /// them, as words that start with "@help" ask for the Help brief.
     pub context: Option<String>,
+    /// Trusted thread-history file instructions, kept out of quote redaction so the path works.
+    pub(crate) delivery_hint: Option<String>,
     /// Other projects with their own kitchen on the same machine, for a sous that
     /// hands work on (the concierge's). Empty for every other project.
     pub peers: Vec<Peer>,
@@ -877,6 +879,7 @@ fn scope(id: &str) -> Scope {
         people: Vec::new(),
         helper_reply: None,
         context: None,
+        delivery_hint: None,
         peers: Vec::new(),
         plow: None,
         improving: false,
@@ -1210,6 +1213,10 @@ pub fn render_with_risks(
     );
     // The stored chat keeps image bytes; the shell ticket uses the readable attachment paths.
     let agent_text = crate::chat::text_only(text);
+    let agent_text = match &project.delivery_hint {
+        Some(hint) => format!("{hint}\n\n{agent_text}"),
+        None => agent_text,
+    };
     format!("{head}{}{tail}", agent_text.trim_end())
 }
 
@@ -1225,6 +1232,22 @@ pub fn with_context(context: Option<&str>, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trusted_thread_file_hint_preserves_its_path_and_help_detection() {
+        let path = "/var/folders/tt/ps235r_n1sx122g582wbxzf80000gn/T/.tmpauvOF5/.yoke/thread-context/history.json";
+        let mut scope = scope("P");
+        scope.context = Some("[Selected in Yoke]\nx".into());
+        scope.delivery_hint = Some(format!("Read this thread file: {path}"));
+        let body = render_with("01J", &scope, &host("Pat"), "", "@help explain this", 0);
+        assert!(body.contains(HELP), "{body}");
+        assert!(
+            body.contains(&format!(
+                "Read this thread file: {path}\n\n[Selected in Yoke]\nx\n\n@help explain this"
+            )),
+            "{body}"
+        );
+    }
 
     #[test]
     fn current_risk_definitions_are_included_without_expanding_their_text() {

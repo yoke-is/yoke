@@ -1,10 +1,19 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { ProjectApi, ServerProject, relayHost, type Listed } from './project';
+import { encodeReply } from '../replyLogic';
 
 const RELAY = 'https://yoke.is', ME = 'user_me';
 const listed: Listed = { project: 'p'.repeat(32), name: 'Garden', role: 'collaborator', admitted: true, host: 'Hana' };
 const message = (seq: number, channel: string, text: string, more: object = {}, agent?: string, by = 'user_hana') =>
   ({ seq, at: seq, by, kind: 'message', ref: channel, ...(agent && { agent }), data: { id: `m${seq}`, text, ...more } });
+
+it('keeps an unsupported thread-context request out of the server message text', async () => {
+  const f = fixture();
+  await f.start();
+  const context = encodeReply({ id: 'm1', source: 'message|m1', from: 'Hana', text: 'Original' }, true);
+  await expect(f.p.send('Next', context)).rejects.toThrow(/write in the channel/i);
+  expect(f.writes).toEqual([]);
+});
 
 /** A project over a stand-in server: what each GET answers, every write sent, and its sockets. */
 function fixture(over: Partial<Listed> = {}) {

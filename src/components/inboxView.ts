@@ -1,4 +1,5 @@
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
+import { requestContext } from "../replyLogic";
 import { conciergeName } from "../agentLogic";
 import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
 import { button, focusKeyed, h } from "../dom";
@@ -514,6 +515,7 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
       const why = requestErrors.get(key);
       const step = hireNote(x.held);
       const since = heldSince(x.held);
+      const context = x.held.context ? requestContext(x.held.context) : null;
       return h(
         "li",
         { class: "inbox-request" },
@@ -521,7 +523,7 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
         priorityIcon(null),
         h("span", { class: "inbox-project" }, x.project.name),
         h("span", { class: "inbox-who" }, `${x.who} → ${to}`),
-        h("span", { class: "inbox-request-text" }, ...(x.held.hire ? [`${x.held.text}. It would run on your Mac and your agent login.`] : x.held.offer ? [`${x.held.text}. It runs on their Mac, on their login.`] : heldWords(x.held.text, x.project.id, `inbox ${key}`)), x.held.context ? h("pre", { class: "room-context" }, x.held.context) : null),
+        h("span", { class: "inbox-request-text" }, ...(x.held.hire ? [`${x.held.text}. It would run on your Mac and your agent login.`] : x.held.offer ? [`${x.held.text}. It runs on their Mac, on their login.`] : heldWords(x.held.text, x.project.id, `inbox ${key}`)), context ? h("pre", { class: `room-context${context.thread ? " thread-context" : ""}`, ...(context.thread ? { tabindex: "0" } : {}) }, context.text) : null),
         h("span", { class: "inbox-request-actions" }, since && waits ? h("span", { class: "inbox-held-since muted", "data-held-at": String(x.held.held_at) }, since) : null, x.admitted ? null : h("span", { class: "muted" }, "Admit them first, in Share. "), waits ? approve : null, hireStep(x.held) === "starting" ? null : deny),
         step ? h("p", { class: "inbox-hire-note", role: "status" }, step) : null,
         why ? h("p", { class: "room-note", role: "alert" }, why) : x.held.capped ? h("p", { class: "room-note inbox-held-capped" }, x.held.capped) : null,
