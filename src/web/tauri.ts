@@ -266,7 +266,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     return !!saved && saved.join_id !== left?.join_id;
   }
   /** The relay takes out someone still waiting, or let in to a project on the server. For one let in to
-   *  a project on its owner's Mac it changes nothing. */
+   *  a project on its owner's Mac it only ends their request to get back in. */
   async function notifyLeave(person: string, record: RoomRecord, sending: () => void) {
     const { relay, room, member } = record;
     const membership = record.membership;

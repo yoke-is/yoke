@@ -9634,8 +9634,9 @@ async fn room_invite_email(
     .map_err(|e| unsent_refusal(s.is_stopped(), "room_invite_email", e))
 }
 
-/// Answer someone's request to join project `id` from a shared item: `admit` has the relay email
-/// them a single-use Viewer invite that lets them in once they use it (one that doesn't go is
+/// Answer someone's request to join project `id` from a shared item, or to get back in: `admit` has
+/// the relay email them a single-use invite: a Viewer's, which lets them in once they use it, or in
+/// the role they had, with which they wait for the host's Admit again (one that doesn't go is
 /// withdrawn, the request stays open, and the error says so); `dismiss`, `reopen`, or `uninvite`
 /// to undo Admit.
 #[tauri::command]

@@ -88,6 +88,8 @@ export interface JoinRequest {
   status: "open" | "invited";
   /** The host removed them before. */
   returning?: boolean;
+  /** They're in the project already, and asked to get back in from a Mac that can't open it. */
+  back?: boolean;
   /** The shared item they asked from, when this Mac has its link. */
   item?: { kind: "message" | "task" | "epic"; id: string } | null;
 }
@@ -372,11 +374,33 @@ const act = (p: Project, act: string, args: Record<string, unknown> = {}) =>
 /** Requests the host just dismissed, by project, for the note's Undo until the next answer. */
 const dismissed = new Map<string, JoinRequest>();
 
+/** The role Admit's invite gives: a Viewer's, or for someone asking to get back in, the one they have. */
+const requestRole = (p: Project, x: JoinRequest): RoomRole =>
+  (x.back && rooms.get(p.id)?.members.find((m) => m.id === x.member)?.role) || "viewer";
+
+/** That role as the host reads it: "a Viewer". */
+function requestAs(p: Project, x: JoinRequest): string {
+  const role = roleLabel(requestRole(p, x));
+  return `${/^[AEIOU]/.test(role) ? "an" : "a"} ${role}`;
+}
+
+/** Admit's invite: "a Viewer invite". */
+const requestInvite = (p: Project, x: JoinRequest) => `${requestAs(p, x)} invite`;
+
+/** What using that invite does: only a Viewer's lets someone in by itself (`admit_requester` in
+ *  src-tauri/src/room.rs). */
+const lettingIn = (p: Project, x: JoinRequest) =>
+  x.returning || requestRole(p, x) !== "viewer" ? "once they use it they wait for your Admit again" : "they're let in when they use it";
+
+/** What someone asked for: "asked to join". */
+const requestAsk = (x: JoinRequest) => (x.back ? "asked to get back in" : "asked to join");
+const requestName = (x: JoinRequest) => `request to ${x.back ? "get back in" : "join"}`;
+
 /** Admit, Dismiss, or undo either, on `x`'s request to join `p`. */
 const answer = (p: Project, x: JoinRequest, act: "admit" | "dismiss" | "reopen" | "uninvite") =>
   runSignedIn(p, () => whileInviting(p.id, async () => {
     dismissed.delete(p.id);
-    await call("room_join_request", { id: p.id, member: x.member, act, name: p.name }).catch(orCopyLink({ email: x.email, role: "viewer" }));
+    await call("room_join_request", { id: p.id, member: x.member, act, name: p.name }).catch(orCopyLink({ email: x.email, role: requestRole(p, x) }));
     if (act === "dismiss") dismissed.set(p.id, x);
     if (act === "admit") {
       used("person_invited");
@@ -398,8 +422,8 @@ function requestRows(p: Project, r: RoomView): HTMLElement[] {
       x.returning ? h("span", { class: "share-person-role", title: "You removed them before" }, "Removed before") : null,
       ...(x.status === "open"
         ? [
-            tag(button(`Admit ${spelled(x.name)}`, () => answer(p, x, "admit"), "link"), `Send ${spelled(x.name)} a Viewer invite; they're let in when they use it`),
-            tag(button("Dismiss", () => answer(p, x, "dismiss"), "link"), `Dismiss ${spelled(x.name)}'s request to join`),
+            tag(button(`Admit ${spelled(x.name)}`, () => answer(p, x, "admit"), "link"), `Send ${spelled(x.name)} ${requestInvite(p, x)}; ${lettingIn(p, x)}`),
+            tag(button("Dismiss", () => answer(p, x, "dismiss"), "link"), `Dismiss ${spelled(x.name)}'s ${requestName(x)}`),
           ]
         : [
             h("span", { class: "share-person-role" }, "Invite sent"),
@@ -411,6 +435,7 @@ function requestRows(p: Project, r: RoomView): HTMLElement[] {
 
 /** Where someone asked to join from: the shared item, by its kind and id. */
 function requestFrom(x: JoinRequest): string {
+  if (x.back) return "Asked to get back in";
   if (!x.item) return "Asked from a shared link";
   if (x.item.kind === "message") return threadLinked(x.item.id) === null ? `Asked from msg-${x.item.id}` : "Asked from a thread's link";
   return `Asked from ${beadLabel(x.item.id, x.item.kind === "epic")}`;
@@ -1283,7 +1308,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
 function dismissedNote(p: Project): HTMLElement | null {
   const x = dismissed.get(p.id);
   if (!x) return null;
-  return h("div", { class: "room-note" }, `Dismissed ${spelled(x.name)}'s request to join. `, button("Undo", () => answer(p, x, "reopen"), "link"));
+  return h("div", { class: "room-note" }, `Dismissed ${spelled(x.name)}'s ${requestName(x)}. `, button("Undo", () => answer(p, x, "reopen"), "link"));
 }
 
 /** When each project's header last tried to read its room and failed. */
@@ -1325,26 +1350,27 @@ export function waitingToJoin(p: Project): Member[] {
   return r?.members.filter((m) => !m.admitted) ?? [];
 }
 
-/** Who asked to join `p` from a shared item and waits on the host's answer. */
+/** Who asked to join `p` from a shared item, or to get back in, and waits on the host's answer. */
 export function askingToJoin(p: Project): string[] {
   if (isGuestIn(p.id)) return [];
   return (rooms.get(p.id)?.requests ?? []).filter((x) => x.status === "open").map((x) => spelled(x.name));
 }
 
 /** One card at the end of the host's chat for each person waiting to join, with the Share dialog's
- *  actions, and for each open request to join from a shared item, with Admit and Dismiss. */
+ *  actions, and for each open request to join from a shared item or to get back in, with Admit and
+ *  Dismiss. */
 export function waitingCards(p: Project): HTMLElement[] {
   const asks = (isGuestIn(p.id) ? [] : (rooms.get(p.id)?.requests ?? [])).filter((x) => x.status === "open").map((x) =>
     h(
       "section",
-      { class: "agent-prompt", "aria-label": `${spelled(x.name)} asked to join` },
-      h("h3", {}, memberAvatar(initials(x.name), x.name, photoAt(x.photo), null), `${spelled(x.name)} asked to join`),
-      h("p", { class: "question" }, `${x.email}. ${requestFrom(x)}. Admit sends them a Viewer invite. ${x.returning ? "You removed them before, so once they use it they wait for your Admit again." : "They're let in when they use it."}`),
+      { class: "agent-prompt", "aria-label": `${spelled(x.name)} ${requestAsk(x)}` },
+      h("h3", {}, memberAvatar(initials(x.name), x.name, photoAt(x.photo), null), `${spelled(x.name)} ${requestAsk(x)}`),
+      h("p", { class: "question" }, `${x.email}. ${x.back ? "They're in this project already, but the Mac they're on can't open it" : requestFrom(x)}. Admit sends them ${requestInvite(p, x)}. ${x.returning ? `You removed them before, so ${lettingIn(p, x)}.` : requestRole(p, x) === "viewer" ? "They're let in when they use it." : `They're ${requestAs(p, x)}, so ${lettingIn(p, x)}.`}`),
       h(
         "div",
         { class: "options" },
-        withContext(button(`Admit ${spelled(x.name)}`, () => answer(p, x, "admit"), "btn primary"), controlContext(`Send ${spelled(x.name)} a Viewer invite to ${p.name}`, p)),
-        withContext(button("Dismiss", () => answer(p, x, "dismiss"), "btn"), controlContext(`Dismiss ${spelled(x.name)}'s request to join ${p.name}`, p)),
+        withContext(button(`Admit ${spelled(x.name)}`, () => answer(p, x, "admit"), "btn primary"), controlContext(`Send ${spelled(x.name)} ${requestInvite(p, x)} to ${p.name}`, p)),
+        withContext(button("Dismiss", () => answer(p, x, "dismiss"), "btn"), controlContext(`Dismiss ${spelled(x.name)}'s ${requestName(x)}${x.back ? " to" : ""} ${p.name}`, p)),
       ),
     ),
   );
