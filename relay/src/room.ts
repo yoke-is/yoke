@@ -15,7 +15,7 @@ import { domainAt, invitedAt } from "./projects";
 import { DOMAINS_MAX, sharingDomain } from "./emailDomain";
 import { countRoom, countsHours, type HourEnv } from "./hourCounts";
 import { webAppForRelay } from "./join";
-import { changeStream, createStream, endAllStreams, endStream, listStreams, type StreamAnswer } from "./streams";
+import { anyStream, changeStream, createStream, endAllStreams, endStream, listStreams, type StreamAnswer } from "./streams";
 import { readCallAsk } from "../../src/callFormats";
 import { CallServer, type CallServerEnv } from "./callServer";
 import { Calls, canOf } from "./calls";
@@ -248,6 +248,9 @@ type AddressInvite = { address: string; id: string; role: RoomRole; created: num
  *  at the domain's role. A member let in this way has it in `members.domain`. */
 const DOMAINS_TABLE = "CREATE TABLE IF NOT EXISTS domains (domain TEXT PRIMARY KEY, role TEXT NOT NULL, created INTEGER NOT NULL, by TEXT NOT NULL)";
 type SharingDomain = { domain: string; role: RoomRole; created: number };
+
+/** Why a project can't get a new Owner. `domain`: the first it is open to. */
+export type CantTransfer = { error: "not_browser_made" | "has_links" } | { error: "open_domain"; domain: string };
 
 /** A project as someone in it, or waiting for Admit, sees it in their list. `onServer: false`: the
  *  project is still kept on its creator's Mac, so it can't open from the server yet. */
@@ -1808,10 +1811,34 @@ export class Room extends DurableObject<RoomEnv> {
    *  marks the room whenever it connects (every version that can move a project does), and the tasks it
    *  brings keep their tracker's ids, never this log's `t-` and ten hex digits. */
   private openBrowserMade() {
-    if (!this.meta("tasks_on_server") || this.meta("guest_scope") || this.meta("kind") !== "project" || this.meta("shares_closed")) return;
-    if (this.meta("host_app") || this.meta("registry")) return;
-    if (this.sql.exec("SELECT 1 FROM tasks WHERE substr(id, 1, 2) != 't-' OR length(id) != 12 OR substr(id, 3) GLOB '*[^0-9a-f]*' LIMIT 1").toArray().length) return;
-    this.setMeta("guest_scope", "project");
+    if (!this.meta("guest_scope") && this.browserMade()) this.setMeta("guest_scope", "project");
+  }
+
+  /** Whether the project is on the server and no Mac ever hosted it, by what a Mac would have left here. */
+  private browserMade(): boolean {
+    if (!this.meta("tasks_on_server") || this.meta("kind") !== "project" || this.meta("shares_closed")) return false;
+    if (this.meta("host_app") || this.meta("registry")) return false;
+    return !this.any("tasks WHERE substr(id, 1, 2) != 't-' OR length(id) != 12 OR substr(id, 3) GLOB '*[^0-9a-f]*'");
+  }
+
+  private any(from: string, ...args: SqlStorageValue[]): boolean {
+    return this.sql.exec(`SELECT 1 FROM ${from} LIMIT 1`, ...args).toArray().length > 0;
+  }
+
+  /** Why the project can't get a new Owner, or null when it can. Never waits, so it can be asked in the
+   *  step that changes the Owner. Not who may ask for that, nor whether it is being deleted. */
+  cantTransfer(): CantTransfer | null {
+    // Guests must be judged by their own accounts: `org` then says only where the Owner is looked up.
+    if (!this.browserMade() || this.meta("guest_scope") !== "project") return { error: "not_browser_made" };
+    // Only Macs write these, and each other member's Mac trusts them by the Owner's own.
+    if (["room_keys", "epochs", "device_chain"].some((table) => this.any(table))) return { error: "not_browser_made" };
+    const now = Date.now();
+    if (
+      this.any("invites WHERE expires > ? AND used = 0", now) ||
+      this.any("item_shares WHERE visibility IS NOT NULL") || this.videos.any() || anyStream(this.sql, now)
+    ) return { error: "has_links" };
+    const open = this.sql.exec<{ domain: string }>("SELECT domain FROM domains ORDER BY created, rowid LIMIT 1").toArray()[0];
+    return open ? { error: "open_domain", domain: open.domain } : null;
   }
 
   /** Everyone let in, the creator first. An Owner also sees who waits for Admit, and everyone's email;
