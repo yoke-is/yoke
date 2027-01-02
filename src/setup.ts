@@ -4,9 +4,11 @@ import { icon } from "./components/icons";
 import { projectStorage } from "./components/projectStorage";
 /** Host setup: the first-launch checklist that gets a fresh Mac ready to host. */
 import { open } from "@tauri-apps/plugin-dialog";
-import { call, loadProjects, render, select, state } from "./app";
+import { call, loadProjects, makingProject, render, select, setMode, state } from "./app";
+import { noteLatest } from "./components/team";
 import { button, focusKeyed, h } from "./dom";
-import type { Project, UiError } from "./logic";
+import { isRemoteAgent, withoutAgents, type Project, type UiError } from "./logic";
+import { isGuestIn } from "./role";
 
 export type Step = { id: string; done: boolean; detail: string };
 
@@ -22,9 +24,14 @@ const PARTS: Record<string, Part> = {
 };
 const SHOWN = Object.keys(PARTS);
 
+/** Whether a tool agents run in is missing. */
+export const needsAgentTools = (steps: Step[]) => steps.some((s) => !s.done && ["kitchen", "claude", "tmux"].includes(s.id));
+
 let steps: Step[] = [];
 let working: string | null = null;
 let error: string | null = null;
+/** Why a folder didn't open. */
+let openError: string | null = null;
 /** Why the steps couldn't be checked, if they couldn't. */
 let checkError: string | null = null;
 let signingIn = false;
@@ -39,7 +46,7 @@ const PENDING = SETUP_PENDING;
 export async function startSetup() {
   localStorage.setItem(PENDING, "1");
   steps = [];
-  error = checkError = null;
+  error = openError = checkError = null;
   state.setup = true;
   render();
   await refreshSetup();
@@ -75,6 +82,42 @@ function leave() {
   storage = undefined;
   localStorage.removeItem(PENDING);
   state.setup = false;
+}
+
+/** Leave the agents for later: none start. */
+function skip() {
+  leave();
+  render();
+}
+
+function makeProject() {
+  leave();
+  setMode({ kind: "add", withoutAgents: true });
+}
+
+/** Start `p`'s agents: it was made without any. */
+async function startAgents(p: Project) {
+  if (working || all) return;
+  working = p.id;
+  error = null;
+  render();
+  try {
+    await call("give_own_team", { id: p.id });
+    // Its chat may be on screen already: the start shows there with its Undo.
+    void noteLatest(p.id);
+    // Skip may have closed setup meanwhile; it then stays closed, and what they opened stays open.
+    if (state.setup) {
+      leave();
+      select(p.id);
+    }
+    await loadProjects();
+  } catch (e) {
+    error = `Starting agents in ${p.name}: ${(e as UiError).message}`;
+    if (!state.setup) state.notice = error;
+  } finally {
+    working = null;
+    render();
+  }
 }
 
 async function run(id: string) {
@@ -115,27 +158,41 @@ export async function installAll() {
 }
 let all = false;
 
+/** This person's own project, if there is one already: added over setup, saved before Yoke quit, or
+ *  found from a swarm running here. Setup opens it, so it never makes a second. */
+function ownProject(): Project | undefined {
+  const own = state.projects.filter((p) => !isRemoteAgent(p) && !isGuestIn(p.id));
+  return own.find((p) => p.id === state.selected) ?? own[0];
+}
+
+function openOwn(p: Project) {
+  leave();
+  select(p.id);
+}
+
 async function openSous() {
   if (working || all) return;
   const issue = storage?.error();
   if (issue) {
-    error = issue;
+    openError = issue;
     render();
     return;
   }
   const request = storage?.value();
   const folder = await open({ directory: true, multiple: false });
   if (typeof folder !== "string" || !state.setup || working || all) return;
+  // One was added while the folder window was open.
+  if (ownProject()) return render();
   working = "open";
-  error = null;
+  error = openError = null;
   render();
   try {
-    const p = await call<Project>("setup_open", { folder, storage: request });
+    const p = await makingProject(() => call<Project>("setup_open", { folder, storage: request }));
     leave();
     await loadProjects();
     select(p.id);
   } catch (e) {
-    error = `Opening the swarm: ${(e as UiError).message}`;
+    openError = `Opening the swarm: ${(e as UiError).message}`;
   } finally {
     working = null;
     render();
@@ -171,7 +228,7 @@ function partRow(s: Step, busy: boolean): HTMLElement {
     "li",
     { class: s.done ? "done" : "" },
     h("span", { class: "first-run-mark", "aria-hidden": "true" }, s.done ? icon(Check, 14) : now ? "…" : null),
-    h("div", {}, h("h2", {}, name), h("span", { class: "note" }, tool), h("p", {}, why),
+    h("div", {}, h("h3", {}, name), h("span", { class: "note" }, tool), h("p", {}, why),
       !s.done && unchecked(s) ? h("p", { class: "error" }, "Yoke couldn't check whether you're signed in. Sign in, or come back to this window to check again.") : null),
     s.done ? h("span", { class: "note", title: s.detail }, "Ready") : now ? h("span", { class: "note" }, "Working…") : busy ? null : add(),
   );
@@ -180,28 +237,49 @@ function partRow(s: Step, busy: boolean): HTMLElement {
 export function setupView(): HTMLElement {
   const ready = steps.length > 0 && steps.every((s) => s.done);
   const busy = working !== null || all;
-  if (ready) (storage ??= projectStorage()).element.disabled = busy;
-  const main = (label: string, act: () => void, off: boolean) => focusKeyed(disable(button(label, act, "btn first-run-main"), off), "setup-next");
+  const mine = ownProject();
+  const making = ready && !mine;
+  const waiting = state.projects.filter(withoutAgents);
+  if (making) (storage ??= projectStorage()).element.disabled = busy;
   const at = (s: Step) => (SHOWN.includes(s.id) ? SHOWN.indexOf(s.id) : SHOWN.length);
   const shown = [...steps].sort((a, b) => at(a) - at(b));
+  // The last row's first button is what finishing setup takes; the keyboard goes there.
+  const last = (label: string, act: () => void, off = false) => focusKeyed(disable(button(label, act, "btn"), busy || off), "setup-next");
   return firstRun("setup", [
-    h("h1", {}, "What your swarm needs"),
-    steps.length ? h("p", { class: "first-run-say" }, tally()) : checkError ? null : h("p", { class: "first-run-say", role: "status" }, "Checking this Mac…"),
+    ...(mine ? [h("h1", {}, "Bring your own agents")] : [
+      h("h1", {}, "Start a project"),
+      h("p", { class: "first-run-say" }, "You don't need agents to make a project. Make one now and invite people: someone you invite as an Admin can bring their agents."),
+      h("div", { class: "actions" }, focusKeyed(disable(button("Make a project without agents", makeProject, "btn first-run-main"), busy || !state.loaded), "setup-make", "setup-next")),
+      h("h2", { class: "first-run-agents" }, "Bring your own agents (optional)"),
+    ]),
+    h("p", { class: "note" }, "Agents are AI helpers that do a project's tasks. Yours run on this Mac, on your own account:"),
+    h("ul", { class: "first-run-kinds" },
+      h("li", {}, h("b", {}, "Claude"), " leads each project's agents, so it's set up first, below."),
+      h("li", {}, h("b", {}, "Codex"), " joins after that, from Add agents in the project."),
+      h("li", {}, h("b", {}, "Grok"), " can't be added yet: for now it works in its own app.")),
+    steps.length ? h("p", { class: "first-run-tally" }, tally()) : checkError ? null : h("p", { class: "first-run-tally", role: "status" }, "Checking this Mac…"),
     steps.length ? h("ul", { class: "first-run-parts" }, ...shown.map((s) => partRow(s, busy))) : null,
     signingIn && !steps.find((s) => s.id === "sign_in")?.done
       ? h("p", { class: "note" }, "Sign in in the Terminal window, then come back. ", focusKeyed(button("Check again", () => void refreshSetup(), "link"), "setup-check", "setup-next"))
       : null,
     checkError ? h("p", { class: "error" }, `Couldn't check the steps: ${checkError} `, focusKeyed(button("Check again", () => void refreshSetup(), "link"), "setup-recheck", "setup-next")) : null,
-    ready ? h("div", { class: "add-form" }, storage?.element) : null,
-    error ? h("p", { class: "error" }, error) : null,
-    ready ? h("p", { class: "note" }, "Opening a folder tells Claude to trust it: its agents can read, edit and run what's in it, including its own Claude settings. Open only a folder you trust.") : null,
+    making ? h("div", { class: "add-form" }, storage?.element) : null,
+    // Why a folder didn't open is moot once there is a project.
+    error || (openError && !mine) ? h("p", { class: "error" }, error ?? openError) : null,
+    mine && ready ? h("p", { class: "note" }, `You already have a project, ${mine.name}. You can rename it, or add more, in the Projects menu.`) : null,
+    making ? h("p", { class: "note" }, "Opening a folder tells Claude to trust it: its agents can read, edit and run what's in it, including its own Claude settings. Open only a folder you trust.") : null,
+    ready && waiting.length > 0 ? h("p", { class: "note" }, "Starting a project's agents tells Claude to trust its folder: they can read, edit and run what's in it, including its own Claude settings. Start them only where you trust the folder.") : null,
     h(
       "div",
       { class: "actions" },
-      ready ? main(working === "open" ? "Opening…" : "Choose a folder and open its lead agent…", () => void openSous(), busy)
-        : main(all ? "Installing…" : "Install what's missing", () => void installAll(), busy || steps.length === 0),
-      focusKeyed(button("Skip", () => (leave(), render()), "link"), "setup-skip"),
+      ready ? null : last(all ? "Installing…" : "Install what's missing", () => void installAll(), steps.length === 0),
+      mine && ready ? last(`Open ${mine.name}`, () => openOwn(mine)) : null,
+      ...(ready ? waiting.map((p) => focusKeyed(disable(button(working === p.id ? "Starting…" : `Start agents in ${p.name}`, () => void startAgents(p), "btn"), busy), `setup-start-${p.id}`)) : []),
+      // Not before the projects are read: there may be one already.
+      making ? last(working === "open" ? "Opening…" : "Choose a folder and open its lead agent…", () => void openSous(), !state.loaded) : null,
+      // Opening can't be stopped, so it can't be left halfway either.
+      focusKeyed(disable(button("Skip", skip, "link"), working === "open"), "setup-skip"),
     ),
     ready ? null : h("p", { class: "note" }, "No Homebrew or admin rights needed."),
-  ], all || (working && working !== "sign_in" && working !== "open") ? "While it installs" : "How people and agents swarm together", ["handbook"]);
+  ], all || (working && working !== "sign_in" && working in PARTS) ? "While it installs" : "How people and agents swarm together", ["handbook"]);
 }

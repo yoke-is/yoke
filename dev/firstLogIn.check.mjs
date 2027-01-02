@@ -50,7 +50,7 @@ async function run(engine) {
       await shot(page, 'log-in-waiting');
       await page.getByText("You're signed in as Ana Lee.", { exact: true }).waitFor();
       assert.equal(await dialog(page).count(), 0, 'the step closes');
-      assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Set up this Mac', 'the keyboard goes on to the main button');
+      assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Start a project', 'the keyboard goes on to the main button');
       await shot(page, 'logged-in');
       await page.close();
     });

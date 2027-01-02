@@ -35,7 +35,7 @@ vi.mock("./components/dialogs", () => dialogs);
 /** Where the backend's save panel says to export; null is Cancel. */
 const picked = vi.hoisted(() => ({ next: [] as (string | null)[] }));
 
-import { boardView, landOn, openBead, stopBoard } from "./board";
+import { boardView, landOn, openBead, stopBoard, type ChatLinks } from "./board";
 import { hostProject as proj } from "./boardTestFixtures";
 
 const bead = (id: string, issue_type: string) => ({
@@ -117,8 +117,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function openCard(id: string, room = false) {
-  const el = boardView(room ? { ...proj, id: "r1", folder: "" } : proj, call as never, room, tell);
+async function openCard(id: string, room = false, links?: ChatLinks) {
+  const el = boardView(room ? { ...proj, id: "r1", folder: "" } : proj, call as never, room, tell, undefined, links);
   await vi.waitFor(() => expect(el.querySelector(".lanes")).not.toBeNull());
   await openBead(id);
   await vi.waitFor(() => expect(el.querySelector(".drawer h2, .drawer .title-edit")).not.toBeNull());
@@ -647,6 +647,26 @@ describe("Send to agents", () => {
     );
   });
 
+  it("isn't offered in a project without agents, even one found to have none only after the canvas opened", async () => {
+    added("t-1", "c1", drawing);
+    let none = true;
+    const links = { mentions: () => [], noAgents: () => none } as unknown as ChatLinks;
+    let el = await openCard("t-1", false, links);
+    await openAdded(el, "c1");
+    expect(sendButton(el).hidden).toBe(true);
+    stopBoard();
+    none = false;
+    el = await openCard("t-1", false, links);
+    await openAdded(el, "c1");
+    expect(sendButton(el).hidden).toBe(false);
+    none = true;
+    sendButton(el).click();
+    expect(sendButton(el).hidden).toBe(true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sends()).toHaveLength(0);
+    expect(el.querySelector(".canvas-status")?.textContent).not.toContain("Concierge");
+  });
+
   it("sends a drawing opened and not changed, and says when the Concierge wasn't told", async () => {
     added("t-1", "c1", drawing);
     const el = await openCard("t-1");
@@ -822,11 +842,19 @@ describe("a card's canvases in a room", () => {
     editor.mounts[0].link!.edit([late], {});
     sendButton(el).click();
     await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toContain("Asked the project owner to send it to agents"));
-    expect(call).toHaveBeenCalledWith("guest_canvas_ask", { id: "r1", bead: "t-1", canvas: "c1" });
+    expect(call).toHaveBeenCalledWith("guest_canvas_ask", { id: "r1", bead: "t-1", canvas: "c1", drew: expect.stringMatching(/^\d+:[1-9]\d*$/) });
     const order = call.mock.calls.map((c) => (c[0] === "guest_canvas_send" ? (c[1] as { parts: Part[] }).parts[0].op : c[0]));
     expect(order.lastIndexOf("update")).toBeGreaterThan(-1);
     expect(order.lastIndexOf("update")).toBeLessThan(order.indexOf("guest_canvas_ask"));
     expect((await host.open("t-1/c1")).elements.has("late")).toBe(true);
+    // It says how far this window's own edits go: the host has them, and not one more.
+    const { drew } = call.mock.calls.find((c) => c[0] === "guest_canvas_ask")![1] as { drew: string };
+    const [client, clock] = drew.split(":").map(Number);
+    const copy = await host.open("t-1/c1");
+    expect([copy.has(drew), copy.has(`${client}:${clock + 1}`)]).toEqual([true, false]);
+    const whole = host.caughtUp("t-1/c1", "m1", drew);
+    await hostAnswers([]);
+    expect(await Promise.race([whole, new Promise((r) => setTimeout(() => r("no answer"), 1_000))])).toBe(true);
     const cmds = call.mock.calls.map((c) => c[0]);
     expect(cmds).not.toContain("canvas_send");
   });

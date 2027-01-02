@@ -1,11 +1,12 @@
 // Headless check: Record a short, from the command palette, steps aside while it records, comes
 // back with the clip, and offers Show in Finder and each site's upload page. Nothing posts.
-//   python3 scripts/check-ui.py -- node dev/shortClip.check.mjs OUT_DIR
+//   python3 scripts/check-ui.py -- node dev/shortClip.check.mjs OUT_DIR [webkit]
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { chromium, webkit } from 'playwright-core';
 
 const out = process.argv[2] ?? '.';
-const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+const engine = process.argv[3] ?? 'chromium';
+const browser = await { chromium, webkit }[engine].launch({ headless: true, ...(engine === 'chromium' && process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
   const errors = [];
@@ -20,6 +21,12 @@ try {
   const dialog = page.getByRole('dialog', { name: 'Record a short' });
   await dialog.waitFor();
   await dialog.locator('select.short-clip-length').focus();
+  // A redraw leaves the select on the page: a new one would lose focus, and shut its list if that was open.
+  assert.ok(await page.evaluate(async () => {
+    const select = document.activeElement;
+    (await import('/src/app.ts')).render();
+    return select.isConnected && select === document.activeElement;
+  }), 'the length select stays through a redraw');
   await dialog.locator('select.short-clip-length').selectOption('30');
   await dialog.screenshot({ path: `${out}/short-clip-1-open.png` });
 

@@ -1,5 +1,5 @@
 // Match the folded thread's display anchors back to durable source events.
-import { authorName, eventKey, eventOf, readPart, stripMarkers, turns, type ChatEvent, type ReplyPart, type Turn } from "./thread";
+import { authorName, eventKey, eventOf, goneFrom, readPart, stripMarkers, talkIn, turns, type ChatEvent, type ReplyPart, type Turn } from "./thread";
 import type { AgentChat } from "./agentChatLogic";
 import { AGENT_LINE } from "./epicDiscussionLogic";
 import { parseMarkdown } from "./markdown";
@@ -12,19 +12,25 @@ const fingerprint = (text: string): string => {
   for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
   return `${text.length}:${hash >>> 0}`;
 };
-/** A thread's turns by message id, once folded, and the sources read from them so far. */
-interface Index { turns: Map<string, Turn[]>; rows: Map<string, Row[]> }
+/** What a thread holds under each message id: its events, its turns once folded, and the sources read
+ *  from them so far. */
+interface Index { events: Map<string, ChatEvent[]>; gone: (e: ChatEvent) => boolean; turns: Map<string, Turn[]>; rows: Map<string, Row[]> }
 const cached = new WeakMap<ChatEvent[], Index>();
 /** Thread updates replace the event array; share its index across rendered quotes. */
 function indexOf(events: ChatEvent[]): Index {
   const found = cached.get(events);
   if (found) return found;
-  const index: Index = { turns: new Map(), rows: new Map() };
-  for (const turn of turns(events)) {
-    const bucket = index.turns.get(turn.id);
-    if (bucket) bucket.push(turn);
-    else index.turns.set(turn.id, [turn]);
-  }
+  const by = <T extends { id: string }>(items: readonly T[]) => {
+    const map = new Map<string, T[]>();
+    for (const item of items) {
+      const bucket = map.get(item.id);
+      if (bucket) bucket.push(item);
+      else map.set(item.id, [item]);
+    }
+    return map;
+  };
+  const { talk } = talkIn(events);
+  const index = { events: by(talk), gone: goneFrom(talk), turns: by(turns(events)), rows: new Map<string, Row[]>() };
   cached.set(events, index);
   return index;
 }
@@ -81,6 +87,13 @@ export function sourceImage(events: ChatEvent[], ref: ReplyReference): { src: st
   const row = rowOf(events, ref);
   const image = row ? parseMarkdown(stripMarkers(row.part.text)).filter((b) => b.kind === "image")[ref.image - 1] : undefined;
   return image?.kind === "image" ? { src: image.src, alt: image.alt } : null;
+}
+
+/** Whether the message `ref` quotes was deleted, by the chat's own rule for what it no longer shows. */
+export function sourceDeleted(events: ChatEvent[], ref: ReplyReference): boolean {
+  const index = indexOf(events);
+  // A deleted message has its delete under its id; an answer's names its file too.
+  return (index.events.get(ref.id) ?? []).some((e) => (e.type === "cancelled" || eventKey(e) === ref.source) && index.gone(e));
 }
 
 /** Where `ref`'s source is shown: a drawn message's anchor, or an agent's own line, by the key

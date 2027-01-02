@@ -67,7 +67,7 @@ export interface OpenTicket {
   link: string | null;
   /** Picked from the list, and its conversation not read yet. */
   unread: boolean;
-  /** What is typed and not sent, kept while another ticket is open. */
+  /** What the box holds, the words it starts with included, kept while another ticket is open. */
   draft: string;
   /** What the box starts with before the first Send. */
   prefill: string;
@@ -105,6 +105,8 @@ const left = new Map<number, OpenTicket>();
 let owner: string | null | undefined;
 /** Counts sends, so a read that a send overtook doesn't put back the thread from before it. */
 let sends = 0;
+/** The press whose Send waits for a sign-in to be made again; the next press takes its place. */
+let waiting: object | null = null;
 
 /** Counts Stops, so a press one caught before anything left isn't taken up again by Resume. */
 let stops = 0;
@@ -172,6 +174,19 @@ export function closeTicketList() {
   render();
 }
 
+/** `who`'s saved sign-in ended while Yoke ran, when that is what `e` says: asks for it again, and `then`
+ *  runs once someone signed in there. False for any other error. */
+function askAgain(e: unknown, who: string, what: string, then: () => void): boolean {
+  ended = { who, open: open?.link ? open : null, left: new Map(left) };
+  if (!signInAgain(e, what, then)) {
+    ended = null;
+    return false;
+  }
+  // Seen as signed out now, whether or not a redraw reaches this panel before the next sign-in.
+  sameAccount();
+  return true;
+}
+
 /** Reads the list for whoever is signed in; signed out, nothing is asked. */
 export async function readTickets() {
   const who = sameAccount();
@@ -188,16 +203,8 @@ export async function readTickets() {
     l.more = got.more;
   } catch (e) {
     l.loading = false;
-    // The saved sign-in ended while Yoke ran: ask for it again, unless this list is no longer shown.
-    if (list === l && sameAccount() === who) {
-      ended = { who, open: open?.link ? open : null, left: new Map(left) };
-      if (signInAgain(e, "See your tickets", () => { if (openTicket() && !list) openTicketList(); })) {
-        // Seen as signed out now, whether or not a redraw reaches this panel before the next sign-in.
-        sameAccount();
-        return;
-      }
-      ended = null;
-    }
+    // Unless this list is no longer shown.
+    if (list === l && sameAccount() === who && askAgain(e, who, "See your tickets", () => { if (openTicket() && !list) openTicketList(); })) return;
     l.error = words(e, "Yoke couldn't read your tickets. Try again.");
   }
   l.loading = false;
@@ -231,7 +238,7 @@ export function showTicket(t: ListedTicket) {
 }
 
 const fresh = (project: string, prefill: string): OpenTicket =>
-  ({ project, prefill, link: null, unread: false, draft: "", ticket: null, error: null, readError: null, linkDead: null, sending: false, asked: 1, selection: null, from: null });
+  ({ project, prefill, link: null, unread: false, draft: prefill, ticket: null, error: null, readError: null, linkDead: null, sending: false, asked: 1, selection: null, from: null });
 
 /** The words typed for `o`, if it never became a ticket: another one asked for in project `p` keeps them. */
 const unsent = (o: OpenTicket, p: string) => (o.project === p && !o.ticket && o.draft !== o.prefill ? o.draft : "");
@@ -264,7 +271,7 @@ export function startTicket(p: Project, prefill: string) {
   stopPolling();
   const from = open;
   open = fresh(p.id, prefill);
-  if (from) open.draft = unsent(from, p.id);
+  if (from) open.draft = unsent(from, p.id) || prefill;
   render();
 }
 
@@ -298,14 +305,14 @@ export function sendSelection(): Promise<boolean> {
   const o = open;
   const s = o?.selection;
   if (!o || !s || o.ticket || o.sending || s.made || stopped(o)) return Promise.resolve(false);
-  const press = stops;
-  return new Promise((done) => signedIn("Get support", () => void sendWith(o, press, async () => {
+  const at = press(o, "Get support");
+  return new Promise((done) => signedIn(at.what, () => void sendWith(o, at, async () => {
     // A second press that waited on the same sign-in finds the ticket made.
     if (o.ticket) return;
     // A picture that can't be made small enough doesn't hold back the rest.
     const picture = await fitRoomImage(s.picture, PICTURE_MAX).catch(() => null);
     if (!connectionsRunning()) throw { kind: "support", message: STOPPED };
-    if (stops !== press) throw { kind: "support", message: STOPPED_FIRST };
+    if (stops !== at.stops) throw { kind: "support", message: STOPPED_FIRST };
     o.ticket = await call<Ticket>("support_ticket_create", { message: s.message, bug: true, ...(picture && { picture }) });
     s.dropped = !picture || o.ticket.picture_dropped === true;
     if (open === o) startPolling();
@@ -359,6 +366,9 @@ export async function refreshTicket() {
 }
 
 const STOPPED = "Everything is stopped. Resume to send.";
+/** For a selection's ticket, the panel starts it with "Not sent." and has Try again. */
+const notSent = (o: OpenTicket) => (o.selection ? "Press Try again to send it." : "This wasn't sent. Press Create ticket to send it.");
+const CREATE = "Create a ticket";
 const STOPPED_FIRST = "Everything was stopped before this was sent. Try again.";
 
 /** What the panel says went wrong. That everything is stopped isn't said once it is running again, but
@@ -376,15 +386,27 @@ function stopped(o: OpenTicket): boolean {
   return true;
 }
 
-/** Runs one send for `o`, pressed when `stops` was `press`: `sending` while it is out, and says in its panel why it failed. */
-async function sendWith(o: OpenTicket, press: number, send: () => Promise<void>): Promise<boolean> {
+/** A press of Send: what its sign-in is for, and the Stops and the box's words when it was made. */
+interface Press {
+  what: string;
+  stops: number;
+  box: string;
+}
+function press(o: OpenTicket, what: string): Press {
+  waiting = null;
+  return { what, stops, box: o.draft };
+}
+
+/** Runs one send for `o` as pressed at `at`: `sending` while it is out, and says in its panel why it failed.
+ *  A new ticket whose saved sign-in turns out to have ended asks for it `again`, once. */
+async function sendWith(o: OpenTicket, at: Press, send: () => Promise<void>, again = false): Promise<boolean> {
   // The sign-in can take a while. A second press made meanwhile waits here too (one ticket, not
-  // two), and a panel closed or a Stop pressed meanwhile sends nothing.
+  // two), and a panel closed, a Stop pressed or words edited meanwhile sends nothing.
   if (open !== o || o.sending || o.selection?.made || stopped(o)) return false;
-  if (stops !== press) {
+  if (stops !== at.stops || o.draft !== at.box) {
     // Unless a later press has made the ticket meanwhile.
     if (!o.ticket) {
-      o.error = STOPPED_FIRST;
+      o.error = stops !== at.stops ? STOPPED_FIRST : notSent(o);
       render();
     }
     return false;
@@ -393,12 +415,30 @@ async function sendWith(o: OpenTicket, press: number, send: () => Promise<void>)
   o.error = null;
   sends += 1;
   render();
+  const who = sameAccount();
   try {
     await send();
     o.readError = null;
     o.linkDead = null;
     return true;
   } catch (e) {
+    if (!o.ticket && !again && who && open === o && sameAccount() === who) {
+      const mine = {};
+      const later = new Promise<boolean>((done) => {
+        // The sign-in can take minutes: it sends only what this press would have, for the same person.
+        const resume = () => {
+          if (waiting !== mine) return false;
+          waiting = null;
+          if (sameAccount() === who) return sendWith(o, at, send, true);
+          if (stopped(o)) return false;
+          o.error = notSent(o);
+          render();
+          return false;
+        };
+        if (askAgain(e, who, at.what, () => done(resume()))) waiting = mine;
+      });
+      if (waiting === mine) return later;
+    }
     o.error = words(e, "Yoke couldn't send that. Try again.");
     o.linkDead = deadLink(e) ?? o.linkDead;
     if (o.selection && (e as UiError)?.kind === "support-made") o.selection.made = true;
@@ -415,8 +455,8 @@ export function sendTicket(text: string): Promise<boolean> {
   const o = open;
   if (!o || o.sending || !text.trim() || (o.selection && !o.ticket)) return Promise.resolve(false);
   if (stopped(o)) return Promise.resolve(false);
-  const press = stops;
-  const go = () => sendWith(o, press, async () => {
+  const at = press(o, CREATE);
+  const go = () => sendWith(o, at, async () => {
     if (o.ticket) {
       const was = o.ticket;
       // Null when the answer went but the ticket couldn't be read back: the next read has the rest.
@@ -431,7 +471,7 @@ export function sendTicket(text: string): Promise<boolean> {
   });
   // A ticket is the signed-in person's: the first one waits for a sign-in when there is none.
   if (o.ticket) return go();
-  return new Promise((done) => signedIn("Create a ticket", () => void go().then(done)));
+  return new Promise((done) => signedIn(CREATE, () => void go().then(done)));
 }
 
 /** Help's Create ticket. Yoke for Mac only: the web app has no way to keep a ticket's link. `makeRoom`
@@ -458,7 +498,7 @@ export function resetTicket() {
   open = null;
   list = null;
   left.clear();
-  ended = null;
+  ended = waiting = null;
   owner = undefined;
   stopPolling();
   reading = null;

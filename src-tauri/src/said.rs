@@ -147,13 +147,13 @@ mod tests {
     #[test]
     fn a_trailer_reads_back_as_who_when_and_which_message() {
         let s = Said {
-            by: "DROdio".into(),
+            by: "Marlow".into(),
             at: AT,
             message: Some("01JX9".into()),
         };
         assert_eq!(
             s.trailer(),
-            " (said by DROdio, 2026-12-13 01:20 UTC, yoke message 01JX9)"
+            " (said by Marlow, 2026-12-13 01:20 UTC, yoke message 01JX9)"
         );
         let text = format!("Deploy without waiting.{}", s.trailer());
         assert_eq!(split(&text), ("Deploy without waiting.", Some(s)));

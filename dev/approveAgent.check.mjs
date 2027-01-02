@@ -1,5 +1,5 @@
 // The host's Approve on an Owner's new agent while another one is starting: the Inbox and Share say
-// Queued, Starting, Failed (with Retry) and Added, and a second Approve isn't offered.
+// Queued, Waiting for room, Starting, Failed (with Retry) and Added, and a second Approve isn't offered.
 //   python3 scripts/check-ui.py -- node dev/approveAgent.check.mjs [OUT_DIR]
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
@@ -20,6 +20,10 @@ try {
   await row.locator(".inbox-hire-note", { hasText: "Queued. New agents start one at a time, and this one starts by itself when it's its turn." }).waitFor();
   assert.deepEqual(await buttons(), ["Deny"]);
   await shot("queued");
+  await move("room");
+  await row.locator(".inbox-hire-note", { hasText: "Waiting for room." }).waitFor();
+  assert.deepEqual(await buttons(), ["Cancel"]);
+  await shot("room");
   await move("starting");
   await row.locator(".inbox-hire-note", { hasText: "Starting Finch…" }).waitFor();
   assert.deepEqual(await buttons(), []);
