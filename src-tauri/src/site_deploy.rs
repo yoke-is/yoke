@@ -12,7 +12,7 @@ use base64::Engine;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -1832,6 +1832,19 @@ pub fn named(store: &Store, project: &str) -> io::Result<Vec<Listed>> {
             })
         })
         .collect())
+}
+
+/// How many times each preview was taken down, by its id.
+pub(crate) fn taken_down(store: &Store) -> io::Result<HashMap<String, usize>> {
+    let mut times = HashMap::new();
+    for e in read_log(store)?
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
+        .filter(|e| e.ok && e.action == "take_down")
+    {
+        *times.entry(e.project).or_default() += 1;
+    }
+    Ok(times)
 }
 
 /// The preview's address while it is up: its newest successful deploy, unless a takedown came

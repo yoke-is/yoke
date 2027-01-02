@@ -263,6 +263,57 @@ pub fn redact(text: &str) -> String {
     marked(text, past_codes(text, |t| spans(t, false)), MARKER)
 }
 
+/// What [`redact`] would hide with the strict screen of [`spans`], which knows a short key by more
+/// prefixes: byte ranges of `text`, not sorted.
+pub(crate) fn strict_spans(text: &str) -> Vec<Range<usize>> {
+    past_codes(text, |t| spans(t, true))
+}
+
+/// Prefixes only [`key_as_name`] knows. In a text they start ordinary words, so here the rest must
+/// have both cases, as keys have and `re_captcha_v3_site_key` doesn't.
+const NAME_PREFIXES: &[&str] = &["re_", "sb_secret_"];
+
+/// A long name that changes between upper case, lower case and digits at more than every third
+/// place: a random key with few digits or none, which [`random_key`] leaves.
+fn often_changes(name: &str) -> bool {
+    let kinds: Vec<u8> = name
+        .bytes()
+        .filter(u8::is_ascii_alphanumeric)
+        .map(|b| b.is_ascii_uppercase() as u8 + 2 * b.is_ascii_digit() as u8)
+        .collect();
+    let changes = kinds.windows(2).filter(|p| p[0] != p[1]).count();
+    name.len() >= 32 && changes * 20 >= kinds.len() * 7
+}
+
+/// Whether `name`, a key's or an agent's, is a key itself. The strict screen alone would take a long
+/// name for one, and one with `ASIA_` in it, so what tells a key without a prefix is asked of each
+/// word of the name, and [`random_key`] of the whole, for a key with `_` or `-` inside.
+pub(crate) fn key_as_name(name: &str) -> bool {
+    let both_cases = |s: &str| {
+        s.contains(|c: char| c.is_ascii_lowercase()) && s.contains(|c: char| c.is_ascii_uppercase())
+    };
+    let known = |p: &&str| {
+        name.strip_prefix(p)
+            .is_some_and(|rest| rest.len() >= 16 && both_cases(rest))
+    };
+    NAME_PREFIXES.iter().any(known)
+        || strict_prefixed(name)
+        || (prefixed(name) && name.contains(|c: char| c.is_ascii_lowercase()))
+        || strict_hex(name)
+        || random_key(name)
+        || often_changes(name)
+        || name
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(suspicious)
+}
+
+/// All of `name` when [`key_as_name`] takes it for a key, however a terminal's codes in it are read.
+pub(crate) fn name_spans(name: &str) -> Vec<Range<usize>> {
+    past_codes(name, |n| {
+        key_as_name(n).then_some(0..n.len()).into_iter().collect()
+    })
+}
+
 /// The groups a shape in [`LABELLED`] names its value with; `o` follows an option, and
 /// `p` follows "the password is".
 const GROUPS: [&str; 7] = ["u", "v", "w", "x", "y", "o", "p"];
@@ -683,6 +734,80 @@ mod tests {
             redact_for_memory("password: hunter2, then log in"),
             format!("password: {MARKER}, then log in")
         );
+    }
+
+    #[test]
+    fn a_key_of_any_kind_is_no_name() {
+        const ALNUM: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        const HEX: &str = "0123456789abcdef";
+        let url = &format!("{ALNUM}_-");
+        let upper = &format!("{}{}", &ALNUM[..26], &ALNUM[54..60]);
+        let mut seed = 7u64;
+        let mut random = |set: &str, len: usize| -> String {
+            let mut one = || {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                set.as_bytes()[(seed >> 33) as usize % set.len()] as char
+            };
+            (0..len).map(|_| one()).collect()
+        };
+        // Each kind's prefix, and the parts after it, joined by `_`.
+        for (prefix, set, parts) in [
+            ("re_", ALNUM, &[8, 24][..]),
+            ("sb_secret_", url, &[22, 8]),
+            ("sbp_", HEX, &[40]),
+            ("", url, &[40]),
+            ("", HEX, &[32]),
+            ("sk_live_", ALNUM, &[24]),
+            ("sk_test_", ALNUM, &[24]),
+            ("rk_live_", ALNUM, &[24]),
+            ("whsec_", ALNUM, &[32]),
+            ("ghp_", ALNUM, &[36]),
+            ("github_pat_", ALNUM, &[22, 30]),
+            ("npm_", ALNUM, &[36]),
+            ("AIza", url, &[35]),
+            ("AKIA", upper, &[16]),
+            ("shpat_", HEX, &[32]),
+            ("hf_", ALNUM, &[34]),
+            ("gsk_", ALNUM, &[52]),
+            ("r8_", ALNUM, &[37]),
+            ("lin_api_", ALNUM, &[40]),
+            ("ntn_", ALNUM, &[46]),
+            ("SK", HEX, &[32]),
+        ] {
+            let mut taken = Vec::new();
+            for _ in 0..4000 {
+                let parts: Vec<_> = parts.iter().map(|len| random(set, *len)).collect();
+                let key = format!("{prefix}{}", parts.join("_"));
+                // A name code can read has no `-`, and an agent's may.
+                for key in [key.replace('-', "_"), key] {
+                    if !key_as_name(&key) {
+                        taken.push(key);
+                    }
+                }
+            }
+            assert!(
+                taken.is_empty(),
+                "{prefix} {parts:?}: {} {:?}",
+                taken.len(),
+                taken.first()
+            );
+        }
+        for name in [
+            "NEXT_PUBLIC_GOOGLE_MAPS_JAVASCRIPT_API_KEY",
+            "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY",
+            "STRIPE_WEBHOOK_SIGNING_SECRET_PRODUCTION",
+            "GOOGLE_ASIA_NORTHEAST1_API_KEY",
+            "AUTH0_M2M_CLIENT_SECRET_V2_EU_WEST_1",
+            "CLOUDFLARE_R2_S3_API_TOKEN_2026",
+            "RE_CAPTCHA_V3_SITE_SECRET_KEY",
+            "re_captcha_v3_site_secret_key",
+            "sb_secret_key_for_production_2",
+            "resendApiKeyForProductionEmails",
+            "NEXT_PUBLIC_postHogApiHostForProduction",
+            "github-actions-workflow-maintainer",
+        ] {
+            assert!(!key_as_name(name), "{name}");
+        }
     }
 
     #[test]

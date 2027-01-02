@@ -84,6 +84,7 @@ mod item_share_snapshots;
 mod item_shares;
 pub mod jobs;
 pub mod keep_busy;
+pub mod key_asks;
 pub mod keychain;
 pub mod keywrap;
 mod kitchen_builds;
