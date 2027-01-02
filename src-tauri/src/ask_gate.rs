@@ -41,7 +41,7 @@ pub(crate) fn refuses(bridge: &KitchenBridge, project: &str, from: &str, text: &
         && crate::risk::load(dir).is_ok_and(|risk| risk.asks_need_a_reason())
         && crate::agent_autonomy::own_level(dir, project, from)
             .is_ok_and(|own| own.is_none_or(|level| level == Autonomy::Yolo))
-        && !asks_an_agent(text, &Names::load(bridge, project).as_known())
+        && !asks_an_agent(text, &Names::load(bridge, project).into_known())
 }
 
 #[cfg(test)]

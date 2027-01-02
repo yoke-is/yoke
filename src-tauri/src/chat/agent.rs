@@ -1366,6 +1366,11 @@ impl Threads {
             if let Err(error) =
                 crate::session_inbox::leave_refusal(bridge, source, from, request, why)
             {
+                // It may have arrived, and says that the ask isn't shown, so the ask waits: the
+                // next try writes the same file again.
+                if may_have_arrived(&error) {
+                    return Err(error);
+                }
                 crate::report::record(&format!("a session's refusal could not be left: {error}"));
                 return Ok(false);
             }
@@ -1997,9 +2002,32 @@ fn held_key(thread: &str, post: &Outgoing) -> String {
     format!("{thread}/{hash:x}")
 }
 
+/// Whether a file whose write failed with `error` may be in its session's inbox all the same.
+fn may_have_arrived(error: &BridgeError) -> bool {
+    match error {
+        BridgeError::Timeout(_) => true,
+        BridgeError::Unreachable(said) => !crate::bridge::never_connected(said),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_may_have_arrived_unless_the_other_mac_was_never_reached_or_said_no() {
+        let dropped = BridgeError::Unreachable("box: the connection dropped.".into());
+        assert!(may_have_arrived(&dropped));
+        assert!(may_have_arrived(&BridgeError::Timeout("box".into())));
+        let unreached = "ssh: connect to host box port 22: Operation timed out";
+        assert!(!may_have_arrived(&BridgeError::Unreachable(
+            unreached.into()
+        )));
+        assert!(!may_have_arrived(&BridgeError::NotDelivered(
+            "no inbox".into()
+        )));
+    }
     use crate::session_inbox::tests::{inbox, take};
 
     fn request(

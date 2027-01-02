@@ -104,7 +104,7 @@ impl Names {
 
     /// Judged by the host's names known so far, where taking a message to them as one to an agent
     /// loses nothing.
-    pub fn as_known(self) -> Self {
+    pub fn into_known(self) -> Self {
         Self {
             host_unknown: false,
             ..self
