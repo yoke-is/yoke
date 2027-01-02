@@ -50,6 +50,7 @@
 //   codexused=N         with accounts, Codex's weekly limit is N% used (without it, no reading)
 //   credits=N           the person's credit balance (default 100)
 //   credits-unavailable the relay can't say the credit balance
+//   verify-email        credits wait for a verified email address, so Settings, under Credits, offers to verify it
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
 //   doclinks            a Concierge post linking to files in the project's folder: documents, one of them missing, and code by its line
 //   domains             a project on the project server: Share's Domain row lists ibm.com (4 joined), and
@@ -76,7 +77,7 @@
 //                       (Settings, the agents panel). It is saved in localStorage (yoke-mock-bots), as is
 //                       a chat added on the page, so a browser that ran once with it keeps one
 //                       without the flag: start a check from cleared storage
-//   hands               the Inbox lists two things only you can do
+//   hands               the Inbox lists two things only you can do (hands=tasks: two tasks, one asking for an approval)
 //   held                with members: an admitted member's message to @AD waits for the host's Approve.
 //                       With mode=guest, the messages Sam sends wait for it instead, and with
 //                       access=owner so do the agents Sam adds
@@ -287,8 +288,8 @@
 //   support=replaced    a ticket's link stops working once it is made, as after Replace link on yoke.is
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
 //   stopsharing=lost    Stop sharing gets no answer, and doesn't go through
-//   stopped[=unreadable|node]  everything is stopped (by the key, or by an unreadable record;
-//                       node: this Mac's node hasn't confirmed Stop)
+//   stopped[=unreadable|node|jump]  everything is stopped (by the key, or by an unreadable record;
+//                       node: this Mac's node hasn't confirmed Stop; jump: it waits for a queue jump)
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
 //   supportdm           one unread message from the Yoke team (DROdio) in the Inbox: Yoke team messages
 //                       (=blocked: you're on the team and blocked two people, one with no messages kept)
@@ -301,6 +302,8 @@
 //   tokens              (with accounts) a folder login on a one-year token that ends in 9 days
 //   testserver          a project shared from here is on Yoke's test server, with Move sharing to the live server
 //   unreachable         remote hosts are unreachable
+//   unsent              with joined: that room hasn't sent its tasks or agents yet; `__sendAgents()` and
+//                       `__sendTasks()` send them
 //   urgent[=N]          N more Urgent tasks (12), more than Yoke leaves alone; 4 of them quiet, so the
 //                       Inbox lists those
 //   update=ready|error  an update is ready (its prompt opens a second after load), or the
@@ -362,6 +365,7 @@ import { decodeReply } from "../src/replyLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
 import type { LinkPerson, ProductLink } from "../src/components/shippedLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
+import { mockMergeQueue } from "./mockMergeQueue";
 import { pictureFiles } from "../src/web/pictureFiles";
 
 const KEY = "yoke-mock-projects";
@@ -934,6 +938,10 @@ const urgentView = () => structuredClone({ urgent: URGENT_BEADS.length, ...urgen
 // the mock shows open (it draws N % 3 == 1 as open).
 const MERGE_PR = params.has("merge") ? params.get("merge") || "49" : null;
 if (MERGE_PR) NEEDS_BEADS.push({ id: "yoke-m1", title: "Land the voice composer", status: "open", issue_type: "task", labels: ["needs-you", "risk:medium"] });
+// `?hands=tasks`: two needs-you tasks under Only you can do, one asking for an approval and one for a step.
+if (params.get("hands") === "tasks") NEEDS_BEADS.push(
+  { id: "yoke-h1", title: "Give the launch page its own address", status: "open", issue_type: "task", priority: 1, labels: ["needs-you"] },
+  { id: "yoke-h2", title: "Send receipts from the company's address", status: "open", issue_type: "task", priority: 2, labels: ["needs-you"] });
 // `?livemove`: a needs-you task whose fix is moving the project to the live server, which Yoke can do.
 if (params.has("livemove")) NEEDS_BEADS.push({ id: "yoke-lm1", title: "Invite links point at the staging server", status: "open", issue_type: "task", labels: ["needs-you", "risk:low"] });
 if (!hooli) SAMPLE_BEADS.push(...NEEDS_BEADS, ...URGENT_BEADS);
@@ -968,6 +976,7 @@ let mockStop: {
   running: string[];
   kitchens: MockKitchen[];
   settled: boolean;
+  finishing?: string[];
   checked: boolean;
   saved: boolean;
   global_key: boolean;
@@ -980,7 +989,8 @@ let mockStop: {
   by: params.has("stopped") ? (params.get("stopped") === "unreadable" ? "unreadable" : "key") : undefined,
   running: ["Terminals"],
   kitchens: params.has("stopped") && params.get("stopped") !== "unreadable" ? stoppedKitchens(params.get("stopped")) : [],
-  settled: true,
+  settled: params.get("stopped") !== "jump",
+  finishing: params.get("stopped") === "jump" ? ["a pull request's move to the front of the merge queue"] : undefined,
   checked: params.get("stopped") !== "unreadable",
   node_unconfirmed: params.get("stopped") === "node",
   saved: true,
@@ -1070,6 +1080,10 @@ const comments = new Map<string, { author: string; text: string; created_at: str
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
   ["yoke-7k2.5", [{ author: "ops", text: "Log: Mic prompt wired behind the Talk button; tests pass.", created_at: "2026-12-12T08:40:00Z" }, { author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
 ]);
+if (params.get("hands") === "tasks") {
+  comments.set("yoke-h1", [{ author: "app", text: "Unblock:\nThe blocker: The launch page has no address of its own, and buying one spends money.\nProposed fix: Buy orchard-launch.example for $12 a year and point it at the page.\nWhat you can do: Approve buying orchard-launch.example.", created_at: "2026-12-12T09:30:00Z" }]);
+  comments.set("yoke-h2", [{ author: "app", text: "Unblock:\nThe blocker: The mail service sends receipts only once the company's address is confirmed.\nProposed fix: Confirm the address; the agents turn receipts on after that.\nWhat you can do: Press the link in the mail service's message to billing@orchard.example.", created_at: "2026-12-12T09:40:00Z" }]);
+}
 if (params.has("livemove")) comments.set("yoke-lm1", [{ author: "sous", text: "Unblock:\nThe blocker: Yoke itself now makes production invites, but the project you share is still saved on the old staging server, so its invites open the staging site.\nProposed fix: Move the project to the live server, then send a fresh invite.\nWhat you can do: in Yoke, open the project's menu and choose Move to the live server, then share the project again.", created_at: "2026-12-18T17:43:00Z" }]);
 if (MERGE_PR) comments.set("yoke-m1", [{ author: "app", text: `Unblock: approve merging PR #${MERGE_PR}. It ships the voice composer behind a flag, so nothing changes until someone turns the flag on; checks and review passed.`, created_at: "2026-12-12T09:30:00Z" }]);
 /** Canvas scenes by bead, kept in localStorage so a reload keeps the drawing. */
@@ -1660,6 +1674,8 @@ if (params.has("agentnames") && !thread(seed[0].id).some((e) => e.id === "01NAME
 }
 
 /** What Sam's room holds when a Mac with projects of its own joins it: its host's thread and tasks. */
+let tasksUnsent = params.has("unsent"), agentsUnsent = tasksUnsent;
+Object.assign(window, { __sendTasks: () => { tasksUnsent = false; }, __sendAgents: () => { agentsUnsent = false; void emit("guest-changed", INVITED); } });
 const invitedBeads = [
   { id: "launch-1", title: "Write the launch page", status: "in_progress", issue_type: "task", assignee: "app" },
   { id: "launch-2", title: "Pick a launch day", status: "open", issue_type: "task" },
@@ -2518,6 +2534,7 @@ mockIPC(async (cmd, args) => {
     case "kitchen_status": {
       if (slow) await new Promise((r) => setTimeout(r, 1500));
       const p = find(a.id);
+      if (a.id === INVITED && agentsUnsent) throw { kind: "failed", message: "The owner hasn't shared its agents yet." };
       if (p?.kitchen.name.startsWith("no-swarm:")) return { kitchen_id: "", agents: [] };
       if (peopleDemo) return { ...status, agents: a.id === "01SEEDLOCAL" ? peopleAgents : [] };
       // Remote outage fixtures retain an earlier confirmed sighting, without real SSH.
@@ -2890,6 +2907,7 @@ mockIPC(async (cmd, args) => {
         if (remoteSample(a.id)) return remoteTasks;
         if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
         if (a.id === SHARED) return sharedBeads().map((b) => bead(b as Record<string, unknown>));
+        if (a.id === INVITED && tasksUnsent) throw { kind: "not_ready", message: agentsUnsent ? "This project hasn't sent its tasks to this Mac yet." : "This project has sent its agents, but not its tasks. If they don't come soon, ask the person who shared it to open its Board on their Mac." };
         if (a.id === INVITED) return invitedBeads.map(bead);
         if (added(a.id)) return typeof a.known !== "string" ? [] : a.known === "empty" ? { version: "empty" } : { version: "empty", beads: [] };
         const version = typeof a.known === "string" ? await beadsVersion() : null;
@@ -3798,10 +3816,10 @@ mockIPC(async (cmd, args) => {
     }
     case "ai_status": {
       const enabled = localStorage.getItem("yoke-mock-ai") !== "off";
-      const unavailable = params.has("credits-unavailable");
+      const unavailable = params.has("credits-unavailable") || params.has("verify-email");
       const value = Number(localStorage.getItem("yoke-mock-credit-units") ?? (Number(params.get("credits") ?? 100) * 1_000_000));
       const balance = unavailable ? null : Math.max(0, value);
-      return { enabled, active: enabled && balance !== null && balance > 0, balance_units: balance, units_per_credit: 1_000_000, problem: unavailable ? "Credits are unavailable. Try again shortly." : null };
+      return { enabled, active: enabled && balance !== null && balance > 0, balance_units: balance, units_per_credit: 1_000_000, verify_email_url: params.has("verify-email") ? "https://yoke.is/sign-in/verify-email" : null, problem: params.has("verify-email") ? "To use credits, verify your email address in Settings, under Credits." : unavailable ? "Credits are unavailable. Try again shortly." : null };
     }
     case "set_ai_enabled":
       localStorage.setItem("yoke-mock-ai", a.on ? "on" : "off");
@@ -4734,6 +4752,10 @@ mockIPC(async (cmd, args) => {
       mockDeployNote = text ? `${text}\n` : null;
       return null;
     }
+    case "merge_queue":
+    case "merge_queue_jump":
+    case "merge_queue_undo":
+      return { ...mockMergeQueue(cmd, params, Number(a.pr)), ...(guestIn(a.id) ? { repository: undefined } : {}) };
     case "deploy_merged_count":
       return [2, 12, 39].find((_, i) => Date.now() - Date.parse(String(a.since)) < [10, 40, 100][i] * 86_400_000) ?? null;
     case "deploy_note_read":
@@ -4889,6 +4911,13 @@ if (params.has("attach")) {
 function hands(): { items: { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean; settled?: string; todo?: string }[] } {
   const saved = localStorage.getItem("yoke-mock-hands");
   if (saved) return JSON.parse(saved);
+  if (params.get("hands") === "tasks") {
+    const project = load()[0]?.id ?? "";
+    return { items: [
+      { id: "address", project, source: `task/${project}/yoke-h1`, need: { title: "Buy the launch page's address", steps: ["Check the name and the price.", "Say whether to buy it."] }, done: false, active: true },
+      { id: "receipts", project, source: `task/${project}/yoke-h2`, need: { title: "Confirm the billing address", steps: ["Open the message from the mail service.", "Press Confirm."] }, done: false, active: true },
+    ] };
+  }
   return { items: params.has("hands") ? [
     { id: "sign-in", project: load()[0]?.id ?? "", source: "reply/sign-in", need: { title: "Finish signing in", steps: ["Open Settings → Accounts and choose Sign in.", "Complete the browser's sign-in, then return to Yoke."] }, done: false, active: true },
     { id: "device", project: load()[1]?.id ?? load()[0]?.id ?? "", source: "reply/device", need: { title: "Connect your Mac", steps: ["Wake the other Mac and connect it to the same network, as PR #12 shows."] }, done: false, active: true, ...(params.get("hands") === "swept" ? { todo: "Wake the other Mac and join it to this Mac's network." } : {}) },

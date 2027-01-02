@@ -142,14 +142,22 @@ try {
       await page.waitForTimeout(300);
       assert.equal(await dialog.count(), 0, `${time}: not in their own`);
     }
-    // Back to Inbox, from an item of their own project, selects the joined one without showing it.
+    // A task opens over the Inbox, and its link to the chat leaves for that task's project, here one of
+    // their own. Back to Inbox then selects the joined one without showing it.
     await go(true);
     await dialog.getByRole('button', { name: 'Not now' }).click();
     await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
     await page.locator("main.inbox section[aria-label='Tasks that need you'] .inbox-item").first().click();
+    await page.locator('.task-panel .drawer button.refer').click();
+    await page.locator('main.chat').waitFor();
     await page.getByRole('button', { name: 'Back to Inbox' }).click();
+    await page.locator('main.inbox').waitFor();
     await page.waitForTimeout(500);
     await page.screenshot({ path: `${out}/${tag}-back-to-inbox.png` });
+    assert.equal(await page.evaluate(async () => {
+      const { state } = await import('/src/app.ts');
+      return state.joined.some((v) => v.room === state.selected);
+    }), true, 'Back to Inbox selects the joined project again');
     assert.equal(await dialog.count(), 0, 'not over the Inbox');
     await go(true);
     await dialog.waitFor();

@@ -314,10 +314,25 @@ reads no body; the error itself goes only to the Worker's log.
 
 A leave can reach the relay late, after the same person has joined again in another browser, on a Mac
 or by an emailed invite. So each join gets an id, `membership`: `/redeem` and a project's `/join` answer
-with it, also for someone already in, and a project's `GET /members` tells the caller their own. A leave
+with it, also for someone already in. A project's `GET /members` and the caller's project listing
+tell them their own id, so a waiting project can keep it after a reload without access to `/members`. A leave
 may name the one it is for, `{"membership":"<id>"}`. When they have joined again since, it changes nothing
-and answers 409 `joined_again`. A leave that names none ends whichever join there is. 400
-`bad_membership` for one that isn't text. The id lets no one in, and nobody else is told it.
+and answers 409 `joined_again`, with the caller's current `membership` (text, or `null` for a join
+from an older relay). An explicit empty string names only that older, id-less join. A leave that
+omits the field ends whichever join there is. 400 `bad_membership` for one that isn't text.
+The id lets no one in, and nobody else is told it. Older saved app records whose id was never
+captured omit the selector and keep the previous leave behavior; they cannot guard that older join
+until they have learned an id. An explicit empty string is reserved for a join the relay said has none.
+
+Apps save the join's id and capture it before waiting for sign-in to send a leave. A server project
+reads its own id from `/members`, rather than trusting a browser's saved copy. On `joined_again`
+they keep the project, explain why, and remember the returned id so another press can leave it.
+A browser still gives up waiting for an unavailable sign-in token after two seconds and forgets its
+local copy. Once the request is sent, it waits for the answer (up to a 15-second network timeout),
+so a slow refusal can keep the project. An offline network failure keeps the previous local-forget behavior.
+The refusal carries the id because someone still waiting for admission cannot read `/members`.
+Deploy this relay response before releasing the clients that use it; the original membership-aware
+relay can refresh an admitted person's id through `/members`, but cannot refresh a waiting person's.
 After a rollback to a relay from before these ids, a join made there has none, and a leave that names an
 earlier one still gets the 409. One case that relay leaves no trace of: someone already in who joins again
 through the project's domain keeps the id they had.
@@ -1531,8 +1546,10 @@ and one that started without it gives them back.
 While Clerk can't be read, or the person has no verified address, routes that would
 start the ledger refuse the request and decide nothing. For no verified address every one of
 them (credits, read-aloud, Memory and deploys) answers 409 `verified_email_required`, and the
-app asks the person to verify one; a banned, locked or unknown user gets the route's ordinary
-failure instead. Those tries are limited per person (`credits-start:<user>` on `ROOMS_RL`),
+app asks the person to verify one at `/sign-in/verify-email#<user id>` on the same relay: Clerk
+emails a code to an address already on the account and marks it verified, and the page says so when
+the browser is logged in to another account than the app. A banned, locked or unknown user gets the
+route's ordinary failure instead. Those tries are limited per person (`credits-start:<user>` on `ROOMS_RL`),
 before Clerk is asked: past the limit `GET /api/credits` answers 429, and the other routes
 their ordinary failure. Without `SIGNUP_MAILBOX_KEY`
 they do the same, and the relay logs `sign-up grant refused: SIGNUP_MAILBOX_KEY is not

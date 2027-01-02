@@ -24,7 +24,7 @@ vi.mock("./components/inboxView", () => ({ hasAgentTalk: (id: string) => talk.pr
 const sketches = vi.hoisted(() => ({ keep: vi.fn() }));
 vi.mock("./components/inlineSketch", () => ({ keepInlineSketch: sketches.keep }));
 vi.mock("./components/agentChatLogPanel", () => ({ AGENT_CHAT_LOG_TITLE: "Agent-to-agent chat log", openAgentChatLog: talk.open }));
-import { closeCommandPalette, commandPaletteButton, installCommandPalette, openCommandPalette } from "./commandPalette";
+import { chatSearchButton, closeCommandPalette, commandPaletteButton, installCommandPalette, openCommandPalette } from "./commandPalette";
 import { chatTask, clearChatTask } from "./components/chatTaskPanel";
 import { textBox } from "./voice/textBox";
 installCommandPalette();
@@ -188,6 +188,64 @@ it("finds a past message across projects, marks the match, and opens that thread
   expect(rows.map((r) => [r.querySelector(".command-option-label")!.firstChild!.textContent, r.querySelector(".command-option-detail")!.textContent, r.querySelector("mark")!.textContent])).toEqual([["AP", "Pool House iMac", "invoice"], ["Lena", "Yoke", "invoice"]]);
   key("Enter");
   expect(app.select).toHaveBeenCalledWith("remote"); expect(app.setMode).toHaveBeenCalledWith({ kind: "view" }); expect(routes.showInChat).toHaveBeenCalledWith("remote", "m2#0");
+});
+it("searches chats from the bar across projects without fetching tasks or offering commands", () => {
+  chat.threads = new Map([
+    ["local", [{ type: "sent", id: "m1", at: 1, text: "Yoke invoice draft", to: "local", label: "AD" }]],
+    ["remote", [{ type: "sent", id: "m2", at: 2, text: "Ship it", to: "remote", label: "AP" }, { type: "reply", id: "m2", at: 3, file: "f", seq: 0, is_final: true, text: "Yoke invoice ready" }]],
+  ]);
+  const launch = chatSearchButton();
+  document.body.append(launch);
+  launch.click();
+  expect([input().getAttribute("aria-label"), document.activeElement === input()]).toEqual(["Search chats", true]);
+  expect(app.call).not.toHaveBeenCalled();
+  search("Yoke");
+  expect([...document.querySelectorAll('#command-results [role="group"]')].map((e) => e.getAttribute("aria-label"))).toEqual(["Messages"]);
+  expect(shownKeys()).toEqual(["Yoke invoice ready", "Yoke invoice draft"]);
+  key("Enter");
+  expect(routes.showInChat).toHaveBeenCalledWith("remote", "m2#0");
+  expect(app.select).toHaveBeenCalledWith("remote");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+it("keeps the bar's chat search in message mode after clearing its filters", () => {
+  chat.threads = talkOf();
+  chatSearchButton().click();
+  expect(shownKeys()).toEqual([]);
+  expect(document.querySelector(".command-status")!.textContent).toBe("Type to search chats.");
+  search("l");
+  expect(shownKeys()).toEqual([]);
+  expect(document.querySelector(".command-status")!.textContent).toBe("Keep typing to search chats.");
+  search("launch");
+  expect(shownKeys()).toEqual(["Launch lunch", "Launch looks good", "Launch plan https://plow.co/plan"]);
+  search("launch is:thread");
+  expect(shownKeys()).toEqual(["Launch looks good", "Launch plan https://plow.co/plan"]);
+  pill("Clear").click();
+  expect([input().value, pressed(), shownKeys().length]).toEqual(["launch", [], 3]);
+  expect(document.querySelector('[aria-label="Inbox"]')).toBeNull();
+  search("zqxv-no-message");
+  expect(document.querySelector(".command-status")!.textContent).toBe("No matching messages.");
+});
+it("returns focus to the bar's search after polling replaced its button", () => {
+  const launch = chatSearchButton();
+  document.body.append(commandPaletteButton(), launch);
+  launch.click();
+  const replacement = chatSearchButton();
+  launch.replaceWith(replacement);
+  closeCommandPalette();
+  expect(document.activeElement).toBe(replacement);
+});
+it("lets a Viewer search only projects held by their window, without the host's Activity filter", () => {
+  app.state.role = "guest";
+  app.state.projects = [local];
+  (app.state as any).joined = [{ room: "local", member: "viewer", name: "Viewer", access: "viewer", admitted: true }];
+  chat.threads = new Map([
+    ["local", [{ type: "sent", id: "mine", at: 1, text: "Window-visible search text", to: "local", label: "AD" }]],
+    ["remote", [{ type: "sent", id: "other", at: 2, text: "Other-window search text", to: "remote", label: "AP" }]],
+  ]);
+  chatSearchButton().click(); search("search text");
+  expect(shownKeys()).toEqual(["Window-visible search text"]);
+  expect([...document.querySelectorAll(".command-filters button")].map((b) => b.textContent)).not.toContain("In Activity");
+  expect(app.call).not.toHaveBeenCalled();
 });
 it.each(["Yoke", "Open Board"])("keeps an exact %s destination ahead of a matching chat message", (query) => {
   chat.threads = new Map([["local", [
@@ -556,6 +614,21 @@ const placed = () => {
   const el = document.querySelector<HTMLElement>(".command-scrim")!;
   return [el.classList.contains("beside"), el.style.getPropertyValue("--at-left"), el.style.getPropertyValue("--at-top")];
 };
+it("keeps chat search centered on resize while the general palette follows the magnifier", async () => {
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(40);
+  glassAt({ left: 14, right: 42, top: 12, bottom: 40, width: 28, height: 28 });
+  vi.stubGlobal("innerWidth", 302);
+  chatSearchButton().click();
+  expect(placed()[0]).toBe(false);
+  window.dispatchEvent(new Event("resize"));
+  await new Promise(requestAnimationFrame);
+  expect(placed()[0]).toBe(false);
+  closeCommandPalette();
+  openCommandPalette();
+  window.dispatchEvent(new Event("resize"));
+  await new Promise(requestAnimationFrame);
+  expect(placed()).toEqual([true, "50px", "6px"]);
+});
 it("opens to the right of the sidebar's magnifier, and under it where there is no room beside it", () => {
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(40);
   glassAt({ left: 14, right: 42, top: 12, bottom: 40, width: 28, height: 28 });
