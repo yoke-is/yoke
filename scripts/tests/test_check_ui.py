@@ -724,6 +724,7 @@ server.serve_forever()
     def test_a_page_that_never_loaded_is_told_from_a_failed_assert(self):
         with tempfile.TemporaryDirectory() as logs:
             for said, unready in ((self.NO_PAGE, True), ("TimeoutError: " + self.NO_PAGE.lstrip(), True), (self.NO_ANSWER, True),
+                                  (self.NO_PAGE.replace("ready]'", "ready] .window'"), True), (self.NO_PAGE.replace("ready]'", "ready] .reply-list'"), False),
                                   (self.ASSERT, False), (self.NO_BUTTON, False), (self.NO_PAGE + self.ASSERT, False),
                                   (self.ASSERT + self.NO_PAGE, True), ("no error at all\n", False)):
                 with self.subTest(said=said):
@@ -737,7 +738,7 @@ server.serve_forever()
                     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                         self.assertEqual(self.run_check(f"print({self.NO_PAGE!r}); raise SystemExit({status})", log_dir=logs), status)
                     last = out.getvalue().splitlines()[-1]
-                    self.assertEqual(last.startswith("The page never finished loading, so no assert failed. The machine's load is "), unready, last)
+                    self.assertEqual(last.startswith("The page never became ready, so the check never reached what it tests. "), unready, last)
 
     def test_base_says_a_page_that_never_loaded_there_doesnt_show_the_bug(self):
         self.base_repo()
@@ -751,7 +752,7 @@ server.serve_forever()
                                server_command=self.command, startup_timeout=5, log_dir=logs)
                 last = out.getvalue().splitlines()[-1]
                 if where:
-                    self.assertTrue(last.startswith(f"The page never finished loading on {where}, so that exit isn't a failed assert"), last)
+                    self.assertTrue(last.startswith(f"The page never became ready on {where}, so the check never reached what it tests. "), last)
                 else:
                     self.assertEqual(last, "Check exited 0 on this checkout and 1 on HEAD")
 

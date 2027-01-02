@@ -264,18 +264,19 @@ def never_ready(log_dir, name):
     last = said[errors[-1].start():][:600]
     gave_up = re.match(r"\s*(?:\w*Error: )?([\w.]+): Timeout \d+ms exceeded", last)
     return bool(gave_up) and (gave_up[1] in ("page.goto", "page.reload")
-                              or bool(re.search(r"""waiting for locator\(['"]html\[data-mock-ready\]['"]\)""", last)))
+                              or bool(re.search(r"""waiting for locator\(['"]html\[data-mock-ready\](?: \.window| :is\(\.window, main\.first-run\))?['"]\)""", last)))
 
 
-def load_now():
-    return f"The machine's load is {os.getloadavg()[0]:.0f} on {os.cpu_count()} cores."
+def never_ready_note(where=""):
+    return (f"The page never became ready{where}, so the check never reached what it tests. Either the app failed to start "
+            f"(open the page and read its console), or this machine is too busy: its load is {os.getloadavg()[0]:.0f} on {os.cpu_count()} cores.")
 
 
 def check(repo, command, timeout=120, startup_timeout=30, port=None, server_command=None, site=None, env=None,
           log_dir=None, name="check"):
     result = run_check(repo, command, timeout, startup_timeout, port, server_command, site, env, log_dir, name)[0]
     if result not in (0, INVALID) and never_ready(log_dir, name):
-        print(f"The page never finished loading, so no assert failed. {load_now()} Run it again before reading this as a bug.", flush=True)
+        print(never_ready_note(), flush=True)
     return result
 
 
@@ -407,8 +408,7 @@ def compare_both(repo, command, base, **options):
     unready = [side for side, result, name in (("this checkout", after, "after"), (base, before, "before"))
                if result != 0 and never_ready(log_dir, name)]
     if unready:
-        print(f"The page never finished loading on {' or '.join(unready)}, so that exit isn't a failed assert and doesn't show the bug. "
-              f"{load_now()} Run it again.", flush=True)
+        print(never_ready_note(f" on {' or '.join(unready)}"), flush=True)
     if before == 0 and not zero_explained(repo, command, base, **options):
         # One that skips its asserts under SHOT_TAG=before exits 0 whatever the base does.
         print("A check that skips its asserts when SHOT_TAG=before also exits 0 there, "
