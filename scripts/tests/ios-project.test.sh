@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-unset YOKE_IOS_HTTPS_CALLBACK YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID
+unset YOKE_IOS_HTTPS_CALLBACK YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID YOKE_IOS_EVENTS_URL
 pb=/usr/libexec/PlistBuddy
 mkdir -p "$tmp/bin" "$tmp/repo/scripts"
 cp scripts/ios-project.sh "$tmp/repo/scripts/"
@@ -75,6 +75,15 @@ check "the sign-in settings are left for the Rust build inside Xcode" \
   "$(paste -sd ' ' "$apple/sign-in.env")"
 check "and cargo sees build.rs as changed, so it reads them" yes \
   "$([ "$apple/../../build.rs" -nt scripts/ios-project.sh ] && echo yes)"
+YOKE_IOS_EVENTS_URL=https://events.test/app fresh >/dev/null
+check "so is the address for anonymous usage" "YOKE_IOS_EVENTS_URL=https://events.test/app" "$(cat "$apple/sign-in.env")"
+check "which the TestFlight build passes on" 1 \
+  "$(grep -c '^ *YOKE_IOS_EVENTS_URL: ${{ vars.YOKE_IOS_EVENTS_URL }}$' .github/workflows/testflight.yml)"
+check "and the build of a pull request doesn't, so it counts nothing" 0 "$(grep -c EVENTS_URL .github/workflows/ios.yml)"
+YOKE_EVENTS_URL=https://events.test/app fresh >/dev/null
+check "the Mac's address is left out" "" "$(cat "$apple/sign-in.env")"
+check "and nothing that builds the iPhone app names it" "" \
+  "$(git grep -l YOKE_EVENTS_URL -- src-tauri-ios 'scripts/ios-*' .github/workflows/testflight.yml .github/workflows/ios.yml)"
 fresh >/dev/null
 check "and none when there are none" "" "$(cat "$apple/sign-in.env")"
 check "and one made without it for a build that needs it" \
