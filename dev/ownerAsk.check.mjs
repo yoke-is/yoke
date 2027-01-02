@@ -21,13 +21,19 @@ try {
     const shot = (name) => page.screenshot({ path: `${out}/${name}-${colorScheme}-${width}${mac ? '-mac' : ''}.png` });
     await says(asked);
     await says(mac ? 'added here while nobody was signed in' : 'under another Yoke account');
+    await says('Yoke can then move them off a full Claude account, and you can change their autonomy.');
     await shot('ask');
     const box = await bar.evaluate((el) => ({ fits: el.scrollWidth <= el.clientWidth, right: el.querySelector('.limit-moved-actions').getBoundingClientRect().right }));
     assert.ok(box.fits && box.right <= width, 'the question and its buttons fit the window');
     await press("Yes, they're mine");
-    await says('count as yours now');
+    await says('count as yours now. Yoke can move them off a full Claude account, and you can change their autonomy.');
     assert.equal(await bar.getByText(asked).count(), 0, 'answered, it is not asked again');
     await shot('yes');
+    await press('Undo');
+    await says('Any autonomy level you set meanwhile stays.');
+    await shot('undone');
+    await press("Yes, they're mine");
+    await says('count as yours now');
     await press('Undo');
     await says(asked);
     // The person each agent is listed under: the last header above its row.

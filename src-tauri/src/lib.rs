@@ -13015,6 +13015,17 @@ mod tests {
         answer(Some(true));
         assert!(may("named"));
         assert!(!may("twin"), "a yes covers one account");
+
+        // `mac` was added while nobody was signed in, so it is asked about by when that was.
+        let since = crate::owners::load(store).unwrap().projects["p"]["mac"].since;
+        let was = format!("this-mac:{since}-{since}");
+        let answer = |yours| claim(store, "user_now", &was, yours).unwrap();
+        answer(Some(false));
+        assert!(!may("mac"), "they said it isn't theirs");
+        answer(None);
+        assert!(!may("mac"), "they took the answer back");
+        answer(Some(true));
+        assert!(may("mac"));
         // The record still says which account it was.
         let kept = crate::owners::load(store).unwrap().projects["p"]["named"].clone();
         assert_eq!(kept.who.user_id.as_deref(), Some("user_other"));
@@ -13032,7 +13043,7 @@ mod tests {
             p.email = "ana@example.com".into();
             p.email_verified = true;
         });
-        assert!(!may("now") && !may("old") && !may("named"));
+        assert!(!may("now") && !may("old") && !may("named") && !may("mac"));
         SIGNED_IN.with(|p| *p.borrow_mut() = None);
 
         // With nobody signed in, only agents recorded so under this Mac's name.
