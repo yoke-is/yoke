@@ -553,7 +553,7 @@ describe('a Mac Yoke has never reached', () => {
   expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length,'the password step isn\'t asked again').toBe(1);
   expect(view.querySelector('.worker-password')).toBeNull();
  });
- it.each([['proxied','through another machine'],['not_own_key','shared list'],['lists_apart','check together'],['known_hosts_command','KnownHostsCommand'],[{cant_check:'/etc/ssh/ssh_known_hosts'},'read /etc/ssh/ssh_known_hosts,']] as const)('never asks for a password a Mac would refuse (%s)', async (no_password, says) => {
+ it.each([['proxied','through another machine'],['not_own_key','shared list'],['lists_apart','check together'],['known_hosts_command','KnownHostsCommand'],['keys_unread','every key'],[{cant_check:'/etc/ssh/ssh_known_hosts'},'read /etc/ssh/ssh_known_hosts,'],[{folder:'/etc/ssh/ssh_known_hosts'},'/etc/ssh/ssh_known_hosts is a folder']] as const)('never asks for a password a Mac would refuse (%s)', async (no_password, says) => {
   const view=await form();
   app.contact.mockResolvedValueOnce({...ready,step:'own_key',no_password});
   click(view,'Check this Mac');await flush();
@@ -766,4 +766,13 @@ describe('once agents run there',()=>{
   expect(buttons(await started({...running,phase:'ready'},add))).not.toContain('Connect AI providers');
   expect(buttons(await started({...running,project:undefined},add))).not.toContain('Connect AI providers');
  });
+ });
+it("lists a missing Yoke app as needed only while setup would install it, and never in the agents' way",async()=>{
+ const view=await form();const tools=[{id:'Codex',ready:true},{id:'Yoke app',ready:false}];
+ const rows=()=>[...view.querySelectorAll('.worker-tools li')].map(li=>li.textContent);
+ app.call.mockResolvedValueOnce({phase:'missing',free_gb:40,tools,detail:'x'});click(view,'Check this Mac');await flush();
+ expect(rows()).toEqual(['ReadyCodex','NeededYoke app']);
+ app.call.mockResolvedValueOnce({phase:'signin',free_gb:40,tools,detail:'x'});click(view,'Set up this Mac');await flush();
+ expect(rows()).toEqual(['ReadyCodex',"OptionalYoke app · not installed; get it from yoke.is on that Mac if you want it there"]);
+ expect(buttons(view)).toContain('Sign in to Codex for fake-worker.local');
 });

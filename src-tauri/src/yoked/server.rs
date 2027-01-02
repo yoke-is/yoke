@@ -126,8 +126,6 @@ pub struct Server {
     pub live: Option<(super::pairing::Paired, std::collections::BTreeSet<String>)>,
     /// The server and account the person last confirmed pairing for, until `node.paired`.
     pub pending_pair: Option<super::pairing::Pending>,
-    /// The levels the person confirmed starting agents at.
-    pub confirmed: super::confirm::Levels,
     /// Connections that sent a request id again while it ran: each gets its final response.
     waiting: HashMap<String, Vec<Sender<Message>>>,
     /// The starts under way, each with the Stop that came since it was asked for, if any: Resume
@@ -138,6 +136,8 @@ pub struct Server {
     /// The agents stopped while they started that the node is still ending: a message doesn't take
     /// the place of one, since ending it needs its record.
     pub(super) ending: HashSet<String>,
+    /// By agent's tag, how often the node went on with its failed Stop, and when it next may.
+    pub(super) retries: HashMap<String, (u32, Instant)>,
     /// While a newer node is being installed in this one's place: until when starts are refused.
     pub(super) replacing: Option<Instant>,
     /// The agents this node started.
@@ -234,11 +234,11 @@ impl Server {
             refollow: false,
             follow,
             pending_pair: None,
-            confirmed: Default::default(),
             waiting: HashMap::new(),
             starting: HashMap::new(),
             waking: HashMap::new(),
             ending: HashSet::new(),
+            retries: HashMap::new(),
             replacing: None,
             agents,
             work,
@@ -563,9 +563,8 @@ impl Server {
                 b["node"] = VERSION.into();
                 b["kitchen"] = json!(self.kitchen_version);
                 b["uptime"] = self.started.elapsed().as_secs().into();
-                // A node before this asked nobody, so the app sends that one no start that must ask.
-                b["confirms_starts"] = true.into();
                 b["development"] = super::confirm::DEVELOPMENT.into();
+                b["accounts"] = true.into();
                 reply(Message::ok(id, b))
             }
             // The app gave up on the install it asked for: starts are taken again at once.
@@ -837,23 +836,7 @@ fn event_key(ev: &Value) -> String {
 /// Run a kitchen request [`Server::handle`] took, without the server held: how it ended.
 pub fn run(method: &str, kitchen: &dyn Kitchen) -> (State, String) {
     match method {
-        "stop" => match kitchen.list() {
-            Err(e) => (State::Failed, e),
-            Ok(all) => {
-                let mut failed = Vec::new();
-                let running: Vec<_> = all.into_iter().filter(|k| k.running).collect();
-                for k in &running {
-                    if let Err(e) = kitchen.suspend(&k.id) {
-                        failed.push(format!("{}: {e}", k.name));
-                    }
-                }
-                if failed.is_empty() {
-                    (State::Done, format!("Stopped {} swarms.", running.len()))
-                } else {
-                    (State::Failed, failed.join("; "))
-                }
-            }
-        },
+        "stop" => kitchen.stop(),
         "resume" => (State::Done, "Requests are taken again.".into()),
         other => (State::Failed, format!("nothing runs {other:?}")),
     }

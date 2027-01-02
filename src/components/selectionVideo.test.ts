@@ -172,10 +172,31 @@ it("starts one video at a time", async () => {
   expect(document.querySelectorAll(".screen-video-bar")).toHaveLength(1);
 });
 
-it("shows why a start was refused and draws no bar", async () => {
-  call.mockImplementationOnce(async () => { throw { kind: "screen-denied", message: "Yoke doesn't have Screen Recording." }; });
+it.each(["screen_video_prepare", "screen_video_start"])("without Screen Recording (refused at %s), says why and to reopen Yoke, and opens its settings", async (at) => {
+  const real = call.getMockImplementation()!;
+  call.mockImplementation(async (cmd) => {
+    if (cmd === at) throw { kind: "screen-denied", message: "Yoke doesn't have Screen Recording." };
+    return real(cmd);
+  });
   await startSelectionVideo(call as never, rect, say);
-  expect(say).toHaveBeenCalledWith("Yoke needs Screen Recording to record a video. Turn it on in System Settings, then try again.");
+  call.mockImplementation(real);
+  expect(bar()?.querySelector("span")?.textContent).toBe("Yoke needs Screen Recording to record a video. Turn it on for Yoke in System Settings, then reopen Yoke. If it's already on, just reopen Yoke.");
+  expect([...bar()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Open System Settings", "Close"]);
+  // Nothing of a recording is left: no dot, clock, outline or camera, and not over everything.
+  expect(document.querySelector(".screen-video-dot, .screen-video-time, .recording-outline, .camera-bubble, .live")).toBeNull();
+  expect(say).not.toHaveBeenCalled();
+  bar()!.querySelector<HTMLButtonElement>(".primary")!.click();
+  expect(calls("screenshot_open_settings")).toHaveLength(1);
+  // With the permission, the next press records in its place.
+  await startSelectionVideo(call as never, rect, say);
+  expect(document.querySelectorAll(".screen-video-bar")).toHaveLength(1);
+  expect(bar()?.textContent).not.toContain("System Settings");
+});
+
+it("shows why a start was refused and draws no bar", async () => {
+  call.mockImplementationOnce(async () => { throw { kind: "stopped", message: "Everything is stopped." }; });
+  await startSelectionVideo(call as never, rect, say);
+  expect(say).toHaveBeenCalledWith("Resume Yoke to record a video.");
   expect(bar()).toBeNull();
   expect(startRefusal({ kind: "invalid", message: "Screen videos need macOS 15 or later." })).toBe("Screen videos need macOS 15 or later.");
   expect(startRefusal({ kind: "stopped", message: "Everything is stopped." })).toBe("Resume Yoke to record a video.");

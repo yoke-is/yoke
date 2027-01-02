@@ -39,6 +39,9 @@ enum Attempt {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Job {
     id: String,
+    /// Queued before the host's account name was known: it may be an agent's alone.
+    #[serde(default)]
+    host_unknown: bool,
     project: String,
     name: String,
     index: usize,
@@ -95,6 +98,10 @@ impl Job {
         self.error = Some(format!(
             "Yoke couldn't confirm an iMessage copy{rest}. Check iMessage; your next reply in Yoke clears this."
         ));
+    }
+    /// Whether no part of this has gone or may have gone.
+    fn nothing_sent(&self) -> bool {
+        (self.parts.iter()).all(|p| matches!(p, Attempt::Pending | Attempt::Failed))
     }
     fn finished(&self) -> bool {
         self.dismissed || (!self.parts.is_empty() && self.parts.iter().all(|p| *p == Attempt::Sent))
@@ -418,7 +425,10 @@ impl Presence {
                         continue;
                     }
                 };
-                if s.cursors.get(&p.id).is_some_and(|c| c.bytes == bytes) {
+                let again = crate::auth::standing() != crate::auth::Standing::NotYet
+                    && (s.jobs.iter())
+                        .any(|j| j.project == p.id && j.host_unknown && !j.finished());
+                if !again && s.cursors.get(&p.id).is_some_and(|c| c.bytes == bytes) {
                     continue;
                 }
                 let events = match threads.load(&p.id) {
@@ -489,6 +499,7 @@ impl Presence {
                             {
                                 s.jobs.push(Job {
                                     id: store::new_id(),
+                                    host_unknown: names.host_unknown(),
                                     project: p.id.clone(),
                                     name: p.name.clone(),
                                     index,
@@ -504,12 +515,16 @@ impl Presence {
                             }
                         }
                     }
-                    // What has been said since can settle a note: it's then no reason to text the
-                    // person, or to go Away.
+                    // What has been said since can settle a note, and the host's name can show a
+                    // message was an agent's alone: it's then no reason to text the person, or to
+                    // go Away.
                     let open = |j: &&mut Job| j.project == p.id && !j.finished();
                     for job in s.jobs.iter_mut().filter(open) {
-                        job.dismissed |= job.key.starts_with(NOTE_KEY)
+                        let known_now =
+                            job.host_unknown && !names.host_unknown() && job.nothing_sent();
+                        job.dismissed |= (known_now || job.key.starts_with(NOTE_KEY))
                             && job.feedback(&events, &names).is_none();
+                        job.host_unknown &= names.host_unknown();
                     }
                 } else {
                     s.problem = Some(format!(
@@ -1134,7 +1149,7 @@ fn needs_one_reading(text: &str) -> bool {
     })
 }
 /// Whether a message asks a question outside code and quotes, for an ask its agent didn't mark, as
-/// `asksUnmarked` in src/attention.ts decides (test-fixtures/unasked-posts.json).
+/// `asksUnmarked` in src/thread.ts decides (test-fixtures/unasked-posts.json).
 fn asks_unmarked(text: &str) -> bool {
     static RE: OnceLock<[Regex; 2]> = OnceLock::new();
     let [quotation, question] = RE.get_or_init(|| {
@@ -1151,7 +1166,7 @@ pub(crate) fn asks_a_question(text: &str) -> bool {
     has_marker(text, NEEDS_ANSWER_MARKER) || needs_one_reading(text) || asks_unmarked(text)
 }
 /// Whether a message needs something from the person, as `itemsIn` in src/attention.ts decides.
-fn asks(text: &str) -> bool {
+pub(crate) fn asks(text: &str) -> bool {
     let (quiet, urgent, _) = feedback_markers(text);
     !quiet
         && (urgent
@@ -1231,6 +1246,24 @@ fn agents_request_note(events: &[Event], e: &Event) -> bool {
 /// decides: a review notice may come before it, and a marker quoted in code is only an example.
 pub(crate) fn has_marker(text: &str, marker: &str) -> bool {
     prose(text).lines().any(|line| line.trim() == marker)
+}
+
+/// Whether the chat leaves a reply or post out: room conversation, or only markers for Yoke.
+pub(crate) fn unshown(text: &str) -> bool {
+    let words = copy_text(text);
+    // What a reviewer's edit hides, the reader decides: it needs the edit to replace the original.
+    !words.starts_with("_Reviewer edit: ")
+        && (words.trim().is_empty() || has_marker(edited(text), ROOM_MARKER))
+}
+
+/// `text` up to the original a reviewer's edit quotes after itself, as `EDITED` in src/thread.ts
+/// reads it.
+fn edited(text: &str) -> &str {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let quoted = RE.get_or_init(|| {
+        Regex::new(r"\n\n_Reviewer edit: [^\n]*_\n\n\*\*Original reply\*\*\n\n").expect("valid")
+    });
+    quoted.find(text).map_or(text, |m| &text[..m.start()])
 }
 
 /// `text` with each code block and span replaced by the word "code".
@@ -1929,6 +1962,7 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
     }
 
     use super::*;
+    use crate::auth::Standing;
     use crate::bridge::tests::Rig;
     use crate::chat::Author;
     use crate::store::KitchenRef;
@@ -2007,6 +2041,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
     /// A project, the fake Plow, and presence first read at t=1000 with the
     /// private chat chosen and Auto-Away after 10 minutes.
     fn setup() -> Setup {
+        crate::auth::tests::stand(Standing::SignedOut);
         let rig = Rig::new();
         let dir = rig.bridge.store().dir().to_path_buf();
         let project = rig
@@ -2353,6 +2388,70 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         post_as_written(&s, "o2", 4_000, ask);
         tick(&s, 5_000, true);
         assert_eq!(sends(&s.plow).len(), 1);
+    }
+
+    #[test]
+    fn a_message_to_an_agent_and_the_host_is_texted_before_the_hosts_account_name_is_known() {
+        let text = "@Dragon, @Quillon: should I ship #12?";
+        let texted = |standing: Standing, text: &str| {
+            let s = setup();
+            crate::auth::tests::stand(standing);
+            let store = s.rig.bridge.store();
+            let mut projects = store.load_projects().unwrap().unwrap();
+            projects[0].chief = "Dragon".into();
+            store.save_projects(&projects).unwrap();
+            s.presence.set(Mode::Away, 1_500, false).unwrap();
+            post_as_written(&s, "o1", 2_000, text);
+            tick(&s, 3_000, true);
+            sends(&s.plow).len()
+        };
+        let host = || crate::auth::tests::someone("Quillon");
+        assert_eq!(texted(Standing::NotYet, text), 1);
+        let to_all = "@all-agents, @Quillon: should I ship #12?";
+        assert_eq!(texted(Standing::NotYet, to_all), 1);
+        assert_eq!(texted(host(), text), 1);
+        // One to the agent alone is no one else's, once the host's name is known.
+        let agents_only = "@Dragon: should I ship #12?";
+        assert_eq!(texted(host(), agents_only), 0);
+        // No account name is coming on a Mac that is signed out.
+        assert_eq!(texted(Standing::SignedOut, agents_only), 0);
+        assert_eq!(texted(Standing::SignedOut, text), 0);
+    }
+
+    #[test]
+    fn what_was_queued_before_the_hosts_account_name_was_known_is_judged_again_once_it_is() {
+        let later = |text: &str| {
+            let s = setup();
+            let store = s.rig.bridge.store();
+            let mut projects = store.load_projects().unwrap().unwrap();
+            projects[0].chief = "Dragon".into();
+            store.save_projects(&projects).unwrap();
+            crate::auth::tests::stand(Standing::NotYet);
+            post_as_written(&s, "o1", 2_000, text);
+            assert_eq!(tick(&s, 3_000, true).pending, 1);
+            // Nothing more is said in the thread before Away could turn itself on.
+            crate::auth::tests::stand(crate::auth::tests::someone("Quillon"));
+            let soon = tick(&s, 8_000, true).pending;
+            let snap = tick(&s, 2_000 + 10 * 60_000, true);
+            (soon, snap.mode, sends(&s.plow).len())
+        };
+        let for_agent = later("@Dragon: should I ship #12?");
+        assert_eq!(for_agent, (0, Mode::Here, 0));
+        let for_both = later("@Dragon, @Quillon: should I ship #12?");
+        assert_eq!(for_both, (1, Mode::Away, 1));
+    }
+
+    #[test]
+    fn a_copy_that_failed_before_the_hosts_account_name_was_known_is_judged_again_too() {
+        let s = setup();
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        crate::auth::tests::stand(Standing::NotYet);
+        post_as_written(&s, "o1", 2_000, "@all-agents: should we ship #12?");
+        fs::write(s.plow.join("nolist"), "").unwrap();
+        assert!(tick(&s, 3_000, true).can_retry);
+        crate::auth::tests::stand(crate::auth::tests::someone("Quillon"));
+        let snap = tick(&s, 8_000, true);
+        assert_eq!((snap.can_retry, snap.problem), (false, None));
     }
 
     #[test]

@@ -389,8 +389,8 @@ function decorated(text, refs, mentions) {
   return parts;
 }
 
-/** `code`, **bold**, *italic* or _italic_, [a link](https://…) and a bare https address, as the
- *  app's Markdown shows them. Code stays as written; bold and italic words keep their pills. */
+/** `code`, **bold**, ~~struck~~, *italic* or _italic_, [a link](https://…) and a bare https address, as the
+ *  app's Markdown shows them. Code stays as written; other formatted words keep their pills. */
 const INLINE = new RegExp([
   '`([^`\\n]+)`',
   '\\*\\*(?=\\S)([^\\n]+?)(?<=\\S)\\*\\*',
@@ -398,6 +398,7 @@ const INLINE = new RegExp([
   '(?<![\\p{L}\\p{N}_./@-])(https://[^\\s<>"`\\uE000\\uE001]+)',
   '(?<![\\p{L}\\p{N}*])\\*(?=[^\\s*])([^*\\n]+?)(?<=[^\\s*])\\*(?![\\p{L}\\p{N}*])',
   '(?<![\\p{L}\\p{N}_])_(?=[^\\s_])([^_\\n]+?)(?<=[^\\s_])_(?![\\p{L}\\p{N}_])',
+  '(?<!~)~~(?=[^\\s~])([^\\n]+?)(?<=\\S)~~',
 ].join('|'), 'gu');
 
 /** A bare address without the sentence punctuation after it, or a closing bracket it doesn't
@@ -441,7 +442,7 @@ function inline(text, refs, mentions) {
   let at = 0;
   for (const match of text.matchAll(INLINE)) {
     parts.push(...decorated(text.slice(at, match.index), refs, mentions));
-    const [, code, bold, label, href, bare, star, under] = match;
+    const [, code, bold, label, href, bare, star, under, struck] = match;
     if (bare !== undefined) {
       const url = trimmedUrl(bare);
       if (openable(url)) {
@@ -457,6 +458,7 @@ function inline(text, refs, mentions) {
     if (code !== undefined) parts.push(el('code', null, ...shown(code)));
     else if (bold !== undefined) parts.push(el('strong', null, ...inline(bold, refs, mentions)));
     else if (label !== undefined) parts.push(mdLink(href, label));
+    else if (struck !== undefined) parts.push(el('del', null, ...inline(struck, refs, mentions)));
     else parts.push(el('em', null, ...inline(star ?? under, refs, mentions)));
     at = match.index + match[0].length;
   }
@@ -651,11 +653,20 @@ function showProject(project) {
   banner.querySelector('.project').replaceChildren(...shown(projectName));
 }
 
-/** Who this tab is signed in as, by the name the sign-in tab read from their account. */
+/** The account whose name the banner shows. */
+let named;
+
+/** Who this tab is signed in as, by the name the sign-in tab read from their account. With no name,
+ *  the same account keeps the one shown and any other hides it. */
 function showAccount(name) {
   const shown = typeof name === 'string' ? name.trim().slice(0, 80) : '';
   const account = banner.querySelector('.account');
-  if (!shown) return;
+  const signedIn = claims(asker.token)?.sub;
+  if (!shown) {
+    if (signedIn !== named) account.hidden = true;
+    return;
+  }
+  named = signedIn;
   account.replaceChildren(el('span', 'avatar', [...shown][0].toUpperCase()), el('span', null, shown));
   account.title = 'Signed in as ' + shown;
   account.hidden = false;
