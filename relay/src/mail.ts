@@ -89,6 +89,7 @@ export class Directory extends DurableObject<MailEnv> {
       CREATE TABLE IF NOT EXISTS video_ops (op TEXT PRIMARY KEY, day TEXT NOT NULL, n INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS listed (room TEXT PRIMARY KEY, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS left_rooms (room TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS room_use (room TEXT PRIMARY KEY, month TEXT NOT NULL, ms INTEGER NOT NULL, bytes INTEGER NOT NULL);
     `);
     this.sql.exec(LINK_TABLE);
     // Runs on every wake, so the column is asked of the table itself, which reads no row.
@@ -267,6 +268,7 @@ export class Directory extends DurableObject<MailEnv> {
   async tryMarkDeleted(): Promise<boolean> {
     if (this.sql.exec("SELECT 1 FROM listed UNION ALL SELECT 1 FROM left_rooms LIMIT 1").toArray().length) return false;
     await this.ctx.storage.put("account_deleted", true);
+    this.sql.exec("DELETE FROM room_use");
     return true;
   }
 
@@ -282,6 +284,15 @@ export class Directory extends DurableObject<MailEnv> {
 
   async releaseRoom(room: string): Promise<void> {
     this.sql.exec("DELETE FROM rooms WHERE id = ?", room);
+    // What it held is gone; the hours it was awake this month still count.
+    this.sql.exec("UPDATE room_use SET bytes = 0 WHERE room = ?", room);
+  }
+
+  /** Keeps one of this person's rooms' awake time in `month` so far, and the bytes it holds. */
+  async roomUse(room: string, month: string, ms: number, bytes: number): Promise<void> {
+    if (await this.accountDeleted() || !this.sql.exec("SELECT 1 FROM rooms WHERE id = ?", room).toArray().length) return;
+    this.sql.exec("DELETE FROM room_use WHERE month < ? AND bytes = 0", month);
+    this.sql.exec("INSERT INTO room_use (room, month, ms, bytes) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (room) DO UPDATE SET month = ?2, ms = ?3, bytes = ?4", room, month, ms, bytes);
   }
 
   /** Counts a video link of this person's against what they may have hosted, in all their rooms.
