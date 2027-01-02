@@ -1497,9 +1497,16 @@ impl GuestRoom {
     fn placed(&self) -> BTreeMap<String, String> {
         let before = (self.j.shared.iter()).flat_map(|s| s.placed.clone());
         let moved = |m: &str| (self.j.shared.as_ref()).is_some_and(|s| s.moved.contains(m));
-        let said = self.j.in_channel.iter().filter_map(|(n, channel)| {
-            let message = crate::channels::message_of(self.j.events.get(n)?)?;
-            (!moved(message)).then(|| (message.to_string(), channel.clone()))
+        let said = self.j.in_channel.iter().flat_map(|(n, channel)| {
+            let e = self.j.events.get(n);
+            // The window looks up a post about a message by the post's own id.
+            let ids = [
+                e.and_then(crate::channels::message_of),
+                e.and_then(crate::channels::shown_by),
+            ];
+            (ids.into_iter().flatten())
+                .filter(|m| !moved(m))
+                .map(|m| (m.to_string(), channel.clone()))
         });
         before.chain(said).collect()
     }
@@ -18646,6 +18653,44 @@ pub(crate) mod tests {
             [&new, &old].map(|g| g.placed().remove("s5")),
             [None, Some(launch.id)]
         );
+    }
+
+    #[test]
+    fn a_post_that_an_ask_is_out_is_in_the_channel_of_the_ask() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m1"]);
+        let host_dir = d.path().join("host");
+        let (launch, _) =
+            crate::channels::add(&host_dir, "P", "Launch", None, None, "Dan").unwrap();
+        let threads = crate::chat::Threads::new(&host_dir);
+        let mut seq = 0;
+        for (ask, channel) in [("s1", &plans), ("s2", &launch.id)] {
+            crate::channels::place(&host_dir, "P", ask, channel).unwrap();
+            round(&host_dir, &mut h, &mut g, &mut seq, &[said(ask, "Export?")]);
+            (threads.post_shipped(&host_dir, "P", ask, &["demo-1"], "It is out.".into())).unwrap();
+        }
+        let posts = threads.load("P").unwrap().into_iter();
+        let posts: Vec<String> = posts
+            .filter_map(|e| match e {
+                Event::Posted { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
+        // Where Sam's window has each ask, and the post about it.
+        let mut at = |g: &mut GuestRoom| {
+            round(&host_dir, &mut h, g, &mut seq, &[]);
+            let placed = g.view(Instant::now()).channels.unwrap().view.placed;
+            ["s1", &posts[0], "s2", &posts[1]].map(|m| placed.get(m).cloned())
+        };
+        let (plans, there) = (Some(plans), Some(launch.id.clone()));
+        let in_launch = [plans.clone(), plans.clone(), there.clone(), there];
+        assert_eq!(at(&mut g), in_launch);
+        // A move takes both along, whatever channel their lines came with.
+        let go = |to: &str| threads.move_thread("P", "s2", to, "Dan", &[]).unwrap();
+        go("general");
+        assert_eq!(at(&mut g), [plans.clone(), plans, None, None]);
+        go(&launch.id);
+        assert_eq!(at(&mut g), in_launch);
     }
 
     #[test]
