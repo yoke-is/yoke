@@ -8,6 +8,7 @@ import { browserGuest } from "../platform";
 import { admittedOwner, callOwner, isGuestIn } from "../role";
 import { closeX } from "./closeX";
 import { icon, iconButton } from "./icons";
+import { dismissible } from "./dismiss";
 import { modal } from "./modal";
 import { closeOnPressOutside } from "./pressOutside";
 import { toast } from "./toast";
@@ -94,11 +95,8 @@ export function openLinkDialog(p: Project, from: HTMLElement) {
     note,
     h("div", { class: "link-actions" }, button("Cancel", close, "btn"), link));
   const scrim = h("div", { class: "link-scrim" }, card);
-  // Only a press that starts outside the card closes it, not words selected past its edge.
-  let outside = false;
-  scrim.addEventListener("pointerdown", (e) => void (outside = e.target === scrim));
-  scrim.addEventListener("click", (e) => void (outside && e.target === scrim && close()));
-  const release = modal(card, { escape: close, from });
+  dismissible(scrim, { close });
+  const release = modal(card, { from });
   document.body.append(scrim);
   card.tabIndex = -1;
   card.focus();

@@ -4,6 +4,7 @@ import { read } from "../messageReads";
 import { ClipboardList, Copy, X } from "lucide";
 import { focusKeyed, h } from "../dom";
 import { lineCount, summarize } from "../pasteLogic";
+import { dismissible } from "./dismiss";
 import { icon, iconButton } from "./icons";
 import { modal } from "./modal";
 import { state } from "../app";
@@ -74,8 +75,8 @@ export function showPasted(text: string, n: number, asText: () => void, from?: H
   const project = from?.closest<HTMLElement>("[data-ask-project]")?.dataset.askProject ?? (guestHere() ? null : state.selected);
   if (project) dialog.dataset.askProject = project;
   const scrim = h("div", { class: "paste-scrim" }, dialog);
-  scrim.addEventListener("click", (e) => e.target === scrim && close());
-  const release = modal(dialog, { escape: () => close(), from });
+  dismissible(scrim, { close: () => close() });
+  const release = modal(dialog, { from });
   document.body.append(scrim);
   regular.focus();
 }

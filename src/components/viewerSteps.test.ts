@@ -13,7 +13,7 @@ vi.mock("../drag/popover", () => ({ openPopover: vi.fn() }));
 vi.mock("../drag/questionImage", () => ({ attachQuestionImage: vi.fn() }));
 vi.mock("../drag/selection", () => ({ contextBlock: vi.fn() }));
 let finish = (_picture?: string) => {};
-vi.mock("./viewerAnnotation", () => ({ createViewerAnnotation: (_: unknown, done: typeof finish) => { finish = done; return { el: document.createElement("div"), mount: () => {}, dispose: () => {} }; } }));
+vi.mock("./viewerAnnotation", () => ({ createViewerAnnotation: (_: unknown, done: typeof finish) => { finish = done; return { el: document.createElement("div"), mount: () => {}, dispose: () => {}, changed: () => false, keepsEscape: () => false }; } }));
 // Nothing comes near the view by itself.
 vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
 
@@ -26,13 +26,17 @@ const press = (key: string, more = {}) => {
   return e;
 };
 const dialog = () => document.querySelector<HTMLElement>(".image-dialog");
+const question = () => document.querySelector<HTMLElement>("dialog.confirm-dialog");
 const now = () => [dialog()?.getAttribute("aria-label"), dialog()?.querySelector(".viewer-count")?.textContent];
 const arrow = (way: "previous" | "next") => dialog()!.querySelector<HTMLButtonElement>(`.viewer-step.${way}`)!;
 const open = (el: HTMLElement, n: number) => el.querySelectorAll<HTMLElement>(".message-image, .attach-open")[n].click();
 
 beforeEach(() => useViewerBackend(async () => ({ call: (async () => []) as never, host: true })));
 afterEach(() => {
-  while (dialog()) press("Escape");
+  for (let i = 0; dialog() && i < 9; i++) {
+    press("Escape");
+    question()?.querySelector<HTMLButtonElement>(".confirm-dialog-yes")!.click();
+  }
   document.body.replaceChildren();
   fetched.clear();
 });
@@ -105,6 +109,52 @@ it("leaves the keys to the editor while annotating, and keeps the annotated pict
   expect(now()).toEqual(["2.png", "2 of 2"]);
   press("ArrowLeft");
   expect(dialog()!.querySelector("img")!.getAttribute("src")).toBe(png(7));
+});
+
+it("asks before closing over a picture annotated and then stepped away from, and the keys stay with the question", () => {
+  const msg = message(shot(1), shot(2), shot(3));
+  openViewer({ name: "1.png", picture: png(1) }, msg.querySelector<HTMLElement>(".message-image"), { copy: vi.fn(), download: vi.fn(), chat: vi.fn() });
+  dialog()!.querySelector<HTMLElement>('[aria-label="Sketch"]')!.click();
+  finish(png(7));
+  press("ArrowRight");
+  press("Escape");
+  expect(question()?.querySelector("h2")?.textContent).toBe("Discard your work on another picture?");
+  expect(press("ArrowRight").defaultPrevented).toBe(false);
+  expect(now()).toEqual(["2.png", "2 of 3"]);
+  question()!.querySelector<HTMLButtonElement>(".confirm-dialog-cancel")!.click();
+  press("ArrowLeft");
+  expect(dialog()!.querySelector("img")!.getAttribute("src")).toBe(png(7));
+  press("ArrowRight");
+  press("Escape");
+  question()!.querySelector<HTMLButtonElement>(".confirm-dialog-yes")!.click();
+  expect([dialog(), question()]).toEqual([null, null]);
+});
+
+it("says so when closing loses work on the picture on screen and on one stepped away from", () => {
+  const msg = message(shot(1), shot(2));
+  openViewer({ name: "1.png", picture: png(1) }, msg.querySelector<HTMLElement>(".message-image"), { copy: vi.fn(), download: vi.fn(), chat: vi.fn() });
+  dialog()!.querySelector<HTMLElement>('[aria-label="Sketch"]')!.click();
+  finish(png(7));
+  press("ArrowRight");
+  const caption = dialog()!.querySelector("textarea")!;
+  caption.value = "Look at this";
+  caption.dispatchEvent(new Event("input", { bubbles: true }));
+  press("Escape");
+  expect(question()?.querySelector("h2")?.textContent).toBe("Discard your work on these pictures?");
+});
+
+it("doesn't open a picture that arrives while it asks about an annotated one", async () => {
+  const msg = message(shot(1), messageImage(ref(9), "far.png", "p"));
+  openViewer({ name: "1.png", picture: png(1) }, msg.querySelector<HTMLElement>(".message-image"), { copy: vi.fn(), download: vi.fn(), chat: vi.fn() });
+  dialog()!.querySelector<HTMLElement>('[aria-label="Sketch"]')!.click();
+  finish(png(7));
+  press("ArrowRight");
+  press("Escape");
+  expect(question()).not.toBeNull();
+  await arrive(9, png(2));
+  expect(now()).toEqual(["1.png", "1 of 2"]);
+  question()!.querySelector<HTMLButtonElement>(".confirm-dialog-yes")!.click();
+  expect(dialog()).toBeNull();
 });
 
 it("goes from a picture to a PDF beside it, and Tab reaches the arrows", () => {

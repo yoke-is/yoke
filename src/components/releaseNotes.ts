@@ -1,4 +1,3 @@
-import { appModals } from "./modal";
 // What's new's body: the release notes in their sections, and above each bullet that names one,
 // its demo, as wide as the dialog. A click enlarges it, over the dialog, with the bullet's words
 // under it. A real capture's notes walk through the picture, one step card at a time.
@@ -8,6 +7,8 @@ import { BUNDLED_CAPTURES, type Captures, type Step, captureFor, captureScene } 
 import { DEMO_MARK, notesParts } from "../whatsNewLogic";
 import { h } from "../dom";
 import { closeX } from "./closeX";
+import { dismissible } from "./dismiss";
+import { topModal } from "./modal";
 import { markdown } from "./markdownView";
 import { demo } from "./whatsNewDemos";
 
@@ -90,7 +91,7 @@ function openDemo(scene: HTMLElement, words: HTMLElement, back: HTMLElement, ste
       h("figcaption", {}, ...[...words.childNodes].map((n) => n.cloneNode(true))),
     ),
   );
-  el.addEventListener("click", (e) => e.target === el && closeDemo());
+  dismissible(el, { close });
   dialog.append(el);
   const notes = dialog.querySelector(".whats-new");
   notes?.setAttribute("inert", "");
@@ -111,7 +112,7 @@ function openDemo(scene: HTMLElement, words: HTMLElement, back: HTMLElement, ste
 /** Tab goes round the enlarged demo's controls, also from the page's body (a click on the picture
  *  puts focus there); a dialog opened above it keeps its own Tab. */
 function keepTabIn(el: HTMLElement, e: KeyboardEvent) {
-  const top = appModals('[aria-modal="true"], dialog[open]').at(-1);
+  const top = topModal();
   if (!top || !el.contains(top)) return;
   const stops = [...el.querySelectorAll<HTMLElement>("button:not(:disabled), a[href]")];
   const at = stops.indexOf(document.activeElement as HTMLElement);

@@ -1,5 +1,5 @@
-.emergency-stop { margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 12px; width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; color: var(--ink); background: var(--white); box-shadow: 0 20px 80px rgb(var(--shade) / 0.19); }
-.emergency-stop::backdrop { background: rgb(var(--shade) / 0.27); }
+.emergency-stop { margin: auto; padding: 0; border: 1px solid var(--line); border-radius: var(--dialog-radius); width: min(var(--dialog-small), calc(100vw - 40px)); max-height: var(--dialog-height); overflow: auto; color: var(--ink); background: var(--white); box-shadow: var(--dialog-shadow); }
+.emergency-stop::backdrop { background: var(--dialog-shade); }
 .emergency-stop-card { position: relative; padding: 24px 30px 28px; text-align: center; }
 .emergency-stop img { display: block; width: 280px; max-width: 100%; height: 175px; margin: 2px auto 4px; border-radius: 8px; background: var(--sheet); }
 .emergency-stop h2 { font-size: 24px; margin: 10px 0 8px; letter-spacing: -.5px; }

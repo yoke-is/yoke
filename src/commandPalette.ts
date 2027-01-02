@@ -24,6 +24,7 @@ import { shortDate } from "./mentionMenuLogic";
 import { isPersonMention } from "./peopleMentionLogic";
 import { openProjectTask } from "./components/chatTaskPanel";
 import { openDialog } from "./components/dialogs";
+import { dismissible } from "./components/dismiss";
 import { openLive } from "./components/liveView";
 import { AGENT_CHAT_LOG_TITLE, openAgentChatLog } from "./components/agentChatLogPanel";
 import { keepInlineSketch } from "./components/inlineSketch";
@@ -131,7 +132,8 @@ export function openCommandPalette(beforeActivate = beforeAny, messagesOnly = fa
   const current: Palette = { el, input, list, status, entries: messagesOnly ? [] : destinations(), results: [], selected: 0, explicitSelection: false, returnTo: document.activeElement instanceof HTMLElement ? document.activeElement : null, pending: new Set(messagesOnly ? [] : state.projects.map((p) => p.id)), failed: new Map(), beforeActivate, on: new Set(), filters, messagesOnly };
   palette = current;
   input.addEventListener("input", () => searchAgain(current));
-  el.addEventListener("click", (e) => { if (e.target === el) closeCommandPalette(); });
+  // A search is quick to type again.
+  dismissible(el, { close: () => closeCommandPalette(), unsaved: () => false });
   document.body.append(el);
   if (!messagesOnly) place(el);
   draw(current); input.focus();
@@ -354,8 +356,7 @@ export function installCommandPalette(beforeActivate?: () => void) {
     if (e.isComposing) return;
     if (e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopImmediatePropagation(); openCommandPalette(beforeActivate); return; }
     const current = palette; if (!current) return;
-    if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); closeCommandPalette(); }
-    else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault(); e.stopImmediatePropagation();
       // Enter opens the result the arrows reach, not the filter they were pressed on.
       if (current.filters.contains(document.activeElement)) current.input.focus();

@@ -21,8 +21,8 @@
 .page-live-surface img { display: block; max-width: 100%; max-height: 65vh; margin: auto; object-fit: contain; }
 .page-surface.page-live { height: 310px; }
 .page-surface.page-live > * { visibility: hidden; }
-.page-live-layer:modal { position: fixed; inset: 0; margin: auto; width: min(1100px, calc(100vw - 40px)); height:min(850px, 94vh); max-height:94vh; border: 1px solid var(--rule-mid); border-radius: 6px; overflow: auto; }
-.page-live-layer:modal::backdrop { background: rgb(var(--shade) / 0.53); }
+.page-live-layer:modal { position: fixed; inset: 0; margin: auto; width: min(var(--dialog-full), calc(100vw - 40px)); height: min(850px, var(--dialog-height)); max-height: var(--dialog-height); border: 1px solid var(--rule-mid); border-radius: var(--dialog-radius); box-shadow: var(--dialog-shadow); overflow: auto; }
+.page-live-layer:modal::backdrop { background: var(--dialog-shade); }
 .page-live-layer:modal > header, .page-live-layer:modal > .page-live-tools { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
 .page-live-layer:modal > .page-status { display: block; }
 .page-live-layer:modal .page-live-surface { height:auto; }
@@ -36,6 +36,6 @@
 .message-media .media-caption { display: block; margin-top: 5px; font-size: 12px; overflow-wrap: anywhere; }
 
 .page-preview header strong { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
-.page-deploy-dialog { width: min(500px, calc(100vw - 32px)); padding: 24px; border: 1px solid var(--line); border-radius: 8px; background: var(--white); color: var(--ink); }
-.page-deploy-dialog::backdrop { background: rgb(var(--shade) / 0.2); }
+.page-deploy-dialog { width: min(var(--dialog-medium), calc(100vw - 40px)); max-height: var(--dialog-height); padding: 24px; border: 1px solid var(--line); border-radius: var(--dialog-radius); box-shadow: var(--dialog-shadow); background: var(--white); color: var(--ink); }
+.page-deploy-dialog::backdrop { background: var(--dialog-shade); }
 .page-deploy-dialog .page-tools { flex-wrap: wrap; }

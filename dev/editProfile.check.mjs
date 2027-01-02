@@ -167,6 +167,7 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
       await menu.getByRole('menuitem', { name: 'Edit profile' }).click();
       await dialog.getByRole('button', { name: 'Remove photo' }).click();
       await page.keyboard.press('Escape');
+      await page.locator('dialog.confirm-dialog', { hasText: 'Discard your changes?' }).getByRole('button', { name: 'Discard', exact: true }).click();
       await dialog.waitFor({ state: 'detached' });
       assert.equal(await row.locator('.face').count(), 1, 'Escape saves nothing');
       await row.click();

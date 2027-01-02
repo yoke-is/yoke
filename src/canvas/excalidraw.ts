@@ -23,6 +23,15 @@ function editKey(elements: Elements, files: Files, background: string): string {
   return `${background}|${elements.map((e) => `${e.id}:${e.version}`).join(",")}|${Object.keys(files).sort().join(",")}`;
 }
 
+/** What Escape would end in the editor, as text to compare; empty when there is nothing. */
+function escapable(s: ReturnType<Api["getAppState"]>): string {
+  return [
+    s.activeTool.type !== "selection" && s.activeTool.type, s.newElement && "drawing", s.multiElement && "line",
+    s.editingTextElement && "text", s.editingLinearElement && "points", s.croppingElementId && "crop",
+    s.showHyperlinkPopup === "editor" && "link", s.contextMenu && "context menu", s.openMenu, s.openPopup, s.openDialog?.name, s.openSidebar?.name,
+  ].filter(Boolean).join();
+}
+
 export const adapter: CanvasAdapter = {
   mount(host, initial, onChange, link) {
     const data = initial ? restore(JSON.parse(initial), null, null) : null;
@@ -30,6 +39,13 @@ export const adapter: CanvasAdapter = {
     // The editor measures where it sits only on mount and window resizes; the board's panes move it without either.
     let api: Api | null = null;
     const refresh = () => api?.refresh();
+    // What was open when Escape last came. If it is still open, the editor doesn't end that one on
+    // Escape (a docked sidebar), so the next Escape isn't the editor's.
+    let tried = "";
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && api) tried = escapable(api.getAppState());
+    };
+    host.addEventListener("keydown", onEscape, true);
     // Others' edits that came before the editor had loaded its first scene, which would draw over them.
     let early: { elements: unknown[]; files: Record<string, unknown> }[] = [];
     let loaded = false;
@@ -103,6 +119,7 @@ export const adapter: CanvasAdapter = {
             : undefined,
           UIOptions: { canvasActions: { loadScene: false, saveToActiveFile: false, export: false, toggleTheme: null } },
           onChange: (elements, appState, files) => {
+            if (escapable(appState) !== tried) tried = "";
             if (!loaded && !appState.isLoading) {
               loaded = true;
               for (const r of early.splice(0)) remote(r.elements, r.files);
@@ -144,7 +161,12 @@ export const adapter: CanvasAdapter = {
         if (!api) throw new Error("The canvas isn't ready yet.");
         return serializeAsJSON(api.getSceneElements(), api.getAppState(), api.getFiles(), "local");
       },
+      takesEscape: () => {
+        const open = api ? escapable(api.getAppState()) : "";
+        return !!open && open !== tried;
+      },
       destroy: () => {
+        host.removeEventListener("keydown", onEscape, true);
         window.removeEventListener(THEME_CHANGED, draw);
         stopRemote?.();
         stopPeers?.();

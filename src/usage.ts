@@ -3,6 +3,7 @@
 import { call, render, selectedProject, state } from "./app";
 import { onCalled, onUsed } from "./called";
 import { closeX } from "./components/closeX";
+import { dismissible } from "./components/dismiss";
 import { modal } from "./components/modal";
 import { button, h } from "./dom";
 import { guestWindow, isGuestIn } from "./role";
@@ -279,8 +280,8 @@ export function openUsage(): void {
     document.querySelector<HTMLElement>(".account button.account-row, .account .account-more")?.focus();
   };
   const dialog = h("dialog", { class: "usage-dialog", "aria-label": "Anonymous usage" }, closeX(close), section);
-  const release = modal(dialog, { escape: close });
-  dialog.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
+  const release = modal(dialog);
+  dismissible(dialog, { close });
   document.body.append(dialog);
   dialog.showModal();
   section.querySelector("input")?.focus();

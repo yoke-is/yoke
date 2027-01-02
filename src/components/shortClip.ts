@@ -5,6 +5,7 @@ import { call, render } from "../app";
 import { button, h } from "../dom";
 import { screenSettingsButton } from "../screenAccess";
 import { closeX } from "./closeX";
+import { dismissible } from "./dismiss";
 import { CLIP_LENGTHS, UPLOAD_PAGES, clipEnd, clipMessage, type ClipEnd, type ClipLength } from "../shortClipLogic";
 
 type State = { length: ClipLength; recording: boolean; end: ClipEnd | null; el?: HTMLElement };
@@ -123,13 +124,5 @@ function dialog(s: State): HTMLElement {
       ),
     ),
   );
-  scrim.addEventListener("click", (e) => e.target === scrim && close());
-  return scrim;
-}
-
-/** Escape, from the app's one Escape handler: true when the dialog was open. */
-export function escapeShortClip(): boolean {
-  if (!state || state.recording) return false;
-  close();
-  return true;
+  return dismissible(scrim, { close });
 }

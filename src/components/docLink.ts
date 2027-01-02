@@ -5,6 +5,7 @@ import { FileText, X } from "lucide";
 import { h, type Child } from "../dom";
 import { plainSentence } from "../logic";
 import { icon, iconButton } from "./icons";
+import { dismissible } from "./dismiss";
 import { modal } from "./modal";
 import "../pastedPill.css";
 import "./docLink.css";
@@ -53,10 +54,8 @@ function showDocument(path: string, from: HTMLElement, o: DocOpener) {
   const dialog = h("div", { class: "doc-dialog", "aria-label": name },
     h("div", { class: "doc-head" }, icon(FileText, 18), h("h2", { title: path }, name), dismiss), body);
   const scrim = h("div", { class: "doc-scrim" }, dialog);
-  scrim.addEventListener("click", (e) => {
-    if (e.target === scrim) close();
-  });
-  const release = modal(dialog, { escape: close, from });
+  dismissible(scrim, { close });
+  const release = modal(dialog, { from });
   document.body.append(scrim);
   dismiss.focus();
   o.call("document_read", { id: o.project, path }).then(async (got) => {

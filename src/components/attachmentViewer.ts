@@ -6,14 +6,16 @@ import { browserGuest } from "../platform";
 import { callOwner } from "../role";
 import { NAMED } from "../web/pictureFiles";
 import { cameraToggle } from "./cameraBubble";
+import { confirmDialog } from "./confirmDialog";
 import { writeClipboard } from "./copyButton";
+import { dismissible, typedIn } from "./dismiss";
 import { blogShare } from "./blogShare";
 import { FacebookLogo, icon, iconButton, LinkedInLogo, ScreenRecordIcon, ShareBoxIcon, SketchPencilIcon, XLogo, type Icon } from "./icons";
-import { topLayer } from "./modal";
+import { topLayer, topModal } from "./modal";
 import { asPngBase64, copyDisplayedImage, copyPicture, isShareableImage } from "./imageClipboard";
 import { zoomable } from "./viewerZoom";
 import { createViewerAnnotation } from "./viewerAnnotation";
-import { cancelStep, endSteps, focusArrow, joinSteps, wanted, type Step } from "./viewerSteps";
+import { asideLoses, cancelStep, endSteps, focusArrow, joinSteps, wanted, type Step } from "./viewerSteps";
 
 export interface Viewed {
   name: string;
@@ -107,8 +109,12 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     ? h("div", { class: "viewer-pages", tabindex: "0", role: "region", "aria-label": `${v.name}, pages` }, first)
     : first;
   const note = h("p", { class: "viewer-note", role: "status" });
-  const share = !v.pdf && !browserGuest && isShareableImage(v.picture) ? shareActions(first, note) : null;
-  const tools = !v.pdf ? imageActions(actions, first, note, startAnnotation, () => shut(), share?.trigger) : null;
+  /** The pictures that exist somewhere besides this viewer: the one it opened with, and any copied,
+   *  downloaded or shared since. */
+  const kept = new Set([first.src]);
+  const keep = (picture: string) => void kept.add(picture);
+  const share = !v.pdf && !browserGuest && isShareableImage(v.picture) ? shareActions(first, note, keep) : null;
+  const tools = !v.pdf ? imageActions(actions, first, note, startAnnotation, () => shut(), keep, share?.trigger) : null;
   const bar = tools?.bar;
   note.hidden = !bar;
   const under = v.extra?.(() => shut());
@@ -154,6 +160,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
       scrim.remove();
     },
     resume: () => show(),
+    loses: () => !!loses(),
   }, step);
   if (steps) {
     detail.before(steps.count);
@@ -177,7 +184,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     (typeof opener === "function" ? opener() : opener)?.focus();
   };
   const key = (e: KeyboardEvent) => {
-    // Removed some other way (the window redrawn under it): Escape is no longer the viewer's.
+    // Removed some other way (the window redrawn under it): its editor and the pictures put aside go at the next key.
     if (!scrim.isConnected) {
       annotation?.dispose();
       annotation = null;
@@ -185,26 +192,43 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
       endSteps();
       return document.removeEventListener("keydown", key, true);
     }
-    if (steps && !annotation && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+    // Not behind a question asked over it.
+    if (steps && !annotation && topModal() === dialog && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
       // In the caption, or a blog's title, they move the caret.
       if (e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable]")) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       steps.step(e.key === "ArrowLeft" ? -1 : 1);
-      return;
-    }
-    if (e.key === "Escape") {
-      if (annotation && e.target instanceof Element && e.target.closest(".excalidraw, .excalidraw-modal-container")) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      if (annotation) finishAnnotation();
-      else if (share && !share.panel.hidden) share.dismiss();
-      else shut();
     }
   };
   close.addEventListener("click", shut);
-  scrim.addEventListener("click", (e) => {
-    if (e.target === scrim) shut();
+  const annotated = () => !!annotation?.changed();
+  const discard = { title: "Discard your annotation?", detail: "The image stays as it was.", yes: "Discard" };
+  /** Whether the picture carries an annotation, applied with Done, that is nowhere else. */
+  const onlyHere = () => !v.pdf && !kept.has(first.src) && !share?.drafted(first.src);
+  /** What to ask before this picture goes, when that loses something. */
+  const loses = () => (annotated() ? discard
+    : onlyHere() ? { title: "Discard your annotated image?", detail: "It hasn't been copied, downloaded or shared yet.", yes: "Discard" }
+    : typedIn(scrim) ? { title: "Discard what you typed?", detail: "Closing this now loses it.", yes: "Discard" } : null);
+  dismissible(scrim, {
+    close: shut,
+    unsaved: () => !!loses() || asideLoses(),
+    question: () => {
+      // A picture on its way would open over the question.
+      cancelStep();
+      const here = loses();
+      if (here && asideLoses()) return { title: "Discard your work on these pictures?", detail: "Closing this now loses what you typed or drew here and on another picture.", yes: "Discard" };
+      return here ?? { title: "Discard your work on another picture?", detail: "Closing this now loses what you typed or drew there.", yes: "Discard" };
+    },
+    // Escape ends annotating, or closes Share's options, before it closes the viewer.
+    inner: () => {
+      if (annotated()) confirmDialog({ ...discard, from: document.activeElement as HTMLElement | null, act: () => finishAnnotation() });
+      else if (annotation) finishAnnotation();
+      else if (share && !share.panel.hidden) share.dismiss();
+      else return false;
+      return true;
+    },
+    keepsEscape: (at) => !!annotation?.keepsEscape(at),
   });
   // A caption being typed, or a control just pressed, isn't left for a picture that arrives meanwhile.
   dialog.addEventListener("input", cancelStep);
@@ -239,7 +263,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   return scrim;
 }
 
-function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTMLElement, startAnnotation: () => void, close: () => void, share?: HTMLButtonElement) {
+function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTMLElement, startAnnotation: () => void, close: () => void, keep: (picture: string) => void, share?: HTMLButtonElement) {
   let busy = false;
   const run = async (act: () => Promise<boolean | string>, success: string, failure: string) => {
     if (busy) return;
@@ -258,10 +282,17 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
     }
   };
   const copy = iconButton(Copy, "Copy", () => void run(async () => {
-    await actions.copy(image.src);
+    const picture = image.src;
+    await actions.copy(picture);
+    keep(picture);
     return true;
   }, "Image copied.", "Couldn't copy the image. Try again."), "viewer-action");
-  const download = iconButton(Download, "Download", () => void run(() => actions.download(image.src), "Image saved.", "Couldn't save the image. Try again."), "viewer-action");
+  const download = iconButton(Download, "Download", () => void run(async () => {
+    const picture = image.src;
+    const saved = await actions.download(picture);
+    if (saved) keep(picture);
+    return saved;
+  }, "Image saved.", "Couldn't save the image. Try again."), "viewer-action");
   const annotate = iconButton(SketchPencilIcon, "Sketch", () => { if (!busy) startAnnotation(); }, "viewer-action");
   const original = image.src;
   const canChat = () => !actions.requiresAnnotationToChat || image.src !== original;
@@ -303,7 +334,7 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
   return { bar, buttons: [...buttons, ...(support ? [support] : [])], annotate, updateChat };
 }
 
-function shareActions(image: HTMLImageElement, note: HTMLElement) {
+function shareActions(image: HTMLImageElement, note: HTMLElement, keep: (picture: string) => void) {
   const panel = h("div", { class: "viewer-share-options", id: "viewer-share-options", role: "group", "aria-label": "Share image", hidden: "" });
   const caption = h("textarea", { rows: "2", "aria-label": "Caption", placeholder: "Add a caption…" });
   const captionField = h("div", { class: "viewer-share-caption" }, caption);
@@ -360,6 +391,7 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
     } catch {
       return `Couldn't copy the picture, so ${name} wasn't opened. Try again.`;
     }
+    keep(picture);
     // Closing the viewer, or starting a sketch, while the picture is copied calls the browser off.
     if (!image.isConnected || image.hidden || image.src !== picture) return "";
     const link = new URL(base);
@@ -388,6 +420,7 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
     const { left, top, right, bottom } = trigger.getBoundingClientRect();
     const { call } = await backend();
     await call("share_image", { picture, caption: caption.value, rect: { left, top, right, bottom } });
+    keep(picture);
     return "";
   }, "Couldn't open the macOS share sheet. Try again."));
   const copyCaption = button("Copy caption", () => void run(async () => {
@@ -405,6 +438,7 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
   native.title = "Share via macOS";
   const copyImage = button([icon(Copy), "Copy image"], () => void run(async (picture) => {
     await copyDisplayedImage(image, picture);
+    keep(picture);
     return "Image copied.";
   }, "Couldn't copy the image. Try again."));
   const blogs = blogShare(caption, captionField, async () => (await backend()).call, run);
@@ -422,7 +456,7 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
     blogs.section, captionField,
     h("div", { class: "viewer-share-foot" }, copyCaption, h("span", {}, "Optional")),
   );
-  return { trigger, panel, controls, dismiss };
+  return { trigger, panel, controls, dismiss, drafted: blogs.drafted };
 }
 
 /** Fill `pages` with the PDF's pages, a batch at a time as the end comes near. The first page

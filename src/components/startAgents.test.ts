@@ -128,7 +128,7 @@ it.each([["supervisor_older", "Yoke can't work with Chef's agents yet"], ["versi
   expect(JSON.parse(ticket.dataset.yokeContext!).purpose).toBe(`Report that ${wrong}`);
   ticket.click();
   await vi.waitFor(() => expect(calls("report_preview")).toEqual([["report_preview", { repair: "p" }]]));
-  (await import("./reportProblem")).escapeReport();
+  (await import("./reportProblem")).reportModal()!.querySelector<HTMLElement>(".dialog-x")!.click();
 });
 
 it("a press that errors says so and can be tried again", async () => {
@@ -223,7 +223,7 @@ it("File a ticket reports how the start went once one failed, and not before", a
     await vi.waitFor(() => expect(calls("report_preview").length).toBeGreaterThan(0));
     const [[, args]] = calls("report_preview");
     app.call.mockClear();
-    (await import("./reportProblem")).escapeReport();
+    (await import("./reportProblem")).reportModal()!.querySelector<HTMLElement>(".dialog-x")!.click();
     return args;
   };
   expect(await asks()).toEqual({});

@@ -27,6 +27,8 @@ async function open() {
   return { mod, el };
 }
 
+const escape = () => void document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+const asked = () => document.querySelector<HTMLDialogElement>("dialog.confirm-dialog");
 const submit = (el: HTMLElement) => el.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
 const sent = () => (call.mock.calls.find(([c]) => c === "report_send")![1] as { report: Record<string, unknown> }).report;
 
@@ -54,7 +56,7 @@ describe("report a problem", () => {
         document.querySelector("button")!.focus();
         mod.openReport();
         expect(document.activeElement!.getAttribute("name")).toBe(field);
-        mod.escapeReport();
+        escape();
         expect(document.activeElement!.textContent).toBe("Help");
       }
     } finally {
@@ -127,23 +129,39 @@ describe("report a problem", () => {
     let finish!: (sent: unknown) => void;
     sendResult = () => new Promise((r) => (finish = r));
     const { mod, el } = await open();
+    document.body.replaceChildren(el);
     submit(el);
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("report_send", expect.anything()));
-    expect(mod.escapeReport()).toBe(true);
-    el.dispatchEvent(new MouseEvent("click"));
-    expect(mod.reportModal()).toBe(el);
+    escape();
+    el.click();
+    expect([asked(), mod.reportModal()]).toEqual([null, el]);
     finish({ url: "https://yoke.is/support/t/#abc", diagnostics_dropped: false });
     await vi.waitFor(() => expect(mod.reportModal()!.querySelector(".status")!.textContent).toContain("Sent."));
   });
 
-  it("a click outside keeps a form with something typed, and closes an empty one", async () => {
-    const { mod, el } = await open();
-    el.dispatchEvent(new MouseEvent("click"));
-    expect(mod.reportModal()).toBe(el);
-    el.querySelector<HTMLInputElement>("[name=subject]")!.value = "";
-    el.querySelector<HTMLTextAreaElement>("[name=message]")!.value = " ";
-    el.dispatchEvent(new MouseEvent("click"));
-    expect(mod.reportModal()).toBeNull();
+  it("asks before Escape or a click outside loses what was typed, and closes an untouched form at once", async () => {
+    for (const leave of [escape, (el: HTMLElement) => el.click()]) {
+      const mod = await import("./reportProblem");
+      mod.openReport();
+      const el = mod.reportModal()!;
+      document.body.replaceChildren(el);
+      leave(el);
+      expect([asked(), mod.reportModal()]).toEqual([null, null]);
+
+      mod.openReport();
+      const typed = mod.reportModal()!;
+      document.body.replaceChildren(typed);
+      const box = typed.querySelector<HTMLTextAreaElement>("[name=message]")!;
+      box.value = "It crashed.";
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+      leave(typed);
+      expect(asked()!.querySelector("h2")!.textContent).toBe("Discard what you typed?");
+      asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-cancel")!.click();
+      expect([mod.reportModal(), box.value]).toEqual([typed, "It crashed."]);
+      leave(typed);
+      asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-yes")!.click();
+      expect(mod.reportModal()).toBeNull();
+    }
   });
 
   it("won't send until diagnostics are collected", async () => {
@@ -168,13 +186,6 @@ describe("report a problem", () => {
     expect(box.checked).toBe(false);
     expect(box.disabled).toBe(true);
     expect(el.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(false);
-  });
-
-  it("Escape closes it, and takes the key only while it's open", async () => {
-    const { mod } = await open();
-    expect(mod.escapeReport()).toBe(true);
-    expect(mod.reportModal()).toBeNull();
-    expect(mod.escapeReport()).toBe(false);
   });
 
   describe("after Yoke couldn't start a project's agents", () => {
@@ -217,14 +228,19 @@ describe("report a problem", () => {
       expect(sent().diagnostics).toBeNull();
     });
 
-    it("sends nothing on Enter in a field, on Escape or on a click outside, which keeps a changed text", async () => {
+    it("sends nothing on Enter in a field, on Escape or on a click outside, which ask before losing a changed text", async () => {
       const { mod, el, box } = await repairing();
       const enter = (name: string) => el.querySelector(`[name=${name}]`)!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       expect([enter("email"), enter("subject"), enter("message")]).toEqual([false, false, true]);
       box.value += "mine";
-      el.click();
-      expect(mod.reportModal()).toBe(el);
-      mod.escapeReport();
+      for (const leave of [() => el.click(), escape]) {
+        leave();
+        expect(asked()!.querySelector("h2")!.textContent).toBe("Discard what you typed?");
+        asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-cancel")!.click();
+        expect([mod.reportModal(), box.value.endsWith("mine")]).toEqual([el, true]);
+      }
+      escape();
+      asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-yes")!.click();
       expect(mod.reportModal()).toBeNull();
       expect(call.mock.calls.map(([cmd]) => cmd)).toEqual(["report_preview"]);
       // The next report is about nothing in particular again.

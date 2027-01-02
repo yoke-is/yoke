@@ -21,11 +21,11 @@ it("publishes a newly drawn shape only after it reaches its final size", () => {
     const { onChange } = render.mock.calls[0][0].props;
     const start = { id: "rectangle", type: "rectangle", version: 1, versionNonce: 1, width: 0, height: 0 };
     const final = { ...start, width: 70, height: 50 };
-    onChange([start], { viewBackgroundColor: "#ffffff", newElement: start }, {});
+    onChange([start], { viewBackgroundColor: "#ffffff", activeTool: { type: "rectangle" }, newElement: start }, {});
     expect(edit).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
 
-    onChange([final], { viewBackgroundColor: "#ffffff", newElement: null }, {});
+    onChange([final], { viewBackgroundColor: "#ffffff", activeTool: { type: "rectangle" }, newElement: null }, {});
     expect(edit).toHaveBeenCalledExactlyOnceWith([final], {});
     expect(save).toHaveBeenCalledExactlyOnceWith({ text: JSON.stringify({ elements: [final] }), empty: false });
   } finally {

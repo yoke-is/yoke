@@ -4,6 +4,7 @@ import { call, render } from "../app";
 import { button, focusAgain, h } from "../dom";
 import { closeX } from "./closeX";
 import { controlInUse } from "./controlInUse";
+import { dismissible, typedIn } from "./dismiss";
 import { browserGuest } from "../platform";
 
 type Preview = { version: string; os: string; diagnostics: string };
@@ -110,13 +111,9 @@ function build(): HTMLElement {
       h("div", { class: "actions" }, button("Cancel", close, "btn"), h("button", { type: "submit", class: "btn primary" }, "Send report")),
     ),
   );
-  scrim.addEventListener("click", (e) => {
-    const box = editable(scrim);
-    if (box && box.value !== box.defaultValue) e.stopImmediatePropagation();
-  });
-
-  // A click outside closes only a form with nothing typed yet, or one that was sent.
-  scrim.addEventListener("click", (e) => e.target === scrim && (state?.sent || (!subject.value.trim() && !message.value.trim())) && close());
+  // Facts changed in a repair report are the person's words too, unticked or not.
+  const changed = () => { const box = editable(scrim); return !!box && box.value !== box.defaultValue; };
+  dismissible(scrim, { close, unsaved: () => !state?.sending && !state?.sent && (typedIn(scrim) || changed()) });
   const form = scrim.querySelector("form")!;
   // Enter in a field would send a repair report: only its Send button does.
   if (repair) form.addEventListener("keydown", (e) => e.key === "Enter" && e.target instanceof HTMLInputElement && e.preventDefault());
@@ -179,14 +176,6 @@ async function send(email: string, subject: string, message: string, include: bo
   }
   s.sending = false;
   if (state === s) draw();
-}
-
-/** Escape, from the app's one Escape handler (shortcuts.ts): true when the report was open.
- *  A report being sent stays open but still takes the key, so nothing beneath it closes. */
-export function escapeReport(): boolean {
-  if (!state) return false;
-  close();
-  return true;
 }
 
 export function reportModal(): HTMLElement | null {

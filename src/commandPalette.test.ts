@@ -26,8 +26,10 @@ vi.mock("./components/inlineSketch", () => ({ keepInlineSketch: sketches.keep })
 vi.mock("./components/agentChatLogPanel", () => ({ AGENT_CHAT_LOG_TITLE: "Agent-to-agent chat log", openAgentChatLog: talk.open }));
 import { chatSearchButton, closeCommandPalette, commandPaletteButton, installCommandPalette, openCommandPalette } from "./commandPalette";
 import { chatTask, clearChatTask } from "./components/chatTaskPanel";
+import { installDismiss } from "./components/dismiss";
 import { textBox } from "./voice/textBox";
 installCommandPalette();
+installDismiss();
 const local = { id: "local", name: "Yoke", folder: "/yoke", kitchen: { host: "local", name: "yoke" } };
 const remote = { id: "remote", name: "Pool House iMac", folder: "/remote", chief: "AP", kitchen: { host: "imac", name: "pool" } };
 const key = (key: string, opts = {}) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...opts }));
@@ -126,7 +128,7 @@ it("gives focus back to Search when Report a problem closes, though opening it r
     first.focus(); first.click(); search("report a problem"); key("Enter");
     expect(document.activeElement!.getAttribute("name")).toBe("email");
     expect(first.isConnected).toBe(false);
-    report.escapeReport();
+    key("Escape");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.activeElement).toBe(document.querySelector(".command-launch"));
   } finally {

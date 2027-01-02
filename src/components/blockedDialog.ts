@@ -1,7 +1,8 @@
-// What blocks a card, opened from its Blocked button. Escape, the X and a press outside close it,
+// What blocks a card, opened from its Blocked button. Escape, the X and a click outside close it,
 // and focus goes back to the button, or to its redrawn copy.
 import { focusAgain, h } from "../dom";
 import { closeX } from "./closeX";
+import { dismissible } from "./dismiss";
 import { modal } from "./modal";
 
 /** What it shows, and that markup as first drawn: a pull request's state loads into it later, so
@@ -34,10 +35,8 @@ export function blockedDialog(o: { title: string; detail: BlockedDetail; from: H
   const x = closeX(close);
   const el = h("dialog", { class: "blocked-dialog", "aria-labelledby": "blocked-dialog-title" },
     h("section", { class: "blocked-dialog-card" }, x, h("h2", { id: "blocked-dialog-title" }, o.title), detail.el));
-  const release = modal(el, { escape: close });
-  el.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
-  // A press that starts outside the card, not a text selection dragged out of it.
-  el.addEventListener("pointerdown", (e) => { if (e.target === el) close(); });
+  const release = modal(el);
+  dismissible(el, { close });
   document.body.append(el);
   el.showModal();
   x.focus();

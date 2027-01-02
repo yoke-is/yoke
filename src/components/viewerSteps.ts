@@ -10,6 +10,8 @@ import { iconButton } from "./icons";
 export interface StepView {
   park: () => void;
   resume: () => void;
+  /** Whether closing it now loses something typed or drawn in it. */
+  loses: () => boolean;
 }
 
 /** A viewer's arrows and its place among the pictures ("2 of 4"). */
@@ -64,6 +66,9 @@ export function stepFailed(step: Step) {
   if ((step.button as HTMLButtonElement).disabled) go(step.by);
   refresh();
 }
+
+/** Whether a viewer put aside holds something that closing loses. */
+export const asideLoses = () => !!steps && [...steps.views].some(([button, view]) => button !== steps!.at && view.loses());
 
 /** The viewer closed: the ones put aside go with it. */
 export function endSteps() {

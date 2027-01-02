@@ -56,6 +56,7 @@ import { provideSelectionTicket, provideTicket, ticketAskedHere } from "./suppor
 import { startTicketPolling } from "./supportTickets";
 import { agentPanel, keepAgentPanelFor } from "./components/agentPanel";
 import { channelSettingsPanel, dropChannelSettings, keepChannelSettingsFor } from "./components/channelsPanel";
+import { installDismiss } from "./components/dismiss";
 import { installPersonCard, redrawPersonCard } from "./components/personCard";
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
@@ -471,6 +472,7 @@ function start() {
   startHandsPolling();
   if (state.joined.length) watchGuest(browserGuest ? openReadySharedItem : undefined);
   if (state.role !== "guest") startHosting(loaded);
+  installDismiss();
   openTaskChatWith(chatAboutTask);
   watchBanners(() => chat.threads.keys());
   return loaded;

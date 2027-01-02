@@ -3,6 +3,7 @@
 import { render } from "../app";
 import { button, h } from "../dom";
 import { closeX } from "./closeX";
+import { dismissible, typedIn } from "./dismiss";
 import { usableName } from "../joinNameLogic";
 import "./confirmDialog.css";
 
@@ -82,10 +83,7 @@ export function askJoinName(save: (name: string) => Promise<string | null>, word
       go.textContent = words.save;
       show(refused);
     });
-    dialog.addEventListener("cancel", (event) => {
-      event.preventDefault();
-      finish(false);
-    });
+    dismissible(dialog, { close: () => finish(false), unsaved: () => !saving && typedIn(dialog) });
     closeOpen = () => finish(false, true);
     dialog.append(form);
     document.body.append(dialog);

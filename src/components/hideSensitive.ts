@@ -29,7 +29,8 @@ export function rememberHide(visibility: string, hide: boolean) {
   } catch { /* storage may be unavailable */ }
 }
 
-export type HideSensitive = { element: HTMLElement; input: HTMLInputElement };
+/** `closeNote` hides what the ? opened; true when it was on screen. */
+export type HideSensitive = { element: HTMLElement; input: HTMLInputElement; closeNote: () => boolean };
 
 /** The one Hide sensitive data checkbox every share dialog shows for a link outside the project, with
  *  what it hides behind the ? beside it. */
@@ -66,5 +67,10 @@ export function hideSensitiveControl(onChange: (hide: boolean) => void): HideSen
   element.addEventListener("focusout", (e) => {
     if (e.relatedTarget instanceof Node && !element.contains(e.relatedTarget)) show(false);
   });
-  return { element, input };
+  const closeNote = () => {
+    const open = !note.hidden && element.isConnected;
+    if (open) show(false);
+    return open;
+  };
+  return { element, input, closeNote };
 }

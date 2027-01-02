@@ -6,6 +6,7 @@ import { focusAgain, h } from "../dom";
 import { closeX } from "./closeX";
 import { controlInUse } from "./controlInUse";
 import { copyButton } from "./copyButton";
+import { dismissible } from "./dismiss";
 import { modal } from "./modal";
 
 const ASK = "Please find out why and help me fix it. Before you change or restart anything, tell me what it will do: starting these agents again can replace a saved one with a new one.";
@@ -36,9 +37,8 @@ export function openTroubleshoot(o: Trouble) {
     h("h2", {}, "Troubleshoot"),
     h("p", { class: "help" }, `Copy this and paste it into Claude Code in Terminal, opened in your project's folder${o.otherMac ? " on the Mac those agents are on" : ""}.`),
     h("div", { class: "troubleshoot-text" }, text, copy));
-  const scrim = h("div", { class: "whats-new-scrim" }, box);
-  scrim.addEventListener("click", (e) => e.target === scrim && close());
-  const release = modal(box, { escape: close });
+  const scrim = dismissible(h("div", { class: "whats-new-scrim" }, box), { close });
+  const release = modal(box);
   document.body.append(scrim);
   x.focus();
   const show = (diagnostics: string) => {

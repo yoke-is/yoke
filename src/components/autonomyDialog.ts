@@ -3,6 +3,7 @@
 import { used } from "../called";
 import { call, refreshProject, showNotice } from "../app";
 import { button, h } from "../dom";
+import { holdsUnsaved } from "./dismiss";
 import { slideTo } from "../autonomyLogic";
 import type { Project, UiError } from "../logic";
 import type { Member } from "../room";
@@ -130,5 +131,6 @@ export function autonomyForm(p: Project, cook: string, shown: string): HTMLEleme
       lead.textContent = `Couldn't load ${shown}'s autonomy: ${message(e)}`;
     }
   })();
-  return form;
+  const ids = (list: AutonomyPerson[]) => list.map((a) => a.id).join();
+  return holdsUnsaved(form, () => !!view && (choice() !== (view.chosen ?? "") || ids(approves) !== ids(view.approves)));
 }
