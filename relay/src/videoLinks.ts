@@ -66,6 +66,12 @@ export class VideoLinks {
     ).toArray()[0];
   }
 
+  /** Whether a link may still open, or has chunks to delete: their space is given back to the project's
+   *  Owner of that moment, who must still be the one it was counted against. */
+  any(): boolean {
+    return this.sql.exec("SELECT 1 FROM video_links WHERE state != 'gone' LIMIT 1").toArray().length > 0;
+  }
+
   /** Makes link `id`, ready for its chunks, unless the id was ever used or the person's quota is full. */
   async create(id: string, visibility: "anyone" | "members", sealed: string, bytes: number): Promise<"created" | "used" | "full" | "day" | "ended"> {
     const made = this.sql.exec(
