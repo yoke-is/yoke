@@ -2508,8 +2508,27 @@ mod tests {
         assert_eq!(names, ["Quill Gone", "Sam Newly"]);
         assert_eq!(known(&["Sam Newly"]).unwrap().len(), 2, "each once");
 
+        // What every link to a thread is sealed from: made, made again or brought up to date.
+        let snapshot = || {
+            let target = crate::item_shares::Target {
+                kind: crate::item_shares::Kind::Message,
+                id: "thread-a".into(),
+            };
+            let words = crate::ItemShareWords {
+                title: "Soup".into(),
+                text: "Quill Gone\n\nPea, says Sam Newly.".into(),
+                who: None,
+                author: None,
+                people: Some(Vec::new()),
+            };
+            crate::item_share_snapshot(&r.bridge, &r, "p", &target, words)
+        };
+        let sealed = snapshot().unwrap();
+        assert!(names.iter().all(|n| sealed.names.contains(n)));
+
         std::fs::write(room::path(d.path(), "p"), "{").unwrap();
         assert!(known(&["Ana"]).is_err(), "unread, nothing is published");
+        assert!(snapshot().is_err());
     }
 
     /// A live room, never connected, whose admitted guest m1 needs the host's Approve, and the id

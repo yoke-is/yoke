@@ -9215,14 +9215,18 @@ struct ItemShareWords {
 }
 
 /// The snapshot a link to `target` is sealed from: a message from the words the window shows, a
-/// task or an epic read again from the tracker.
+/// task or an epic read again from the tracker. A message's hides everyone this Mac knows of.
 fn item_share_snapshot(
     bridge: &KitchenBridge,
+    rooms: &rooms::Rooms,
     id: &str,
     target: &item_shares::Target,
     words: ItemShareWords,
 ) -> Result<item_shares::Snapshot, String> {
-    let names = words.people.unwrap_or_default();
+    let mut names = words.people.unwrap_or_default();
+    if target.kind == item_shares::Kind::Message {
+        names = item_share_snapshots::people_known(bridge.store().dir(), id, names, rooms)?;
+    }
     let text = words.text.clone();
     let mut snapshot = match target.kind {
         item_shares::Kind::Message => {
@@ -9293,7 +9297,7 @@ async fn item_share_create(
         if !may_send() {
             return Err("Resume Yoke on the owner's Mac to share this item.".into());
         }
-        let snapshot = item_share_snapshot(&bridge, &id, &target, words)?;
+        let snapshot = item_share_snapshot(&bridge, r, &id, &target, words)?;
         let (room, api) = r
             .item_share_room(&id, true, &may_send)?
             .ok_or("This project’s sharing is unavailable.")?;
@@ -9347,16 +9351,14 @@ async fn item_share_update(
         if !may_send() {
             return Ok(ThreadLink::Later);
         }
-        // Read after the window's words, as the rest is, so whoever wrote any of them is known.
-        let people = item_share_snapshots::people_known(bridge.store().dir(), &id, people, r)?;
         let words = ItemShareWords {
             title,
             text,
             who: Some(who),
             author: None,
-            people: Some(people.clone()),
+            people: Some(people),
         };
-        let snapshot = item_share_snapshot(&bridge, &id, &target, words)?;
+        let snapshot = item_share_snapshot(&bridge, r, &id, &target, words)?;
         // Read after the window's words, so a line of theirs written in private is always seen.
         if !item_share_snapshots::thread_open(bridge.store().dir(), &id, &target)? {
             return Ok(ThreadLink::Private);
@@ -9364,7 +9366,15 @@ async fn item_share_update(
         let rooms = (r.item_share_room(&id, false, &may_send)?.into_iter())
             .chain(r.earlier_item_share_room(&id));
         for (room, api) in rooms {
-            let stands = shares.follow(&id, &target, &snapshot, &people, &room, &api, &may_send)?;
+            let stands = shares.follow(
+                &id,
+                &target,
+                &snapshot,
+                &snapshot.names,
+                &room,
+                &api,
+                &may_send,
+            )?;
             if stands != ThreadLink::Current {
                 return Ok(stands);
             }
@@ -9459,7 +9469,7 @@ impl AgentLinks {
                 hide = link.hide;
             }
         }
-        let snapshot = item_share_snapshot(&self.bridge, id, target, self.words(ask))?;
+        let snapshot = item_share_snapshot(&self.bridge, &self.rooms, id, target, self.words(ask))?;
         let (room, api) = (self.rooms.item_share_room(id, true, &may_send)?)
             .ok_or("this project’s sharing is unavailable")?;
         let link = self.shares.create(
@@ -9571,7 +9581,7 @@ async fn item_share_visibility(
             if words.text.is_empty() {
                 return Err(MESSAGE_GONE.into());
             }
-            let snapshot = item_share_snapshot(&bridge, &id, &target, words)?;
+            let snapshot = item_share_snapshot(&bridge, r, &id, &target, words)?;
             return shares.replace(
                 &id, &target, &snapshot, visibility, hide, &room, &api, &may_send,
             );
@@ -9583,7 +9593,7 @@ async fn item_share_visibility(
         // Read from the tracker only when the link is sealed again for its new readers.
         let snapshot = || match target.kind {
             item_shares::Kind::Message => Err(MESSAGE_GONE.to_string()),
-            _ => item_share_snapshot(&bridge, &id, &target, words.clone()),
+            _ => item_share_snapshot(&bridge, r, &id, &target, words.clone()),
         };
         shares.set_visibility(
             &id, &target, visibility, hide, &snapshot, &room, &api, &may_send,
