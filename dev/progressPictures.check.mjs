@@ -2,7 +2,7 @@
 // newest picture, which updates by itself; a picture opens large, its button opens the agent's live
 // view, and a redraw keeps where the panel was scrolled. An invited Owner gets the same panel with
 // no way to write to an agent; other invited people get no button.
-//   python3 scripts/check-ui.py -- node dev/progressPictures.check.mjs OUT_DIR
+//   python3 scripts/check-ui.py --timeout 300 -- node dev/progressPictures.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
 
@@ -49,21 +49,33 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       // A redraw that changes the cards leaves a scroll under way running its full length.
       const run = await body.evaluate(async (el) => {
         const { render } = await import('/src/app.ts');
-        el.scrollTop = 0;
         const end = el.scrollHeight - el.clientHeight;
-        const frames = [];
+        const frame = () => new Promise(requestAnimationFrame);
         const real = Date.now;
-        const card = el.querySelector('.picture');
-        el.scrollBy({ top: end, behavior: 'smooth' });
-        for (let i = 0; i < 120; i++) {
-          await new Promise(requestAnimationFrame);
-          frames.push(el.scrollTop);
-          if (i === 5) { Date.now = () => real() + 5 * 60_000; render(); }
-        }
-        Date.now = real;
-        return { end, last: frames.at(-1), back: frames.some((y, i) => i && y < frames[i - 1] - 1), redrawn: !card.isConnected, midway: frames[5] };
+        const go = async () => {
+          el.scrollTop = 0;
+          await frame();
+          const frames = [];
+          const card = el.querySelector('.picture');
+          let midway = null;
+          const from = performance.now();
+          el.scrollBy({ top: end, behavior: 'smooth' });
+          // To its end and two frames more, or 3 s for a scroll that stops short.
+          for (let rest = 2; rest && performance.now() - from < 3000; ) {
+            await frame();
+            frames.push(el.scrollTop);
+            if (midway === null && el.scrollTop > 1 && el.scrollTop < end - 1) { midway = el.scrollTop; Date.now = () => real() + 5 * 60_000; render(); }
+            if (el.scrollTop >= end - 1) rest--;
+          }
+          Date.now = real;
+          return { end, last: frames.at(-1), back: frames.some((y, i) => i && y < frames[i - 1] - 1), redrawn: !card.isConnected, midway };
+        };
+        // On a busy machine the whole scroll can fall between two frames: then it goes again.
+        let run = await go();
+        for (let n = 0; run.midway === null && n < 10; n++) run = await go();
+        return run;
       });
-      assert.ok(run.redrawn && run.midway < run.end && !run.back && Math.abs(run.last - run.end) <= 1, JSON.stringify(run));
+      assert.ok(run.redrawn && run.midway !== null && !run.back && Math.abs(run.last - run.end) <= 1, JSON.stringify(run));
 
       await page.mouse.wheel(0, -500);
       await panel.locator('.picture-open').first().click();
