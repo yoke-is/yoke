@@ -53,14 +53,20 @@ pub struct Said {
     pub joined: bool,
 }
 
-/// For an agent `by` started on this Mac's node. Only someone in a project they joined has a room
-/// id here (`own_actor`); in one of this Mac's own, the entry's actor says enough.
-pub(crate) fn started_by(by: &crate::audit::Actor) -> Option<Said> {
-    by.id.as_deref().map(|id| Said {
-        by: Some(Author::guest(id, &by.name)),
+/// Enter `fact`, an agent its actor started on this Mac's node, in `project`'s log. Only someone in
+/// a project they joined has a room id here (`own_actor`); in one of this Mac's own, the entry's
+/// actor says enough.
+pub(crate) fn record_start(
+    app_dir: &Path,
+    project: &str,
+    mut fact: crate::audit::Fact,
+) -> io::Result<()> {
+    fact.said = fact.actor.id.as_deref().map(|id| Said {
+        by: Some(Author::guest(id, &fact.actor.name)),
         joined: true,
         ..Said::default()
-    })
+    });
+    crate::audit::record(app_dir, project, &[fact])
 }
 
 /// A person as an entry names them, with their room member id when they have one.
@@ -693,8 +699,7 @@ mod tests {
         ] {
             let mut fact = Fact::new(1, "start", "Started oak".into(), by);
             fact.link = Some("node-agent:a1".into());
-            fact.said = started_by(&fact.actor);
-            record(d.path(), project, &[fact]).unwrap();
+            record_start(d.path(), project, fact).unwrap();
             let e = read(d.path(), project).unwrap().entries.remove(0);
             assert_eq!(e.accountable.as_deref(), Some(accountable), "{project}");
             assert_eq!(e.first_asked_by.as_deref(), Some("DROdio"), "{project}");

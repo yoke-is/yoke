@@ -10101,8 +10101,7 @@ fn start_on_node(
     fact.agent = Some(name.to_string());
     fact.workspace = Some(folder.to_string());
     fact.link = Some(format!("node-agent:{started}"));
-    fact.said = audit_subject::started_by(&fact.actor);
-    if let Err(e) = audit::record(b.store().dir(), id, &[fact]) {
+    if let Err(e) = audit_subject::record_start(b.store().dir(), id, fact) {
         applog::write(&format!("audit log for {id} not written: {e}"));
     }
     Ok(started)
