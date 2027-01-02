@@ -1,7 +1,8 @@
 import { appleAppSiteAssociation, iphoneCallbackPage } from "./iphone";
 import type { PushEnv } from "./push";
-import { authLogo, signInPage, signedInPage, type SignInEnv } from "./sign-in";
+import { authLogo, connectGithubPage, signInPage, signedInPage, type SignInEnv } from "./sign-in";
 import { link } from "./link";
+import { linkTransfer } from "./linkTransfer";
 import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
 import { speech, type SpeechEnv } from "./speech";
@@ -10,37 +11,43 @@ import { accountProjects, deleteAccount } from "./account";
 import { ownProfile } from "./profile";
 import { joinResponse, webAppForRelay } from "./join";
 import { inviteRoom } from "../../src/invitePath";
-import { sharedItemPage, sharedItemSignIn } from "./sharedItemPage";
+import { sharedItemPage, sharedItemSignIn, sharedVideoPage } from "./sharedItemPage";
 import { messageLinkPage } from "./messageLinkPage";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
 import { deploys, type DeployEnv } from "./deploy";
-import { previewAccess, previewLogin } from "./deployAccess";
+import { previewAccess, previewData, previewLogin } from "./deployAccess";
 import { verifyHostingCheck } from "./hostingCheck";
 import { DeployMeter, type MeterEnv } from "./deployMeter";
 import { ClerkUnavailable, OrgRefused, membership, ownOrg, verifyToken, type ClerkEnv } from "./clerk";
 import { Room, randomHex, type SharePreview } from "./room";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "./quota";
 import { jsonWithin } from "./body";
+import { senderAddress } from "./senderAddress";
 import { myProjects } from "./projects";
 import { NodeHub, nodes, type NodeEnv } from "./nodes";
 import { NodeData } from "./nodeData";
 import { Identity } from "./identity";
+import { HourCounts, countRequest, type HourEnv } from "./hourCounts";
 
 // Identity is an RPC entrypoint for yoke.is's site Worker (a service binding), not a route.
-export { Room, CreditAccount, Directory, Mailbox, DeployMeter, NodeHub, NodeData, Identity };
+export { Room, CreditAccount, Directory, Mailbox, DeployMeter, NodeHub, NodeData, HourCounts, Identity };
 
 interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-export interface Env extends ClerkEnv, SignInEnv, Pick<PushEnv, "APNS_TEAM_ID" | "APNS_TOPIC">, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv, SpeechEnv, NodeEnv {
+export interface Env extends ClerkEnv, SignInEnv, Pick<PushEnv, "APNS_TEAM_ID" | "APNS_TOPIC">, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv, SpeechEnv, NodeEnv, HourEnv {
   ROOMS: DurableObjectNamespace<Room>;
   NODES: DurableObjectNamespace<NodeHub>;
   NODE_DATA: DurableObjectNamespace<NodeData>;
   ROOMS_RL?: RateLimiter;
+  /** Writes to a hand-over transfer: a large project takes more a minute than ROOMS_RL allows. */
+  LINK_RL?: RateLimiter;
   AUTH_TIMEOUT_MS?: string;
   WEB_JOIN_RELAY?: string;
   WEB_STAGING_INVITES?: string;
+  /** Video links' sealed chunks. Unset, the relay takes and serves none. */
+  VIDEOS?: R2Bucket;
   /** The git commit this Worker was deployed from, set by `npm run deploy:*` with `--var`. */
   BUILD_COMMIT?: string;
 }
@@ -58,7 +65,7 @@ const json = (data: unknown, status = 200) =>
 
 async function createRoom(request: Request, env: Env): Promise<Response> {
   if (env.ROOMS_RL) {
-    const key = request.headers.get("cf-connecting-ip") ?? "unknown";
+    const key = senderAddress(request);
     if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
   }
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
@@ -158,8 +165,11 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
  * `room_unavailable` (in the body and an `x-yoke-error` header), so a client can name the cause;
  * the error itself stays in the Worker's log. */
 async function toRoom(env: Env, id: string, request: Request): Promise<Response> {
+  // Its own id, which a room made by an early relay never kept.
+  const named = new Request(request);
+  named.headers.set("x-yoke-room", id);
   try {
-    return await env.ROOMS.get(env.ROOMS.idFromName(id)).fetch(request);
+    return await env.ROOMS.get(env.ROOMS.idFromName(id)).fetch(named);
   } catch (e) {
     console.error("room failed:", e);
     // The code in a header too: a websocket client reads the headers, and may stop before the body.
@@ -187,6 +197,9 @@ const handler = {
     if (sharedItem && request.method === "GET") {
       return sharedItemPage(sharedItem[1], sharedItem[2], webAppForRelay(env.WEB_JOIN_RELAY), await sharePreview(env, sharedItem[1], sharedItem[2]));
     }
+    // Under /s/, which yoke.is already sends here.
+    const sharedVideo = pathname.match(/^\/s\/v\/([0-9a-f]{32})\/([0-9a-f]{32})\/?$/);
+    if (sharedVideo && request.method === "GET") return sharedVideoPage(sharedVideo[1], sharedVideo[2]);
     if (pathname.startsWith("/m/") && request.method === "GET") return messageLinkPage(pathname.slice(3), request.headers.get("user-agent"));
     const sharedSignIn = pathname.match(/^\/s\/auth\/([0-9a-f]{32})(\/token)?$/);
     if (sharedSignIn && request.method === "GET") return sharedItemSignIn(env, sharedSignIn[1], !!sharedSignIn[2], webAppForRelay(env.WEB_JOIN_RELAY));
@@ -197,7 +210,11 @@ const handler = {
       if (preview[1] === "access" && new URL(request.url).hostname !== "relay.internal" && !await verifyHostingCheck(request, env.DEPLOY_HOSTING_CHECK_KEY)) return json({ error: "not_found" }, 404);
       return previewAccess(request, env, preview[2], preview[1] === "grants");
     }
+    const appData = pathname.match(/^\/api\/preview-data\/(ydp-[0-9a-f]{20})(?:\/([^/]+))?$/);
+    if (appData) return previewData(request, env, appData[1], appData[2]);
     if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env, { search, home: SIGN_IN_HOME.get(origin), webHome: SIGN_IN_HOME.has(origin) }) : json({ error: "method_not_allowed" }, 405);
+    if (pathname === "/sign-in/verify-email") return request.method === "GET" ? signInPage(env, { verify: true }) : json({ error: "method_not_allowed" }, 405);
+    if (pathname === "/sign-in/connect-github") return request.method === "GET" ? connectGithubPage(env, origin, search) : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/signed-in") return request.method === "GET" ? signedInPage() : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/signed-in/iphone") return request.method === "GET" ? iphoneCallbackPage() : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/.well-known/apple-app-site-association") return request.method === "GET" ? appleAppSiteAssociation(env) : json({ error: "method_not_allowed" }, 405);
@@ -235,6 +252,7 @@ const handler = {
     if (pathname === "/api/account" || pathname === "/api/account/photo") return ownProfile(request, env);
 
     if (pathname === "/api/link") return link(request, env);
+    if (pathname.startsWith("/api/link/transfer/")) return linkTransfer(request, env);
 
     if (pathname === "/api/nodes" || pathname.startsWith("/api/nodes/")) return nodes(request, env, pathname.slice("/api/nodes".length));
 
@@ -253,22 +271,30 @@ const handler = {
     if (project) {
       const url = new URL(request.url);
       url.pathname = `/project${project[2]}`;
-      const inner = new Request(url, request);
-      inner.headers.set("x-yoke-room", project[1]);
-      return toRoom(env, project[1], inner);
+      return toRoom(env, project[1], new Request(url, request));
     }
 
     // Every other room route belongs to that room's Durable Object, which checks its own tokens.
     const m = pathname.match(/^\/api\/rooms\/([0-9a-f]{32})(\/.*)$/);
     if (m) {
+      // Every reader comment request can ask Clerk, before the per-person submission quota applies.
+      if (env.ROOMS_RL && ["GET", "POST", "DELETE"].includes(request.method) && /^\/shares\/[0-9a-f]{32}\/comments(?:\/[A-Za-z0-9_-]{16,32})?$/.test(m[2])) {
+        const key = `page-comment:${request.method}:${senderAddress(request)}`;
+        if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
+      }
       // Asking to join needs no invite, so each address gets a budget of asks across every room.
       if (env.ROOMS_RL && request.method === "POST" && /^\/shares\/[0-9a-f]{32}\/join$/.test(m[2])) {
-        const key = `join:${request.headers.get("cf-connecting-ip") ?? "unknown"}`;
+        const key = `join:${senderAddress(request)}`;
+        if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
+      }
+      // Each new video link can bring hundreds of writes to the bucket.
+      if (env.ROOMS_RL && request.method === "POST" && /^\/videos\/[0-9a-f]{32}$/.test(m[2])) {
+        const key = `video:${senderAddress(request)}`;
         if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
       }
       // Each one asks Clerk, so each address gets a budget of them too.
       if (env.ROOMS_RL && request.method === "POST" && m[2] === "/profile-changed") {
-        const key = `profile-changed:${request.headers.get("cf-connecting-ip") ?? "unknown"}`;
+        const key = `profile-changed:${senderAddress(request)}`;
         if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
       }
       const url = new URL(request.url);
@@ -287,6 +313,6 @@ const handler = {
 
 export default {
   fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
-    return browserAccess(request, () => handler.fetch(request, env, ctx));
+    return countRequest(request, browserAccess(request, () => handler.fetch(request, env, ctx)), env, ctx);
   },
 } satisfies ExportedHandler<Env>;

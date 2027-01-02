@@ -1,15 +1,22 @@
-import { call, refreshProject, showNotice, state } from "../app";
+import { state } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
-import { plainWords, type Project } from "../logic";
-import { RESTART_FAILED, RESTART_STARTING, restartOf, type Restart } from "../kitchenRestartLogic";
+import { isRemote, type Project } from "../logic";
+import { NO_SAFE_RESTART, NOT_RUNNING, RESTART_FAILED, RESTART_STARTING, START_UNCHECKED, VERSION_MISMATCH, restartOf, versionSays, type Restart } from "../kitchenRestartLogic";
+import { browserGuest } from "../platform";
+import { connectionsRunning } from "../stopSignal";
+import { openRepairReport, openReport } from "./reportProblem";
+import { canStart, forgetStarted, heldNote, startParts, startSays } from "./startAgents";
+import { openTroubleshoot } from "./troubleshoot";
 
-/** The failures whose Details the person opened. */
+/** The Details the person opened, by where each is and what it says. */
 const detailsOpen = new Set<string>();
 
 // The panel is drawn again on every poll, and a new alert node is read out each time, so screen
 // readers hear a failure from one region outside the redrawn window, a line each.
-const live = document.body.appendChild(h("div", { class: "visually-hidden restart-live", "aria-live": "assertive" }));
+// Made at the first draw: this module also loads where there is no page yet.
+let region: HTMLElement | null = null;
+const live = () => (region ??= document.body.appendChild(h("div", { class: "visually-hidden restart-live", "aria-live": "assertive" })));
 const said = new Map<string, HTMLElement>();
 
 /** One project's failure, by its error: the same one until its status is anything else. */
@@ -17,6 +24,8 @@ const failureKey = (project: string, details: string) => `${project}:${details}`
 
 /** Says each failed restart drawn in `root` that wasn't said yet, and forgets those that are over. */
 export function announceRestarts(root: ParentNode) {
+  forgetStarted();
+  const lines = live();
   const failures = new Set([...state.status].map(([id, st]) => {
     const r = restartOf(st);
     return r?.state === "failed" ? failureKey(id, r.details) : null;
@@ -25,38 +34,66 @@ export function announceRestarts(root: ParentNode) {
     line.remove();
     said.delete(failure);
   }
-  for (const note of root.querySelectorAll<HTMLElement>(".restart-failed")) {
+  for (const note of root.querySelectorAll<HTMLElement>(".restart-failed, .restart-unseen")) {
     const failure = note.dataset.failure!;
-    if (!said.has(failure)) said.set(failure, live.appendChild(h("p", {}, note.firstElementChild!.textContent!)));
+    if (!said.has(failure)) said.set(failure, lines.appendChild(h("p", {}, note.firstElementChild!.textContent!)));
   }
 }
 
-/** The agents panel's note while Yoke starts a project's agents again, or after it couldn't: plain
- *  words, a Try again, and kitchen's own error only under Details. `says` words it for agents that
- *  aren't the panel's own project's. */
-export function restartNote(p: Project, r: Restart, says = r.state === "starting" ? RESTART_STARTING : RESTART_FAILED): HTMLElement {
-  if (r.state === "starting") return h("p", { class: "note restart-note", role: "status" }, says);
-  const failure = failureKey(p.id, r.details);
-  const retry = withContext(
-    button("Try again", () => void tryAgain(p), "btn restart-retry"),
-    controlContext(`Start ${p.name}'s agents again`, p),
-  );
-  const details = h("details", { class: "restart-details" }, focusKeyed(h("summary", {}, "Details"), `restart-details:${p.id}`), h("p", {}, r.details));
-  details.open = detailsOpen.has(failure);
+/** A failed restart where its note isn't drawn, for `announceRestarts` alone: nothing of it shows. */
+export const restartUnseen = (p: Project, r: Restart & { state: "failed" }, says = RESTART_FAILED): HTMLElement =>
+  h("div", { class: "restart-unseen", hidden: "", "data-failure": failureKey(p.id, r.details) }, h("p", {}, says));
+
+/** Kitchen's own text, closed until the person opens it. `key` tells it from every other one drawn. */
+export function kitchenDetails(key: string, text: string): HTMLElement {
+  const opened = `${key}:${text}`;
+  const details = h("details", { class: "restart-details" }, focusKeyed(h("summary", {}, "Details"), `restart-details:${key}`), h("p", {}, text));
+  details.open = detailsOpen.has(opened);
   details.addEventListener("toggle", () => {
-    if (details.isConnected) detailsOpen[details.open ? "add" : "delete"](failure);
+    if (details.isConnected) detailsOpen[details.open ? "add" : "delete"](opened);
   });
-  return h("div", { class: "note restart-failed", "data-failure": failure }, h("p", {}, says), retry, details);
+  return details;
 }
 
-async function tryAgain(p: Project) {
-  try {
-    const why = await call<string | null>("retry_kitchen_restart", { id: p.id });
-    if (why) showNotice(why);
-    // It has started, and can fail again before the next read: that failure is a new one.
-    else state.status.set(p.id, { kind: "restarting", message: RESTART_STARTING });
-  } catch (e) {
-    showNotice(plainWords(call, e));
-  }
-  await refreshProject(p.id);
+/** `version`: Yoke and their Kitchen don't match. `tried`: Yoke couldn't start them, so the report says how that went. */
+const ticketButton = (p: Project, place: string, main: boolean, { version = false, tried = false } = {}) =>
+  withContext(focusKeyed(button("File a ticket", tried ? () => openRepairReport(p.id) : openReport, main ? "btn primary" : "btn"), `restart-report:${place}:${p.id}`), controlContext(`Report that ${version ? `Yoke can't work with ${p.name}'s agents yet` : `${p.name}'s agents aren't running`}`, p));
+
+/** What the agents panel and the chat (`place`) say while Yoke starts a project's agents again, after
+ *  it couldn't, or when they aren't running: plain words, with kitchen's own only under Details. `says`
+ *  words it for agents that aren't the panel's own project's. Start agents is offered where that
+ *  Mac's Kitchen can bring them back safely, and the last press says there why it didn't work. While
+ *  everything is stopped, Resume is what brings them back, so nothing else is offered. Agents from another
+ *  version than their Mac's Kitchen get what to do about it, and no start: Kitchen would refuse it. */
+export function restartNote(p: Project, r: Restart, says = r.state === "starting" ? RESTART_STARTING : r.state === "version" ? VERSION_MISMATCH : r.state === "off" ? NOT_RUNNING : RESTART_FAILED, place: "panel" | "chat" = "panel"): HTMLElement {
+  if (r.state === "starting") return h("p", { class: "note restart-note", role: "status" }, says);
+  if (r.state === "version") return h("div", { class: "note restart-off restart-version" },
+    h("p", {}, says),
+    ...(connectionsRunning() ? [
+      h("p", { class: "restart-problem" }, versionSays(r.newer, isRemote(p.kitchen.host) ? p.kitchen.host : "this Mac")),
+      h("div", { class: "restart-acts" }, ticketButton(p, place, r.newer, { version: true })),
+    ] : []),
+    kitchenDetails(`${place}:${p.id}`, r.details));
+  const stuck = connectionsRunning() && (r.state === "failed" || r.saved);
+  const offer = stuck ? canStart(p) : false;
+  const can = offer === true;
+  const start = can ? startParts(p, place) : null;
+  const problem = can ? startSays(p) : null;
+  return h("div", { class: `note restart-${r.state}`, ...(r.state === "failed" ? { "data-failure": failureKey(p.id, r.details) } : {}) },
+    h("p", {}, says),
+    stuck && (offer === false || offer === "unchecked") ? h("p", { class: "restart-unsafe" }, offer === false ? NO_SAFE_RESTART : START_UNCHECKED) : null,
+    ...(start?.words ?? []),
+    stuck ? h("div", { class: start ? "restart-acts with-start" : "restart-acts" },
+      ...(start?.acts ?? []),
+      ticketButton(p, place, !start, { version: problem?.version, tried: r.state === "failed" || !!problem }),
+      // A browser has no diagnostics to give.
+      browserGuest ? null : withContext(focusKeyed(button("Troubleshoot in Claude Code", () => openTroubleshoot({ failed: r.state === "failed", otherMac: isRemote(p.kitchen.host), ...(can ? { tried: problem?.says ?? null } : {}) }), "btn"), `restart-troubleshoot:${place}:${p.id}`), controlContext(`Words to paste into Claude Code about ${p.name}'s agents not running`, p))) : null,
+    kitchenDetails(`${place}:${p.id}`, problem?.details || r.details));
+}
+
+/** The same above the project's chat; null while its agents run and have their work, or can't be read. */
+export function chatRestart(p: Project): HTMLElement | null {
+  const r = restartOf(state.status.get(p.id));
+  const note = r ? restartNote(p, r, undefined, "chat") : heldNote(p, "chat");
+  return note && h("div", { class: "restart-chat" }, note);
 }

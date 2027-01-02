@@ -12,7 +12,7 @@ import { parseInvitePath } from "../../src/invitePath";
 
 export interface InviteEmailEnv {
   /** Resend API key (a Worker secret). Without it the route answers email_unavailable and the
-   *  app opens the host's mail app instead. */
+   *  app offers the host a link to send instead. */
   RESEND_API_KEY?: string;
   /** Sender, e.g. `Yoke <invites@yoke.is>`; on a domain verified in Resend. */
   INVITE_FROM?: string;
@@ -68,7 +68,7 @@ export function underLimits(sends: number[], now: number, perHour: number, perDa
   return day;
 }
 
-const ROLE_LABELS: Record<string, string> = { owner: "Owner", lead: "Team lead", collaborator: "Collaborator", viewer: "Viewer" };
+const ROLE_LABELS: Record<string, string> = { owner: "Admin", lead: "Team lead", collaborator: "Collaborator", viewer: "Viewer" };
 
 /** The email: plain text, naming who invited them, to what, as which role. `to`: the address to
  *  sign in with, where the relay can say who owns it. It promises no more than that: one of the

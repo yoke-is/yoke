@@ -5,7 +5,8 @@ const app = { call: vi.fn(async (..._a: unknown[]): Promise<unknown> => null), r
 // Each test's `app.call` answers agent_prompts with the prompts alone: every screen was read.
 const call = async (cmd: string, args: unknown) => {
   const r = await app.call(cmd, args);
-  return cmd === "agent_prompts" && Array.isArray(r) ? { prompts: r, unread: [] } : r;
+  if (cmd !== "agent_prompts" || (r && typeof r === "object" && "prompts" in r)) return r;
+  return { prompts: Array.isArray(r) ? r : [], unread: [] };
 };
 vi.mock("../app", () => ({ ...app, call }));
 
@@ -25,9 +26,14 @@ beforeEach(async () => {
   const { prompts } = await import("../agentPrompts");
   prompts.open.clear();
   prompts.note.clear();
+  prompts.about.clear();
+  prompts.tooLate?.clear();
+  prompts.pressed.clear();
+  prompts.late.clear();
   prompts.answered.clear();
   prompts.missed.clear();
   prompts.closed?.clear();
+  prompts.order.clear();
   app.call.mockReset();
   app.state.role = "host";
   app.state.status.set("p", busySous);
@@ -48,6 +54,124 @@ describe("an agent waiting at a prompt", () => {
     expect([...card.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["1. Yes", "2. Yes, and don't ask again", "3. No"]);
   });
 
+  it("never shows a prompt the lead has, nor that it ended, and shows one the lead escalates in the lead's words", async () => {
+    const { leadAgents, prompts, readPrompts, realPrompts, waitingNames } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    const st = { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }, { name: "willow", role: "eng", state: "busy", active: "t1", blocked: { reason: "Claude blocked, needs approval: Bash" } }] };
+    app.state.status.set("p", st);
+    const willows = { ...ask, agent: "willow", subject: "Bash command\ncat notes.txt | sort\nClaude Code can't be sure it read this command" };
+    let up: unknown[] = [{ ...willows, route: { at: "lead" } }];
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? up : null));
+    await readPrompts(p as never, st as never);
+    expect(promptCards(p as never)).toEqual([]);
+    expect(realPrompts("p")).toEqual([]);
+    expect(waitingNames(p as never)).toEqual([]);
+    expect(leadAgents(p as never)).toEqual(["willow"]);
+    // Its agent goes on, so no screen needs reading, and the app is still asked until it is over.
+    up = [];
+    const on = { ...st, agents: [st.agents[0]] };
+    app.call.mockClear();
+    await readPrompts(p as never, on as never);
+    await readPrompts(p as never, on as never);
+    await readPrompts(p as never, on as never);
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "agent_prompts")).toHaveLength(2);
+    expect(prompts.open.has("p")).toBe(false);
+    expect(promptCards(p as never)).toEqual([]);
+
+    up = [{ ...willows, route: { at: "lead" } }];
+    await readPrompts(p as never, st as never);
+    up = [{ ...willows, route: { at: "escalated", doing: "Buy garden.example.", why: "It costs $12.", recommendation: "Say yes." } }];
+    app.render.mockClear();
+    await readPrompts(p as never, st as never);
+    expect(app.render).toHaveBeenCalled();
+    const [card] = promptCards(p as never);
+    expect([...card.querySelectorAll(":scope > h3, :scope > p")].map((x) => x.textContent)).toEqual([
+      "willow is waiting on you", "Buy garden.example.", "Why it needs you: It costs $12.", "Concierge recommends: Say yes.",
+    ]);
+    expect(card.querySelector("details")!.open).toBe(false);
+    expect(card.querySelector("details .about")!.textContent).toContain("cat notes.txt | sort");
+    expect(card.querySelectorAll(".options button")).toHaveLength(3);
+    expect(waitingNames(p as never)).toEqual(["willow"]);
+  });
+
+  it("shows the prompt of an agent that stopped taking tickets once the lead passes it on, and without one the agent still isn't taking tickets", async () => {
+    const { leadAgents, prompts, readPrompts, realPrompts, waitingNames } = await import("../agentPrompts");
+    const { heldLine, stateWord } = await import("../agentLogic");
+    const { promptCards } = await import("./promptCard");
+    const willow = { name: "willow", role: "eng", state: "idle", active: null, blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the cook." } };
+    const st = { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }, willow] };
+    app.state.status.set("p", st);
+    // As the app does, answers only for the agents it is asked about.
+    let screen: unknown[] = [];
+    app.call.mockImplementation(async (cmd, args) => (cmd === "agent_prompts" ? ((args as { cooks: string[] }).cooks.includes("willow") ? screen : []) : null));
+    const says = () => [stateWord(willow), heldLine(willow, false, leadAgents(p as never).includes("willow"))];
+    const stalled = ["not taking tickets", "Not taking tickets: Claude stopped picking up tickets; ticket requeued; restart the agent."];
+    await readPrompts(p as never, st as never);
+    expect(prompts.open.has("p")).toBe(false);
+    expect(promptCards(p as never)).toEqual([]);
+    expect(says()).toEqual(stalled);
+
+    // The lead passed it on before the window read it once: only reading the agent finds it.
+    screen = [{ ...ask, agent: "willow", route: { at: "escalated", doing: "Buy garden.example.", why: "It costs $12.", recommendation: "Say yes." } }];
+    await readPrompts(p as never, st as never);
+    expect(realPrompts("p").map((x) => x.agent)).toEqual(["willow"]);
+    expect(waitingNames(p as never)).toEqual(["willow"]);
+    const [card] = promptCards(p as never);
+    expect(card.querySelector("h3")!.textContent).toBe("willow is waiting on you");
+    expect(card.querySelectorAll(".options button")).toHaveLength(3);
+    expect(says()).toEqual(stalled);
+  });
+
+  it("leaves no closed card for a prompt the lead had, and one the lead has moves none", async () => {
+    const { listsPrompts, prompts, readPrompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    const st = { kitchen_id: "k", agents: ["sous", "willow", "ops"].map((name) => ({ name, role: name === "sous" ? "sous" : "eng", state: "busy", active: null, blocked: { reason: "Claude blocked, needs approval: Bash" } })) };
+    const willows = (id: string, at: string) => ({ ...ask, id, agent: "willow", route: { at, doing: "Buy it.", why: "Money.", recommendation: "Yes." } });
+    const ops = { ...ask, id: "pops", agent: "ops" };
+    const placed = () => promptCards(p as never).map((c) => [c.dataset.ask, c.querySelectorAll("button").length]);
+    let up: unknown[] = [willows("p1", "lead")];
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? up : null));
+    const read = async (screens: unknown[], times = 1) => {
+      up = screens;
+      for (let i = 0; i < times; i++) await readPrompts(p as never, st as never);
+    };
+    await read([willows("p1", "lead")]);
+    await read([], 2);
+    expect(prompts.closed.has("p")).toBe(false);
+    expect(listsPrompts("p")).toBe(false);
+    // Read first, but shown last: it goes under the card that is already there.
+    await read([willows("p2", "lead"), ops]);
+    await read([willows("p2", "escalated"), ops]);
+    expect(placed()).toEqual([["pops", 3], ["p2", 3]]);
+    // Closed with no answer, its card holds its place while the lead has willow's next one, and gives it up when that one comes to the person.
+    await read([ops], 2);
+    expect(placed()).toEqual([["pops", 3], ["p2", 0]]);
+    await read([ops, willows("p3", "lead")]);
+    expect(placed()).toEqual([["pops", 3], ["p2", 0]]);
+    await read([ops, willows("p3", "escalated")]);
+    expect(placed()).toEqual([["pops", 3], ["p3", 3]]);
+  });
+
+  it("keeps a prompt the lead has out of its agent's live view, and shows one the lead escalates there in the lead's words", async () => {
+    const { prompts } = await import("../agentPrompts");
+    const { livePrompts, livePromptsKey } = await import("./promptCard");
+    app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }, { name: "willow", role: "eng", state: "busy", active: "t1" }] });
+    prompts.open.set("p", [{ ...ask, agent: "willow", route: { at: "lead" } }]);
+    expect(livePrompts(p as never, "willow")).toEqual([]);
+    const held = livePromptsKey(p as never, "willow", "willow");
+    prompts.open.set("p", [{ ...ask, agent: "willow", route: { at: "escalated", doing: "Buy garden.example.", why: "It costs $12.", recommendation: "Say yes." } }]);
+    const escalated = livePromptsKey(p as never, "willow", "willow");
+    expect(escalated).not.toBe(held);
+    const [card] = livePrompts(p as never, "willow");
+    expect(card.className).toBe("live-prompt");
+    expect(card.querySelector(".recommends")!.textContent).toBe("Concierge recommends: Say yes.");
+    expect(card.querySelectorAll(".options button")).toHaveLength(3);
+    // The card names the lead, so a new name for it draws the card again.
+    const renamed = { ...p, chief: "Ada" };
+    expect(livePromptsKey(renamed as never, "willow", "willow")).not.toBe(escalated);
+    expect(livePrompts(renamed as never, "willow")[0].querySelector(".recommends")!.textContent).toBe("Ada recommends: Say yes.");
+  });
+
   it("presses the chosen number for that prompt once, then drops the card", async () => {
     const { prompts } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");
@@ -62,7 +186,7 @@ describe("an agent waiting at a prompt", () => {
     expect(promptCards(p as never)[0].querySelector("button")!.disabled).toBe(true);
     answer("pressed");
     await settle();
-    expect(promptCards(p as never)).toEqual([]);
+    expect(promptCards(p as never).map((e) => [e.className, e.textContent])).toEqual([["prompt-note", "Pressed \u201cYes, and don't ask again\u201d on Concierge's terminal."]]);
   });
 
   it("shows a multi-select question with no options, says why, and offers the live view", async () => {
@@ -94,7 +218,7 @@ describe("an agent waiting at a prompt", () => {
     closeLive();
   });
 
-  it("says so when the prompt had already gone, and never shows to a guest", async () => {
+  it("closes the card, with why as its detail, when the prompt had already gone, and never shows to a guest", async () => {
     const { prompts } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");
     prompts.open.set("p", [ask]);
@@ -102,8 +226,9 @@ describe("an agent waiting at a prompt", () => {
     promptCards(p as never)[0].querySelector("button")!.click();
     await settle();
     const shown = promptCards(p as never);
-    expect(shown.map((e) => e.className)).toEqual(["prompt-note"]);
-    expect(shown[0].textContent).toBe("Nothing was pressed: Concierge's question had changed or left its screen before the answer reached it.");
+    expect(shown.map((e) => e.className)).toEqual(["agent-prompt closed"]);
+    expect(shown[0].textContent).not.toContain("Nothing was pressed");
+    expect(shown[0].title).toBe("Nothing was pressed: Concierge's question had changed or left its screen before the answer reached it.");
     prompts.open.set("p", [ask]);
     app.state.role = "guest";
     expect(promptCards(p as never)).toEqual([]);
@@ -125,7 +250,7 @@ describe("an agent waiting at a prompt", () => {
     app.call.mockImplementation(async () => "gone");
     card.querySelectorAll("button")[1].click();
     await settle();
-    expect(promptCards(p as never).map((e) => e.textContent)).toEqual([
+    expect(promptCards(p as never).map((e) => e.title)).toEqual([
       "Nothing was pressed: Concierge's question had changed or left its screen before the answer reached it.",
     ]);
   });
@@ -139,7 +264,7 @@ describe("an agent waiting at a prompt", () => {
     });
     promptCards(p as never)[0].querySelector("button")!.click();
     await settle();
-    expect(promptCards(p as never).map((e) => e.textContent).at(-1)).toBe(
+    expect(promptCards(p as never).map((e) => e.title).at(-1)).toBe(
       "Nothing was pressed: Concierge's question had changed or left its screen before the answer reached it.",
     );
   });
@@ -437,7 +562,7 @@ describe("an optional offer on an agent's screen", () => {
     expect(promptCards(p as never)[0].querySelector("button")!.disabled).toBe(true);
     answer("pressed");
     await settle();
-    expect(promptCards(p as never)).toEqual([]);
+    expect(promptCards(p as never).map((e) => e.textContent)).toEqual(["Pressed \u201cNot now\u201d on Concierge's terminal."]);
   });
 
   it("falls back to Don't show again, and offers nothing to press without a way out", async () => {
@@ -554,4 +679,294 @@ it("prepares the selected route before opening a prompt live view", async () => 
   promptCards(target as never, before)[0].querySelector<HTMLButtonElement>("button")!.click();
   expect(before).toHaveBeenCalledOnce();
   expect(liveCook()).toEqual({ project: "q", cook: "sous" }); closeLive();
+});
+
+describe("a press that finds its prompt gone", () => {
+  const next = { ...ask, id: "pnext", question: "Do you want to make this edit?", options: ["Yes", "No"] };
+  const missed = "Nothing was pressed: Concierge's question had changed or left its screen before the answer reached it.";
+
+  /** Every agent_answer ends as `answer` says; the screens show `screen`. */
+  const world = (answer: () => unknown, screen: unknown[]) => app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? screen : answer()));
+  const answers = () => app.call.mock.calls.filter((c) => c[0] === "agent_answer");
+
+  it.each([["late first", true], ["late last", false]])("still says what another agent's answer pressed (%s)", async (_when, lateFirst) => {
+    const { prompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    const bea = { ...ask, id: "pbea", agent: "bea" };
+    prompts.open.set("p", [ask, bea]);
+    const settleOf = new Map<string, (v: unknown) => void>();
+    app.call.mockImplementation((async (cmd: string, args: { ask: string }) => (cmd === "agent_prompts" ? [] : new Promise((r) => settleOf.set(args.ask, r)))) as never);
+    for (const card of promptCards(p as never)) card.querySelector("button")!.click();
+    for (const [id, how] of lateFirst ? [["pabc", "gone"], ["pbea", "pressed"]] : [["pbea", "pressed"], ["pabc", "gone"]]) {
+      settleOf.get(id)!(how);
+      await settle();
+    }
+    const shown = promptCards(p as never);
+    expect(shown.find((e) => e.dataset.ask === "pabc")!.title).toBe(missed);
+    expect(shown.at(-1)!.textContent).toBe("Pressed \u201cYes\u201d on bea's terminal.");
+  });
+
+  it("marks only its own agent's card, and a press that failed for another reason after it is still said", async () => {
+    const { prompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    const bea = { ...ask, id: "pbea", agent: "bea" };
+    prompts.open.set("p", [ask, bea]);
+    world(() => "gone", [bea]);
+    const cardOf = (id: string) => promptCards(p as never).find((e) => e.dataset.ask === id)!;
+    cardOf("pabc").querySelector("button")!.click();
+    await settle();
+    expect([promptCards(p as never).length, cardOf("pabc").title, cardOf("pbea").title]).toEqual([2, missed, ""]);
+    world(() => { throw { kind: "timeout", message: "timed out" }; }, [bea]);
+    cardOf("pbea").querySelector("button")!.click();
+    await settle();
+    const shown = promptCards(p as never);
+    expect(shown.at(-1)!.textContent).toBe("The answer may have gone through. Check bea before answering again.");
+    expect(shown.map((e) => e.title).filter(Boolean)).toEqual([]);
+  });
+
+  it.each([
+    ["before the press", () => "gone"],
+    ["at the press", () => { throw { kind: "failed", message: "command failed: kitchen press: expected text not found" }; }],
+  ])("puts up what the screen asks now, with that nothing was pressed as its detail, and presses nothing there (%s)", async (_when, answer) => {
+    const { prompts, readPrompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    prompts.open.set("p", [ask]);
+    world(answer, [next]);
+    promptCards(p as never)[0].querySelector("button")!.click();
+    await settle();
+    expect(prompts.open.get("p")!.map((x) => x.id)).toEqual(["pnext"]);
+    const shown = promptCards(p as never);
+    expect(shown.map((e) => [e.querySelector(".question")?.textContent, e.title])).toEqual([["Do you want to make this edit?", missed]]);
+    expect(answers().length).toBe(1);
+    // The note stays until the prompts change again.
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.note.get("p")).toBe(missed);
+    world(answer, []);
+    await readPrompts(p as never, busySous as never);
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.note.has("p")).toBe(false);
+    expect(prompts.closed.get("p")!.map((x) => x.id)).toEqual(["pnext"]);
+  });
+
+  it.each([
+    ["before the press", () => "gone"],
+    ["at the press", () => { throw { kind: "failed", message: "kitchen press: expected text not found" }; }],
+  ])("closes the card in its place, where the Inbox keeps showing it with the note as its detail, when that agent asks nothing more (%s)", async (_when, answer) => {
+    const { prompts, readPrompts, listsPrompts, realPrompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    prompts.open.set("p", [ask]);
+    world(answer, []);
+    promptCards(p as never)[0].querySelector("button")!.click();
+    await settle();
+    await readPrompts(p as never, busySous as never);
+    expect(realPrompts("p")).toEqual([]);
+    expect(listsPrompts("p")).toBe(true);
+    const [card, ...rest] = promptCards(p as never);
+    expect([card.className, card.querySelectorAll("button").length, card.title, rest.length]).toEqual(["agent-prompt closed", 0, missed, 0]);
+  });
+
+  it.each([
+    ["before the press", () => "gone"],
+    ["at the press", () => { throw { kind: "failed", message: "kitchen press: expected text not found" }; }],
+  ])("puts that agent's next question where the gone one was, above another agent's, even a read later (%s)", async (_when, answer) => {
+    const { prompts, readPrompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    const bea = { ...ask, id: "pbea", agent: "bea" };
+    const shown = () => promptCards(p as never).map((e) => e.dataset.ask).filter(Boolean);
+    for (const between of [false, true]) {
+      prompts.open.clear();
+      prompts.order.clear();
+      world(answer, [ask, bea]);
+      await readPrompts(p as never, busySous as never);
+      expect(shown()).toEqual(["pabc", "pbea"]);
+      world(answer, between ? [bea] : [bea, next]);
+      promptCards(p as never)[0].querySelector("button")!.click();
+      await settle();
+      if (between) {
+        expect(shown()).toEqual(["pabc", "pbea"]);
+        world(answer, [bea, next]);
+        await readPrompts(p as never, busySous as never);
+      }
+      expect(shown()).toEqual(["pnext", "pbea"]);
+    }
+  });
+
+  it.each([
+    ["gone before the press", (r: (v: unknown) => void) => r("gone")],
+    ["gone at the press", (_: unknown, no: (e: unknown) => void) => no({ kind: "failed", message: "kitchen press: expected text not found" })],
+    ["pressed", (r: (v: unknown) => void) => r("pressed")],
+  ])("keeps that place too when reads bring the next question while the answer is on its way (%s)", async (_how, end) => {
+    const { prompts, readPrompts, answerPrompt } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    const bea = { ...ask, id: "pbea", agent: "bea" };
+    const shown = () => promptCards(p as never).map((e) => e.dataset.ask).filter(Boolean);
+    for (const screens of [[[bea, next]], [[bea], [bea, next]]]) {
+      prompts.open.clear();
+      prompts.order.clear();
+      prompts.answered.clear();
+      let finish = () => {};
+      const sent = new Promise((r, no) => (finish = () => end(r, no)));
+      let screen: unknown[] = [ask, bea];
+      app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? screen : sent));
+      await readPrompts(p as never, busySous as never);
+      const answered = answerPrompt(p as never, ask, 1);
+      for (screen of screens) {
+        await readPrompts(p as never, busySous as never);
+        // Its card holds its place until the press comes back or that agent asks something else.
+        expect(shown()).toEqual([screen.includes(next) ? "pnext" : "pabc", "pbea"]);
+      }
+      expect(shown()).toEqual(["pnext", "pbea"]);
+      expect(prompts.closed.has("p")).toBe(false);
+      finish();
+      await answered;
+      await settle();
+      expect(shown()).toEqual(["pnext", "pbea"]);
+    }
+  });
+
+  it("waits for a read still out, which it makes stale, then reads again", async () => {
+    const { prompts, readPrompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    prompts.open.set("p", [ask]);
+    const reads: ((v: unknown) => void)[] = [];
+    app.call.mockImplementation((cmd) => (cmd === "agent_prompts" ? new Promise((r) => reads.push(r)) : Promise.resolve("gone")));
+    const old = readPrompts(p as never, busySous as never);
+    promptCards(p as never)[0].querySelector("button")!.click();
+    await settle();
+    expect(reads.length).toBe(1);
+    reads[0]([ask]);
+    await old;
+    await settle();
+    expect(prompts.open.has("p")).toBe(false);
+    expect(reads.length).toBe(2);
+    reads[1]([next]);
+    await settle();
+    expect(prompts.open.get("p")!.map((x) => x.id)).toEqual(["pnext"]);
+  });
+
+  it("keeps the note when the next status read, not its own, brings the new prompt", async () => {
+    const { prompts, readPrompts, answerPrompt } = await import("../agentPrompts");
+    prompts.open.set("p", [ask]);
+    world(() => "gone", [next]);
+    // The status read starts as the answer comes back, ahead of the re-read.
+    app.render.mockImplementation(() => { if (prompts.note.has("p")) { app.render.mockReset(); void readPrompts(p as never, busySous as never); } });
+    await answerPrompt(p as never, ask, 1);
+    await settle();
+    expect(prompts.open.get("p")!.map((x) => x.id)).toEqual(["pnext"]);
+    expect(prompts.note.get("p")).toBe(missed);
+  });
+
+  it.each([
+    ["before the press", () => "gone"],
+    ["at the press", () => { throw { kind: "failed", message: "kitchen press: expected text not found" }; }],
+  ])("keeps the note through a read that catches the screen between prompts, but not for a much later one (%s)", async (_when, answer) => {
+    const { prompts, readPrompts, answerPrompt, ANSWERED_MS } = await import("../agentPrompts");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (const [wait, note] of [[1000, missed], [ANSWERED_MS + 1, undefined]] as const) {
+        prompts.open.set("p", [ask]);
+        world(answer, []);
+        await answerPrompt(p as never, ask, 1);
+        await settle();
+        expect(prompts.note.get("p")).toBe(missed);
+        vi.setSystemTime(Date.now() + wait);
+        world(answer, [next]);
+        await readPrompts(p as never, busySous as never);
+        expect(prompts.open.get("p")!.map((x) => x.id)).toEqual(["pnext"]);
+        expect(prompts.note.get("p")).toBe(note);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops a read that was out when a press failed, so the old card doesn't come back beside the new one", async () => {
+    const { prompts, readPrompts, answerPrompt } = await import("../agentPrompts");
+    prompts.open.set("p", [ask]);
+    const reads: ((v: unknown) => void)[] = [];
+    let fail: (e: unknown) => void = () => {};
+    app.call.mockImplementation((cmd) => new Promise((r, no) => (cmd === "agent_prompts" ? reads.push(r) : (fail = no))));
+    const pressing = answerPrompt(p as never, ask, 1);
+    const old = readPrompts(p as never, busySous as never);
+    fail({ kind: "failed", message: "kitchen press: expected text not found" });
+    await pressing;
+    reads[0]([ask]);
+    await old;
+    await settle();
+    reads[1]([next]);
+    await settle();
+    expect(prompts.open.get("p")!.map((x) => x.id)).toEqual(["pnext"]);
+    expect(prompts.note.get("p")).toBe(missed);
+  });
+
+  it("swaps a prompt answered in the terminal for that agent's next one at once, leaving another agent's its second look", async () => {
+    const { prompts, readPrompts } = await import("../agentPrompts");
+    prompts.open.set("p", [ask, { ...ask, id: "pbea", agent: "bea" }]);
+    world(() => null, [next]);
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.open.get("p")!.map((x) => x.id)).toEqual(["pnext", "pbea"]);
+  });
+
+  it("keeps the note beside the closed cards of other agents whose questions went in the same read or the next", async () => {
+    const { prompts, readPrompts } = await import("../agentPrompts");
+    const { promptCards, livePrompts } = await import("./promptCard");
+    prompts.open.set("p", [ask, { ...ask, id: "pbea", agent: "bea" }, { ...ask, id: "pcee", agent: "cee" }]);
+    prompts.missed.add("pbea");
+    world(() => "gone", []);
+    promptCards(p as never)[0].querySelector("button")!.click();
+    await settle();
+    expect(prompts.note.get("p")).toBe(missed);
+    expect(prompts.closed.get("p")!.map((x) => x.agent)).toEqual(["sous", "bea"]);
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.note.get("p")).toBe(missed);
+    expect(prompts.closed.get("p")!.map((x) => x.agent)).toEqual(["sous", "bea", "cee"]);
+    // The note is the Concierge's alone, and a live view's own screen shows that its question went.
+    expect(livePrompts(p as never, "sous").map((e) => e.textContent)).toEqual([missed]);
+    expect(livePrompts(p as never, "bea")).toEqual([]);
+  });
+});
+
+it("leaves nothing in the chat when a press on an optional tip comes too late", async () => {
+  const { prompts } = await import("../agentPrompts");
+  const { promptCards } = await import("./promptCard");
+  prompts.open.set("p", [{ ...ask, optional: true, options: ["Yes", "Not now"] } as never]);
+  app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [] : "gone"));
+  promptCards(p as never)[0].querySelector("button")!.click();
+  await settle();
+  expect(prompts.closed.has("p")).toBe(false);
+  expect(promptCards(p as never).map((e) => e.className)).toEqual([]);
+});
+
+it("takes a card that a late press closed away after a minute", async () => {
+  const { answerPrompt, listsPrompts, prompts } = await import("../agentPrompts");
+  vi.useFakeTimers();
+  try {
+    prompts.open.set("p", [ask]);
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [] : "gone"));
+    await answerPrompt(p as never, ask, 1);
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(listsPrompts("p")).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(listsPrompts("p")).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("stops saying what was pressed after a moment", async () => {
+  const { prompts, answerPrompt, ANSWERED_MS } = await import("../agentPrompts");
+  vi.useFakeTimers();
+  try {
+    prompts.open.set("p", [ask]);
+    app.call.mockImplementation(async () => "pressed");
+    await answerPrompt(p as never, ask, 1);
+    vi.advanceTimersByTime(ANSWERED_MS - 1);
+    expect(prompts.pressed.get("p")?.text).toBe("Pressed \u201cYes\u201d on Concierge's terminal.");
+    app.render.mockClear();
+    vi.advanceTimersByTime(1);
+    expect(prompts.pressed.has("p")).toBe(false);
+    expect(app.render).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
 });

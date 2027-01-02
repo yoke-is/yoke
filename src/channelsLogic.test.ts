@@ -1,6 +1,6 @@
-import { channelGoneLine } from "./channelsLogic";
+import { joinedIn, channelGoneLine, guestChannels } from "./channelsLogic";
 import { describe, expect, it } from "vitest";
-import { channelTag, splitChannelTags, GENERAL, ONLY_GENERAL, channelAgent, channelAgentsLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, waitingByChannel, type ChannelsView } from "./channelsLogic";
+import { channelTag, hostOnlyLine, splitChannelTags, GENERAL, ONLY_GENERAL, channelAgent, channelAgentsLine, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, waitingByChannel, type ChannelsView } from "./channelsLogic";
 
 const launch = { id: "c-launch", name: "launch", at: 2 };
 const design = { id: "c-design", name: "design", at: 3 };
@@ -18,6 +18,17 @@ const turns = [
 ];
 
 describe("channels", () => {
+  it("keeps thread names, membership and moved state while naming the guest's owner", () => {
+    const channels = [...ONLY_GENERAL.channels, { ...launch, joined: ["m-ana"] }, design];
+    const result = guestChannels({
+      member: "m-ana", host: { name: "  " }, outbox: [{ id: "local", channel: design.id }],
+      channels: { ...view, channels, moved: true, threads: { m2: "Launch date" }, names: { "m-rui": "Rui" } },
+    })!;
+    expect(result.view).toEqual({ ...view, channels, moved: true, threads: { m2: "Launch date" }, placed: { ...view.placed, local: design.id } });
+    expect(joinedIn(result.view.channels[1], "m-ana")).toBe(true);
+    expect(result.people).toEqual([{ id: "host", label: "the owner" }, { id: "m-rui", label: "Rui" }]);
+  });
+
   it("keeps messages in the channel they were sent in", () => {
     expect(inChannel(turns, view, launch.id).map((t) => t.id)).toEqual(["m2", "m5"]);
     expect(inChannel(turns, view, design.id).map((t) => t.id)).toEqual(["m3"]);
@@ -26,9 +37,14 @@ describe("channels", () => {
     expect(all).toEqual(turns.map((t) => t.id).sort());
   });
 
-  it("puts unplaced and posted messages, and ones whose channel is gone, in General", () => {
+  it("puts unplaced messages, and ones whose channel is gone, in General", () => {
     expect(inChannel(turns, view, GENERAL).map((t) => t.id)).toEqual(["m1", "m4", "m6"]);
-    expect(channelOf({ id: "m2", posted: true }, view)).toBe(GENERAL);
+  });
+
+  it("keeps what an agent posted unasked in the channel it named", () => {
+    const posts = [{ id: "m2", posted: true }, { id: "m4", posted: true }];
+    expect(inChannel(posts, view, launch.id).map((t) => t.id)).toEqual(["m2"]);
+    expect(inChannel(posts, view, GENERAL).map((t) => t.id)).toEqual(["m4"]);
   });
 
   it("shows the whole thread in General before channels are read", () => {
@@ -47,12 +63,20 @@ describe("channels", () => {
 
   it("reads only a channel list that has General", () => {
     expect(readChannels(view)).toEqual(view);
+    expect(readChannels({ ...view, threads: { m1: "Launch date", m2: 3 } })).toEqual({ ...view, threads: { m1: "Launch date" } });
     expect(readChannels(undefined)).toBeNull();
     expect(readChannels({})).toBeNull();
     expect(readChannels({ channels: [launch], placed: {} })).toBeNull();
     expect(readChannels({ channels: [...ONLY_GENERAL.channels, { id: 3 }], placed: { m1: 2, m2: launch.id } })).toEqual({ channels: ONLY_GENERAL.channels, placed: { m2: launch.id } });
     expect(readChannels({ channels: ONLY_GENERAL.channels, placed: [] })).toBeNull();
     expect(readChannels({ channels: [...ONLY_GENERAL.channels, launch, { ...launch, name: "again" }], placed: {} })?.channels).toEqual([...ONLY_GENERAL.channels, launch]);
+  });
+
+  it("says why the host alone sees an answer, from when that began", () => {
+    const v = readChannels({ ...ONLY_GENERAL, host_only: { m1: 50, m2: "soon" } })!;
+    expect(v.host_only).toEqual({ m1: 50 });
+    const line = "Only you can see this answer: an older Yoke didn't keep who its message was for.";
+    expect([hostOnlyLine(v, "m1", 49), hostOnlyLine(v, "m1", 50), hostOnlyLine(v, "m2", 60), hostOnlyLine(ONLY_GENERAL, "m1", 60)]).toEqual([null, line, null, null]);
   });
 
   it("keeps a channel's chosen agents and names them as the agents panel does", () => {
@@ -78,8 +102,8 @@ describe("channels", () => {
     expect(v.channels[1].people).toEqual(["m1", "gone"]);
     const people = [{ id: "m1", label: "Bo" }];
     expect(channelPeopleLine(v.channels[0], people)).toBeNull();
-    expect(channelPeopleLine(v.channels[1], people)).toEqual({ short: "for you + 2", full: "you, Bo and someone who left" });
-    expect(channelPeopleLine(v.channels[2], people)).toEqual({ short: "for you", full: "you" });
+    expect(channelPeopleLine(v.channels[1], people)).toEqual({ short: "+2", full: "you, Bo and someone who left" });
+    expect(channelPeopleLine(v.channels[2], people)).toEqual({ short: "only you", full: "you" });
   });
 
   it("reads a channel's written name back as that channel, the longest name first", () => {
@@ -108,5 +132,19 @@ describe("channels", () => {
     expect(of(["app", "dev"])).toBe("dev isn't in this project any more.");
     expect(of(["dev", "app", "rev"])).toBe("dev and rev aren't in this project any more.");
     expect(of(["dev", "rev", "ops"])).toBe("dev, rev and ops aren't in this project any more.");
+  });
+});
+
+describe("who is in a public channel", () => {
+  it("is read from the host's list, and there is no joining a private one or one everyone is in", () => {
+    const v = readChannels({ channels: [
+      { id: "general", name: "General", at: 0 },
+      { id: "c1", name: "engineering", at: 1, joined: ["m1", 4] },
+      { id: "c2", name: "old", at: 2, joined: null },
+      { id: "c3", name: "plans", at: 3, people: ["m1"], joined: ["m1"] },
+    ], placed: {} })!;
+    expect(v.channels[1].joined).toEqual(["m1"]);
+    expect(v.channels.map((c) => joinedIn(c, "m1"))).toEqual([null, true, null, null]);
+    expect(joinedIn(v.channels[1], "m2")).toBe(false);
   });
 });

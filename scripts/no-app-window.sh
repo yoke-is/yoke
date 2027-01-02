@@ -40,6 +40,8 @@ refuse() {
   echo "If they asked for the app to open, rerun with YOKE_AGENT_MAY_OPEN_APP=1 set for the agent." >&2
   exit 2
 }
+any=(); for p in "${patterns[@]}"; do any+=(-e "$p"); done
+# One grep picks out the segments that match any pattern, so a long heredoc doesn't start several per line.
 while IFS= read -r seg; do
   for i in "${!patterns[@]}"; do
     printf '%s\n' "$seg" | grep -Eq -- "${patterns[$i]}" || continue
@@ -71,5 +73,5 @@ done < <(printf '%s\n' "$cmd" | awk -v shc="$shell_c" '
     }
     if (q != "") loose = 1
     print seg
-  }')
+  }' | grep -E "${any[@]}")
 exit 0

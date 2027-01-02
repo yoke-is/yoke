@@ -21,6 +21,9 @@ struct Checkpoint {
     source_lifecycle: bool,
     #[serde(default)]
     external_tickets: BTreeSet<String>,
+    /// Tickets that handed an agent an answer.
+    #[serde(default)]
+    answer_tickets: BTreeSet<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -28,6 +31,10 @@ struct RosterEntry {
     execution: String,
     ready: bool,
     baseline: bool,
+    /// Whether its newest report says a job it started still runs, passing over those filed while
+    /// it waits at a permission prompt; None before its first.
+    #[serde(default)]
+    job_left: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -69,6 +76,20 @@ struct Agent {
     name: String,
     execution: String,
     ready: bool,
+    #[serde(default)]
+    backend: Option<String>,
+    #[serde(default)]
+    transcript: Option<String>,
+    #[serde(default)]
+    session: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    blocked: Option<serde_json::Value>,
+    #[serde(default)]
+    paused: Option<serde_json::Value>,
 }
 #[derive(Deserialize)]
 struct Ticket {
@@ -76,6 +97,8 @@ struct Ticket {
     #[serde(default)]
     full_id: Option<String>,
     cook: String,
+    #[serde(default)]
+    status: String,
     #[serde(default)]
     from: Option<String>,
     #[serde(default)]
@@ -100,7 +123,7 @@ struct Report {
 }
 
 /// A failure's kind without its text, for a log line.
-fn error_kind(error: &BridgeError) -> &'static str {
+pub(super) fn error_kind(error: &BridgeError) -> &'static str {
     match error {
         BridgeError::Unreachable(_) => "unreachable",
         BridgeError::Timeout(_) => "timed out",
@@ -179,6 +202,9 @@ impl Threads {
         stopped: &dyn Fn() -> bool,
     ) {
         self.capture_activity(bridge, thread, stopped, true);
+        if !stopped() {
+            self.name_models(bridge, thread);
+        }
         // Independent of delivery and of the lock that serializes local appends.
         let key = format!("archive:{thread}");
         if stopped()
@@ -232,6 +258,22 @@ impl Threads {
         (!why.is_empty()).then(|| (activity_key(thread), why))
     }
 
+    /// Whether the last read of the project's activity failed, so its newest reports may be missing.
+    pub(crate) fn activity_unread(&self, thread: &str) -> bool {
+        self.activity_stale
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(thread)
+    }
+
+    /// Whether `cook`'s newest report says a job it started still runs, one the thread leaves out
+    /// (on another swarm's work, or Yoke's own notice) included. None: none read yet.
+    pub(crate) fn job_left(&self, thread: &str, cook: &str) -> Option<bool> {
+        let path = self.dir.join("agent-audit").join(format!("{thread}.json"));
+        let read: Option<Checkpoint> = read_json(&path).ok()?;
+        read?.roster.get(cook)?.job_left
+    }
+
     /// Reads the project's activity into its thread, keeping a failure for the polls to show.
     fn capture_activity(
         &self,
@@ -246,7 +288,7 @@ impl Threads {
         let Some(project) = projects
             .unwrap_or_default()
             .into_iter()
-            .find(|p| p.id == thread && !p.kitchen.name.is_empty())
+            .find(|p| p.id == thread && p.kitchen.is_named())
         else {
             return;
         };
@@ -288,14 +330,21 @@ impl Threads {
             .activity_errors
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let mut stale = self
+            .activity_stale
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let Err(error) = read else {
             errors.remove(thread);
+            stale.remove(thread);
             self.closed_swarms
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(thread);
             return;
         };
+        stale.insert(thread.into());
+        drop(stale);
         // A read Stop cut short isn't a failure, and is due again after Resume.
         if stopped() {
             for next in [&self.remote_activity, &self.local_activity] {
@@ -355,6 +404,12 @@ impl Threads {
         })
     }
 
+    /// Let the next poll read a swarm on this Mac again, as if [`LOCAL_EVERY`] had passed.
+    #[cfg(test)]
+    pub(crate) fn local_read_due(&self) {
+        self.local_activity.lock().unwrap().clear();
+    }
+
     /// Whether a project on this Mac may have its activity read now, and if so, when next.
     fn local_due(&self, thread: &str) -> bool {
         let now = Instant::now();
@@ -411,6 +466,7 @@ impl Threads {
                 .map_err(|e| BridgeError::Parse(format!("agent activity status --full: {e}")))
         };
         let cursor = previous.as_ref().and_then(|c| c.cursor.as_deref());
+        let asked = now_ms();
         let mut snapshot = match fetch(cursor) {
             Ok(snapshot) => snapshot,
             // An expired cursor is refused; a Mac out of reach, or a swarm that isn't open, would
@@ -429,7 +485,45 @@ impl Threads {
         {
             snapshot = fetch(None)?;
         }
-        self.ingest_activity(project, snapshot, previous, &path)
+        self.time_pickups(project, &snapshot, asked);
+        let lead = (snapshot.agents.iter().map(|v| &v.agent))
+            .find(|a| a.name == "sous")
+            .map(|a| reply_model::Lead {
+                backend: a.backend.clone().unwrap_or_default(),
+                transcript: a.transcript.clone().unwrap_or_default(),
+                session: a.session.clone().unwrap_or_default(),
+            });
+        self.ingest_activity(project, snapshot, previous, &path)?;
+        if let Some(lead) = lead {
+            let mut leads = self.leads.lock().unwrap_or_else(|e| e.into_inner());
+            leads.insert(project.id.clone(), lead);
+        }
+        Ok(())
+    }
+
+    /// Notes which people's messages this read, asked for at `asked`, shows taken up.
+    fn time_pickups(&self, project: &Project, snapshot: &Snapshot, asked: u64) {
+        use crate::message_timing::{Seen, Who};
+        let changed: Vec<Seen> = (snapshot.tickets.iter())
+            .map(|t| {
+                let agent = (snapshot.agents.iter())
+                    .map(|v| &v.agent)
+                    .find(|a| a.name == t.cook);
+                Seen {
+                    ticket: &t.id,
+                    full_id: t.full_id.as_deref(),
+                    status: &t.status,
+                    held: agent.is_some_and(|a| a.blocked.is_some() || a.paused.is_some()),
+                    who: Who {
+                        agent: Some(t.cook.clone()),
+                        model: agent.and_then(|a| a.model.clone()),
+                        account: agent.and_then(|a| a.account.clone()),
+                    },
+                }
+            })
+            .collect();
+        self.timing
+            .look(self.app_dir(), &project.id, asked, now_ms(), &changed);
     }
 
     fn ingest_activity(
@@ -552,8 +646,20 @@ impl Threads {
         let notice = |id: &str, full: Option<&str>| {
             notices.contains(id) || full.is_some_and(|full| notices.contains(full))
         };
+        // An answer Yoke handed an agent is there too, as the other agent's. What the agent then
+        // reports is its own work, unless it says nothing.
+        let mut answer_tickets = previous
+            .as_ref()
+            .filter(|p| p.kitchen == snapshot.kitchen_id)
+            .map(|p| p.answer_tickets.clone())
+            .unwrap_or_default();
         for ticket in &snapshot.tickets {
             if notice(&ticket.id, ticket.full_id.as_deref()) {
+                continue;
+            }
+            if agent::handed_answer(&history, &project.id, &ticket.cook, &ticket.text) {
+                answer_tickets.insert(ticket.id.clone());
+                answer_tickets.extend(ticket.full_id.clone());
                 continue;
             }
             if ticket.origin.is_some() {
@@ -578,10 +684,11 @@ impl Threads {
         }
         for report in &snapshot.reports {
             if report.cook == "sous"
-                || report
-                    .ticket
-                    .as_ref()
-                    .is_some_and(|id| external_tickets.contains(id) || notice(id, None))
+                || report.ticket.as_ref().is_some_and(|id| {
+                    external_tickets.contains(id)
+                        || notice(id, None)
+                        || (report.text.trim() == "SILENT" && answer_tickets.contains(id))
+                })
             {
                 continue;
             }
@@ -616,9 +723,15 @@ impl Threads {
                 let old = baseline
                     .and_then(|p| p.roster.get(&agent.name))
                     .filter(|old| old.execution == agent.execution);
+                let newest = (snapshot.reports.iter())
+                    .filter(|r| r.cook == agent.name && !crate::retire_finished::at_prompt(&r.text))
+                    .max_by_key(|r| r.received_at);
                 (
                     agent.name.clone(),
                     RosterEntry {
+                        job_left: newest
+                            .map(|r| crate::retire_finished::left_running(&r.text))
+                            .or_else(|| old.and_then(|old| old.job_left)),
                         execution: agent.execution.clone(),
                         ready: agent.ready || old.is_some_and(|old| old.ready),
                         baseline: baseline.is_none() || old.is_some_and(|old| old.baseline),
@@ -695,6 +808,7 @@ impl Threads {
                 roster,
                 source_lifecycle,
                 external_tickets,
+                answer_tickets,
             },
         )?;
         Ok(())
@@ -725,6 +839,66 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_handed_to_an_agent_is_not_read_back_as_the_leads_ticket() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let p = rig.bridge.store().set_chief(&p.id, "AD").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let peer = |name: &str, project: &str| serde_json::json!({"name":name,"project":project});
+        let line = |id: &str, from, to, reply: Option<&str>| -> Event {
+            serde_json::from_value(serde_json::json!({
+                "type":"agent_chat", "id":id, "at":1, "from":from, "to":to, "text":"Green.",
+                "file":format!("{id}.md"), "reply_to":reply, "is_final":reply.is_some()
+            }))
+            .unwrap()
+        };
+        let (eng, ap) = (peer("eng", &p.id), peer("AP", "other"));
+        let answer = line("a1", ap.clone(), eng.clone(), Some("r1"));
+        t.append(&p.id, &[line("r1", eng, ap, None), answer.clone()])
+            .unwrap();
+        let words = crate::agent_transport::Message::try_from(answer)
+            .unwrap()
+            .answer_ticket(("r1", "Green."));
+        let handed = format!("{words}\n\n{}", crate::waiting::ahead(&p.id, "eng"));
+        let changed = handed.replace("Green", "Red");
+        let added = format!("{handed}\n\nSo drop the old tables.");
+        let mut swarm = snapshot();
+        swarm["tickets"] = serde_json::json!([
+            {"id":"t1","full_id":"t1-full","cook":"eng","text":handed,"queued_at":100},
+            // Words that aren't what Yoke sent, or not all, are the lead's own.
+            {"id":"t2","cook":"eng","from":"sous","text":changed,"queued_at":101},
+            {"id":"t3","cook":"eng","from":"sous","text":added,"queued_at":102}
+        ]);
+        swarm["reports"] = serde_json::json!([]);
+        ingest(&t, &p, swarm.clone()).unwrap();
+        // The report can come in a later read, without its ticket.
+        swarm["tickets"] = serde_json::json!([]);
+        swarm["reports"] = serde_json::json!([
+            {"ticket":"t1","id":"report1","cook":"eng","text":"SILENT","received_at":102},
+            {"ticket":"t1","id":"report2","cook":"eng","text":"It's green, so I merged.","received_at":103}
+        ]);
+        ingest(&t, &p, swarm).unwrap();
+        let read_back: Vec<_> = (t.load(&p.id).unwrap().into_iter())
+            .skip(2)
+            .map(|e| match e {
+                Event::AgentChat { text, activity, .. } => (activity, text),
+                e => panic!("{e:?}"),
+            })
+            .collect();
+        assert_eq!(
+            read_back,
+            [
+                (Some(AgentActivity::Ticket), changed),
+                (Some(AgentActivity::Ticket), added),
+                (
+                    Some(AgentActivity::Report),
+                    "It's green, so I merged.".to_string()
+                )
+            ]
+        );
+    }
+
+    #[test]
     fn yokes_notice_to_an_agent_is_kept_as_yokes_and_its_ticket_and_report_are_not_read_back() {
         let rig = Rig::new();
         let p = rig.project(LOCAL, "chef", "/work/chef");
@@ -745,7 +919,11 @@ mod tests {
                 "chef".into(),
                 "--".into(),
                 "eng".into(),
-                crate::bridge::notice_body(line),
+                format!(
+                    "{}\n\n{}",
+                    crate::bridge::notice_body(line),
+                    crate::waiting::ahead(&p.id, "eng")
+                ),
             ]]
         );
         assert!(crate::bridge::notice_body(line).ends_with("exactly SILENT."));
@@ -1198,6 +1376,70 @@ mod polling_tests {
             kept,
             "the outbox poll carries it too"
         );
+    }
+
+    #[test]
+    fn a_mac_out_of_reach_leaves_the_activity_unread_until_a_read_works() {
+        let value = serde_json::json!({"kitchen_id":"K", "cursor":"c.1", "agents":[], "tickets":[], "reports":[]});
+        let rig = Rig::with_status(&value.to_string());
+        let mut p = rig.project("down", "remote", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        assert!(!t.activity_unread(&p.id));
+        t.poll_every_activity(&rig.bridge, &p.id, &|| false);
+        assert!(t.activity_unread(&p.id));
+        assert!(t.activity_error(&p.id).is_none(), "its own state says so");
+        p.kitchen.host = "box".into();
+        rig.bridge
+            .store()
+            .save_projects(std::slice::from_ref(&p))
+            .unwrap();
+        t.remote_activity.lock().unwrap().clear();
+        t.poll_every_activity(&rig.bridge, &p.id, &|| false);
+        assert!(!t.activity_unread(&p.id));
+    }
+
+    #[test]
+    fn a_job_left_by_a_turn_the_thread_leaves_out_counts_until_the_next_report_or_agent() {
+        let jobs = "Waiting.\n\nBackground work remains: [{\"id\":\"b1\"}]. The turn has finished; these tasks are not awaited.";
+        let rig = Rig::new();
+        let p = rig.project("box", "remote", "/");
+        let dir = rig.bridge.store().dir();
+        // Each read starts from what is on disk, as after a restart.
+        let read = |execution: &str, reports: serde_json::Value| {
+            let snapshot = serde_json::from_value::<Snapshot>(serde_json::json!({"kitchen_id":"K", "cursor":"c.1",
+                "agents":[{"agent":{"name":"eng","execution":execution,"ready":true}}],
+                "tickets":[{"id":"t1","cook":"eng","text":"Look","origin":"/other/kitchen"}], "reports":reports}))
+            .unwrap();
+            let t = Threads::new(dir);
+            let path = t.dir.join("agent-audit").join(format!("{}.json", p.id));
+            let old = read_json(&path).unwrap();
+            t.ingest_activity(&p, snapshot, old, &path).unwrap();
+            t.job_left(&p.id, "eng")
+        };
+        let one =
+            serde_json::json!({"id":"r1","cook":"eng","ticket":"t1","text":jobs,"received_at":1});
+        let two = serde_json::json!({"id":"r2","cook":"eng","ticket":"t2","text":"Done.","received_at":2});
+        assert_eq!(read("e1", serde_json::json!([])), None);
+        assert_eq!(read("e1", serde_json::json!([one])), Some(true));
+        assert!(!Threads::new(dir)
+            .load(&p.id)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(
+                e,
+                Event::AgentChat {
+                    activity: Some(AgentActivity::Report),
+                    ..
+                }
+            )));
+        assert_eq!(read("e1", serde_json::json!([])), Some(true), "kept");
+        let prompt = serde_json::json!({"id":"r3","cook":"eng","ticket":null,"received_at":3,
+            "text":"Claude blocked, needs approval: PermissionRequest\nLook at its screen with kitchen peek eng."});
+        let at_prompt = Some(true);
+        assert_eq!(read("e1", serde_json::json!([one, prompt])), at_prompt);
+        assert_eq!(read("e1", serde_json::json!([prompt])), at_prompt, "alone");
+        assert_eq!(read("e2", serde_json::json!([])), None, "a new agent");
+        assert_eq!(read("e2", serde_json::json!([two, one])), Some(false));
     }
 
     #[test]

@@ -4,12 +4,12 @@ import { Upload } from "lucide";
 import { call, render } from "../app";
 import { blobToBase64 } from "../base64";
 import { focusKeyed, h } from "../dom";
-import { cardItems, MAX_BYTES, type LibraryItem } from "../libraryLogic";
+import { cardItems, libraryRights, MAX_BYTES, type LibraryItem } from "../libraryLogic";
 import { plainWords, type Project } from "../logic";
 import { browserGuest } from "../platform";
-import { roleIn } from "../role";
+import { featuresIn, joinedIn, roleIn } from "../role";
 import { icon } from "./icons";
-import { keptInLibrary, libraryItemsIn, libraryTile } from "./libraryView";
+import { keptInLibrary, libraryItemsIn, libraryTile, readLibrary } from "./libraryView";
 
 /** Uploads under way, and why each file that last failed did, by project and card. */
 const adding = new Map<string, string[]>();
@@ -18,9 +18,9 @@ const failed = new Map<string, Map<string, string>>();
 const slot = (project: string, card: string) => `${project}\n${card}`;
 const why = (key: string) => [...(failed.get(key)?.values() ?? [])].join(" ");
 
-/** Only the host adds here: an invited person's add goes over the room, which carries no card. */
+/** Whoever may add to the project's Library, where it has one; the web app only reads it. */
 function mayAdd(p: Project): boolean {
-  return !browserGuest && roleIn(p.id) === "host";
+  return !browserGuest && featuresIn(p.id).library && libraryRights(roleIn(p.id), joinedIn(p.id)?.access).add;
 }
 
 /** Add `files` to the Library on card `card`, one at a time; each kept one shows on the card. */
@@ -43,8 +43,8 @@ export async function addToCard(p: Project, card: string, files: readonly File[]
     try {
       const item = await call<LibraryItem>("library_add", { id: p.id, item: { kind: "file", title: f.name, mime: f.type, data: await blobToBase64(f), card } });
       keptInLibrary(p.id, item);
-      // A Library whose read failed holds no list to put it in: read it again, so it shows.
-      if (!Array.isArray(libraryItemsIn(p))) libraryItemsIn(p, true);
+      // A Library not read yet, or whose read failed, holds no list to put it in: read it, so it shows.
+      if (!Array.isArray(libraryItemsIn(p))) readLibrary(p);
     } catch (e) {
       reasons.set(f.name, `Couldn't add ${f.name}: ${plainWords(call, e, { from: "Yoke", failed: "something went wrong." })}`);
     } finally {
@@ -64,13 +64,20 @@ export function cardFilesKey(p: Project, card: string): string {
   return JSON.stringify([Array.isArray(items) ? cardItems(items, card).map((i) => [i.id, i.title]) : items, adding.get(key) ?? [], why(key)]);
 }
 
+/** A tile for each item added on `card`, newest first, each opening it in the Library. */
+export function cardTiles(p: Project, card: string): HTMLElement[] {
+  const items = libraryItemsIn(p);
+  return Array.isArray(items) ? cardItems(items, card).map((i) => libraryTile(p, i)) : [];
+}
+
 /** The card's Files: a tile for each item added on it, and for the host a way to add more, by
- *  the button or by dropping files on the section. Null when there is nothing to show or do. */
+ *  the button or by dropping files on the section; an invited person who `mayAdd` gets it too.
+ *  Null when there is nothing to show or do. */
 export function cardFiles(p: Project, card: string, epic: boolean): HTMLElement | null {
   const items = libraryItemsIn(p);
-  const mine = Array.isArray(items) ? cardItems(items, card) : [];
+  const tiles = cardTiles(p, card);
   const may = mayAdd(p);
-  if (!mine.length && !may) return null;
+  if (!tiles.length && !may) return null;
   const key = slot(p.id, card);
   const kind = epic ? "epic" : "task";
   const busy = adding.get(key) ?? [];
@@ -86,11 +93,12 @@ export function cardFiles(p: Project, card: string, epic: boolean): HTMLElement 
   add?.addEventListener("click", () => input.click());
   const status = busy.length ? h("p", { class: "muted card-files-adding", role: "status" }, `Adding ${busy.join(", ")}…`)
     : typeof items === "string" && items !== "loading" && items !== "unread" ? h("p", { class: "error" }, `Couldn't read the Library: ${items}`)
+    : items === "unread" && may ? h("p", { class: "muted card-files-unread" }, `Open the Library to see files already on this ${kind}.`)
     : null;
   const section = h("section", { class: "task-section card-files", "data-task-section": "files" },
-    h("h3", {}, mine.length ? `Files (${mine.length})` : "Files"),
-    mine.length ? h("div", { class: "card-files-tiles" }, ...mine.map((i) => libraryTile(p, i))) : null,
-    !mine.length && may ? h("p", { class: "muted" }, `Files added here are kept in the Library, labelled with this ${kind}.`) : null,
+    h("h3", {}, tiles.length ? `Files (${tiles.length})` : "Files"),
+    tiles.length ? h("div", { class: "card-files-tiles" }, ...tiles) : null,
+    !tiles.length && may ? h("p", { class: "muted" }, `Files added here are kept in the Library, labelled with this ${kind}.`) : null,
     status,
     reason ? h("p", { class: "error card-files-error", role: "alert" }, reason) : null,
     may ? h("div", { class: "card-files-actions" }, add, input) : null);

@@ -2,8 +2,10 @@
 // secret links. Each one asks the host's app, which checks the role and does it with the host's
 // own sign-in.
 
+import { callOwner } from "./role";
 import { Link } from "lucide";
-import { call, render, state } from "./app";
+import { call, render } from "./app";
+import { used } from "./called";
 import { writeClipboard } from "./components/copyButton";
 import { icon } from "./components/icons";
 import { button, h } from "./dom";
@@ -11,7 +13,9 @@ import type { UiError } from "./logic";
 import { initials } from "./memberAvatarsLogic";
 import { askMembers } from "./ownerRoster";
 import { memberAvatar, photoAt } from "./photos";
+import { joinedIn } from "./role";
 import { ROLES, type Member, type RoomRole } from "./room";
+import { spelled } from "./spelledName";
 import { ASKED_AGAIN, LINK_LASTS, ROLE_CARDS, joinedText, lastsFrom, lastsValue, linkExpiry, linkFor, liveLinks, type LinkView } from "./shareLogic";
 
 const label = (r: RoomRole | undefined) => ROLES.find((x) => x.role === r)?.label ?? "Collaborator";
@@ -93,7 +97,7 @@ const invite = (at: At) =>
     const role = s.role;
     // The invite works once, so a refused copy shows it rather than losing it.
     await copy(call<string>("guest_invite", { id: at.room, name: at.name, role }), (url) => `Couldn't copy the invite link. Select it here instead: ${url}`);
-    s.note = `Invite link copied. They join as ${label(role)}. Works once, within 7 days; you or the project owner admit whoever opens it.`;
+    s.note = `Invite link copied. They join as ${label(role)}. Works once, within 7 days; you or ${callOwner("the project owner", at.room)} admit whoever opens it.`;
   });
 
 const members = (key: string, at: At, act: "list" | "admit" | "remove", member?: string) =>
@@ -107,11 +111,11 @@ export function ownerPeople(at: At, me: string, readOnly = false): HTMLElement {
   const key = readOnly ? JSON.stringify([at.room, me]) : at.room;
   const st = sharing(key);
   const { people, note, busy, removing } = st;
-  const host = state.joined?.host;
+  const host = joinedIn(at.room)?.host;
   const photo = (address: string | null | undefined) => readOnly ? null : photoAt(address);
   const show = button(people ? "Check again" : "See who's here", () => void members(key, at, "list"), "link");
   show.disabled = busy;
-  const controls = h("div", {}, show, busy ? " · Asking the project owner's Yoke…" : null);
+  const controls = h("div", {}, show, busy ? callOwner(" · Asking the project owner's Yoke…", at.room) : null);
   if (!readOnly) {
     const pick = h("select", { class: "room-role", "aria-label": "Invite as" }, ...ROLES.map((r) => h("option", { value: r.role }, r.label))) as HTMLSelectElement;
     pick.value = st.role;
@@ -124,7 +128,7 @@ export function ownerPeople(at: At, me: string, readOnly = false): HTMLElement {
     "div",
     { class: "room" },
     controls,
-    people && host ? h("div", {}, memberAvatar(initials(host.name), host.name, photo(host.photo), null), ` ${host.name} · Owner · runs this project`) : null,
+    people && host ? h("div", {}, memberAvatar(initials(host.name), host.name, photo(host.photo), null), ` ${spelled(host.name)} · Owner · runs this project`) : null,
     ...(people ?? [])
       .filter((m) => m.id !== me)
       .map((m) => {
@@ -132,18 +136,18 @@ export function ownerPeople(at: At, me: string, readOnly = false): HTMLElement {
           "div",
           {},
           memberAvatar(initials(m.name), m.name, photo(m.photo), null),
-          ` ${m.name} · ${label(m.role)}${m.admitted ? "" : m.asked_again ? ` · ${ASKED_AGAIN.toLowerCase()}` : " · waiting"}`,
+          ` ${spelled(m.name)} · ${label(m.role)}${m.admitted ? "" : m.asked_again ? ` · ${ASKED_AGAIN.toLowerCase()}` : " · waiting"}`,
         );
         if (readOnly) return row;
         row.append(" · ");
-        if (!m.admitted) row.append(button(`Admit ${m.name}`, () => void members(key, at, "admit", m.id), "link"), " · ");
+        if (!m.admitted) row.append(button(`Admit ${spelled(m.name)}`, () => void members(key, at, "admit", m.id), "link"), " · ");
         row.append(
           removing === m.id
             ? h(
                 "span",
                 {},
-                `Remove ${m.name}? A live secret link to this project would let them back in. `,
-                button(`Remove ${m.name}`, () => ((st.removing = null), void members(key, at, "remove", m.id)), "link"),
+                `Remove ${spelled(m.name)}? A live secret link to this project would let them back in. `,
+                button(`Remove ${spelled(m.name)}`, () => ((st.removing = null), void members(key, at, "remove", m.id)), "link"),
                 " · ",
                 button("Keep", () => ((st.removing = null), render()), "link"),
               )
@@ -165,12 +169,17 @@ const listLinks = (at: At) =>
 /** How long the links this Owner makes last, per room, as they last chose; Never until they do. */
 const newLasts = new Map<string, number | null>();
 
+/** A link made longer ago than this was there before the press that asked for it. */
+const NEW_LINK_MS = 60_000;
+
 const createLink = (at: At, r: RoomRole) =>
   linkAsk(at, async (s) => {
     const url = call<LinkView[]>("guest_link", { id: at.room, name: at.name, role: r, lasts: newLasts.get(at.room) ?? null }).then((links) => {
       s.links = links;
       const l = linkFor(links, r);
-      if (!l) throw new Error("The project owner's Yoke didn't make the link; try again.");
+      if (!l) throw new Error(callOwner("The project owner's Yoke didn't make the link; try again.", at.room));
+      // One someone else made since the links were listed is handed out as it is.
+      if (Date.now() - l.created < NEW_LINK_MS) used("person_invited");
       return l.url;
     });
     await copy(url);
@@ -209,7 +218,7 @@ export function ownerLinks(at: At): HTMLElement {
   return h(
     "div",
     { class: "room" },
-    h("div", {}, show, busy ? " · Asking the project owner's Yoke…" : null),
+    h("div", {}, show, busy ? callOwner(" · Asking the project owner's Yoke…", at.room) : null),
     links ? h("label", { class: "share-lasts-row" }, "New links last ", lasts) : null,
     ...(links ? ROLE_CARDS.map(row) : []),
     linkNote ? h("div", { class: "room-note" }, linkNote) : null,

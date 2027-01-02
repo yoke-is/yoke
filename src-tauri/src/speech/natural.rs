@@ -58,9 +58,10 @@ pub(super) async fn synthesize(text: &str, allowed: &impl Fn() -> bool) -> Reply
     let Ok(url) = crate::ai::endpoint_for(&base, "/api/speech") else {
         return Reply::Fallback;
     };
+    let server = base.clone();
     let Ok(Ok(token)) =
         // one-shot: fetches the Clerk token for this synthesis request
-        tauri::async_runtime::spawn_blocking(|| crate::relay::clerk_token()()).await
+        tauri::async_runtime::spawn_blocking(move || crate::relay::clerk_token()(&server)).await
     else {
         return Reply::Fallback;
     };
@@ -121,6 +122,10 @@ fn preflight(text: &str, allowed: &impl Fn() -> bool) -> Option<Reply> {
 }
 
 fn refusal(status: u16, code: Option<&str>) -> Reply {
+    // Nothing was charged; the Mac's own charge gets the same refusal and says what to do.
+    if crate::ai::needs_verified_email(status, code) {
+        return Reply::Fallback;
+    }
     match (status, code) {
         (402, _) => Reply::NoCredits,
         (401, Some("unauthorized"))
@@ -260,6 +265,10 @@ mod tests {
     fn classifies_only_confirmed_refusals_as_safe_for_mac_billing() {
         assert!(matches!(
             refusal(502, Some("speech_unavailable")),
+            Reply::Fallback
+        ));
+        assert!(matches!(
+            refusal(409, Some("verified_email_required")),
             Reply::Fallback
         ));
         assert!(matches!(refusal(502, None), Reply::Unavailable));

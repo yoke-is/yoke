@@ -3,7 +3,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Env } from "../src/index";
-import { addresses, call, clerk, gone, mockClerk, person, project, socket, type Msg, type Someone } from "./projectFixture";
+import { addresses, call, clerk, gone, mockClerk, named, person, project, socket, type Msg, type Someone } from "./projectFixture";
 
 let sent: Msg[] = [];
 /** What Resend answers. */
@@ -19,7 +19,7 @@ beforeEach(() => {
     return Response.json({ id: "em_1" }, { status: resend });
   });
 });
-afterEach(() => { vi.restoreAllMocks(); addresses.clear(); gone.clear(); });
+afterEach(() => { vi.restoreAllMocks(); addresses.clear(); gone.clear(); named.clear(); });
 
 type Project = Awaited<ReturnType<typeof project>>;
 /** The address the fixture's Clerk has verified for `who`. */
@@ -205,6 +205,32 @@ it("vouches for no one by an invite sent before a removal, whose address another
   expect((await listed(p, bo)).addressed).toBe(after.id);
 });
 
+it("vouches for no one by an invite made before a removal and emailed after it", async () => {
+  const p = await project();
+  const [ada, bo] = [await p.member("ada", "viewer"), await person("bo")];
+  const { body: made } = await p.rooms("POST", "/invites", { role: "viewer" });
+  const link = `https://yoke.is/join/site/viewer/${p.room}#i=${made.secret}&w=${"t".repeat(43)}`;
+  expect((await p.api(p.host, "DELETE", `/members/${ada.user}`)).status).toBe(204);
+  expect((await p.rooms("POST", "/invite-email", { to: mail(bo), link, project: "Site", admit: true })).body).toEqual({ sent: true });
+  expect(sent.at(-1)!.text).toContain("Whoever opens it first can join");
+  expect((await redeem(p, bo, made.secret)).body.admitted).toBe(false);
+  expect((await listed(p, bo)).addressed).toBeNull();
+});
+
+it("keeps the link for its owner while they have no name, and vouches once they do", async () => {
+  const p = await project();
+  const ada = await person("ada");
+  const i = await emailed(p, mail(ada));
+  const use = () => call(ada, "POST", `/api/rooms/${p.room}/redeem`, { invite: i.secret, asks_name: true });
+  named.set(ada.user, { first_name: null, last_name: null, username: null });
+  expect(await use()).toEqual({ status: 409, body: { error: "name_needed" } });
+  expect(await fingerprints(p)).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/)]);
+  expect(await listed(p, ada)).toBeUndefined();
+  named.set(ada.user, { first_name: "Ada" });
+  expect((await use()).status).toBe(201);
+  expect((await listed(p, ada)).addressed).toBe(i.id);
+});
+
 it("vouches for no one by an invite sent before a domain was closed, which takes people out", async () => {
   const p = await project();
   const [ada, bo] = [await person("ada"), await person("bo")];
@@ -265,7 +291,7 @@ it("goes by the address it was last sent to", async () => {
   expect((await listed(p, ada)).addressed).toBeNull();
 });
 
-it("still vouches when Resend didn't confirm the email, as the host's mail app then sends the same link", async () => {
+it("still vouches when Resend didn't confirm the email, which may have gone out all the same", async () => {
   const p = await project();
   const ada = await person("ada");
   resend = 500;

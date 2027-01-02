@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn(), setView: vi.fn(), state: { role: "host" } }));
 vi.mock("../chat", () => ({ sendMessage: vi.fn() }));
+vi.mock("./chatView", () => ({ showInChat: vi.fn() }));
 import { call } from "../app";
 import type { Project } from "../logic";
 import { knightwatchSection, type KnightwatchReview } from "./deployView";
@@ -33,6 +34,15 @@ it("offers a review only where the current commit has no finished verdict, and a
   expect(el.textContent).toContain("cost not measured. Nothing is posted to GitHub.");
   go(el, 3)!.click();
   expect(a.review).toHaveBeenCalledWith(3);
+});
+
+it("offers no review of a pull request that is refused here, and says why", () => {
+  const refused = "This pull request comes from a fork, so Knightwatch doesn't review it on this Mac.";
+  const a = ask([pull(1, { refused }), pull(2, { refused: null }), pull(3, { refused })], { mode: "automatic" });
+  const el = knightwatchSection([saved(3, { reviewed_sha: "bbbbbbb222" })], a)!;
+  expect([1, 2, 3].map(n => go(el, n)?.textContent)).toEqual([undefined, "Review now", undefined]);
+  expect([1, 2, 3].map(n => row(el, n).textContent!.includes("comes from a fork"))).toEqual([true, false, true]);
+  expect(el.textContent).toContain("New commits are reviewed on their own, except on pull requests from forks.");
 });
 
 it("offers nothing while Off or not set up, and says which", () => {

@@ -9,7 +9,7 @@ const TOKEN = "A-_9".repeat(11).slice(1);
 afterEach(() => vi.restoreAllMocks());
 
 describe("invite email", () => {
-  it("without a Resend key says email is unavailable and calls nobody, so the app opens the mail app", async () => {
+  it("without a Resend key says email is unavailable and calls nobody, so the app can offer a link", async () => {
     const f = vi.spyOn(globalThis, "fetch");
     expect(await sendInviteEmail({}, { to: "a@b.co", subject: "s", text: "t" })).toEqual({ ok: false, error: "email_unavailable", status: 503 });
     expect(f).not.toHaveBeenCalled();
@@ -171,7 +171,7 @@ describe("invite email", () => {
     const mail = inviteMail({ inviter: "Hal", project: "Site", role: "owner", link: "L" });
     expect(mail.subject).toBe("Hal invited you to Site on Yoke");
     expect(mail.text).toBe(
-      "Hal invited you to Site on Yoke as Owner.\n\nOpen this on your Mac (works once, within 7 days):\nL\n\nWhoever opens it first can join, so don't forward it.\nNot expecting this? You can ignore it.\n",
+      "Hal invited you to Site on Yoke as Admin.\n\nOpen this on your Mac (works once, within 7 days):\nL\n\nWhoever opens it first can join, so don't forward it.\nNot expecting this? You can ignore it.\n",
     );
     const unnamed = inviteMail({ inviter: "", project: "", role: "?", link: "L" });
     expect(unnamed.subject).toBe("Someone invited you to a Yoke project on Yoke");

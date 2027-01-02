@@ -65,21 +65,21 @@ async function held(engine) {
     const anchor = await page.evaluate(() => window.__frames[0].key);
     assert.match(anchor, /^q\d+#0$/, 'the view holds a seeded reply');
     const turn = anchor.split('#')[0];
-    const replyAt = 1_001 + Number(turn.slice(1)) * 10;
     const above = Number(turn.slice(1)) - 3;
     const below = above + 12;
-    const note = async (turn, n, text, at = Date.now()) => {
-      await record({ type: 'reply', id: turn, at, file: `${turn}.${n}.md`, seq: n, is_final: false, text });
-      await page.locator('.thread', { hasText: text.split('\n')[0] }).waitFor({ state: 'attached' });
+    // An answer goes in its question's thread: the first adds the thread's line under the question.
+    const answer = async (turn, n) => {
+      await record({ type: 'reply', id: turn, at: Date.now(), file: `${turn}.${n}.md`, seq: n, is_final: true, text: `Answer, update ${n}.` });
+      await page.locator(`.thread .thread-bar[data-thread="${turn}"]`).waitFor({ state: 'attached' });
     };
     const updates = [
       async (n) => { const id = `post${n}`; await record({ type: 'posted', id, at: Date.now(), file: `${id}.md`, text: `A post while you read, ${n}.` }); await page.locator(`.thread [data-msg^="${id}#"]`).waitFor({ state: 'attached' }); },
-      (n) => note('wait1', n, `Progress note ${n}`),
+      (n) => answer('wait1', n),
       async (n) => { const id = `pic${n}`; await record({ type: 'posted', id, at: Date.now(), file: `${id}.md`, text: `![shot](data:image/png;base64,${PNG})` }); await page.locator(`.thread [data-msg^="${id}#"] img`).waitFor({ state: 'attached' }); },
-      (n) => note(`q${above}`, n, `A late note above the view, ${n}.\n\n${n === 10 ? `![wide](data:image/png;base64,${WIDE})` : 'With a second paragraph.'}`),
-      (n) => note(`q${below}`, n, `A late note below the view, ${n}.`),
-      // The first one is found in the same poll as the reply in view, so it shares its time.
-      (n) => note(turn, n, `A late note on the reply in view, ${n}.`, n === 6 ? replyAt : Date.now()),
+      (n) => answer(`q${above - 2 * Math.floor(n / 6)}`, n),
+      (n) => answer(`q${below + 2 * Math.floor(n / 6)}`, n),
+      // The question just above the message in view.
+      (n) => answer(`q${Number(turn.slice(1)) - 1}`, n),
     ];
     for (let n = 1; n <= 20; n++) {
       await page.evaluate((n) => window.__frames.push({ update: n }), n);
@@ -108,22 +108,20 @@ async function held(engine) {
     await page.evaluate(() => { document.querySelector('.thread').scrollTop = 0; });
     await page.waitForTimeout(300);
     const top = await page.evaluate(async () => {
-      const { state, render } = await import('/src/app.ts');
-      state.notice = 'A notice above the turns, long enough to wrap onto a second line. '.repeat(4);
-      render();
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       const t = document.querySelector('.thread');
-      const n = t.querySelector('.notice');
-      return { scrollTop: t.scrollTop, noticeShown: !!n && n.getBoundingClientRect().top >= t.getBoundingClientRect().top - 1 };
+      const facts = t.querySelector('.facts-box');
+      const before = facts.offsetHeight;
+      facts.style.paddingBottom = '80px';
+      await new Promise((r) => setTimeout(r, 300));
+      const got = { scrollTop: t.scrollTop, grew: facts.isConnected ? facts.offsetHeight - before : 0 };
+      facts.style.paddingBottom = '';
+      return got;
     });
-    console.log(`${engine.name()}: at the top, a notice appears: ${JSON.stringify(top)}`);
+    console.log(`${engine.name()}: at the top, what is above the turns grows: ${JSON.stringify(top)}`);
 
     // Just below the top, after a redraw has kept the reader's place, opening Project details
     // leaves the summary where it was, so what it reveals shows below it.
     await page.evaluate(async () => {
-      const { state, render } = await import('/src/app.ts');
-      state.notice = null;
-      render();
       const t = document.querySelector('.thread');
       const details = t.querySelector('details.project-facts');
       if (details.open) details.querySelector('summary').click();
@@ -145,7 +143,7 @@ async function held(engine) {
     const details = { shut, opened, open: await page.evaluate(() => document.querySelector('.thread details.project-facts').open) };
     console.log(`${engine.name()}: opening Project details: ${JSON.stringify(details)}`);
     assert.deepEqual(errors, []);
-    return { moved: moved.length, leftTop: top.scrollTop !== 0 || !top.noticeShown, details: !details.open || Math.abs(details.opened - details.shut) > 1 };
+    return { moved: moved.length, leftTop: top.scrollTop !== 0 || top.grew !== 80, details: !details.open || Math.abs(details.opened - details.shut) > 1 };
   } finally {
     await browser.close();
   }

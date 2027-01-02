@@ -24,7 +24,7 @@ try {
   await page.locator('aside.panel').screenshot({ path: `${out}/1-row-model.png` });
 
   const openAdd = async () => {
-    await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+    await page.locator('.panel-add-agent').click();
     const dialog = page.getByRole('dialog', { name: 'Add agents' });
     await dialog.locator('.where-here').click();
     return dialog;

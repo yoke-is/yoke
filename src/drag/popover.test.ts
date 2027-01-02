@@ -10,6 +10,8 @@ vi.mock("../components/composer", () => ({
 const sent = vi.fn(async (..._args: unknown[]) => true);
 vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), sendMessage: (...a: unknown[]) => sent(...a) }));
 const noted = vi.fn();
+let unsentAtClose = "";
+const handBack = vi.fn();
 let composerSend: ((text: string) => void | Promise<void>) | null = null;
 vi.mock("../voice/composer", () => ({
   createVoiceComposer: (opts: { send: (text: string) => void | Promise<void> }) => (composerSend = opts.send, {
@@ -17,14 +19,15 @@ vi.mock("../voice/composer", () => ({
     focus: () => {},
     refresh: () => {},
     destroy: () => {},
-    controller: { noteRoomConversation: noted, release: async () => {}, holdSend: () => {} },
+    noteRoomConversation: noted,
+    controller: { release: async () => unsentAtClose, handBack, holdSend: () => {} },
   }),
 }));
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 
 describe("selection popover", () => {
-  beforeEach(() => { composerSend = null; });
+  beforeEach(() => { composerSend = null; unsentAtClose = ""; handBack.mockClear(); });
   // A failed assertion mustn't leave fake timers for the next test.
   afterEach(() => { vi.useRealTimers(); });
 
@@ -53,6 +56,56 @@ describe("selection popover", () => {
     await pop.close();
   });
 
+  it("shows the front line's first word as a message, not as progress", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    const at = Date.now() + 1000;
+    const reply = (file: string, text: string) => ({ type: "reply" as const, id: "m0", at: at + 1, file, seq: null, is_final: false, text });
+    chat.threads.set("p", [
+      { type: "sent", id: "m0", at, text: "Why is it slow?", to: "p", label: "Concierge", context: "[Selected] bar" },
+      reply("front-m0", "Passing it on."), reply("m0.1.md", "Looking."),
+    ]);
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] bar", () => {});
+    expect([...pop.el.querySelectorAll(".msg.progress")].map((m) => m.textContent)).toEqual([expect.stringContaining("Looking.")]);
+    expect(pop.el.textContent).toContain("Passing it on.");
+    await pop.close();
+  });
+
+  it("says as a detail of its wait that a question may not have arrived, also once the note comes later", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    const asked = { type: "sent", id: "u1", at: Date.now() + 1000, text: "What is this?", to: "p", label: "Concierge", context: "[Selected] u" } as const;
+    chat.threads.set("p", [asked]);
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] u", () => {});
+    const wait = () => pop.el.querySelector<HTMLElement>(".working")!.title;
+    expect(wait()).toBe("");
+    chat.threads.set("p", [asked, { type: "posted", id: "un", at: asked.at, file: "send-unconfirmed-u1.md", text: "x" }]);
+    await vi.waitFor(() => expect(wait()).toMatch(/^Yoke couldn't confirm that Concierge got this message\./), { timeout: 2000 });
+    chat.threads.set("p", [{ ...asked, text: "@help What is this?" }, { type: "posted", id: "un", at: asked.at, file: "send-unconfirmed-u1.md", text: "x" }]);
+    await vi.waitFor(() => expect(wait()).toMatch(/^Yoke couldn't confirm that Help got this message\./), { timeout: 2000 });
+    await pop.close();
+  });
+
+  it("says when a question is still being sent, and when it couldn't be", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    const at = Date.now() + 1000;
+    const step = (state: string) => ({ type: "delivery", id: "s1", at, attempt: 1, state });
+    const says = async (...steps: object[]) => {
+      chat.threads.set("p", [{ type: "sent", id: "s1", at, text: "What is this?", to: "p", label: "Concierge", context: "[Selected] s" }, ...steps] as never);
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] s", () => {});
+      const words = pop.el.querySelector(".working")!.textContent!.replace(/, .*$/, "");
+      await pop.close();
+      return words;
+    };
+    expect(await says(step("saved"))).toBe("Sending to Concierge");
+    expect(await says(step("saved"), step("refused"))).toBe("Not sent to Concierge. Ask again in the chat.");
+    expect(await says(step("saved"), step("queued"))).toBe("Waiting for Concierge");
+  });
+
   it("counts its project's room-conversation answers while open, and hides the marker", async () => {
     const { chat } = await import("../chat");
     const { ROOM_MARKER } = await import("../thread");
@@ -75,7 +128,15 @@ describe("selection popover", () => {
     await new Promise((r) => setTimeout(r, 600));
     expect(pop.el.textContent).toContain("Room talk; leaving it.");
     expect(pop.el.innerHTML).not.toContain("yoke:room-conversation");
-    expect(pop.el.querySelector(".review-badge")?.textContent).toBe("Unreviewed");
+    expect(pop.el.textContent).not.toMatch(/review/i);
+    expect(pop.el.querySelectorAll(".msg .who")).toHaveLength(1);
+    chat.threads.set("p", [
+      { type: "sent", id: "m3", at, text: "see you at noon", to: "p", label: "Concierge", context: "[Selected] x" },
+      { type: "reply", id: "m3", at: at + 1, file: "m3.md", seq: null, is_final: true, text: ROOM_MARKER },
+    ]);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(pop.el.textContent).toContain("see you at noon");
+    expect(pop.el.querySelectorAll(".msg .who")).toHaveLength(0);
 
     chat.threads.set("p", [
       { type: "sent", id: "m2", at, text: "@help why is this offline?", to: "p", label: "Concierge", context: "[Selected] x" },
@@ -84,8 +145,16 @@ describe("selection popover", () => {
     await new Promise((r) => setTimeout(r, 600));
     expect(pop.el.textContent).toContain("Looks like a bug.");
     expect(pop.el.innerHTML).not.toContain("yoke:ticket");
-
+    expect(pop.el.textContent).toContain("Help wrote a support ticket for this. File it in the project’s chat.");
     await pop.close();
+    // An invited person's chat has no card to file it from.
+    Object.assign(app.state, { joined: [{ room: "p" }] });
+    const guest = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] x", () => {});
+    expect(guest.el.textContent).toContain("Looks like a bug.");
+    expect(guest.el.textContent).not.toContain("support ticket");
+    await guest.close();
+    Object.assign(app.state, { joined: [] });
+
     expect(chat.onRoomConversation).toBe(main);
   });
 
@@ -117,14 +186,51 @@ describe("selection popover", () => {
     expect(OPENING_QUESTION).toBe("Tell me about this.");
     vi.advanceTimersByTime(OPENING_GRACE_MS - 1);
     expect(sent).not.toHaveBeenCalled();
+    const counted: string[] = [];
+    (await import("../called")).onUsed((f) => counted.push(f));
     vi.advanceTimersByTime(1);
     vi.useRealTimers();
     expect(sent).toHaveBeenCalledWith(p, "Tell me about this.", "[Selected] y", true, undefined, [], false);
     await new Promise((r) => setTimeout(r, 0));
+    expect(counted, "Yoke asked that by itself").toEqual([]);
+    await composerSend!("And who wrote it?");
+    expect(counted).toEqual(["message_sent"]);
     expect(pop.el.querySelector(".yk-pop-composer")!.children).toHaveLength(1);
     expect(pop.el.querySelector(".yk-pop-composer .muted")).toBeNull();
     // Wide enough for the controls in one row, Auto-send included.
     expect(pop.el.style.width).toBe("520px");
+    await pop.close();
+  });
+
+  it("asks Help in its own name, the opening question once and what is typed after", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    app.state.projects = [p];
+    sent.mockClear();
+    chat.threads.set("p", []);
+    vi.useFakeTimers();
+    const open = () => openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] h", () => {}, undefined, "selection", "help");
+    let pop = open();
+    expect(pop.el.getAttribute("aria-label")).toBe("Ask Help about the selection");
+    expect(pop.el.querySelector(".yk-pop-head b")!.textContent).toBe("Ask Help about");
+    vi.advanceTimersByTime(OPENING_GRACE_MS);
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(composerSend).not.toBeNull());
+    await composerSend!("why is it grey?");
+    await composerSend!("@app can you look?");
+    expect(sent.mock.calls.map((c) => c.slice(1, 3))).toEqual([
+      ["@help Tell me about this.", "[Selected] h"], ["@help why is it grey?", "[Selected] h"], ["@app can you look?", "[Selected] h"],
+    ]);
+    await pop.close();
+    // Asked before: it shows, under Help's name, and isn't asked again.
+    chat.threads.set("p", [{ type: "sent", id: "h1", at: Date.now(), text: "@help Tell me about this.", to: "p", label: "Dragon", context: "[Selected] h" }]);
+    sent.mockClear();
+    vi.useFakeTimers();
+    pop = open();
+    expect(pop.el.querySelector(".working")!.textContent).toContain("Waiting for Help, ");
+    vi.advanceTimersByTime(OPENING_GRACE_MS + 1);
+    vi.useRealTimers();
+    expect(sent).not.toHaveBeenCalled();
     await pop.close();
   });
 
@@ -206,13 +312,13 @@ describe("selection popover", () => {
     app.state.projects = [p];
     const general = { id: "general", name: "General", at: 0 };
     const joined = (channels: unknown[]) => ({ room: "p", member: "sam", outbox: [], host: { name: "Dan" }, channels: { channels, placed: {}, names: {} } });
-    Object.assign(app.state, { view: "chat", role: "guest", joined: joined([general, { id: "c1", name: "secret", at: 1 }]) });
+    Object.assign(app.state, { view: "chat", role: "guest", joined: [joined([general, { id: "c1", name: "secret", at: 1 }])] });
     try {
       choose(p.id, "c1");
       sent.mockClear();
       const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] secret", () => {});
       await vi.waitFor(() => expect(composerSend).not.toBeNull());
-      Object.assign(app.state, { joined: joined([general]) });
+      Object.assign(app.state, { joined: [joined([general])] });
       await expect(composerSend!("What is this?")).rejects.toMatchObject({ message: "secret is gone, or you’re not in it any more." });
       expect(sent).not.toHaveBeenCalled();
       expect(pop.el.querySelector(".words-for-said")?.textContent).toContain("secret is gone");
@@ -220,10 +326,17 @@ describe("selection popover", () => {
       expect(pop.el.querySelector(".words-for")).toBeNull();
       await composerSend!("What is this?");
       expect(sent.mock.calls.map((c) => [c[1], c[6]])).toEqual([["What is this?", "general"]]);
+      // Left unsent for the channel picked, so they come back there.
+      unsentAtClose = "And who made it?";
       await pop.close();
+      unsentAtClose = "";
+      choose(p.id, "general");
+      const again = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] secret", () => {});
+      await vi.waitFor(() => expect(handBack.mock.calls).toEqual([["And who made it?"]]));
+      await again.close();
     } finally {
       choose(p.id, "general");
-      Object.assign(app.state, { view: undefined, role: "host", joined: undefined });
+      Object.assign(app.state, { view: undefined, role: "host", joined: [] });
     }
   });
 
@@ -233,13 +346,13 @@ describe("selection popover", () => {
     app.state.projects = [p];
     const general = { id: "general", name: "General", at: 0 };
     const joined = (channels: unknown[]) => ({ room: "p", member: "sam", outbox: [], host: { name: "Dan" }, channels: { channels, placed: {}, names: {} } });
-    Object.assign(app.state, { view: "chat", role: "guest", joined: joined([general, { id: "c1", name: "secret", at: 1 }]) });
+    Object.assign(app.state, { view: "chat", role: "guest", joined: [joined([general, { id: "c1", name: "secret", at: 1 }])] });
     choose(p.id, "c1");
     sent.mockClear();
     vi.useFakeTimers();
     try {
       const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] our secret", () => {});
-      Object.assign(app.state, { joined: joined([general]) });
+      Object.assign(app.state, { joined: [joined([general])] });
       await vi.advanceTimersByTimeAsync(600);
       pop.el.querySelector<HTMLButtonElement>('.words-for [data-to="general"]')!.click();
       await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS * 4);
@@ -247,7 +360,7 @@ describe("selection popover", () => {
       await pop.close();
     } finally {
       choose(p.id, "general");
-      Object.assign(app.state, { view: undefined, role: "host", joined: undefined });
+      Object.assign(app.state, { view: undefined, role: "host", joined: [] });
     }
   });
 
@@ -291,6 +404,99 @@ describe("selection popover", () => {
     await pop.close();
     await composerSend!("half-dictated words");
     expect(sent).not.toHaveBeenCalled();
+  });
+
+  it("keeps unsent words for the next time it is opened on the same thing in the same project, once", async () => {
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    const open = async (block: string, project = p) => {
+      const pop = openPopover(project as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, block, () => {});
+      await new Promise((r) => setTimeout(r, 0));
+      return pop;
+    };
+    const first = await open("[Selected] keep");
+    unsentAtClose = "Is this the one that";
+    await first.close();
+    unsentAtClose = "";
+    await (await open("[Selected] other")).close();
+    await (await open("[Selected] keep", { ...p, id: "q" })).close();
+    expect(handBack).not.toHaveBeenCalled();
+    await (await open("[Selected] keep")).close();
+    expect(handBack.mock.calls).toEqual([["Is this the one that"]]);
+    // Sent or cleared since, they don't come back.
+    await (await open("[Selected] keep")).close();
+    expect(handBack).toHaveBeenCalledOnce();
+    // A send its closing cut short sent nothing, so its words are kept as well.
+    vi.useFakeTimers();
+    const cut = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] keep", () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    await cut.close();
+    await composerSend!("cut short");
+    const again = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] keep", () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(handBack).toHaveBeenLastCalledWith("cut short");
+    await again.close();
+  });
+
+  it("keeps words whose send fails after the window closed", async () => {
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    vi.useFakeTimers();
+    const open = async () => {
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] failing", () => {});
+      await vi.advanceTimersByTimeAsync(0);
+      return pop;
+    };
+    const first = await open();
+    let fail!: (went: boolean) => void;
+    sent.mockResolvedValueOnce(true).mockImplementationOnce(() => new Promise<boolean>((r) => (fail = r)));
+    const sending = Promise.resolve(composerSend!("Is it safe?")).catch((e) => e);
+    await vi.advanceTimersByTimeAsync(0);
+    // Typed after it, so it comes back after it.
+    unsentAtClose = "And cheap?";
+    await first.close();
+    unsentAtClose = "";
+    fail(false);
+    expect(await sending).toMatchObject({ kind: "send" });
+    await (await open()).close();
+    expect(handBack.mock.calls).toEqual([["Is it safe? And cheap?"]]);
+    // Opened again before its send failed, that window's own words join them.
+    handBack.mockClear();
+    const second = await open();
+    sent.mockResolvedValueOnce(true).mockImplementationOnce(() => new Promise<boolean>((r) => (fail = r)));
+    const slow = Promise.resolve(composerSend!("Who wrote it?")).catch((e) => e);
+    await vi.advanceTimersByTimeAsync(0);
+    await second.close();
+    const third = await open();
+    fail(false);
+    expect(await slow).toMatchObject({ kind: "send" });
+    unsentAtClose = "And when?";
+    await third.close();
+    unsentAtClose = "";
+    await (await open()).close();
+    expect(handBack.mock.calls).toEqual([["Who wrote it? And when?"]]);
+  });
+
+  it("gives words kept from one channel to no other", async () => {
+    const { openPopover } = await import("./popover");
+    const { choose } = await import("../components/channelsPanel");
+    app.state.projects = [p];
+    Object.assign(app.state, { view: "chat" });
+    const visit = async (channel: string, leaves = "") => {
+      choose("p", channel);
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] private", () => {});
+      await new Promise((r) => setTimeout(r, 0));
+      unsentAtClose = leaves;
+      await pop.close();
+      unsentAtClose = "";
+    };
+    await visit("secret", "Only for us");
+    await visit("general");
+    expect(handBack).not.toHaveBeenCalled();
+    await visit("secret");
+    expect(handBack.mock.calls).toEqual([["Only for us"]]);
+    choose("p", "general");
+    Object.assign(app.state, { view: undefined });
   });
 
   it("waits for a screenshot attachment and sends nothing if closed during preparation", async () => {

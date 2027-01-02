@@ -11,9 +11,9 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The longest a video runs: Stop comes by itself here. One constant until the limits are
-/// settled (the screen-video design, epic-1o68j).
-pub const MAX_SECS: u64 = 180;
+/// The longest a video runs, 10 minutes: Stop comes by itself here, so one left recording doesn't
+/// fill the disk.
+pub const MAX_SECS: u64 = 600;
 
 /// How long Stop waits for the watcher: longer than stopping the stream and finishing the file,
 /// so a slow save is never reported as failed while it still goes on.
@@ -74,20 +74,33 @@ pub struct Saved {
     pub early: bool,
 }
 
-/// What a start tells the window: the cap in seconds, and whether the video has sound.
+/// What a start tells the window: the cap in seconds, whether the video has sound, and where the
+/// page was.
 #[derive(Debug, Serialize)]
 pub struct Started {
     pub cap: u64,
+    /// Where the page's top left was on the screen, in points, when the area was fixed there.
+    pub x: f64,
+    pub y: f64,
     pub sound: bool,
 }
 
-/// Whether Yoke may record the microphone, asking macOS first when it never has, so the bar is
-/// true about sound. Blocking while that prompt is up: call it off the async workers, before
-/// the recording starts. Builds without voice, which aren't released, can't ask and say yes.
+/// Ask macOS for the microphone when it never has. Blocking while that prompt is up (120 s at
+/// most): call it off the async workers, before the camera or the recording starts.
+pub fn ask_for_sound() {
+    // A refusal doesn't stop the video: it records without sound, and the bar says so.
+    #[cfg(feature = "voice")]
+    let _ = crate::voice::permission::ensure_access_blocking();
+}
+
+/// Whether Yoke may record the microphone, so the bar is true about sound. Never asks: the camera
+/// may be on by now, and a prompt left unanswered would keep it on. Builds without voice, which
+/// aren't released, can't tell and say yes.
 pub fn sound_allowed() -> bool {
     #[cfg(feature = "voice")]
     {
-        crate::voice::permission::ensure_access_blocking().is_ok()
+        use crate::voice::permission::{status, MicAuth};
+        status() == MicAuth::Authorized
     }
     #[cfg(not(feature = "voice"))]
     {
@@ -236,7 +249,7 @@ mod mac {
     use objc2_screen_capture_kit::{
         SCContentFilter, SCDisplay, SCRecordingOutput, SCRecordingOutputConfiguration,
         SCRecordingOutputDelegate, SCRunningApplication, SCShareableContent, SCStream,
-        SCStreamConfiguration, SCStreamDelegate,
+        SCStreamConfiguration, SCStreamDelegate, SCStreamErrorCode,
     };
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -352,6 +365,15 @@ mod mac {
 
     fn failed(what: &str) -> BridgeError {
         BridgeError::Failed(format!("Couldn't record the video: {what}."))
+    }
+
+    /// What an error of ScreenCaptureKit's means: macOS refusing the screen, which it can do after
+    /// `capture::screen_access` said yes, or a failure.
+    pub(super) fn refusal(e: &NSError) -> BridgeError {
+        if e.code() == SCStreamErrorCode::UserDeclined.0 {
+            return BridgeError::ScreenDenied;
+        }
+        failed(&e.localizedDescription().to_string())
     }
 
     /// The handle the watcher holds: the recording runs on its own thread, which owns the
@@ -484,7 +506,7 @@ mod mac {
             );
             stream
                 .addRecordingOutput_error(&output)
-                .map_err(|e| failed(&e.localizedDescription().to_string()))?;
+                .map_err(|e| refusal(&e))?;
             // The handler answers under `late`'s lock. Once the wait below has given up, it is
             // set, and a start that succeeds after that stops its stream at once, so the screen
             // and microphone are never left on with no handle to stop them.
@@ -496,7 +518,7 @@ mod mac {
             let handler = RcBlock::new(move |error: *mut NSError| {
                 let gave_up = gave_up.lock().unwrap_or_else(|e| e.into_inner());
                 if !*gave_up {
-                    let _ = tell.send(error.as_ref().map(|e| e.localizedDescription().to_string()));
+                    let _ = tell.send(error.as_ref().map(refusal));
                 } else if error.is_null() {
                     // Nobody holds this recording: stop it and delete what it wrote. The delegate
                     // holds the stream, the output and itself until the output has finished the
@@ -529,7 +551,7 @@ mod mac {
                 }
             };
             if let Some(e) = answer {
-                return Err(failed(&e));
+                return Err(e);
             }
             Ok(Live {
                 stream,
@@ -589,8 +611,8 @@ mod mac {
                 // SAFETY: ScreenCaptureKit passes valid objects or null for the handler's call.
                 let answer = match unsafe { (content.as_ref(), error.as_ref()) } {
                     (Some(c), _) => Ok(unsafe { Content(c.displays(), c.applications()) }),
-                    (None, Some(e)) => Err(e.localizedDescription().to_string()),
-                    (None, None) => Err("no displays".to_string()),
+                    (None, Some(e)) => Err(refusal(e)),
+                    (None, None) => Err(failed("no displays")),
                 };
                 let _ = tell.send(answer);
             },
@@ -599,7 +621,7 @@ mod mac {
         unsafe { SCShareableContent::getShareableContentWithCompletionHandler(&handler) };
         let Content(displays, apps) = match told.recv_timeout(STEP) {
             Ok(Ok(content)) => content,
-            Ok(Err(e)) => return Err(failed(&e)),
+            Ok(Err(e)) => return Err(e),
             Err(_) => return Err(failed("ScreenCaptureKit didn't answer")),
         };
         let yoke = this_yoke(&apps);
@@ -883,6 +905,16 @@ mod tests {
         assert_eq!(window(page(1200.0, 10.0, 1400.0, 90.0)), None);
         assert_eq!(window(page(5.0, 5.0, 6.0, 50.0)), None);
         assert_eq!(window(page(f64::NAN, 0.0, 9.0, 9.0)), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_refusing_the_screen_is_a_missing_permission_and_other_errors_are_failures() {
+        use objc2_foundation::{ns_string, NSError};
+        let said =
+            |code| crate::UiError::from(mac::refusal(&NSError::new(code, ns_string!("x")))).kind;
+        assert_eq!(said(-3801), "screen-denied");
+        assert_eq!(said(-3802), "failed");
     }
 
     #[cfg(target_os = "macos")]

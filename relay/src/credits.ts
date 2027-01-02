@@ -2,9 +2,10 @@ import { DurableObject } from "cloudflare:workers";
 import { SparkleBudget, MEMORY_UNITS_PER_SECOND, MEMORY_LEASE_MS, type Lease } from "./sparkleBudget";
 import type { SparkleEnv } from "./sparkle";
 import { catalogId, setUpMoments, type Setup } from "./sparkleMoments";
-import { verifyToken, type ClerkEnv } from "./clerk";
+import { ClerkUnavailable, verifiedAddresses, verifyToken, type ClerkEnv } from "./clerk";
 import { DEPLOYS_PER_DAY, LIVE_PREVIEWS } from "./deploy";
-import { creditAccount } from "./creditAccount";
+import { creditAccount, markSignupSpent, noVerifiedEmail, StartLimited } from "./creditAccount";
+import { PurchaseLedger, type Purchase, type PurchaseOrder, type PurchaseSession, type PurchaseRefund, type PurchaseHold, type PurchaseResolution, type PurchaseFailure } from "./purchaseLedger";
 
 /** Millionths of a credit keep per-second prices exact without floating point money. */
 export const UNITS_PER_CREDIT = 1_000_000;
@@ -25,7 +26,7 @@ export interface Charge {
 }
 export type DebitResult =
   | { ok: true; entry: Entry }
-  | { ok: false; error: "invalid_charge" | "operation_conflict" | "insufficient_credits"; balance_units?: number };
+  | { ok: false; error: "invalid_charge" | "operation_conflict" | "insufficient_credits" | "billing_hold" | "account_closed"; balance_units?: number };
 
 type MeterState = { baseline: number; charged: number; organization: string; waived?: number; authorized?: number };
 type SpeechLease = {
@@ -35,6 +36,10 @@ type SpeechLease = {
 /** The catalog last put in `organization`; with `retry`, it isn't all there and is tried again then. */
 type MomentSetup = { catalog: string; organization: string; retry?: number };
 const MOMENTS_RETRY_MS = 10 * 60_000;
+/** How long after a try at marking an older account's mailboxes the next one may be made. */
+const SIGNUP_MARK_RETRY_MS = 60 * 60_000;
+/** How long a request waits for that: the app gives a whole credits request 5 s. */
+const SIGNUP_MARK_WAIT_MS = 2_000;
 const SPEECH_DAILY_CHARS = 20_000;
 const SPEECH_LEASE_MS = 60_000;
 
@@ -48,8 +53,9 @@ function measuredCost(meter: MeterState, used: number) {
 /** One object per verified Clerk subject, shared across that person's devices and organizations.
  * Only trusted Worker code calls debit over RPC; there is no client-facing write endpoint. */
 export class CreditAccount extends DurableObject {
-  private budgetEnv: Cloudflare.Env & SparkleEnv;
+  private budgetEnv: Cloudflare.Env & SparkleEnv & Pick<CreditEnv, "CREDIT_PURCHASES_MODE">;
   private momentSetup: Promise<void> | undefined;
+  private purchases: PurchaseLedger;
   constructor(ctx: DurableObjectState, env: Cloudflare.Env & SparkleEnv) {
     super(ctx, env);
     this.budgetEnv = env;
@@ -69,6 +75,113 @@ export class CreditAccount extends DurableObject {
       input_chars INTEGER NOT NULL, billable_chars INTEGER NOT NULL, units_per_char INTEGER NOT NULL,
       delivered_chars INTEGER NOT NULL, expires INTEGER NOT NULL
     )`);
+    this.purchases = new PurchaseLedger(ctx.storage.sql, {
+      latest: () => this.latest(),
+      append: (operation, delta, balance, feature) => this.append(operation, delta, balance, feature),
+    });
+  }
+
+  private async purchaseWork<T>(work: () => T | Promise<T>): Promise<T | PurchaseFailure> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      try { return await work(); }
+      catch { return { ok: false, error: "billing_unavailable" }; }
+    });
+  }
+
+  /** This marker survives account deletion, even for a person who never opened their ledger. */
+  async closed(): Promise<boolean> { return this.purchases.closed(); }
+  async closeCreditAccount(): Promise<void> {
+    this.ctx.storage.transactionSync(() => this.purchases.close());
+  }
+
+  async createPurchaseOrder(input: PurchaseOrder) {
+    return this.purchaseWork(() => this.ctx.storage.transactionSync(() => this.purchases.create(input, this.budgetEnv.CREDIT_PURCHASES_MODE === "test")));
+  }
+  async recordPurchaseSession(input: PurchaseSession) {
+    return this.purchaseWork(() => this.ctx.storage.transactionSync(() => this.purchases.session(input)));
+  }
+  async purchaseOrder(order: string) { return this.purchases.read(order); }
+  async purchaseResolution(resolution: string) { return this.purchases.resolution(resolution); }
+
+  /** Refunded reservations and later provider corrections must still fit after a purchase grant. */
+  private async refundableMemory(): Promise<number> {
+    const [lease, meter] = await Promise.all([
+      this.ctx.storage.get<Lease>("memory_lease"), this.ctx.storage.get<MeterState>("memory_meter"),
+    ]);
+    const charged = meter?.charged ?? 0, reserved = lease && lease.state !== "closed" ? lease.reserved : 0;
+    return Number.isSafeInteger(charged) && charged >= 0 && Number.isSafeInteger(reserved) && reserved >= 0
+      && charged <= Number.MAX_SAFE_INTEGER - reserved ? charged + reserved : NaN;
+  }
+  private refundable(memory: number): number {
+    const speech = this.speechLease();
+    const refund = speech ? (speech.billable_chars - speech.delivered_chars) * speech.units_per_char : 0;
+    return Number.isSafeInteger(refund) && refund >= 0 && memory <= Number.MAX_SAFE_INTEGER - refund ? memory + refund : NaN;
+  }
+
+  async applyPurchase(input: Purchase) {
+    return this.purchaseWork(async () => {
+      const refundable = await this.refundableMemory();
+      return this.ctx.storage.transactionSync(() => {
+        this.recoverSpeech(Date.now());
+        return this.purchases.apply(input, this.refundable(refundable));
+      });
+    });
+  }
+
+  /** A billing hold revokes Memory's funded access through its existing settlement protocol.
+   * Speech keeps its lease until the caller reports withheld audio, or its existing expiry.
+   * Only Memory's own retry is scheduled; purchase receipts never borrow its alarm. */
+  private async reconcileBillingReservations(): Promise<boolean> {
+    this.ctx.storage.transactionSync(() => this.recoverSpeech(Date.now()));
+    const lease = await this.ctx.storage.get<Lease>("memory_lease");
+    if (lease) {
+      try {
+        if (lease.state !== "closed") await this.closeMemoryLease(lease);
+        if (lease.state !== "closed") return false;
+        await this.reconcileMemory(lease);
+      } catch {
+        await this.ctx.storage.setAlarm(Date.now() + 30_000);
+        return false;
+      }
+    }
+    return !this.speechLease();
+  }
+
+  async holdPurchase(input: PurchaseHold) {
+    return this.purchaseWork(async () => {
+      const kept = this.ctx.storage.transactionSync(() => this.purchases.hold(input));
+      if (!kept.ok || !kept.active) return kept;
+      return await this.reconcileBillingReservations() ? kept : { ok: false as const, error: "billing_recovery_pending" as const };
+    });
+  }
+  async reversePurchase(input: PurchaseRefund) {
+    return this.purchaseWork(async () => {
+      const begun = this.ctx.storage.transactionSync(() => this.purchases.beginRefund(input));
+      if (!begun.ok || !("pending" in begun)) return begun;
+      if (!await this.reconcileBillingReservations()) return { ok: false as const, error: "billing_recovery_pending" as const };
+      return this.ctx.storage.transactionSync(() => this.purchases.finishRefund(input));
+    });
+  }
+  async previewPurchaseResolution(hold: string, delta: number) {
+    return this.purchaseWork(async () => {
+      if (this.purchases.closed()) return { ok: false as const, error: "account_closed" as const };
+      if (!this.purchases.held()) return { ok: false as const, error: "operation_conflict" as const };
+      if (!await this.reconcileBillingReservations()) return { ok: false as const, error: "billing_recovery_pending" as const };
+      const refundable = await this.refundableMemory();
+      return this.ctx.storage.transactionSync(() => this.purchases.preview(hold, delta, this.refundable(refundable)));
+    });
+  }
+  async resolvePurchase(input: PurchaseResolution) {
+    return this.purchaseWork(async () => {
+      // Replaying a resolution must not close a fresh allowance opened after that hold ended.
+      if (input && this.purchases.resolution(input.resolution)) {
+        return this.ctx.storage.transactionSync(() => this.purchases.resolve(input, 0));
+      }
+      if (this.purchases.closed()) return { ok: false as const, error: "account_closed" as const };
+      if (this.purchases.held() && !await this.reconcileBillingReservations()) return { ok: false as const, error: "billing_recovery_pending" as const };
+      const refundable = await this.refundableMemory();
+      return this.ctx.storage.transactionSync(() => this.purchases.resolve(input, this.refundable(refundable)));
+    });
   }
 
   private async exclusive<T>(work: () => Promise<T>): Promise<T | { error: string }> {
@@ -87,6 +200,8 @@ export class CreditAccount extends DurableObject {
     if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(operation)) return { error: "invalid_operation" };
     if (!Number.isSafeInteger(requestedSeconds) || requestedSeconds < 1 || requestedSeconds > 2000) return { error: "invalid_allowance" };
     return this.exclusive(async () => {
+      const problem = this.purchases.problem();
+      if (problem) return { error: problem };
       if (await this.ctx.storage.get("memory_purging")) return { error: "memory_busy" };
       let lease = await this.ctx.storage.get<Lease>("memory_lease");
       if (lease && lease.state !== "closed") {
@@ -381,6 +496,7 @@ export class CreditAccount extends DurableObject {
   }
 
   private append(operation: string, delta: number, balance: number, feature: string): Entry {
+    if (!Number.isSafeInteger(delta) || !Number.isSafeInteger(balance) || balance < 0) throw new Error("unsafe credit journal arithmetic");
     return this.ctx.storage.sql.exec<Entry>(
       "INSERT INTO entries (operation, delta_units, balance_units, feature, created_at) VALUES (?, ?, ?, ?, ?) RETURNING *",
       operation, delta, balance, feature, new Date().toISOString(),
@@ -389,11 +505,75 @@ export class CreditAccount extends DurableObject {
 
   /** A ledger nothing opened (`open`) starts without the sign-up grant. */
   private initialize(): Entry {
-    return this.latest() ?? this.append("signup", 0, 0, "signup");
+    const prior = this.latest();
+    if (prior) return prior;
+    if (this.purchases.closed()) throw new Error("credit account is closed");
+    return this.append("signup", 0, 0, "signup");
   }
 
-  /** Starts the ledger with the sign-up grant, or without it; one already started keeps what it has. */
-  async open(grant: boolean): Promise<void> {
+  /** Whether the ledger has started (`open`), so its sign-up grant is decided. */
+  async started(): Promise<boolean> {
+    return this.latest() !== undefined;
+  }
+
+  /** Where the sign-up grant stands: `undecided` before the ledger starts, `unmarked` when it had a
+   * grant and its mailboxes aren't known to be marked (`signupMarker`), else `settled`. */
+  async signupState(): Promise<"undecided" | "unmarked" | "settled" | "closed"> {
+    if (this.purchases.closed()) return "closed";
+    if (!this.latest()) return "undecided";
+    return (await this.hadSignupGrant()) && (await this.ctx.storage.get("signup_mark")) !== "done" ? "unmarked" : "settled";
+  }
+
+  /** Marks the mailboxes of an `unmarked` ledger, whose account is `person`'s, at most one try per
+   * SIGNUP_MARK_RETRY_MS. Waits SIGNUP_MARK_WAIT_MS at most; a slower try goes on after that. */
+  async markSignupMailboxes(person: { user: string; issuer: string }): Promise<void> {
+    const last = await this.ctx.storage.get<number | "done">("signup_mark");
+    if (last === "done" || (last !== undefined && Date.now() < last + SIGNUP_MARK_RETRY_MS)) return;
+    await this.ctx.storage.put("signup_mark", Date.now());
+    const mark = async () => {
+      const addresses = await verifiedAddresses(this.budgetEnv, person.user, person.issuer);
+      if (!addresses.length) return;
+      await markSignupSpent(this.budgetEnv, person.user, addresses);
+      await this.ctx.storage.put("signup_mark", "done");
+    };
+    const marking = mark().catch((e) => {
+      console.warn("an older account's mailboxes weren't marked, trying again later:", e instanceof ClerkUnavailable ? e.message : "storage failed");
+    });
+    this.ctx.waitUntil(marking);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([marking, new Promise<void>((done) => { timer = setTimeout(done, SIGNUP_MARK_WAIT_MS); })]);
+    clearTimeout(timer ?? null);
+  }
+
+  /** Whether the ledger started with a sign-up grant of more than nothing. */
+  async hadSignupGrant(): Promise<boolean> {
+    const first = this.ctx.storage.sql.exec<{ delta_units: number }>("SELECT delta_units FROM entries WHERE operation = 'signup' LIMIT 1").toArray()[0];
+    return (first?.delta_units ?? 0) > 0;
+  }
+
+  /** On the object named by `signupMarker`: claims that mailbox's sign-up grant for `user`. True when
+   * it is theirs, unclaimed until now or claimed by them before; false when another account has it.
+   * Storage calls with no other await between them run without another request interleaving. */
+  async claimSignup(user: string): Promise<boolean> {
+    const owner = await this.ctx.storage.get<string>("signup_owner");
+    if (owner === undefined) {
+      await this.ctx.storage.put("signup_owner", user);
+      return true;
+    }
+    return owner === user;
+  }
+
+  /** On the object named by `signupMarker`: gives back `user`'s claim, for an account whose grant
+   * another of its mailboxes withheld. */
+  async releaseSignup(user: string): Promise<void> {
+    if ((await this.ctx.storage.get<string>("signup_owner")) === user) await this.ctx.storage.delete("signup_owner");
+  }
+
+  /** Starts the ledger with the sign-up grant, or without it; one already started keeps what it has.
+   * `marked` when the grant's mailboxes are marked already. */
+  async open(grant: boolean, marked = false): Promise<void> {
+    if (this.purchases.closed()) return;
+    if (grant && marked && !this.latest()) void this.ctx.storage.put("signup_mark", "done");
     this.ctx.storage.transactionSync(() => {
       if (!this.latest()) this.append("signup", grant ? SIGNUP_UNITS : 0, grant ? SIGNUP_UNITS : 0, "signup");
     });
@@ -430,6 +610,8 @@ export class CreditAccount extends DurableObject {
 
   async reserveSpeech(operation: string, reservation: string, inputChars: number, billableChars: number, unitsPerChar: number) {
     return this.ctx.storage.transactionSync(() => {
+      const problem = this.purchases.problem();
+      if (problem) return problem;
       const now = Date.now();
       this.recoverSpeech(now);
       const receipt = `speech:${operation}:charge`;
@@ -451,6 +633,7 @@ export class CreditAccount extends DurableObject {
   /** Called only on the account whose Clerk subject authorized this operation. */
   async deliverSpeech(reservation: string, billableChars: number) {
     return this.ctx.storage.transactionSync(() => {
+      if (this.purchases.problem()) return false;
       this.recoverSpeech(Date.now());
       const lease = this.speechLease();
       if (lease?.reservation !== reservation || lease.delivered_chars + billableChars > lease.billable_chars) return false;
@@ -480,15 +663,15 @@ export class CreditAccount extends DurableObject {
     });
   }
 
-  async account(before?: number): Promise<{ balance_units: number; units_per_credit: number; entries: Entry[]; next_before: number | null }> {
+  async account(before?: number): Promise<{ balance_units: number; units_per_credit: number; entries: Entry[]; next_before: number | null; problem?: "billing_hold" | "account_closed" }> {
     return this.ctx.storage.transactionSync(() => {
       this.recoverSpeech(Date.now());
-      const balance = this.initialize().balance_units;
+      const balance = this.purchases.closed() ? this.latest()?.balance_units ?? 0 : this.initialize().balance_units;
       const entries = this.ctx.storage.sql.exec<Entry>(
         "SELECT * FROM entries WHERE sequence < ? ORDER BY sequence DESC LIMIT 100",
         before ?? Number.MAX_SAFE_INTEGER,
       ).toArray();
-      return { balance_units: balance, units_per_credit: UNITS_PER_CREDIT, entries,
+      return { balance_units: balance, units_per_credit: UNITS_PER_CREDIT, entries, ...(this.purchases.problem() ? { problem: this.purchases.problem()! } : {}),
         next_before: entries.length === 100 ? entries[entries.length - 1].sequence : null };
     });
   }
@@ -498,6 +681,7 @@ export class CreditAccount extends DurableObject {
    * counts as live from here, so two deploys at once can't both take the last place; `was_live`
    * lets a failed upload put it back. A refused deploy isn't counted; one that fails at Cloudflare is. */
   async reserveDeploy(project: string, day: string): Promise<{ ok: true; was_live: boolean } | { ok: false; error: "blocked" | "daily_quota" | "live_quota" }> {
+    if (this.purchases.closed()) return { ok: false, error: "blocked" };
     if (await this.ctx.storage.get<boolean>("deploys_blocked")) return { ok: false, error: "blocked" };
     const used = await this.ctx.storage.get<{ day: string; count: number }>("deploys_today");
     const count = used?.day === day ? used.count : 0;
@@ -530,8 +714,23 @@ export class CreditAccount extends DurableObject {
     await this.ctx.storage.delete(["deploys_today", "deploys_live"]);
   }
 
+  /** Lists a hosted app that is about to keep data for this person, so deleting their account finds it.
+   * False once they are blocked, as deleting the account does first: nothing new is kept for them then. */
+  async noteAppData(name: string): Promise<boolean> {
+    if (await this.deployBlocked()) return false;
+    const names = await this.appDataNames();
+    if (!names.includes(name)) await this.ctx.storage.put("app_data", [...names, name]);
+    return true;
+  }
+  async appDataNames(): Promise<string[]> {
+    return (await this.ctx.storage.get<string[]>("app_data")) ?? [];
+  }
+  async forgetAppData(name: string): Promise<void> {
+    await this.ctx.storage.put("app_data", (await this.appDataNames()).filter((n) => n !== name));
+  }
+
   async deployBlocked(): Promise<boolean> {
-    return (await this.ctx.storage.get<boolean>("deploys_blocked")) === true;
+    return this.purchases.closed() || (await this.ctx.storage.get<boolean>("deploys_blocked")) === true;
   }
 
   /** Records whether `project`'s preview is live: false after a takedown or a failed first upload. */
@@ -544,11 +743,13 @@ export class CreditAccount extends DurableObject {
    * the original receipt, even after other charges; conflicting reuse is refused. */
   async debit(charge: Charge): Promise<DebitResult> {
     if (!charge || typeof charge.operation !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(charge.operation)
-      || charge.operation === "signup" || !Number.isSafeInteger(charge.amount_units) || charge.amount_units <= 0
+      || charge.operation === "signup" || /^purchase(?:-refund|-resolve)?:/.test(charge.operation) || !Number.isSafeInteger(charge.amount_units) || charge.amount_units <= 0
       || typeof charge.feature !== "string" || !/^[a-z][a-z0-9_]{0,39}$/.test(charge.feature)) {
       return { ok: false, error: "invalid_charge" };
     }
     return this.ctx.storage.transactionSync(() => {
+      const problem = this.purchases.problem();
+      if (problem) return { ok: false, error: problem };
       this.recoverSpeech(Date.now());
       const balance = this.initialize().balance_units;
       const prior = this.ctx.storage.sql.exec<Entry>("SELECT * FROM entries WHERE operation = ?", charge.operation).toArray()[0];
@@ -563,6 +764,12 @@ export class CreditAccount extends DurableObject {
 
 export interface CreditEnv extends ClerkEnv {
   CREDITS: DurableObjectNamespace<CreditAccount>;
+  /** Only an isolated test deployment may create purchase orders; off by default. Recovery stays available. */
+  CREDIT_PURCHASES_MODE?: string;
+  /** Worker secret keying the HMAC that names each mailbox's sign-up record (`signupMarker`).
+   * Without it, where Clerk can be read, no new account gets the sign-up grant. */
+  SIGNUP_MAILBOX_KEY?: string;
+  ROOMS_RL?: { limit(options: { key: string }): Promise<{ success: boolean }> };
 }
 
 /** Identity comes only from Clerk, never a query parameter or request body. */
@@ -575,6 +782,12 @@ export async function credits(request: Request, env: CreditEnv): Promise<Respons
   if (before !== null && (!/^[1-9]\d{0,15}$/.test(before) || !Number.isSafeInteger(Number(before)))) {
     return respond({ error: "bad_cursor" }, 400);
   }
-  const account = await creditAccount(env, token);
+  let account: Awaited<ReturnType<typeof creditAccount>>;
+  try {
+    account = await creditAccount(env, token);
+  } catch (e) {
+    if (e instanceof StartLimited) return respond({ error: "rate_limited" }, 429);
+    return noVerifiedEmail(e) ?? respond({ error: "credits_unavailable" }, 503);
+  }
   return respond(await account.account(before === null ? undefined : Number(before)));
 }

@@ -138,18 +138,83 @@ it.each(["Stop", "a route change", "leaving Speak"])("does not start a reply aft
   expect(cmds()).not.toContain("tts_charge");
 });
 
-it("reads new replies in Speak by default and keeps muted word playback metered once", async () => {
-  saved.clear(); document.body.replaceChildren(); status = ON; charge = { status: "ok", balance_units: 1 }; app.state.role = "host";
-  const mod = await load();
-  const playback = await import("../speech/playback");
+it("reads new replies in Speak by default, each charged once", async () => {
+  const mod = await load(), playback = await import("../speech/playback");
   playback.setSpeakMode(true);
   mod.readNewReply("p:spoken", Date.now() + 1, "p:spoken#0", () => body("Speak back to me."));
   await flush();
-  expect(spoken()).toHaveLength(1);
-  playback.setRepliesMuted(true); await flush();
-  const muted = app.call.mock.calls.filter(([cmd]) => cmd === "tts_speak").at(-1)?.[1];
-  expect(muted).toMatchObject({ muted: true });
+  expect(spoken().map(s => s.text)).toEqual(["Speak back to me."]);
   expect(cmds().filter(cmd => cmd === "tts_charge")).toHaveLength(1);
+  playback.setSpeakMode(false);
+});
+
+it.each([["the Mac voice", false], ["the Google voice", true]])("turned off in Settings, makes and charges no reply with %s", async (_voice, natural) => {
+  const mod = await load(natural), playback = await import("../speech/playback");
+  playback.setSpeakMode(true);
+  playback.setSpokenReplies(false);
+  mod.readNewReply("p:silent", Date.now() + 1, "p:silent#0", () => body("Arrives as text."));
+  await flush();
+  for (const cmd of ["tts_charge", "tts_natural", "tts_speak"]) expect(cmds()).not.toContain(cmd);
+  playback.setSpeakMode(false);
+});
+
+it("turned off in Settings, stops the reply being read and the one waiting, and says nothing is paused", async () => {
+  const mod = await load(), playback = await import("../speech/playback");
+  playback.setSpeakMode(true);
+  mod.readNewReply("p:first", Date.now() + 1, "p:first#0", () => body("First reply."));
+  mod.readNewReply("p:second", Date.now() + 1, "p:second#0", () => body("Second reply."));
+  await flush();
+  const stops = cmds().filter(c => c === "tts_stop").length;
+  playback.setSpokenReplies(false); await flush();
+  expect(cmds().filter(c => c === "tts_stop")).toHaveLength(stops + 1);
+  expect((await import("./listenButton")).shared().state.status).toBe("idle");
+  // The composer rebuilt in Speak, as when a person comes back from Settings.
+  playback.setSpeakMode(false); playback.setSpeakMode(true); await flush();
+  expect(spoken().map(s => s.text)).toEqual(["First reply."]);
+  expect(document.querySelector(".speak-refusal")).toBeNull();
+  playback.setSpeakMode(false);
+});
+
+it("turned on again, reads only replies that finish from then on", async () => {
+  const mod = await load(), playback = await import("../speech/playback");
+  playback.setSpeakMode(true);
+  playback.setSpokenReplies(false);
+  const wait = () => new Promise(r => setTimeout(r, 5));
+  await wait(); const missed = Date.now(); await wait();
+  playback.setSpokenReplies(true);
+  mod.readNewReply("p:missed", missed, "p:missed#0", () => body("Came while off."));
+  mod.readNewReply("p:next", Date.now() + 1, "p:next#0", () => body("Came after."));
+  await flush();
+  expect(spoken().map(s => s.text)).toEqual(["Came after."]);
+  playback.setSpeakMode(false);
+});
+
+it("turned on again, lifts a pause left by Escape and its notice", async () => {
+  const mod = await load(), playback = await import("../speech/playback");
+  playback.setSpeakMode(true);
+  mod.readNewReply("p:first", Date.now() + 1, "p:first#0", () => body("First reply.")); await flush();
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await flush();
+  expect(document.querySelector(".speak-refusal")?.textContent).toContain("Speak paused.");
+  playback.setSpokenReplies(false); await flush();
+  expect(document.querySelector(".speak-refusal")).toBeNull();
+  // Rebuilt in Speak while off, it doesn't say Speak is paused again.
+  playback.setSpeakMode(false); playback.setSpeakMode(true); await flush();
+  expect(document.querySelector(".speak-refusal")).toBeNull();
+  playback.setSpokenReplies(true);
+  mod.readNewReply("p:next", Date.now() + 1, "p:next#0", () => body("Next reply.")); await flush();
+  expect(spoken().map(s => s.text)).toEqual(["First reply.", "Next reply."]);
+  playback.setSpeakMode(false);
+});
+
+it("turned off, a failed Listen says nothing about new replies waiting", async () => {
+  await load();
+  const playback = await import("../speech/playback"), { shared } = await import("./listenButton");
+  playback.setSpeakMode(true);
+  playback.setSpokenReplies(false);
+  void shared().play("p:listened#0", body("Listened to.")); await flush();
+  events.handlers.get("tts_error")?.({ payload: { id: spoken()[0].id, message: "no audio output" } }); await flush();
+  expect(shared().state.status).toBe("error");
+  expect(document.querySelector(".speak-refusal")).toBeNull();
   playback.setSpeakMode(false);
 });
 
@@ -368,7 +433,7 @@ it("never reads a guest's replies automatically", async () => {
 });
 
 it("on a Mac that hosts, reads its own project's replies and not those in one it joined", async () => {
-  Object.assign(app.state, { joined: { room: "p" } });
+  Object.assign(app.state, { joined: [{ room: "p" }] });
   try {
     const mod = await load(); (await import("../speech/playback")).setSpeakMode(true);
     mod.readNewReply("p:theirs", Date.now() + 1, "theirs", () => body("Theirs.")); await flush();
@@ -384,7 +449,7 @@ it("on a Mac that hosts, reads its own project's replies and not those in one it
     mod.readNewReply("own:reply", Date.now() + 1, "reply", () => body("Ours.")); await flush();
     expect(spoken().map((x) => x.text)).toEqual(["Ours."]);
   } finally {
-    Object.assign(app.state, { joined: null });
+    Object.assign(app.state, { joined: [] });
   }
 });
 

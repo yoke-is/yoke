@@ -13,7 +13,7 @@ const WAITING = ['wait1', 'wait2', 'wait3', 'wait4'];
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 const failures = [];
 try {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 800 } });
   page.setDefaultTimeout(60_000);
   // Keep the mock microphone quiet while testing reply playback and reader scrolling.
   await page.route("**/dev/voice-events.json*", route => route.fulfill({ contentType: "application/javascript", body: "export default [];" }));
@@ -24,12 +24,14 @@ try {
   await page.locator('html[data-mock-ready]').waitFor();
   await page.locator('.thread [data-msg="wait3"]').waitFor({ state: 'attached' });
 
-  // Where the reader is: the scroll position, and the top visible message (by its text, since a
-  // late note renumbers its turn's replies) with its offset from the view's top.
+  // Where the reader is: the scroll position, and the first message that starts in the view, else the
+  // one the view starts inside (by its text, since a late note renumbers its turn's replies), with its
+  // offset from the view's top. One cut off at the top can still change height above what is read.
   const place = () => page.evaluate(() => {
     const t = document.querySelector('.thread');
     const box = t.getBoundingClientRect();
-    const m = [...t.querySelectorAll('[data-msg]')].find((m) => m.getBoundingClientRect().bottom > box.top + 1);
+    const all = [...t.querySelectorAll('[data-msg]')];
+    const m = all.find((m) => { const r = m.getBoundingClientRect(); return r.top >= box.top - 0.5 && r.top < box.bottom; }) ?? all.find((m) => m.getBoundingClientRect().bottom > box.top + 1);
     return { top: Math.round(t.scrollTop), fromEnd: Math.round(t.scrollHeight - t.scrollTop - t.clientHeight), msg: m?.dataset.msg, text: m?.textContent.slice(0, 160), offset: m && Math.round(m.getBoundingClientRect().top - box.top) };
   });
   /** Wait until the thread's size, position and content have been still for 400ms. */
@@ -53,13 +55,13 @@ try {
   };
 
   await page.locator('[data-mode="speak"]').click();
-  await page.locator('.vc-mute').waitFor();
+  await page.locator('[data-mode="speak"][aria-pressed="true"]').waitFor();
   let n = 0;
   const cases = {
     polls: async () => afterPolls(2),
     'a new post': async () => { const id = `post${++n}`; await record({ type: 'posted', id, at: Date.now(), file: `${id}.md`, text: 'A post while you read.' }); await page.locator(`.thread [data-msg^="${id}#"]`).waitFor({ state: 'attached' }); },
     'a picture': async () => { const id = `pic${++n}`; await record({ type: 'posted', id, at: Date.now(), file: `${id}.md`, text: `![shot](data:image/png;base64,${PNG})` }); await page.locator(`.thread [data-msg^="${id}#"] img`).waitFor({ state: 'attached' }); },
-    'a late note on an older turn': async () => { const text = `Late note ${++n}`; await record({ type: 'reply', id: 'q148', at: Date.now(), file: `q148.${n}.md`, seq: n, is_final: false, text }); await page.locator('.thread', { hasText: text }).waitFor({ state: 'attached' }); },
+    'a late note on an older turn': async () => { const id = `q${148 - 2 * ++n}`; await record({ type: 'reply', id, at: Date.now(), file: `${id}.1.md`, seq: 1, is_final: false, text: 'Late note' }); await page.locator(`.thread .thread-bar[data-thread="${id}"]`).waitFor({ state: 'attached' }); },
   };
   let waiting = 0;
   const readAloud = async () => {
@@ -93,17 +95,21 @@ try {
     if (after.fromEnd > 1) failures.push(`${at}: left ${after.fromEnd}px from the end`);
   }
   {
-    const at = 'at the end, a reply read aloud';
+    const at = 'in the open thread, a reply read aloud';
     await scrollTo(0, at);
+    await page.evaluate(async (id) => { (await import('/src/threadOpen.ts')).setThread(id, 'wait3'); (await import('/src/app.ts')).render(); }, ID);
+    await page.locator('.thread-panel [data-msg="wait3"]').waitFor();
     await readAloud();
     await settled(at);
     const seen = await page.evaluate(() => {
-      const t = document.querySelector('.thread').getBoundingClientRect();
-      const r = document.querySelector('.thread [data-msg^="wait3"] .reply-body p:last-of-type')?.getBoundingClientRect();
-      return !!r && r.bottom > t.top && r.top < t.bottom;
+      const t = document.querySelector('.thread-list').getBoundingClientRect();
+      const r = document.querySelector('.thread-list [data-msg^="wait3"] .reply-body p:last-of-type')?.getBoundingClientRect();
+      const marked = [...(CSS.highlights.get('spoken') ?? []), ...(CSS.highlights.get('speaking') ?? [])].some((x) => x.startContainer.parentElement?.closest('.thread-list'));
+      return !!r && r.bottom > t.top && r.top < t.bottom && marked;
     });
-    console.log(`${at}: the paragraph being read is in view: ${seen}`);
+    console.log(`${at}: the paragraph being read is marked and in view: ${seen}`);
     if (!seen) failures.push(`${at}: the reading wasn't followed`);
+    await page.locator('.thread-panel').getByRole('button', { name: 'Close' }).click();
   }
   // The browser delivers the scroll event on a later frame. Draw several chunks of
   // a live reply between moving the viewport and that event.
@@ -113,7 +119,11 @@ try {
     const { render } = await import('/src/app.ts');
     const t = document.querySelector('.thread');
     t.scrollTop -= 30;
-    const before = t.scrollTop;
+    // By the message they read, since the progress can be drawn above it.
+    const top = () => t.getBoundingClientRect().top;
+    const read = [...t.querySelectorAll('[data-msg]')].find((m) => m.getBoundingClientRect().top >= top() - 0.5).dataset.msg;
+    const offset = () => Math.round(t.querySelector(`[data-msg="${CSS.escape(read)}"]`).getBoundingClientRect().top - top());
+    const before = offset();
     for (let seq = 1; seq <= 3; seq++) {
       chat.threads.set(id, [...chat.threads.get(id), {
         type: 'reply', id: 'wait4', at: Date.now(), file: `wait4.progress-${seq}.md`,
@@ -123,9 +133,9 @@ try {
       await Promise.resolve();
     }
     // Drawn once the page has heard where the reader is.
-    const drawn = () => t.textContent.includes('Streaming progress 3');
+    const drawn = () => !!t.querySelector('.thread-bar[data-thread="wait4"]');
     for (const from = performance.now(); !drawn() && performance.now() - from < 2000;) await new Promise(requestAnimationFrame);
-    return { before, after: t.scrollTop, text: drawn() };
+    return { read, before, after: offset(), text: drawn() };
   }, ID);
   console.log(`scrolled up during streaming: ${JSON.stringify(duringReply)}`);
   // By the message, not the scroll position: the rest of a page is drawn above them once they stop.
@@ -136,7 +146,7 @@ try {
     type: 'reply', id: 'wait4', at: Date.now(), file: 'wait4.md', seq: null, is_final: true,
     text: Array.from({ length: 12 }, (_, i) => `Final streaming answer, paragraph ${i + 1}.`).join('\n\n'),
   });
-  await page.getByText('Final streaming answer, paragraph 12.', { exact: true }).waitFor({ state: 'attached' });
+  await page.locator('.thread .thread-bar[data-thread="wait4"]', { hasText: '1 reply' }).waitFor({ state: 'attached' });
   await settled('after the final reply');
   const still = await place();
   assert.equal(still.text, reading.text);

@@ -1,8 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import { LINK_TABLE, type Side, linkExpiry, linkPut, linkRead } from "./link";
+import { type Put, type Read, TRANSFER_TABLES, transferExpiry, transferPut, transferRead, type Write } from "./linkTransfer";
 import { verifyToken, type ClerkEnv } from "./clerk";
 import { AUTH_TIMEOUT_MS, cleanName } from "./room";
-import { jsonWithin } from "./body";
+import { jsonWithin, pastSignIn } from "./body";
+import { VIDEO_OPS, VIDEO_QUOTA, VIDEOS_MAX, type VideoOp } from "./videoLinks";
+import { ROOM_QUOTA } from "./quota";
 
 /** Unacked mail waits this long for its Mac, then the sender is told it expired. */
 export const MAIL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -16,6 +19,8 @@ export const ENROLL_PER_DAY = 10;
 export const MACS_MAX = 20;
 export const GRANT_DAYS_MAX = 365;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** A try at deleting an account keeps projects from being handed to it for this long, unless called off sooner. */
+export const DELETION_MS = 60 * 60 * 1000;
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const MAC = /^[0-9a-f]{32}$/;
 
@@ -77,17 +82,32 @@ export class Directory extends DurableObject<MailEnv> {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS macs (id TEXT PRIMARY KEY, name TEXT NOT NULL, sign_pub TEXT NOT NULL UNIQUE, box_pub TEXT NOT NULL, created INTEGER NOT NULL, revoked INTEGER);
       CREATE TABLE IF NOT EXISTS grants (grantee TEXT PRIMARY KEY, expires INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, org TEXT NOT NULL, kind TEXT NOT NULL, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, org TEXT NOT NULL, kind TEXT NOT NULL, created INTEGER NOT NULL, offer TEXT);
+      CREATE TABLE IF NOT EXISTS deletions (id TEXT PRIMARY KEY, until INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS invite_emails (at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS videos (room TEXT NOT NULL, id TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY (room, id));
+      CREATE TABLE IF NOT EXISTS video_ops (op TEXT PRIMARY KEY, day TEXT NOT NULL, n INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS listed (room TEXT PRIMARY KEY, at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS left_rooms (room TEXT PRIMARY KEY);
     `);
     this.sql.exec(LINK_TABLE);
+    // Runs on every wake, so the column is asked of the table itself, which reads no row.
+    try {
+      this.sql.exec("SELECT offer FROM rooms LIMIT 0");
+    } catch (e) {
+      if (!(e instanceof Error && /no such column/i.test(e.message))) throw e;
+      this.sql.exec("ALTER TABLE rooms ADD COLUMN offer TEXT");
+    }
+    // An early room didn't know its id, so its notes lead nowhere.
+    this.sql.exec("DELETE FROM listed WHERE room IS NULL");
+    this.sql.exec("DELETE FROM left_rooms WHERE room IS NULL");
+    this.sql.exec(TRANSFER_TABLES);
   }
 
   /** The pairing mailbox of Link a device (`link.ts`), with an alarm to delete it when it lapses. */
   async linkPut(side: Side, frame: string): Promise<{ n: number; expires: number } | "full"> {
     const put = linkPut(this.sql, side, frame, Date.now());
-    if (put !== "full") await this.ctx.storage.setAlarm(put.expires);
+    await this.alarm();
     return put;
   }
 
@@ -99,9 +119,23 @@ export class Directory extends DurableObject<MailEnv> {
     this.sql.exec("DELETE FROM link_frames");
   }
 
+  /** The hand-over transfer of Link a device (`linkTransfer.ts`). */
+  async transferPut(id: string, write: Write): Promise<Put> {
+    const put = transferPut(this.sql, id, write, Date.now());
+    // Only these two start a clock.
+    if (write.kind === "open" || write.kind === "end") await this.alarm();
+    return put;
+  }
+
+  async transferRead(id: string, after: number, place: number | null): Promise<Read> {
+    return transferRead(this.sql, id, after, place, Date.now());
+  }
+
+  /** Deletes what is due of the mailbox and the transfer, and comes back for whichever goes next. */
   async alarm(): Promise<void> {
-    const expires = linkExpiry(this.sql, Date.now());
-    if (expires !== null) await this.ctx.storage.setAlarm(expires);
+    const now = Date.now();
+    const next = [linkExpiry(this.sql, now), transferExpiry(this.sql, now)].filter((at) => at !== null);
+    if (next.length) await this.ctx.storage.setAlarm(Math.min(...next));
   }
 
   /** Count one invite email this person sends at `now`, unless they already sent `perDay` in
@@ -165,9 +199,59 @@ export class Directory extends DurableObject<MailEnv> {
    * room and they already own `max` of those; control rooms never count. One object per person runs
    * one call at a time, so two creations at once can't both take the last slot. */
   async claimRoom(room: string, org: string, kind: string, max: number): Promise<boolean> {
-    if (kind === "project" && this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM rooms WHERE kind = 'project'").one().n >= max) return false;
+    if (kind === "project" && this.projects() >= max) return false;
     this.sql.exec("INSERT INTO rooms (id, org, kind, created) VALUES (?, ?, ?, ?)", room, org, kind, Date.now());
     return true;
+  }
+
+  /** How many projects count against this person's quota, places held by `claimOwned` included. */
+  private projects(): number {
+    return this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM rooms WHERE kind = 'project'").one().n;
+  }
+
+  /** Holds a place for a project this person is about to be made the Owner of by `offer`. It isn't theirs
+   *  until `placeOwned`, so `rooms` leaves it out. `going` once they started deleting their account: the
+   *  project would be erased with it, and they were never shown that. */
+  async claimOwned(room: string, org: string, offer: string): Promise<"claimed" | "full" | "going"> {
+    if (await this.accountDeleted() || this.sql.exec("SELECT 1 FROM deletions WHERE until > ? LIMIT 1", Date.now()).toArray().length) return "going";
+    if (!this.sql.exec("SELECT 1 FROM rooms WHERE id = ?", room).toArray().length && this.projects() >= ROOM_QUOTA) return "full";
+    this.sql.exec(
+      "INSERT INTO rooms (id, org, kind, created, offer) VALUES (?1, ?2, 'project', ?3, ?4) ON CONFLICT (id) DO UPDATE SET org = ?2, offer = ?4 WHERE offer IS NOT NULL",
+      room, org, Date.now(), offer,
+    );
+    return "claimed";
+  }
+
+  /** The project is this person's now: listed as one they own, and no longer as one they joined. False,
+   *  listing nothing, once they deleted their account. */
+  async placeOwned(room: string, org: string): Promise<boolean> {
+    if (await this.accountDeleted()) return false;
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("INSERT INTO rooms (id, org, kind, created) VALUES (?1, ?2, 'project', ?3) ON CONFLICT (id) DO UPDATE SET org = ?2, offer = NULL", room, org, Date.now());
+      this.sql.exec("DELETE FROM listed WHERE room = ?", room);
+      this.sql.exec("DELETE FROM left_rooms WHERE room = ?", room);
+    });
+    return true;
+  }
+
+  /** Gives back the place held for `offer`. Never one that is theirs by now, or held for another offer. */
+  async dropClaim(room: string, offer: string): Promise<void> {
+    this.sql.exec("DELETE FROM rooms WHERE id = ? AND offer = ?", room, offer);
+  }
+
+  /** Starts one try at deleting this person's account, which `claimOwned` refuses during. Answers the
+   *  places held before it. Two tries can run at once, so each has a mark of its own: calling one off
+   *  must not let a project in under the other. */
+  async beginDelete(): Promise<{ attempt: string; pending: { room: string; offer: string }[] }> {
+    const attempt = crypto.randomUUID(), now = Date.now();
+    this.sql.exec("DELETE FROM deletions WHERE until <= ?", now);
+    this.sql.exec("INSERT INTO deletions (id, until) VALUES (?, ?)", attempt, now + DELETION_MS);
+    return { attempt, pending: this.sql.exec<{ room: string; offer: string }>("SELECT id AS room, offer FROM rooms WHERE offer IS NOT NULL").toArray() };
+  }
+
+  /** Calls off a try that deleted nothing. */
+  async cancelDelete(attempt: string): Promise<void> {
+    this.sql.exec("DELETE FROM deletions WHERE id = ?", attempt);
   }
 
   /** Lists a room of this person's that was made before rooms were listed here. Nothing once they
@@ -178,10 +262,18 @@ export class Directory extends DurableObject<MailEnv> {
   }
 
   /** Set when this person deletes their account. Their rooms check it before serving or taking a
-   * shared item, so it holds in rooms this directory doesn't list. */
-  async markDeleted(): Promise<void> {
+   * shared item, so it holds in rooms this directory doesn't list. False, setting nothing, while a
+   * room that may hold something of theirs is still listed (`notedRooms`). */
+  async tryMarkDeleted(): Promise<boolean> {
+    if (this.sql.exec("SELECT 1 FROM listed UNION ALL SELECT 1 FROM left_rooms LIMIT 1").toArray().length) return false;
     await this.ctx.storage.put("account_deleted", true);
-    this.sql.exec("DELETE FROM listed");
+    return true;
+  }
+
+  /** `tryMarkDeleted` for the Worker from before it, which can still run as a deploy rolls out and goes on
+   *  to delete the Clerk user unless this throws. */
+  async markDeleted(): Promise<void> {
+    if (!await this.tryMarkDeleted()) throw new Error("a room may still hold something of theirs");
   }
 
   async accountDeleted(): Promise<boolean> {
@@ -192,10 +284,46 @@ export class Directory extends DurableObject<MailEnv> {
     this.sql.exec("DELETE FROM rooms WHERE id = ?", room);
   }
 
+  /** Counts a video link of this person's against what they may have hosted, in all their rooms.
+   *  Counts nothing when it doesn't fit (`full`, as for a deleted account) or their day is used up. */
+  async claimVideo(room: string, id: string, bytes: number): Promise<"claimed" | "full" | "day"> {
+    if (await this.accountDeleted()) return "full";
+    const { n, held } = this.sql.exec<{ n: number; held: number }>("SELECT count(*) AS n, coalesce(sum(bytes), 0) AS held FROM videos").one();
+    if (n >= VIDEOS_MAX || held + bytes > VIDEO_QUOTA) return "full";
+    if (!this.countVideoOp("write")) return "day";
+    this.sql.exec("INSERT INTO videos (room, id, bytes) VALUES (?, ?, ?)", room, id, bytes);
+    return "claimed";
+  }
+
+  /** Counts one more `op` this person's video links ask of the bucket today (UTC), unless they
+   *  already asked as many as a day allows. Only today's numbers are kept. */
+  countVideoOp(op: VideoOp): boolean {
+    const day = new Date().toISOString().slice(0, 10);
+    return this.sql.exec(
+      `INSERT INTO video_ops (op, day, n) VALUES (?1, ?2, 1)
+       ON CONFLICT (op) DO UPDATE SET n = iif(day = ?2, n + 1, 1), day = ?2 WHERE day <> ?2 OR n < ?3`,
+      op, day, VIDEO_OPS[op],
+    ).rowsWritten > 0;
+  }
+
+  /** The rooms holding a video of this person's, by their object's id. */
+  async videoRooms(): Promise<string[]> {
+    return this.sql.exec<{ room: string }>("SELECT DISTINCT room FROM videos").toArray().map((r) => r.room);
+  }
+
+  async releaseVideo(room: string, id: string): Promise<void> {
+    this.sql.exec("DELETE FROM videos WHERE room = ? AND id = ?", room, id);
+  }
+
   /** Notes a project to ask when listing: one this person joined or, in an invited address's object
-   *  (`invitedAt`), one that address is invited to. It grants nothing: the room says who is let in. */
-  async noteProject(room: string): Promise<void> {
-    this.sql.exec("INSERT INTO listed (room, at) VALUES (?1, ?2) ON CONFLICT (room) DO UPDATE SET at = ?2", room, Date.now());
+   *  (`invitedAt`), one that address is invited to. It grants nothing: the room says who is let in.
+   *  False, noting nothing, once they deleted their account. Nothing for a room on older code that
+   *  doesn't know its own id, as a deploy rolls out: no deletion could reach it by that note. */
+  async noteProject(room: string | undefined): Promise<boolean> {
+    if (!room) return true;
+    if (await this.accountDeleted()) return false;
+    this.sql.exec("INSERT INTO listed (room, at) VALUES (?1, ?2) ON CONFLICT (room) DO UPDATE SET at = max(at + 1, ?2)", room, Date.now());
+    return true;
   }
 
   /** Drops a project whose room said no, unless it was noted again since it was read. */
@@ -203,17 +331,62 @@ export class Directory extends DurableObject<MailEnv> {
     this.sql.exec("DELETE FROM listed WHERE room = ? AND at = ?", room, at);
   }
 
+  /** Drops a project as `dropProject` does, and remembers its room: this person is out of it, and it
+   *  still holds something of theirs, which deleting their account must reach (`notedRooms`). */
+  async leaveProject(room: string, at: number): Promise<void> {
+    this.ctx.storage.transactionSync(() => {
+      if (this.sql.exec("DELETE FROM listed WHERE room = ? AND at = ?", room, at).rowsWritten) this.noteLeft(room);
+    });
+  }
+
+  /** Remembers a room that holds this person's request to join, which deleting their account must reach
+   *  (`notedRooms`); it isn't one of their projects. False once they deleted their account. */
+  async noteAsked(room: string): Promise<boolean> {
+    if (await this.accountDeleted()) return false;
+    this.noteLeft(room);
+    return true;
+  }
+
+  /** At a new rowid each time, so a deletion that read an earlier note leaves this one (`clearedRoom`).
+   *  From the clock, as SQLite gives the last row's id again once that row is deleted. */
+  private noteLeft(room: string) {
+    const { id } = this.sql.exec<{ id: number }>("SELECT max(coalesce(max(rowid), 0) + 1, ?) AS id FROM left_rooms", Date.now()).one();
+    this.sql.exec("INSERT INTO left_rooms (rowid, room) VALUES (?1, ?2) ON CONFLICT (room) DO UPDATE SET rowid = ?1", id, room);
+  }
+
   /** Drops a project whatever its note says, as a room does when the invite it noted has ended. */
   async forgetProject(room: string): Promise<void> {
     this.sql.exec("DELETE FROM listed WHERE room = ?", room);
+    this.sql.exec("DELETE FROM left_rooms WHERE room = ?", room);
   }
 
   async notedProjects(): Promise<{ room: string; at: number }[]> {
     return this.sql.exec<{ room: string; at: number }>("SELECT room, at FROM listed ORDER BY at, rowid").toArray();
   }
 
+  /** Every room that may hold something of this person's: those listed, those they are out of that
+   *  still do, and those they asked to join. Once each, with its two notes for `clearedRoom`. */
+  async notedRooms(): Promise<{ room: string; at: number | null; left: number | null }[]> {
+    return this.sql.exec<{ room: string; at: number | null; left: number | null }>(
+      "SELECT room, max(at) AS at, max(left_id) AS left FROM (SELECT room, at, NULL AS left_id, rowid AS n FROM listed UNION ALL SELECT room, NULL, rowid, rowid FROM left_rooms) GROUP BY room ORDER BY max(at) IS NULL, max(at), min(n)",
+    ).toArray();
+  }
+
+  /** `notedRooms` by id alone, as the Worker from before it reads them while a deploy rolls out. */
+  async joinedRooms(): Promise<string[]> {
+    return (await this.notedRooms()).map(({ room }) => room);
+  }
+
+  /** Drops the notes `notedRooms` read of a room that holds nothing of this person's any more. One
+   *  made since stays: the room may hold something of theirs again. */
+  async clearedRoom(room: string, at: number | null, left: number | null): Promise<void> {
+    this.sql.exec("DELETE FROM listed WHERE room = ? AND at = ?", room, at);
+    this.sql.exec("DELETE FROM left_rooms WHERE room = ? AND rowid = ?", room, left);
+  }
+
+  /** The rooms this person owns, without the places held by `claimOwned`. */
   async rooms(): Promise<{ room: string; org: string; kind: string; created: number }[]> {
-    return this.sql.exec<{ room: string; org: string; kind: string; created: number }>("SELECT id AS room, org, kind, created FROM rooms ORDER BY created, rowid").toArray();
+    return this.sql.exec<{ room: string; org: string; kind: string; created: number }>("SELECT id AS room, org, kind, created FROM rooms WHERE offer IS NULL ORDER BY created, rowid").toArray();
   }
 }
 
@@ -349,6 +522,7 @@ export class Mailbox extends DurableObject<MailEnv> {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (ws.readyState !== WebSocket.OPEN) return;
     const att = ws.deserializeAttachment() as Attachment;
+    if (!att.exp && pastSignIn(message)) return ws.close(1009, "sign in first");
     let msg: Record<string, unknown>;
     try {
       msg = JSON.parse(typeof message === "string" ? message : "");

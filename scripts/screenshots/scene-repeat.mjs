@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { SCENES } from './release-scenes.mjs';
-import { captureScene, framed, openMock } from './release-features.mjs';
+import { captureScene, framed, hideIds, openMock } from './release-features.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -33,8 +33,8 @@ export function repeatArgs(args) {
 /** A release capture of one scene without the picture or the second try a capture can get. It
  *  measures for up to `forMs`, as framed() does. */
 export function runScene(id, scene, open, forMs) {
-  const shoot = async (page, _id, selector, pad, steps) => { await framed(page, id, selector, pad, steps, forMs); };
-  return captureScene(id, scene, open, shoot, [], true);
+  const shoot = async (page, _id, selector, pad, steps) => { await hideIds(page); await framed(page, id, selector, pad, steps, forMs); };
+  return captureScene(id, scene, open, shoot, { retried: true });
 }
 
 /** Calls `run(i)` for i in 0..n-1 with at most `parallel` at once; resolves to every result in order. */

@@ -10,7 +10,8 @@ assert.ok(process.env.YOKE_MOCK_URL, 'Run this through scripts/check-ui.py.');
 const HERE = '01SEEDLOCAL';
 const OTHER = '01SEEDREMOTEREPO';
 const long = 'A long paragraph of the message. '.repeat(18);
-const general = Array.from({ length: 60 }, (_, i) => ({ type: 'posted', id: `g${i}`, at: 1_000 + i, file: `g${i}.md`, text: `General ${i}. ${long}` }));
+// Questions, since plain news from an agent folds under one line.
+const general = Array.from({ length: 60 }, (_, i) => ({ type: 'posted', id: `g${i}`, at: 1_000 + i, file: `g${i}.md`, text: `General ${i}? ${long}` }));
 
 /** In the page: the first message that starts in the view, where, and how far the end is. */
 const place = () => {
@@ -58,6 +59,9 @@ async function run(engine) {
     };
     const read = async (up) => {
       await page.evaluate((up) => { const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight - t.clientHeight - up; }, up);
+      // The channel opened with its newest 30 messages. It draws the rest, all of them here, once the reader
+      // has left the end and is still: over a second later on a busy Mac, and their place is measured after.
+      await page.locator('.thread .chat-earlier').waitFor({ state: 'detached' });
       await settle();
       const at = await page.evaluate(place);
       assert.ok(at.msg && at.left > 500, `the reader is up the thread (${JSON.stringify(at)})`);
@@ -70,8 +74,8 @@ async function run(engine) {
     };
     const record = (event) => page.evaluate(async ([id, event]) => { await (await import('/src/app.ts')).call('chat_record', { id, event }); }, [HERE, event]);
 
-    // The channels were added behind the page's back: a project read again has them.
-    await page.evaluate(async () => { (await import('/@id/@tauri-apps/api/event')).emit?.('channels-changed', '01SEEDLOCAL'); });
+    // The channels were added behind the page's back: the page is told of each project's, as the app tells it.
+    await page.evaluate(async (ids) => { const { emit } = await import('/@id/@tauri-apps/api/event'); for (const id of ids) await emit('channels-changed', id); }, [HERE, OTHER]);
     for (const id of [OTHER, HERE]) {
       await project(id);
       await heard(id, 100);
@@ -106,6 +110,41 @@ async function run(engine) {
     await settle();
     same(await page.evaluate(place), generalAt, 'General after a late picture above');
 
+    // A post they are reading isn't folded away while they are in another channel, though agents
+    // posted more since; one read in a line they opened stays in it.
+    for (let i = 0; i < 8; i++) await record({ type: 'posted', id: `more${i}`, at: Date.now() + i, file: `more${i}.md`, text: `More ${i}${i ? '?' : '.'} ${long}` });
+    await heard(HERE, 'more7');
+    const readPost = async (key) => {
+      await page.evaluate((key) => { const t = document.querySelector('.thread'); t.scrollTop += document.querySelector(`.thread [data-msg="${key}"]`).getBoundingClientRect().top - t.getBoundingClientRect().top - 20; }, key);
+      await settle();
+      const at = await page.evaluate(place);
+      assert.equal(at.msg, key, `${engine.name()}: reading ${key} (${JSON.stringify(at)})`);
+      return at;
+    };
+    const folded = () => page.locator('.thread .chat-fold [data-msg="late#0"]').count();
+    await page.locator('.thread .of-posts:has([data-msg="late#0"]) > summary').click();
+    await settle();
+    const lateAt = await readPost('late#0');
+    await show('launch');
+    same(await show('General'), lateAt, 'General, reading a post in a line they opened');
+    assert.equal(await folded(), 1, `${engine.name()}: the opened line keeps its posts`);
+    // Unfolded, as a post is that was on screen when a newer one came.
+    await page.locator('.thread .of-posts:has([data-msg="late#0"]) > summary').click();
+    await settle();
+    await record({ type: 'posted', id: 'newest', at: Date.now() + 20, file: 'newest.md', text: `Newest. ${long.repeat(8)}` });
+    await heard(HERE, 'newest');
+    await page.evaluate(() => { const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight; });
+    await page.locator('.thread [data-msg="newest#0"]').waitFor({ state: 'attached' });
+    await settle();
+    const newestAt = await readPost('newest#0');
+    await record({ type: 'posted', id: 'after', at: Date.now() + 21, file: 'after.md', text: `After it. ${long}` });
+    await heard(HERE, 'after');
+    await settle();
+    await show('launch');
+    same(await show('General'), newestAt, 'General, reading a post agents have posted after');
+    // Back to where the rest of this check goes on from.
+    await readPost(generalAt.msg);
+
     // The message they were reading is deleted while they are away.
     await show('launch');
     await page.evaluate(async ([id, message]) => { await (await import('/src/app.ts')).call('chat_cancel', { id, message, delete: true }); }, [HERE, launchAt.msg.split('#')[0]]);
@@ -113,8 +152,9 @@ async function run(engine) {
     await show('General');
     const gone = await show('launch');
     assert.equal(await page.locator(`.thread [data-msg="${launchAt.msg}"]`).count(), 0, `${engine.name()}: the message they were reading is gone`);
-    console.log(`${engine.name()}: ${launchAt.msg} deleted: scrollTop ${launchAt.scrollTop} -> ${gone.scrollTop}`);
-    assert.ok(Math.abs(gone.scrollTop - launchAt.scrollTop) < 400 && gone.scrollTop > 500, `${engine.name()}: near where they were once that message is gone (${JSON.stringify(gone)})`);
+    console.log(`${engine.name()}: ${launchAt.msg} deleted: ${launchAt.left}px from the end -> ${gone.left}px`);
+    // By the distance to the end: older messages drawn above meanwhile change scrollTop, not what is in view.
+    assert.ok(Math.abs(gone.left - launchAt.left) < 400 && gone.scrollTop > 500, `${engine.name()}: near where they were once that message is gone (${JSON.stringify(gone)})`);
 
     // Left at the end, a channel follows its end.
     await page.evaluate(() => { const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight; });

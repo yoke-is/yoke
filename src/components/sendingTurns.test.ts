@@ -24,6 +24,19 @@ it("shows a message on its way in the channel it was said in, and in no other", 
   expect(bubbles()).toEqual(["Try the blue one"]);
 });
 
+it("marks one on its way that names a line only the host sees", () => {
+  const sent = (id: string, text: string) => ({ type: "sent", id, at: 1, text, to: "p", label: "AD" });
+  chat.threads.set("p", [sent("01PRIVATE", "<!-- yoke:imessage {} -->\nCall mum"), sent("01OPEN", "Hello")] as never);
+  const marked = (text: string, context?: string) => {
+    chat.sending.set("p", [{ id: "01E", at: 2, text, context, channel: "general" }]);
+    return sendingTurns(p as never)[0].hasAttribute("data-host-only");
+  };
+  expect(marked("Done", '{"id":"01PRIVATE"}')).toBe(true);
+  expect(marked("Change msg-01PRIVATE")).toBe(true);
+  expect(marked("Done", '{"id":"01OPEN"}')).toBe(false);
+  chat.threads.delete("p");
+});
+
 it("draws what is attached as the thread does, never as raw paths or picture data", () => {
   const picture = "![shot.png](data:image/png;base64,iVBORw0KGgo=)";
   chat.sending.set("p", [{ id: "01C", at: 1, text: `Look at **this**\n\nAttached:\n- /tmp/yoke/shot.png\n\n${picture}`, channel: "general" }]);
@@ -39,4 +52,12 @@ it("draws what is attached as the thread does, never as raw paths or picture dat
   const [alone] = sendingTurns(p as never);
   expect(drawn(alone)).toBe("data:image/png;base64,iVBORw0KGgo=");
   expect(alone.querySelector(".bubble")?.textContent).not.toMatch(/base64|Attached:/);
+});
+
+it("offers Copy and Download on a picture on its way, and only Copy on an attached file, whose original waits for the thread's copy", () => {
+  const picture = (name: string) => `![${name}](data:image/png;base64,iVBORw0KGgo=)`;
+  chat.sending.set("p", [{ id: "01F", at: 1, text: `Look\n\n${picture("Pasted")}\n\nAttached:\n- /tmp/yoke/shot.png\n\n${picture("shot.png")}`, channel: "general" }]);
+  const [message] = sendingTurns(p as never);
+  const labels = (sel: string) => [...message.querySelectorAll(`${sel} button`)].map((b) => b.getAttribute("aria-label")).filter((l) => /picture/.test(l ?? ""));
+  expect([labels(".message-media"), labels(".attach-sent")]).toEqual([["Copy picture", "Download picture"], ["Copy picture"]]);
 });

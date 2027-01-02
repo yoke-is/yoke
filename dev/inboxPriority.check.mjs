@@ -1,5 +1,6 @@
 // Headless check that every Inbox row has a priority icon, rows sort P0 first, and the Inbox
-// filters by priority and by project.
+// filters by priority and by project. Projects that need you have no priority, so a priority filter
+// leaves them shown.
 //   python3 scripts/check-ui.py -- node dev/inboxPriority.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -30,10 +31,15 @@ try {
     console.log(`${width}: tasks that need you ${codes.join(' ')}`);
     assert.deepEqual(codes.map(rank), [...codes.map(rank)].sort((a, b) => a - b), 'sorted P0 first');
     const top = codes[0];
+    assert.ok(codes.some((c) => c !== top), 'the filter has a task to hide');
+    const projects = page.locator(".inbox section[aria-label='Projects that need you'] .inbox-item");
+    const needing = await projects.allTextContents();
+    assert.ok(needing.length, 'the mock has a project that needs you');
     await page.locator('.inbox-filter-chip', { hasText: top === 'P–' ? 'None' : top }).click();
     await page.waitForTimeout(200);
-    const only = await page.locator('.inbox .inbox-item .inbox-prio').allTextContents();
+    const only = await page.locator(".inbox section:not([aria-label='Projects that need you']) .inbox-item .inbox-prio").allTextContents();
     assert.ok(only.length && only.every((c) => c === top), `only ${top} rows: ${only}`);
+    assert.deepEqual(await projects.allTextContents(), needing, 'a priority filter hides no project that needs you');
     await page.screenshot({ path: `${out}/${width}-2-filtered-${top}${tag}.png`, fullPage: true });
     await page.locator('.inbox-filter-chip', { hasText: top === 'P–' ? 'None' : top }).click();
     const options = await page.locator('.inbox-filter-project option').allTextContents();
