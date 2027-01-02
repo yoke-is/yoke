@@ -1,6 +1,6 @@
 {
   "version": "0.1.59",
-  "source": "2446837c0f0d57d1068e51ac3007f58ba52eaccd",
+  "source": "441c2f8af4f1b5a9a226e244f137ce3823bf6b9a",
   "images": [
     {
       "id": "instant-replies",
@@ -43,8 +43,8 @@
       "steps": [
         {
           "text": "Open More on a message, then Move to channel.",
-          "x": 65.8,
-          "y": 30.9
+          "x": 71,
+          "y": 23.7
         },
         {
           "text": "Pick the channel. The replies go along.",
