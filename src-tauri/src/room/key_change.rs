@@ -13,7 +13,7 @@
 
 use super::{EpochKey, Frame, HostRoom, Member, Members, RoomRole, SecretLink};
 use crate::device::epochs::{Announcement, KeyRow};
-use crate::device::numbers::{Halt, RoomNumbers};
+use crate::device::numbers::{RoomNumbers, KEYCHAIN_NOT_SAVED};
 use crate::device::{Countersign, DeviceKey, DevicePublic, HostChains, Vault};
 use crate::seal::RoomKey;
 use serde::{Deserialize, Serialize};
@@ -97,11 +97,15 @@ pub struct KeyState {
     /// might have been out, by member and device id: until a change reaches them, it isn't complete
     /// for them.
     pub missed: Vec<(String, String)>,
-    /// Admitted members with no device the host trusts: they can't read the room after a key
-    /// change until they confirm one.
+    /// Admitted members with no device the host trusts, by id: they can't read the room after a
+    /// key change until they confirm one.
     pub without_device: Vec<String>,
     /// Why the host can't act in this room, when it can't (chunk 1a's messages).
     pub halt: Option<&'static str>,
+    /// Stop sharing is all `halt` leaves.
+    pub stop_only: bool,
+    /// The Keychain missed a change that went ahead; it is written again every minute.
+    pub keychain: Option<&'static str>,
 }
 
 impl HostRoom {
@@ -152,7 +156,9 @@ impl HostRoom {
                 .or_else(|| self.key_failed.clone()),
             missed: self.missed(),
             without_device: self.without_device(),
-            halt: self.halt.as_ref().map(Halt::message),
+            halt: self.halted(),
+            stop_only: self.out_of_step(),
+            keychain: self.keychain_behind().then_some(KEYCHAIN_NOT_SAVED),
         }
     }
 
@@ -165,7 +171,7 @@ impl HostRoom {
         all
     }
 
-    /// The names of admitted members with no device the host trusts in this room.
+    /// The ids of admitted members with no device the host trusts in this room.
     pub fn without_device(&self) -> Vec<String> {
         let trusted: Vec<String> = self
             .room
@@ -178,7 +184,7 @@ impl HostRoom {
             .iter()
             .filter(|m| m.admitted && !self.room.revoked.contains(&m.id))
             .filter(|m| !trusted.contains(&m.id))
-            .map(|m| m.name.clone())
+            .map(|m| m.id.clone())
             .collect()
     }
 
@@ -290,7 +296,7 @@ impl HostRoom {
         }
     }
 
-    /// What the relay loop calls every minute: go on with a key change only when one is due
+    /// What the relay loop calls every minute (`tend_key`): go on with a key change only when one is due
     /// (under way, at migration, after a Remove or a domain's take-out, or a replaced link not yet
     /// retired).
     pub fn retry_key_change(&mut self, members: &dyn Members) -> Result<(), String> {
@@ -705,4 +711,4 @@ const MISSING_FOR: u64 = 60;
 const ROWS_PER_WRITE: usize = 100;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

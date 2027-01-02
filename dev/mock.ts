@@ -151,6 +151,8 @@
 //                       whose Unpair fails because the node isn't running: Sign out and Remove this Mac ask first
 //   members=N           the first room is open with N admitted people and one waiting; the app
 //                       bar's member circles, room reads and the Share dialog also need relay=up
+//   roomkey=STATE       with members: the first project's key is changing, failed, devices (changed, with
+//                       two people yet to confirm one), keychain (unsaved), locked or outofstep
 //   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
 //   memory=sessions     agents' terminal sessions can't be kept on this Mac
 //   memory=off          as an Owner guest: the host hasn't turned on Memory for the project
@@ -556,6 +558,18 @@ if (params.has("members") && params.has("requests"))
     { member: "user_lena", name: "Lena Fischer", email: "lena@example.com", photo: params.has("photos") ? "https://img.clerk.com/mock-4" : null, status: "open", item: { kind: "task", id: "yoke-7k2.4" } },
     { member: "user_omar", name: "Omar Haddad", email: "omar@example.com", photo: null, status: "invited", item: { kind: "epic", id: "yoke-7k2" } },
   ];
+if (params.has("members") && params.has("roomkey")) {
+  const at = params.get("roomkey");
+  (rooms.get("01SEEDLOCAL") as { key?: unknown }).key = {
+    changing: at === "changing" || at === "failed",
+    failed: at === "failed" ? "Yoke's server didn't answer." : null,
+    missed: at === "devices" ? [["m2", "d1"]] : [],
+    without_device: at === "devices" ? ["m0", "m1"] : [],
+    halt: at === "locked" ? "Unlock your Keychain to keep sharing this project" : at === "outofstep" ? "This project's sharing record is older than this Mac's. Stop sharing, then share it again." : null,
+    stop_only: at === "outofstep",
+    keychain: at === "keychain" ? "Couldn't save this change to the Keychain" : null,
+  };
+}
 // `__adminBrings("finch")`: an Admin let in to the selected project adds an agent from their own Mac.
 (window as unknown as { __adminBrings: (project: string, name: string) => void }).__adminBrings = (project, name) => {
   const p = load().find((x) => x.name === project)!;
@@ -3779,7 +3793,8 @@ mockIPC(async (cmd, args) => {
     case "room_act": {
       if (a.act === "close") rooms.delete(a.id);
       // Admit lets a waiting member in; Remove takes them out.
-      const r = rooms.get(a.id) as { members: { id: string; admitted: boolean }[] } | undefined;
+      const r = rooms.get(a.id) as { members: { id: string; admitted: boolean }[]; key?: object } | undefined;
+      if (r?.key && a.act === "retry_key") r.key = { ...r.key, changing: false, failed: null, keychain: null };
       if (r && a.act === "admit") r.members = r.members.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));
       if (r && a.act === "revoke") r.members = r.members.filter((m) => m.id !== a.member);
       // Approve and Deny answer a held request, which then stops waiting.
