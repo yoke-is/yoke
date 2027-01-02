@@ -1,6 +1,7 @@
 import { embeddedPicture } from "../attachLogic";
-import { focusKeyed } from "../dom";
-import { closesCodeFence, codeFenceMarker } from "../markdown";
+import { focusKeyed, h } from "../dom";
+import { closesCodeFence, codeFenceMarker, parseMarkdown } from "../markdown";
+import { stripMarkers } from "../thread";
 import { messageImage } from "./messageImage";
 
 /** The words of a message waiting for the host's Approve as its sender wrote them, with each
@@ -35,4 +36,15 @@ export function heldWords(text: string, project: string, scope: string): (string
   if (!pictures) return [text];
   flush();
   return out;
+}
+
+/** The pictures the chat draws in a message, small and side by side, for a place that shows only
+ *  some of its words; null for none. `scope` is as in {@link heldWords}. */
+export function messagePictures(text: string, project: string, scope: string): HTMLElement | null {
+  const drawn = parseMarkdown(stripMarkers(text)).flatMap((b) => (b.kind === "image" ? [b] : [])).map((b, i) => {
+    const media = messageImage(b.src, b.alt, project, undefined, i + 1);
+    focusKeyed(media.querySelector("button")!, `picture:${scope}:${i}`);
+    return media;
+  });
+  return drawn.length ? h("div", { class: "inbox-pictures" }, ...drawn) : null;
 }

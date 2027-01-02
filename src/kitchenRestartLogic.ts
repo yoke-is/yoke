@@ -28,17 +28,18 @@ export const RESTART_FAILED = "Yoke couldn't start this project's agents again."
 export const NOT_RUNNING = "This project's agents aren't running.";
 /** Why there is no button to start them, where that Mac's Kitchen has no `resume-only`: `kitchen open
  *  --resume` can replace a saved agent with a new one. */
-export const NO_SAFE_RESTART = "This version of Yoke can't restart them safely yet. File a ticket for help bringing them back.";
+export const NO_SAFE_RESTART = "Their Mac can't restart them safely from here yet. File a ticket for help bringing them back.";
 
 /** Where asking that Mac failed; it is asked again. */
 export const START_UNCHECKED = "Yoke couldn't check whether it can start them. It will check again in a few seconds.";
 
 export const VERSION_MISMATCH = "Yoke can't work with this project's agents yet.";
 /** What to do about agents from a `newer` Kitchen than `mac`'s, or an older one. It never says to update
- *  Yoke: nothing tells Yoke whether a newer release could use them. */
+ *  Yoke: nothing tells Yoke whether a newer release could use them. A newer Kitchen's agents may be saved
+ *  or still running, so the words hold for both. */
 export const versionSays = (newer: boolean, mac: string): string => newer
-  ? `A newer version of the software that runs these agents saved them last, and Yoke can't use that version on ${mac} yet. File a ticket for help bringing them back.`
-  : `These agents are still running, on an older version of the software than ${mac} has now. Once they've finished what they're doing, restart ${mac}, then start them again from Yoke.`;
+  ? `These agents use a newer version of the software that runs them, and Yoke can't work with that version on ${mac} yet. File a ticket for help.`
+  : `These agents are still running, on an older version of the software than ${mac} has now. Restarting ${mac} ends every agent running on it, in any project, and Yoke can't show whether these have finished what they're doing. When you're ready, restart ${mac}, then start them again from Yoke.`;
 
 /** The same, for another Mac's agents as a project's panel lists them. */
 export const macRestartSays = (r: Restart, host: string): string =>

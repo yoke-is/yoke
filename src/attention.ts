@@ -7,12 +7,13 @@ import { speaksToAgent, type AgentNames } from "./addressedLogic";
 import { conciergeName } from "./agentLogic";
 import { GENERAL } from "./channelsLogic";
 import { toast } from "./components/toast";
+import { readImageLine } from "./markdown";
 import { mentionsAny } from "./peopleMentionLogic";
 import type { Project } from "./logic";
 import { drawnPlaces } from "./thread";
 import { readingMarker } from "./readingLogic";
 import { readOnce } from "./readOnce";
-import { asksPerson, authorName, eventAsks, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent } from "./thread";
+import { asksPerson, authorName, eventAsks, eventKey, goneFrom, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent } from "./thread";
 
 export interface Item {
   key: string;
@@ -50,7 +51,8 @@ const asksUnmarked = (text: string) =>
 /** Another person's message, what the Concierge posted unasked when it needs the viewer or
  *  @-mentions them (its routine updates only show in the chat), and each answer to one of the
  *  viewer's own (not progress notes, not room conversation). `me`: the handles that mention the
- *  viewer. `known`: the names that tell a question for another agent, marked `forAgent`. */
+ *  viewer. `known`: the names that tell a question for another agent, marked `forAgent`.
+ *  Nothing deleted is one. */
 export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concierge", me: readonly string[] = [], known: AgentNames = NO_AGENTS): Item[] {
   const { talk } = talkIn(events);
   const quiet = (e: ChatEvent) => ["reply", "posted", "agent_chat"].includes(e.type) && "text" in e && readOnce(e, e.text, "quiet", isQuiet);
@@ -85,7 +87,9 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
   const out: Item[] = all
     .filter((t) => !isMine(t, viewer) && (!t.posted || (t.replies[0] && (readPart(t.replies[0], "forPerson", asks) || readPart(t.replies[0], names, namesMe)))))
     .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "", ...mention(!!t.replies[0] && readPart(t.replies[0], names, namesMe), spot(t.replies[0]?.key ?? "", `${t.id}#0`)), ...(t.replies[0] && !readPart(t.replies[0], names, namesMe) && readPart(t.replies[0], forAgent, asksAgent) ? { forAgent: true as const } : {}) } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text, ...mention(readPart(t, names, namesMe), t.id) }));
+  const gone = goneFrom(events);
   for (const e of events) {
+    if (gone(e)) continue;
     if (e.type === "agent_chat" && (asksPerson(e) || isUrgent(e.text))) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text, ...(asksPerson(e) ? { message: e.id } : {}) });
     const t = byId.get(e.id);
     if (!t || t.posted) continue;
@@ -113,14 +117,23 @@ export const speaksToPerson = (text: string, mentionsThem: () => boolean) =>
 /** The "re: <id>" a message about a task opens with, when its words start on the very next line. */
 export const REF_LINE = /^(?:@\S+ )?re: [^\s-]+-\S+(?: re: [^\s-]+-\S+)*\n(?=.*\S)/;
 
-/** A message's first line or heading, as plain text short enough for a banner. */
+/** What a question left with no words of its own says it needs. */
+export const NEEDS_ANSWER = "Needs an answer from you.";
+
+const unprefixed = (line: string) => line.replace(/^\s*(?:(?:#+|[-*>]|\d+[.)])\s+)+/, "");
+/** Whether a line of a message is a picture's code, which is never words to read. */
+export const isPictureLine = (line: string) => readImageLine(unprefixed(line)) !== null;
+
+/** A message's first line or heading, as plain text short enough for a banner. One that is only
+ *  pictures is named by its first. */
 export function firstLine(text: string, max = 140): string {
+  const lines = stripMarkers(text).replace(REF_LINE, "").split("\n").map(unprefixed);
+  const picture = lines.map(readImageLine).find((p) => p);
   const line =
-    stripMarkers(text)
-      .replace(REF_LINE, "")
-      .split("\n")
-      .map((l) => l.replace(/^\s*(?:(?:#+|[-*>]|\d+[.)])\s+)+/, "").replace(/[*_`]/g, "").trim())
-      .find((l) => l && !l.startsWith("<!--")) ?? "";
+    lines
+      .filter((l) => !readImageLine(l))
+      .map((l) => l.replace(/[*_`]/g, "").trim())
+      .find((l) => l && !l.startsWith("<!--")) ?? (picture ? ("alt" in picture && picture.alt ? `Picture: ${picture.alt}` : "Picture") : "");
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
 }
 
@@ -154,6 +167,10 @@ export class Attention {
       this.seen.set(thread, new Set(items.map((i) => i.key)));
       return null;
     }
+    // One deleted since has nothing left to read.
+    const unread = this.unread.get(thread) ?? new Map<string, Item>();
+    const here = new Set(items.map((i) => i.key));
+    for (const key of unread.keys()) if (!here.has(key)) unread.delete(key);
     const fresh: Item[] = [];
     for (const i of items) {
       if (seen.has(i.key)) continue;
@@ -168,7 +185,6 @@ export class Attention {
       if (!shown) fresh.push(i);
     }
     if (!fresh.length) return null;
-    const unread = this.unread.get(thread) ?? new Map<string, Item>();
     for (const i of fresh) unread.set(i.key, i);
     this.unread.set(thread, unread);
     const mentions = fresh.filter((i) => i.mentionsYou);
@@ -187,7 +203,7 @@ export class Attention {
     this.bannerAt.set(thread, o.now);
     const last = ask ?? fresh[fresh.length - 1];
     const more = fresh.length > 1 ? ` (+${fresh.length - 1} more)` : "";
-    return { thread, title: `${last.who}${more}`, body: firstLine(last.text), ...(last.message ? { message: last.message } : {}) };
+    return { thread, title: `${last.who}${more}`, body: firstLine(last.text) || (ask ? NEEDS_ANSWER : ""), ...(last.message ? { message: last.message } : {}) };
   }
 
   /** The thread was looked at: what is new in it is read, but for a mention `onScreen` says
@@ -378,10 +394,7 @@ export function saidNews(): string | null {
 
 function say(line: string) {
   said = line;
-  showNotice(line);
-  // The Board keeps that line in sight, unless a narrow window has another pane over it. A long
-  // chat has it far above what's on screen, and the other pages don't have it.
-  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(line, { lines: true, plain: true });
+  showNotice(line, true);
 }
 
 /** Yoke is in front again: say what only a banner told meanwhile, each once, one under another. */

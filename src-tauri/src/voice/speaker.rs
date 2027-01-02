@@ -53,34 +53,36 @@ pub const MIN_JUDGE_SAMPLES: usize = SAMPLE_RATE as usize;
 /// Scored at most this much of a segment (its end), which bounds the work on a long segment.
 const MAX_JUDGE_SAMPLES: usize = SAMPLE_RATE as usize * 6;
 
-/// The lowest cosine allowed between a window of an enrollment recording (2 s or more) and the
-/// rest of it. Below it, the recording holds more than one voice (or mostly noise), and its mean
-/// would match neither. On sherpa-onnx's sample speakers, single clips scored 0.51 or more and
-/// two speakers' clips together 0.43 or less. A voice change inside one 6 s window blends into
-/// it and usually isn't caught.
-pub const MIN_WINDOW_AGREEMENT: f32 = 0.45;
+/// The lowest cosine allowed between two stretches of an enrollment recording. Below it, the
+/// recording holds more than one voice (or mostly noise), and its mean would match neither.
+/// LibriSpeech dev-clean-2 chose it. On the 40 other speakers of test-clean, with and without
+/// simulated room echo and noise, it refused 86 of 913 recordings of one voice, and 1,474 of
+/// 1,603 in which another voice spoke for 3 s. Comparing whole 6 s windows, which blend a short
+/// second voice into the owner's, refused 119 and 1,082.
+const MIN_AGREEMENT: f32 = 0.25;
 
-/// Windows shorter than this are too noisy to call out as another voice.
-const MIN_AGREEMENT_SAMPLES: usize = SAMPLE_RATE as usize * 2;
+/// The seconds in a stretch; one starts each second.
+const AGREEMENT_SECONDS: usize = 3;
 
 const CANT_MAKE: &str = "Yoke couldn't make a voiceprint from that recording. Try again.";
 
-/// The lowest cosine between a window and the rest of the recording (the weighted sum of the
-/// other windows): a second voice shows as a window unlike the others. Windows of 2 s or more
-/// are checked, or every window when none is that long. None when there is only one window.
-fn least_agreement(embeddings: &[(Vec<f32>, f32)]) -> Option<f32> {
-    let long = |n: f32| n as usize >= MIN_AGREEMENT_SAMPLES;
-    let any_long = embeddings.iter().any(|(_, n)| long(*n));
-    let dim = embeddings.first()?.0.len();
-    (0..embeddings.len())
-        .filter(|&i| !any_long || long(embeddings[i].1))
-        .filter_map(|i| {
-            // Summed from the others, not `sum - this`, so no rounding residue is left to judge.
-            let others = embeddings.iter().enumerate().filter(|&(j, _)| j != i);
-            let rest = weighted_sum(others.map(|(_, w)| w), dim);
-            usable(&rest).then(|| cosine(&embeddings[i].0, &rest))
-        })
-        .reduce(f32::min)
+/// The lowest cosine between two stretches of `speech` that don't overlap: a second voice shows as
+/// a stretch unlike another. None when it is too short to hold two.
+fn least_agreement(speech: &[f32], embed: impl Fn(&[f32]) -> Option<Vec<f32>>) -> Option<f32> {
+    let second = SAMPLE_RATE as usize;
+    let stretches: Vec<Option<Vec<f32>>> = speech
+        .windows(AGREEMENT_SECONDS * second)
+        .step_by(second)
+        .map(|w| embed(w).filter(|e| usable(e)))
+        .collect();
+    let mut least = None;
+    for (i, a) in stretches.iter().enumerate() {
+        for b in stretches.iter().skip(i + AGREEMENT_SECONDS).flatten() {
+            let Some(a) = a else { continue };
+            least = Some(cosine(a, b).min(least.unwrap_or(1.0)));
+        }
+    }
+    least
 }
 
 /// The unit embeddings of an enrollment's windows, each with its length in samples; windows that
@@ -282,13 +284,14 @@ pub fn voiceprint_from(
             ENROLL_SPEECH_SAMPLES / SAMPLE_RATE as usize
         ));
     }
+    let joined = windows.concat();
     // Each window weighs by its length: a short tail says less.
-    let embeddings = window_embeddings(windows, embed);
+    let embeddings = window_embeddings(windows, &embed);
     let weight: f32 = embeddings.iter().map(|(_, n)| n).sum();
     if (weight as usize) < ENROLL_SPEECH_SAMPLES {
         return Err(CANT_MAKE.into());
     }
-    if least_agreement(&embeddings).is_some_and(|a| a < MIN_WINDOW_AGREEMENT) {
+    if least_agreement(&joined, embed).is_some_and(|a| a < MIN_AGREEMENT) {
         return Err(
             "That recording didn't sound like one voice throughout. Record again where only you are talking."
                 .into(),
@@ -493,10 +496,8 @@ mod tests {
             .unwrap_err()
             .contains("one voice"));
         // Just under and just over the bar.
-        let under = MIN_WINDOW_AGREEMENT - 0.01;
-        let over = MIN_WINDOW_AGREEMENT + 0.01;
-        assert!(voiceprint_from(&segs, with(1.0, under), 0).is_err());
-        assert!(voiceprint_from(&segs, with(1.0, over), 0).is_ok());
+        assert!(voiceprint_from(&segs, with(1.0, 0.24), 0).is_err());
+        assert!(voiceprint_from(&segs, with(1.0, 0.26), 0).is_ok());
     }
 
     #[test]
@@ -507,17 +508,17 @@ mod tests {
             windows.iter().map(|w| w.len()).collect::<Vec<_>>(),
             vec![MAX_JUDGE_SAMPLES, MAX_JUDGE_SAMPLES]
         );
-        let calls = std::cell::Cell::new(0);
+        let calls = std::cell::RefCell::new(Vec::new());
         voiceprint_from(
             &[long],
-            |_| {
-                calls.set(calls.get() + 1);
+            |w| {
+                calls.borrow_mut().push(w.len());
                 Some(vec![1.0, 0.0])
             },
             0,
         )
         .unwrap();
-        assert_eq!(calls.get(), 2);
+        assert_eq!(calls.borrow()[..2], [MAX_JUDGE_SAMPLES; 2]);
     }
 
     #[test]
@@ -609,28 +610,27 @@ mod tests {
     }
 
     #[test]
-    fn each_long_window_is_checked_against_the_rest_and_short_ones_cannot_veto() {
-        let w = |c: f32, secs: f32| (at(c), secs * SAMPLE_RATE as f32);
-        // Three 6 s windows, one another voice: refused.
-        assert!(
-            least_agreement(&[w(1.0, 6.0), w(0.95, 6.0), w(0.2, 6.0)]).unwrap()
-                < MIN_WINDOW_AGREEMENT
-        );
-        // The same odd voice in a 1.5 s tail among long windows isn't judged on its own.
-        assert!(
-            least_agreement(&[w(1.0, 6.0), w(0.95, 6.0), w(0.2, 1.5)]).unwrap()
-                >= MIN_WINDOW_AGREEMENT
-        );
-        // All windows short: every one is checked, so the odd one is caught.
-        let short: Vec<_> = [1.0, 0.95, 0.97, 0.99, 1.0, 0.2]
-            .iter()
-            .map(|c| w(*c, 1.5))
-            .collect();
-        assert!(least_agreement(&short).unwrap() < MIN_WINDOW_AGREEMENT);
-        // Two windows: each is the other's rest.
-        assert!((least_agreement(&[w(1.0, 6.0), w(0.3, 6.0)]).unwrap() - 0.3).abs() < 1e-5);
-        // One window has nothing to be compared with.
-        assert_eq!(least_agreement(&[w(1.0, 6.0)]), None);
+    fn a_three_second_second_voice_is_refused_wherever_it_falls() {
+        // Embeds as the mix of the two voices heard: 1.0 samples are one voice, 0.0 another.
+        let mix = |w: &[f32]| {
+            let a = w.iter().sum::<f32>() / w.len() as f32;
+            Some(vec![a + 0.2 * (1.0 - a), 0.98 * (1.0 - a)])
+        };
+        let second = SAMPLE_RATE as usize;
+        for start in 0..=9 {
+            let mut speech = vec![1.0; 12 * second];
+            speech[start * second..(start + 3) * second].fill(0.0);
+            // As one segment, and as phrases a pause apart.
+            for cut in [12 * second, 2 * second] {
+                let segs: Vec<Vec<f32>> = speech.chunks(cut).map(<[f32]>::to_vec).collect();
+                let got = voiceprint_from(&segs, mix, 0);
+                assert!(got.is_err_and(|e| e.contains("one voice")), "at {start} s");
+            }
+        }
+        assert!(voiceprint_from(&[vec![1.0; 12 * second]], mix, 0).is_ok());
+        // Two stretches that overlap share speech, so they aren't compared.
+        assert_eq!(least_agreement(&vec![1.0; 6 * second - 1], mix), None);
+        assert_eq!(least_agreement(&vec![1.0; 6 * second], mix), Some(1.0));
     }
 
     #[test]
@@ -727,11 +727,10 @@ mod tests {
             }
         }
         // Enrollment is one recording: a clip with enough speech makes a print, and two speakers'
-        // clips together are refused. A segment that changes speaker midway blends inside one
-        // window and is not caught; that is counted and printed, not asserted.
-        let agreement = |segs: &[Vec<f32>]| {
-            least_agreement(&window_embeddings(enroll_windows(segs), |w| ex.embed(w)))
-        };
+        // clips together are refused. A segment that changes speaker midway isn't always caught;
+        // that is counted and printed, not asserted.
+        let agreement =
+            |segs: &[Vec<f32>]| least_agreement(&enroll_windows(segs).concat(), |w| ex.embed(w));
         let enough = |c: &[Vec<f32>]| {
             enroll_windows(c).iter().map(|w| w.len()).sum::<usize>() >= ENROLL_SPEECH_SAMPLES
         };
@@ -740,7 +739,7 @@ mod tests {
         let (mut spliced_in, mut splices) = (0, 0);
         for (i, a) in items.iter().enumerate() {
             let alone = vec![a.3.clone()];
-            // The same clip as short phrases: every 1.5 s window is checked, none may veto.
+            // The same clip as short phrases.
             let phrases: Vec<Vec<f32>> =
                 a.3.chunks(SAMPLE_RATE as usize * 3 / 2)
                     .map(<[f32]>::to_vec)
