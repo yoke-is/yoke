@@ -338,7 +338,7 @@ it("keeps the names of those let in before the project moved here, so a stream h
   expect(c.got.filter((m) => m.type === "event").map((m) => m.seq)).toEqual(events.map((e: Msg) => e.seq));
   const host = { id: p.host.user, name: "Hollis Quent" };
   const said = await runInDurableObject(p.stub, (_, state) =>
-    new StreamView(new ProjectLog(state.storage, {}, host.id, () => {}), "s1")
+    new StreamView(new ProjectLog(state.storage, {}, () => host.id, () => {}), "s1")
       .messages({ level: "full", host, members: [host, { id: lee.user, name: "Robin Birch" }], project: "Launch" }, "general", Number.MAX_SAFE_INTEGER).messages.at(-1)!.data.text);
   expect(said).toBe("\uE000n12\uE001 ships today");
 });
@@ -371,7 +371,7 @@ it("names those let in to a project an older relay moved here, once, so a stream
   expect(await said()).toEqual([[lee.user, { role: "viewer", name: "Lee Alder" }], [lee.user, { role: "viewer", name: "Robin Birch" }]]);
   const host = { id: p.host.user, name: "Hollis Quent" };
   const shown = await runInDurableObject(p.stub, (_, state) =>
-    new StreamView(new ProjectLog(state.storage, {}, host.id, () => {}), "s1")
+    new StreamView(new ProjectLog(state.storage, {}, () => host.id, () => {}), "s1")
       .messages({ level: "full", host, members: [host, { id: lee.user, name: "Robin Birch" }], project: "Launch" }, "general", Number.MAX_SAFE_INTEGER).messages.at(-1)!.data.text);
   expect(shown).toBe("\uE000n12\uE001 ships today");
 });

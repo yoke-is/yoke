@@ -17,7 +17,7 @@ let n = 0;
 const rid = () => `req${String(++n).padStart(16, "0")}`;
 
 function withLog<T>(run: (log: ProjectLog) => T | Promise<T>): Promise<T> {
-  return runInDurableObject(env.CREDITS.get(env.CREDITS.newUniqueId()), (_, state) => run(new ProjectLog(state.storage, {}, HOST, () => {})));
+  return runInDurableObject(env.CREDITS.get(env.CREDITS.newUniqueId()), (_, state) => run(new ProjectLog(state.storage, {}, () => HOST, () => {})));
 }
 
 const say = (log: ProjectLog, text: string) => log.post({ user: HOST }, rid(), { text }, () => true);

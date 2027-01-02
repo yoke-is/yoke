@@ -66,8 +66,9 @@ export class VideoLinks {
     ).toArray()[0];
   }
 
-  /** Makes link `id`, ready for its chunks, unless the id was ever used or the person's quota is full. */
-  async create(id: string, visibility: "anyone" | "members", sealed: string, bytes: number): Promise<"created" | "used" | "full" | "day" | "ended"> {
+  /** Makes link `id`, ready for its chunks, unless the id was ever used or the person's quota is full.
+   *  `still`, here and in `put`: whether whoever asked may still change these links, asked after each wait. */
+  async create(id: string, visibility: "anyone" | "members", sealed: string, bytes: number, still: () => boolean): Promise<"created" | "used" | "full" | "day" | "ended"> {
     const made = this.sql.exec(
       "INSERT OR IGNORE INTO video_links (id, state, touched, visibility, sealed, bytes, have) VALUES (?, 'claiming', ?, ?, ?, ?, ?)",
       id, Date.now(), visibility, sealed, bytes, "0".repeat(chunkCount(bytes)),
@@ -85,6 +86,12 @@ export class VideoLinks {
       this.sql.exec("DELETE FROM video_links WHERE id = ?", id);
       return claimed;
     }
+    if (!still()) {
+      // Given back first: if that fails, the row still says what was claimed.
+      await directory.releaseVideo(this.room, id);
+      if (this.open()) this.sql.exec("DELETE FROM video_links WHERE id = ? AND state = 'claiming'", id);
+      return "ended";
+    }
     this.sql.exec("UPDATE video_links SET state = 'uploading', touched = ? WHERE id = ?", Date.now(), id);
     return "created";
   }
@@ -96,7 +103,7 @@ export class VideoLinks {
   }
 
   /** Keeps chunk `n`; the last one missing makes the link live. False when the link isn't taking any. */
-  async put(id: string, n: number, sealed: Uint8Array): Promise<boolean> {
+  async put(id: string, n: number, sealed: Uint8Array, still: () => boolean): Promise<boolean> {
     const landing = this.bucket!.put(this.key(id, n), sealed);
     const others = this.landing.get(id) ?? new Set();
     this.landing.set(id, others.add(landing));
@@ -106,6 +113,8 @@ export class VideoLinks {
       others.delete(landing);
       if (!others.size) this.landing.delete(id);
     }
+    // Not written down, it still goes with the link: `sweep` deletes every chunk the link could have.
+    if (!still()) return false;
     const { state } = this.get(id) ?? {};
     // Live already when the same chunk, sent twice, was the last one: it is here all the same.
     if (state !== "uploading") return state === "live";

@@ -193,8 +193,8 @@ export class ProjectLog {
   private fresh: Event[] = [];
   private work: Leases;
 
-  /** `host` is the project's creator, who reads every channel. */
-  constructor(private storage: DurableObjectStorage, private env: LogEnv, private host: string, private publish: (event: Event) => void) {
+  /** `owner` says who the project's Owner is now, who reads every channel. */
+  constructor(private storage: DurableObjectStorage, private env: LogEnv, private owner: () => string, private publish: (event: Event) => void) {
     this.sql = storage.sql;
     this.sql.exec(LOG_SCHEMA);
     this.work = new Leases(storage, env, (by, kind, task, data) => this.leased(by, kind, task, data));
@@ -213,6 +213,11 @@ export class ProjectLog {
         this.sql.exec("UPDATE requests SET taken = ? WHERE state = 'taken'", Date.now());
       });
     }
+  }
+
+  /** The project's Owner, asked at each use: the log outlives a change of Owner. */
+  private get host(): string {
+    return this.owner();
   }
 
   /** 16 random bytes of this log's own under `name`, made the first time they are asked for and kept
