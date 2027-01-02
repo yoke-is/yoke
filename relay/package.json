@@ -47,6 +47,7 @@
     "esbuild@0.28.2": true
   },
   "dependencies": {
-    "jose": "^6.3.1"
+    "jose": "^6.3.1",
+    "stripe": "23.4.0"
   }
 }

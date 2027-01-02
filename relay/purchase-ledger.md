@@ -131,7 +131,7 @@ A changed balance or order revision returns `stale_resolution`, requiring a new
 preview. Exact retry returns the immutable receipt, independent of later balance;
 changed reuse conflicts. Resolution stores its plan, operator and receipt in the
 same transaction as the journal adjustment and hold clear. `purchaseResolution(id)`
-returns `{facts,receipt}`, or null when absent. Clearing one hold leaves all others.
+returns `{order,facts,receipt}`, or null when absent. `order` is the stored order ID, so operator receipt replays can be checked against the selected order. Clearing one hold leaves all others.
 For an automatic full refund, the preview explicitly names any credited units left
 unreversed after this adjustment; the operator must acknowledge that exact number.
 Resolving it also finalizes the refund receipt so retries cannot debit later funds.
@@ -156,3 +156,15 @@ Failures use exactly `{"ok":false,"error":"operation_conflict"}` with one of:
 bounded retryable `billing_unavailable`, never raw storage/payment data. The server
 must not acknowledge a grant/reversal as completed on an error. IDs and text are
 bounded ASCII tokens; issuer is an HTTPS origin; only test Sessions and USD work.
+
+
+## Test-only server adapter additions
+
+`tax_behavior` also accepts `unspecified` for the existing pinned test Prices.
+`purchaseOrder` includes `created_at` (epoch milliseconds) so an unresolved create
+cannot outlive Stripe’s idempotency retention and charge again. New grant operation
+IDs use the PaymentIntent; old immutable receipts still replay unchanged.
+`reversePurchase.refund` accepts `loss_pi_…` for an aggregate signed-event revocation
+identity, shared by a full refund and dispute of that PaymentIntent. It is not a
+Stripe Refund ID. The existing atomic ban, reversal, reservation settlement,
+shortfall hold and operator receipt semantics are unchanged.

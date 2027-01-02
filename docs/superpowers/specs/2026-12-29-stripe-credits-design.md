@@ -61,6 +61,18 @@ who may settle an agent's ask. None replaces this work. Reuse #3272's error when
 it lands, keep purchases on the app's actual relay and issuer, and leave Memory,
 project ownership and question resolution to their existing work.
 
+## Test-only execution decision (2027-01-02)
+
+The test-mode server proceeds without Charge reads. Grants are idempotent per
+PaymentIntent; signed `charge.refunded` and `charge.dispute.created` payloads
+revoke or hold the purchase. Known limit: a refund or dispute before the first
+grant is caught only when its own event arrives. Charge read access remains a
+live-mode prerequisite. The test Prices keep Stripe’s `unspecified` tax behavior
+as a known test-only limitation; Automatic Tax stays on. This supersedes the
+current-Charge-read and tax-default setup requirements below for test mode only.
+The task’s recorded operator decision authorizes this boundary. No live mode or
+deployment is enabled by it.
+
 ## Purchase flow and client contract
 
 All new routes below are proposed contracts, not existing endpoints. Account

@@ -2,7 +2,7 @@ import type { Entry } from "./credits";
 
 export interface PurchaseOrder {
   order: string; buyer: string; issuer: string; merchant: string; mode: "test";
-  catalog: string; pack: string; price: string; tax_behavior: "inclusive" | "exclusive";
+  catalog: string; pack: string; price: string; tax_behavior: "inclusive" | "exclusive" | "unspecified";
   amount_minor: number; currency: "usd"; credit_units: number;
 }
 export interface Purchase {
@@ -34,7 +34,7 @@ const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const TAG = /^[A-Za-z0-9_-]{1,64}$/;
 const SESSION = /^cs_test_[A-Za-z0-9]{1,160}$/;
 const INTENT = /^pi_[A-Za-z0-9]{1,160}$/;
-const REFUND = /^re_[A-Za-z0-9]{1,160}$/;
+const REFUND = /^(?:re_|loss_pi_)[A-Za-z0-9]{1,160}$/;
 const ORDER_FIELDS = ["order", "buyer", "issuer", "merchant", "mode", "catalog", "pack", "price", "tax_behavior", "amount_minor", "currency", "credit_units"];
 const PURCHASE_FIELDS = ["order", "session", "payment_intent", "mode", "catalog", "pack", "amount_minor", "currency", "credit_units"];
 const RESOLUTION_FIELDS = ["hold", "delta_units", "expected_balance_units", "expected_revision", "acknowledged_unreversed_units"];
@@ -96,7 +96,7 @@ export class PurchaseLedger {
     if (!fields(input, ORDER_FIELDS) || !matches(input.order, ULID) || !matches(input.buyer, /^user_[A-Za-z0-9_]{1,100}$/)
       || !issuer(input.issuer) || !matches(input.merchant, /^acct_[A-Za-z0-9]{1,80}$/) || input.mode !== "test"
       || !matches(input.catalog, TAG) || !matches(input.pack, TAG) || !matches(input.price, /^price_[A-Za-z0-9]{1,160}$/)
-      || !["inclusive", "exclusive"].includes(input.tax_behavior) || input.currency !== "usd"
+      || !["inclusive", "exclusive", "unspecified"].includes(input.tax_behavior) || input.currency !== "usd"
       || !integer(input.amount_minor, 1) || !integer(input.credit_units, 1)) return fail("invalid_purchase");
     const encoded = facts(input, ORDER_FIELDS), prior = this.row(input.order);
     if (prior) return prior.facts === encoded ? { ok: true as const, duplicate: true } : fail("operation_conflict");
@@ -110,7 +110,7 @@ export class PurchaseLedger {
     if (!row) return null;
     const holds = this.sql.exec<HoldRow>("SELECT hold_id, order_id, reason, active FROM purchase_holds WHERE order_id = ? AND active = 1 ORDER BY hold_id LIMIT 100", order).toArray();
     return { ...JSON.parse(row.facts) as PurchaseOrder, session: row.session, payment_intent: row.intent,
-      credited_units: row.credited, reversed_units: row.reversed, revision: row.revision, closed: this.closed(),
+      credited_units: row.credited, reversed_units: row.reversed, revision: row.revision, created_at: row.created, closed: this.closed(),
       state: holds.length ? "review" : row.full_refund ? "refunded" : row.grant_receipt ? "credited" : row.session ? "checkout" : "creating",
       holds: holds.map((h) => ({ hold: h.hold_id, reason: h.reason })) };
   }
@@ -157,7 +157,7 @@ export class PurchaseLedger {
     const balance = this.balance();
     if (!integer(refundable) || !integer(balance) || refundable > Number.MAX_SAFE_INTEGER - balance
       || input.credit_units > Number.MAX_SAFE_INTEGER - balance - refundable) return fail("unsafe_balance");
-    const operation = this.operation(row, "purchase", input.session);
+    const operation = this.operation(row, "purchase", input.payment_intent);
     if (this.sql.exec("SELECT 1 FROM entries WHERE operation = ?", operation).toArray().length) return fail("operation_conflict");
     this.bind(row, input.session, input.payment_intent);
     this.journal.append(operation, input.credit_units, balance + input.credit_units, "purchase");
@@ -265,7 +265,7 @@ export class PurchaseLedger {
 
   resolution(id: string) {
     if (!matches(id, ULID)) return null;
-    const row = this.sql.exec<{ facts: string; receipt: string }>("SELECT facts, receipt FROM purchase_resolutions WHERE resolution = ?", id).toArray()[0];
-    return row ? { facts: JSON.parse(row.facts) as PurchaseResolution, receipt: JSON.parse(row.receipt) as ResolutionReceipt } : null;
+    const row = this.sql.exec<{ order_id: string; facts: string; receipt: string }>("SELECT order_id, facts, receipt FROM purchase_resolutions WHERE resolution = ?", id).toArray()[0];
+    return row ? { order: row.order_id, facts: JSON.parse(row.facts) as PurchaseResolution, receipt: JSON.parse(row.receipt) as ResolutionReceipt } : null;
   }
 }

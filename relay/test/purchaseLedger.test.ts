@@ -68,10 +68,10 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("purchase journal", () => {
-  it("exposes no public purchase or credit-write route", async () => {
+  it("keeps test checkout disabled and exposes no public credit-write route", async () => {
     for (const path of ["/api/credits/checkout", "/api/stripe/webhook", "/api/credits/apply-purchase"]) {
       const response = await worker.fetch(new Request(`https://relay.test${path}`, { method: "POST", body: "{}" }), env);
-      expect(response.status).toBe(404);
+      expect(response.status).toBe(path === "/api/credits/apply-purchase" ? 404 : 503);
     }
     expect((await worker.fetch(new Request("https://relay.test/api/credits", { method: "POST", body: "{}" }), env)).status).toBe(405);
   });

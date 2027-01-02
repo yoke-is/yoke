@@ -542,7 +542,7 @@ export class CreditAccount extends DurableObject {
     this.ctx.waitUntil(marking);
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([marking, new Promise<void>((done) => { timer = setTimeout(done, SIGNUP_MARK_WAIT_MS); })]);
-    clearTimeout(timer ?? null);
+    if (timer !== undefined) clearTimeout(timer);
   }
 
   /** Whether the ledger started with a sign-up grant of more than nothing. */
