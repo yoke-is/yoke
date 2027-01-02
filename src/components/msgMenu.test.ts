@@ -81,3 +81,9 @@ it("keeps the channel list when the menu's toggle event comes after Move to chan
   menu.querySelector("summary")!.click();
   expect(channels()).toBe(0);
 });
+
+it("comes out different once Add to Library is no longer offered, so the chat replaces the row", () => {
+  const offered = () => msgMenu(() => "Text", undefined, () => {});
+  expect(offered().isEqualNode(offered())).toBe(true);
+  expect(offered().isEqualNode(msgMenu(() => "Text", undefined, null))).toBe(false);
+});
