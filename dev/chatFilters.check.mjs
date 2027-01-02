@@ -60,6 +60,8 @@ async function run(engine, width) {
     const row = (label) => menu.locator('.filter-row', { hasText: label });
     const words = page.locator('.chat-filtered');
     const count = page.locator('.filter-count');
+    // Asked of the page in one go: an element found first can be replaced by a redraw before it is asked.
+    const keyboardOn = (name) => page.waitForFunction((key) => document.activeElement?.dataset.focusKey === key, name ? `filter:chat:${name}` : 'filter:chat', { timeout: 3000 });
 
     await shows(roots, 'everything, unfiltered');
     assert.equal(await count.count(), 0);
@@ -69,7 +71,7 @@ async function run(engine, width) {
 
     await opener.click();
     await menu.waitFor();
-    assert.ok(await menu.locator('.filter-find').evaluate((el) => el === document.activeElement), 'the field has the keyboard');
+    await keyboardOn('find');
     assert.deepEqual(await menu.locator('.filter-row .filter-name').allTextContents(), ['Needs your answer', 'From', 'Unread', 'Includes me', 'Has a link', 'Pinned']);
     const edges = await menu.boundingBox();
     assert.ok(edges.x >= 0 && edges.x + edges.width <= width && edges.y + edges.height <= 860, `the menu is whole: ${JSON.stringify(edges)}`);
@@ -130,14 +132,16 @@ async function run(engine, width) {
     await menu.locator('.filter-find').fill('lin');
     await page.evaluate(async () => { (await import('/src/app.ts')).render(); });
     assert.equal(await menu.locator('.filter-find').inputValue(), 'lin');
-    assert.ok(await menu.locator('.filter-find').evaluate((el) => el === document.activeElement && el.selectionStart === 3));
+    await keyboardOn('find');
+    assert.equal(await page.evaluate(() => document.activeElement.selectionStart), 3);
     assert.deepEqual(await menu.locator('.filter-row .filter-name').allTextContents(), ['Has a link']);
     await menu.locator('.filter-find').fill('');
     await page.keyboard.press('ArrowDown');
-    assert.ok(await row('Needs your answer').evaluate((el) => el === document.activeElement));
+    await keyboardOn('needs');
     await page.keyboard.press('Escape');
     await menu.waitFor({ state: 'detached' });
-    assert.ok(await opener.evaluate((el) => el === document.activeElement), 'Escape gives the button the keyboard');
+    // Escape gives the button the keyboard.
+    await keyboardOn();
     await shot('closed');
 
     // A thread open beside the chat stays listed though reading it took its unread mark.

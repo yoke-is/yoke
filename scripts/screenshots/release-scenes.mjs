@@ -431,7 +431,7 @@ export const SCENES = {
       await page.locator('.build-bar > .agents-panel-open').waitFor();
       const spacing = await launch.evaluate((button) => {
         const bar = button.closest('.build-bar');
-        const controls = [button, ...[...bar.children].slice([...bar.children].indexOf(button) + 1).filter((el) => el.matches('.new-chat, .agents-panel-open'))];
+        const controls = [button, ...[...bar.children].slice([...bar.children].indexOf(button) + 1).filter((el) => el.matches('.filter-control, .new-chat, .agents-panel-open'))];
         const gaps = () => controls.slice(1).map((el, i) => el.getBoundingClientRect().left - controls[i].getBoundingClientRect().right);
         const normal = gaps();
         return normal;
