@@ -50,6 +50,8 @@ it("names whom the message went to, and the lead by role", () => {
   // Its work moved to another agent, which the note names.
   for (const says of ["is busy and hasn't started on your message “Fix it”. Check basil-2's live screen.", "is paused on a usage limit, so it isn't working on your message “Fix it”.", "has left the swarm, so it isn't working on your message “Fix it”. Send it to another agent."])
     expect(noteRecipient([sent("m1", 1, "basil")], note(`${MARK}\nNot picked up: basil-2 ${says}`))).toEqual({ label: "basil-2", cook: "basil-2" });
+  // A ticket cut short is told without "Not picked up".
+  expect(noteRecipient([sent("m1", 1, "basil")], note(`${MARK}\nbasil-2 is paused on a usage limit, so it isn't working on your message “Fix it”.`, "cut-short-m1"))?.cook).toBe("basil-2");
 });
 
 it("never gives the app as the one who asks in the Inbox", () => {

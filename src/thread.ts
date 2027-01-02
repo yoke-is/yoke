@@ -1214,7 +1214,7 @@ export function notStarted(id: string, text: string): { agent: string; message: 
 }
 
 /** The agent a note of Yoke's names, in the two shapes pickup.rs writes. */
-const NAMED = [/[.”] Check ([^“”]+?)'s (?:live screen|session)\.$/, /^Not picked up: ([^“”]+?) (?:is paused on a usage limit|has left the swarm|was disconnected)/];
+const NAMED = [/[.”] Check ([^“”]+?)'s (?:live screen|session)\.$/, /^(?:Not picked up: )?([^“”]+?) (?:is paused on a usage limit|has left the swarm|was disconnected)/];
 
 /** Who the message a note of Yoke's is about waits for: as its sender saw them, and the agent's own
  *  name, which a message to the lead has none of. One that moved to another agent names that one. */
