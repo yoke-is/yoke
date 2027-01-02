@@ -862,6 +862,11 @@ pub struct Told {
     at: u64,
 }
 
+/// The most keys of one time a channel was private that are handed out, the newest, as a frame has a
+/// limit. Older ones open only what the relay dropped after a day, and what the app of someone added
+/// since still keeps unopened.
+const KEYS_HANDED: usize = 100;
+
 /// How long before a member is handed their channel keys again: the relay keeps a `dm` a day,
 /// and someone offline longer would miss a key handed only once.
 pub const CHANNEL_KEYS_RESEND_MS: u64 = 24 * 60 * 60 * 1000;
@@ -2083,6 +2088,11 @@ pub struct HostRoom {
     backlog_until: Option<u64>,
     /// The messages to Owners' own agents sent on this connection.
     asks_sent: BTreeSet<String>,
+    /// The times channels were private (`spell_id`) whose newest key was made since this app opened
+    /// the room, and whether everyone's channels count as not handed yet since then
+    /// (`channel_keys`).
+    made_here: BTreeSet<String>,
+    told_here: bool,
     /// How many removals, Admits, returnees' leaves and new members this app has seen since it
     /// opened the room: a member list read without the room held counts someone as back only if
     /// none came in between.
@@ -2370,6 +2380,8 @@ impl HostRoom {
             cursor_at: std::collections::HashMap::new(),
             backlog_until: None,
             asks_sent: BTreeSet::new(),
+            made_here: BTreeSet::new(),
+            told_here: false,
             changes: 0,
             unchecked_leaves: Vec::new(),
             sent_before: Vec::new(),
@@ -7977,7 +7989,8 @@ impl HostRoom {
             going.people = s.people.to_vec();
             going.readers.insert(self.readers(&s));
         }
-        let mut out = self.channel_keys(&view, &written, spells, events);
+        let going = from < events.len() || !again.is_empty();
+        let mut out = self.channel_keys(&view, &written, spells, events, going);
         let mut names = answer_names::AnswerNames::new(events, &view, &written, since);
         for at in again {
             let Some(e) = fit_event(names.named(at)) else {
@@ -8173,6 +8186,10 @@ impl HostRoom {
     /// now, and those over with lines still to go, whose people keep the keys until they have gone.
     /// Lines of one over for more people than it was for last get a key of their own, which is all
     /// that someone taken out before it was over is handed.
+    ///
+    /// What was handed out before this app opened the room isn't counted on: the first line to go
+    /// since then under a time's keys goes under a new one, and with the first line of all everyone
+    /// is handed their set again.
     /// Persisted by the caller.
     fn channel_keys(
         &mut self,
@@ -8180,6 +8197,7 @@ impl HostRoom {
         written: &crate::channels::Written,
         spells: BTreeMap<(String, usize), SpellReaders>,
         events: &[Event],
+        going: bool,
     ) -> Vec<Frame> {
         (self.room.channel_keys).retain(|id, _| {
             view.channels
@@ -8205,9 +8223,11 @@ impl HostRoom {
                     k.wider.push((readers.clone(), RoomKey::random().encode()));
                 }
             }
-            if k.keys.is_empty() || k.holders.iter().any(|h| !people.contains(h)) {
+            let unsure = !readers.is_empty() && !self.made_here.contains(id);
+            if k.keys.is_empty() || unsure || k.holders.iter().any(|h| !people.contains(h)) {
                 k.keys.push(RoomKey::random().encode());
                 k.holders = people.clone();
+                self.made_here.insert(id.clone());
             } else {
                 for p in people {
                     if !k.holders.contains(p) {
@@ -8223,6 +8243,10 @@ impl HostRoom {
         else {
             return Vec::new();
         };
+        if going && !self.told_here {
+            self.room.channel_told.clear();
+            self.told_here = true;
+        }
         let now = crate::chat::now_ms();
         let mut out = Vec::new();
         let members: Vec<String> = (self.room.members.iter())
@@ -8235,7 +8259,8 @@ impl HostRoom {
                 let Some(k) = self.room.channel_keys.get(id) else {
                     continue;
                 };
-                let all = going.people.contains(&member).then_some(&k.keys);
+                let newest = &k.keys[k.keys.len().saturating_sub(KEYS_HANDED)..];
+                let all = going.people.contains(&member).then_some(newest);
                 let own = (k.wider.iter()).filter(|(readers, _)| readers.contains(&member));
                 let theirs = (all.into_iter().flatten()).chain(own.map(|(_, key)| key));
                 for key in theirs {
