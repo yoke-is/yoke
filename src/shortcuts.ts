@@ -20,7 +20,7 @@ import { escapeWhatsNew } from "./components/versionLabel";
 import { escapeAccountMenu } from "./components/accountMenu";
 import { escapeProfile } from "./profile";
 import { focusSettingsSearch } from "./settings";
-import { goBack } from "./nav";
+import { goBack, goForward } from "./nav";
 import { stop, stopAll } from "./stop";
 import { KEY_TAKEN } from "./voice/pushToTalk";
 import { ONE_KEY_CHANGED, oneKeyChoice, oneKeyOn } from "./oneKey";
@@ -91,6 +91,8 @@ const ACTIONS: Record<string, () => boolean> = {
     return true;
   },
   back: goBack,
+  forward: goForward,
+  "back-arrow": goBack,
   "previous-project": () => step(-1),
   "next-project": () => step(1),
   // As the Chat tab does: an open sketch closes with its drawing kept.
@@ -136,6 +138,11 @@ function step(by: 1 | -1): boolean {
   return !!id;
 }
 
+/** Steps through where the person has been: behind an open dialog or menu, nothing moves. */
+const HISTORY = new Set(["back", "forward", "back-arrow"]);
+/** Back or Forward from the mouse or trackpad. */
+export const stepHistory = (id: "back" | "forward"): boolean => !shownPopup() && run(id, "key");
+
 /** Holding these steps through the projects at the key-repeat rate. */
 const REPEATABLE = new Set(["previous-project", "next-project"]);
 /** Shortcuts that still work while a modal is up: Settings and the stop answer to anything, and ⌘/ closes its own sheet. */
@@ -152,10 +159,14 @@ function run(id: string, source: "key" | "menu"): boolean {
     return true;
   }
   if (modalOpen() && !OVER_MODALS.has(id)) return false;
+  // ⌘[ in a drawing orders its shapes, and the menu hears that key too.
+  if (source === "menu" && HISTORY.has(id) && (shownPopup() || inDrawing(document.activeElement))) return false;
   const ran = ACTIONS[id]?.() ?? false;
   if (ran) last = { id, source, at: now };
   return ran;
 }
+
+const inDrawing = (t: EventTarget | null) => t instanceof Element && !!t.closest(".canvas-host");
 
 const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || t.matches("input, textarea, select") || !!t.closest(".xterm"));
 
@@ -212,7 +223,9 @@ export function installShortcuts(): () => void {
     if (!s || s.id === "close-panel") return;
     // In a field or the terminal, ⌘← moves the caret to the start of the line; behind a dialog or
     // menu, nothing should move.
-    if (s.id === "back" && (editable(e.target) || (e.target instanceof Element && !!e.target.closest(".canvas-host")) || shownPopup(e.target))) return;
+    if (s.id === "back-arrow" && editable(e.target)) return;
+    // A drawing has its own uses for these keys.
+    if (HISTORY.has(s.id) && (inDrawing(e.target) || shownPopup(e.target))) return;
     if (s.id === "settings-search") {
       // A sketch has a find of its own, for while the keyboard is in it. Left open, that listens on
       // the window and would take the keyboard from anywhere else, Find included.

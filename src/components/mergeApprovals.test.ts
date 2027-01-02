@@ -13,7 +13,7 @@ const app = vi.hoisted(() => ({
   inboxShown: () => app.state.mode.kind === "inbox",
 }));
 vi.mock("../app", () => app);
-const board = vi.hoisted(() => ({ landOn: vi.fn(), openBead: vi.fn() }));
+const board = vi.hoisted(() => ({ landOn: vi.fn(), forgetLeftCard: vi.fn(), openBead: vi.fn() }));
 vi.mock("../board", () => board);
 const world = vi.hoisted(() => ({ beads: {} as Record<string, unknown[]>, comments: {} as Record<string, unknown[] | null>, hands: [] as string[], handled: vi.fn() }));
 vi.mock("../chat", () => ({

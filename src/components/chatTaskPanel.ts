@@ -1,6 +1,6 @@
 // Project views outside the Board mount its task editor as a separate overlay.
 import { inboxShown, render, select, setMode, setView, state } from "../app";
-import { filterBoardLabel, openBead } from "../board";
+import { filterBoardLabel, forgetLeftCard, openBead } from "../board";
 import type { Project } from "../logic";
 import { putTaskOverSettings } from "../settingsFront";
 import { seenTaskNews } from "../taskNews";
@@ -51,6 +51,8 @@ export function openProjectTask(project: string, id: string, back: HTMLElement |
     return;
   }
   if (!isHere) {
+    // Before any draw: the card its Board was left on would be a step on the way.
+    forgetLeftCard(project);
     select(project);
     setView("board");
   }
@@ -109,8 +111,9 @@ export function chatTaskPanel(p: Project): HTMLElement | null {
   const el = taskDetailsView(of, close, label => {
     // The label filters the Board of the task's own project.
     if (of !== p) select(of.id);
-    setView("board");
+    // Before the draw, so the whole Board is no step on the way.
     filterBoardLabel(label);
+    setView("board");
   });
   openRequested(request, el);
   return el;
@@ -129,8 +132,8 @@ export function inboxTaskPanel(): HTMLElement | null {
   };
   const el = taskDetailsView(p, close, (label) => {
     leave();
-    setView("board");
     filterBoardLabel(label);
+    setView("board");
   }, {
     leave,
     needsFirst: true,

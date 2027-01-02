@@ -26,7 +26,7 @@ vi.mock("./stop", () => stopMod);
 vi.mock("./components/emergencyStop", () => confirm);
 vi.mock("./logic", () => ({ isRemoteAgent: () => false }));
 vi.mock("./commandPalette", () => palette);
-const nav = vi.hoisted(() => ({ goBack: vi.fn(() => true) }));
+const nav = vi.hoisted(() => ({ goBack: vi.fn(() => true), goForward: vi.fn(() => true) }));
 vi.mock("./nav", () => nav);
 // Each overlay closes itself (and leaves the page) when asked, as the real ones do.
 const shut = (name: "report" | "whatsNew" | "profile" | "account") => {
@@ -44,6 +44,7 @@ vi.mock("./settings", () => settingsMod);
 const platform = vi.hoisted(() => ({ browserGuest: false }));
 vi.mock("./platform", () => platform);
 import { installShortcuts, shortcutSheet, withShortcut } from "./shortcuts";
+import { installNavGestures, SWIPE_PX } from "./navGestures";
 import { oneKeyChoice, setOneKey } from "./oneKey";
 import { bindPushToTalk } from "./voice/pushToTalk";
 
@@ -90,15 +91,15 @@ it("routes the native Settings item and every other menu item to the same action
 
 it("runs a key and the menu item it also fires only once", () => {
   dispose = installShortcuts();
-  press("BracketRight", { metaKey: true });
+  press("BracketRight", { metaKey: true, shiftKey: true });
   menu("next-project");
   expect(app.select).toHaveBeenCalledTimes(1);
   expect(app.select).toHaveBeenCalledWith("b");
 });
 
-it("steps through projects while ⌘] is held, but opens a panel once while ⌘N is", () => {
+it("steps through projects while ⌘⇧] is held, but opens a panel once while ⌘N is", () => {
   dispose = installShortcuts();
-  for (let i = 0; i < 3; i++) press("BracketRight", { metaKey: true, repeat: true });
+  for (let i = 0; i < 3; i++) press("BracketRight", { metaKey: true, shiftKey: true, repeat: true });
   press("KeyN", { metaKey: true });
   for (let i = 0; i < 3; i++) press("KeyN", { metaKey: true, repeat: true });
   expect(app.select).toHaveBeenCalledTimes(3);
@@ -152,8 +153,17 @@ it("leaves Back on the collapsed drawing surface to the editor", () => {
   const host = document.createElement("div"); host.className = "canvas-host";
   host.innerHTML = '<div role="dialog" aria-modal="true"><button>Stroke</button></div><div class="drawing-surface" tabindex="0"></div>';
   document.body.append(host);
-  expect(press("ArrowLeft", { metaKey: true }, host.querySelector(".drawing-surface")!).defaultPrevented).toBe(false);
+  // ⌘[ and ⌘] order the shapes there.
+  for (const key of ["ArrowLeft", "BracketLeft", "BracketRight"]) expect(press(key, { metaKey: true }, host.querySelector(".drawing-surface")!).defaultPrevented, key).toBe(false);
+  // The app's menu hears those two as well.
+  host.querySelector<HTMLElement>(".drawing-surface")!.focus();
+  menu("back");
+  menu("forward");
   expect(nav.goBack).not.toHaveBeenCalled();
+  expect(nav.goForward).not.toHaveBeenCalled();
+  host.querySelector<HTMLElement>(".drawing-surface")!.blur();
+  menu("forward");
+  expect(nav.goForward).toHaveBeenCalledOnce();
   expect(press("ArrowLeft", { metaKey: true }).defaultPrevented).toBe(true);
   expect(nav.goBack).toHaveBeenCalledOnce();
 });
@@ -197,8 +207,8 @@ it("leaves the command palette open when ⌘, isn't offered", () => {
 
 it("counts two quick presses of the same key as two", () => {
   dispose = installShortcuts();
-  press("BracketRight", { metaKey: true });
-  press("BracketRight", { metaKey: true });
+  press("BracketRight", { metaKey: true, shiftKey: true });
+  press("BracketRight", { metaKey: true, shiftKey: true });
   expect(app.select).toHaveBeenCalledTimes(2);
 });
 
@@ -216,7 +226,7 @@ it("lets keys through to the page under a modal, except Settings, the stop and t
 
 it.each([
   ["Digit3", { metaKey: true }, () => expect(app.select).toHaveBeenCalledWith("c")],
-  ["BracketLeft", { metaKey: true }, () => expect(app.select).toHaveBeenCalledWith("c")],
+  ["BracketLeft", { metaKey: true, shiftKey: true }, () => expect(app.select).toHaveBeenCalledWith("c")],
   ["KeyN", { metaKey: true }, () => expect(app.setMode).toHaveBeenCalledWith({ kind: "add" })],
   ["KeyM", { metaKey: true, shiftKey: true }, () => expect(app.setView).toHaveBeenCalledWith("memory")],
   ["KeyA", { metaKey: true, shiftKey: true }, () => expect(dialogs.openDialog).toHaveBeenCalledWith("bots", "a")],
@@ -732,4 +742,82 @@ it("shows no key hints in the web app, which has no shortcuts", () => {
   } finally {
     platform.browserGuest = false;
   }
+});
+
+it("goes back with ⌘[ and forward with ⌘], from the message box too, but not behind a dialog", () => {
+  dispose = installShortcuts();
+  const field = document.body.appendChild(document.createElement("textarea"));
+  expect(press("BracketLeft", { metaKey: true }, field).defaultPrevented).toBe(true);
+  expect(press("BracketRight", { metaKey: true }, field).defaultPrevented).toBe(true);
+  expect(nav.goBack).toHaveBeenCalledTimes(1);
+  expect(nav.goForward).toHaveBeenCalledTimes(1);
+  expect(app.select).not.toHaveBeenCalled();
+  const popup = document.body.appendChild(document.createElement("div"));
+  popup.setAttribute("role", "dialog");
+  press("BracketLeft", { metaKey: true }, field);
+  menu("back");
+  expect(nav.goBack).toHaveBeenCalledTimes(1);
+});
+
+const wheel = (at: number, deltaX: number, deltaY = 0, target: EventTarget = document.body, more: WheelEventInit = {}) => {
+  const e = new WheelEvent("wheel", { deltaX, deltaY, bubbles: true, cancelable: true });
+  // happy-dom's wheel events have no keys.
+  for (const [name, value] of Object.entries({ timeStamp: at, ...more })) Object.defineProperty(e, name, { value });
+  target.dispatchEvent(e);
+};
+/** One swipe of `px`, in steps of 20 a frame apart, and its glide. */
+const swipe = (at: number, px: number, target?: EventTarget, dy = 0) => {
+  for (let i = 0; i < Math.abs(px) / 20; i++) wheel(at + i * 16, Math.sign(px) * 20, dy, target);
+};
+
+it("goes back and forward one place for each sideways swipe", () => {
+  const undo = installNavGestures();
+  swipe(1_000, -3 * SWIPE_PX);
+  expect(nav.goBack).toHaveBeenCalledTimes(1);
+  swipe(3_000, 2 * SWIPE_PX);
+  expect(nav.goForward).toHaveBeenCalledTimes(1);
+  swipe(5_000, -SWIPE_PX / 2);
+  expect(nav.goBack).toHaveBeenCalledTimes(1);
+  undo();
+  swipe(7_000, -3 * SWIPE_PX);
+  expect(nav.goBack).toHaveBeenCalledTimes(1);
+});
+
+it("leaves scrolling alone: down, sideways in something that scrolls, or with a key held", () => {
+  const undo = installNavGestures();
+  swipe(1_000, -3 * SWIPE_PX, undefined, 30);
+  for (let i = 0; i < 40; i++) wheel(3_000 + i * 16, -20, 0, undefined, { shiftKey: true });
+  const box = document.body.appendChild(document.createElement("div"));
+  box.style.overflowX = "auto";
+  Object.defineProperties(box, { scrollWidth: { value: 900 }, clientWidth: { value: 300 }, scrollLeft: { value: 100, writable: true } });
+  const inside = box.appendChild(document.createElement("p"));
+  swipe(5_000, -3 * SWIPE_PX, inside);
+  expect(nav.goBack).not.toHaveBeenCalled();
+  // The same swipe, started straight down.
+  wheel(6_000, 0, 3, inside);
+  swipe(6_016, -3 * SWIPE_PX, inside);
+  expect(nav.goBack).not.toHaveBeenCalled();
+  // At its left edge there is nothing left to scroll that way.
+  box.scrollLeft = 0;
+  swipe(7_000, 3 * SWIPE_PX, inside);
+  expect(nav.goForward).not.toHaveBeenCalled();
+  swipe(9_000, -3 * SWIPE_PX, inside);
+  expect(nav.goBack).toHaveBeenCalledTimes(1);
+  undo();
+});
+
+it("goes back and forward with the mouse's side buttons, and keeps the web view from doing it", () => {
+  const undo = installNavGestures();
+  const click = (button: number) => ["mousedown", "mouseup"].map((type) => {
+    const e = new MouseEvent(type, { button, bubbles: true, cancelable: true });
+    document.body.dispatchEvent(e);
+    return e.defaultPrevented;
+  });
+  expect(click(3)).toEqual([true, true]);
+  expect(nav.goBack).toHaveBeenCalledTimes(1);
+  expect(click(4)).toEqual([true, true]);
+  expect(nav.goForward).toHaveBeenCalledTimes(1);
+  expect(click(0)).toEqual([false, false]);
+  expect(nav.goBack).toHaveBeenCalledTimes(1);
+  undo();
 });

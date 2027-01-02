@@ -142,6 +142,7 @@ import { tasksAwaited } from "./components/waitingRoom";
 import { withHelpAsk } from "./components/helpAsk";
 import { mergePrs, taskCard } from "./inboxCardLogic";
 import { liveServerMove, liveServerMoveKey } from "./room";
+import { HELD } from "./navScroll";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -293,7 +294,7 @@ class Board {
   /** Open epics in rank order as the lanes were last drawn: an epic card's #N is its place here. */
   private ranks: string[] = [];
   /** A label picked in a task's panel: the lanes show only tasks carrying it, until cleared. */
-  private labelFilter: string | null = null;
+  labelFilter: string | null = null;
   /** "Not updated in": In progress shows only tasks that haven't moved for this long. */
   private staleFilter: StaleFilter = { key: "any" };
   /** Which kinds of card the lanes show: epics, tasks or both. */
@@ -630,7 +631,7 @@ class Board {
     this.detail = { id, data: this.snapshot ? null : (lastDetail(this.project, id) ?? null) };
     this.detailError = null;
     this.focusDrawer = focus;
-    taskMoved();
+    boardMoved();
     // A guest's card is drawn from the snapshot as it is at each render.
     if (this.snapshot) {
       // Who is Accountable came with the host's tasks.
@@ -1226,7 +1227,10 @@ class Board {
     this.returningTo = card;
     this.labelFilter = label;
     this.render();
-    if (this.beads?.some((b) => b.id === card)) this.reopen(this.beads);
+    // Once this Board is on the page: opening the card notes the place, with the scroll there.
+    queueMicrotask(() => {
+      if (!this.stopped && this.beads?.some((b) => b.id === this.returningTo)) this.reopen(this.beads);
+    });
   }
 
   private reopen(beads: Bead[]) {
@@ -1242,13 +1246,14 @@ class Board {
     return this.detail ? this.close() : Promise.resolve(true);
   }
 
-  /** False when the canvas couldn't save, so the panel stays open. */
-  private async close(): Promise<boolean> {
+  /** False when the canvas couldn't save, so the panel stays open. `label`: narrow the lanes to it too. */
+  private async close(label: string | null = null): Promise<boolean> {
     if (!(await this.closeCanvas())) return false;
     this.detail = null;
+    if (label !== null) this.labelFilter = label;
     this.render();
     this.presentation?.close();
-    taskMoved();
+    boardMoved();
     return true;
   }
 
@@ -1326,9 +1331,9 @@ class Board {
   private land(beads: Bead[]) {
     const id = landing;
     // A guest's first list can come before the host's snapshot: wait for one with tasks.
-    if (id === null || !beads.length) return;
+    if (id === null || (this.room && !beads.length)) return;
     landing = null;
-    if (!beads.some((b) => b.id === id)) return;
+    if (!beads.some((b) => b.id === id)) return landingMissed();
     if (this.room && landingInvite) this.landingCanvas = id;
     void this.open(id);
   }
@@ -1687,6 +1692,7 @@ class Board {
       else if (up || (moved && this.chatAtEnd === null)) this.chatAtEnd = false;
       this.markPlace();
     }, { passive: true });
+    list.addEventListener(HELD, () => { if (list === this.chatList) this.chatAtEnd = false; });
     const meta = list.querySelector<HTMLElement>(".task-meta");
     // Focus on something out of view scrolls up to it, and a redraw can come before that scroll's
     // event. Chromium has already scrolled by now; WebKit hasn't. Focus a redraw gives back scrolls nothing.
@@ -2016,19 +2022,18 @@ class Board {
     return nodes;
   }
 
-  filterLabel(label: string) {
+  filterLabel(label: string | null) {
     this.returningTo = null;
+    if (label === this.labelFilter) return;
     this.labelFilter = label;
     this.render();
+    boardMoved();
   }
 
   /** Says which label the lanes are narrowed to, with the button that shows every task again. */
   private labelFilterBar(label: string): HTMLElement {
     const clear = h("button", { type: "button", class: "clear", title: "Show every task" }, icon(X, 13), "Clear");
-    clear.addEventListener("click", () => {
-      this.labelFilter = null;
-      this.render();
-    });
+    clear.addEventListener("click", () => this.filterLabel(null));
     return h("div", { class: "board-filter" }, "Showing tasks labelled", h("span", { class: "label-chip" }, label), clear);
   }
 
@@ -3489,10 +3494,7 @@ class Board {
     const chip = h("button", { type: "button", class: "label-chip", title: `Show every task labelled ${label}` }, label);
     chip.addEventListener("click", async () => {
       const show = this.presentation?.showLabel;
-      if (!(await this.close())) return;
-      if (show) return show(label);
-      this.labelFilter = label;
-      this.render();
+      if (await this.close(show ? null : label)) show?.(label);
     });
     return chip;
   }
@@ -3864,21 +3866,36 @@ function giveBack(project: string, card: string, words: string, last = false) {
 /** The card and label each project's Board had when it left the screen, which it comes back to. */
 const leftOpen = new Map<string, { card: string | null; label: string | null }>();
 
-export function landOn(bead: string, invite = true, canvas: string | null = null) {
+let landingMissed = () => {};
+let landings = 0;
+
+/** `missed`: told when the board has no such card. Gives back what calls it off, unless another
+ *  card was asked for since. */
+export function landOn(bead: string, invite = true, canvas: string | null = null, missed = () => {}): () => void {
   landing = bead;
   landingInvite = invite;
   landingCanvasId = canvas;
+  landingMissed = missed;
+  const mine = ++landings;
+  return () => {
+    if (mine === landings) landing = null;
+  };
 }
 
-let taskMoved: () => void = () => {};
-/** Tell `fn` when the shown board opens or closes a card (⌘← records it as a place). */
+let boardMoved: () => void = () => {};
+/** Tell `fn` when the shown board opens or closes a card, or changes its label (Back records each as a place). */
 export function onBoardTask(fn: () => void) {
-  taskMoved = fn;
+  boardMoved = fn;
 }
 
 /** The card open on the shown board, for `project`. */
 export function boardTask(project: string): string | null {
   return current?.project.id === project ? current.leaving.card : null;
+}
+
+/** The label the shown board is narrowed to, for `project`. */
+export function boardLabel(project: string): string | null {
+  return current?.project.id === project ? current.labelFilter : null;
 }
 
 /** Close the shown board's card, as its X does. */
@@ -3900,13 +3917,16 @@ export function boardView(
   roster?: () => string[],
   informedAgents?: () => string[] | null,
 ): HTMLElement {
+  const label = nextLabel;
   if (current && (current.project.id !== project.id || current.project.folder !== project.folder || !!current.presentation !== !!presentation)) leaveBoard();
   if (!current) {
     current = new Board(project, call, room, tell, onBeads, links, workers, startReason, presentation, roster, informedAgents);
     const left = presentation ? undefined : leftOpen.get(project.id);
     if (left) leftOpen.delete(project.id);
-    // Sent here to one card, it opens that one.
-    if (left) current.comeBack(landing === null ? left.card : null, left.label);
+    if (!presentation) current.labelFilter = label;
+    nextLabel = null;
+    // Sent here to one card or label, it shows that one.
+    if (left) current.comeBack(landing === null && label === null ? left.card : null, label ?? left.label);
     current.start();
   } else current.chatChanged();
   return current.el;
@@ -3918,7 +3938,19 @@ export function leaveBoard() {
   stopBoard();
 }
 
+/** The next Board drawn for `project` shows what it is told to, not what it had when it was left. */
+export function forgetLeftBoard(project: string) {
+  leftOpen.delete(project);
+}
+
+/** The next Board drawn for `project` opens the card it is told to, not the one open when it was left. */
+export function forgetLeftCard(project: string) {
+  const left = leftOpen.get(project);
+  if (left) left.card = null;
+}
+
 export function stopBoard() {
+  nextLabel = null;
   current?.stop();
   current = null;
 }
@@ -3956,9 +3988,13 @@ export function boardFilters(project: string): HTMLElement | null {
   return current && current.project.id === project && !current.presentation ? current.filtersEl : null;
 }
 
-/** Open the Board at a label selected in a task panel. */
-export function filterBoardLabel(label: string) {
-  current?.filterLabel(label);
+/** The label a board made in the next draw starts with. */
+let nextLabel: string | null = null;
+
+/** Narrow the shown Board to a label, or the one the caller draws next; null shows every task. */
+export function filterBoardLabel(label: string | null) {
+  if (current && !current.presentation) current.filterLabel(label);
+  else nextLabel = label;
 }
 
 /** The project's Show: Epics, Tasks choice as last saved on this Mac. */

@@ -3,6 +3,8 @@ import { markNarrowChat } from "./chatNarrow";
 import { installPressHold } from "./pressHold";
 import { startHandsPolling } from "./components/hands";
 import { notePlace } from "./nav";
+import { installNavGestures } from "./navGestures";
+import { watchScroll } from "./navScroll";
 import { ownerAskBar } from "./components/ownerAsk";
 import { limitBar, setLimitAccountsFromSettings, setLimitMovePaused, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
 import { installCommandPalette, withChatSearch } from "./commandPalette";
@@ -170,12 +172,13 @@ let builtAt = 0;
 
 function render(came?: ReadonlySet<string>) {
   const began = performance.now();
+  let drew = false;
   const focused = focusBefore();
   let building = 0;
   keepingScroll(root, () => {
     const start = performance.now();
     builtAt = 0;
-    renderWindow(came);
+    drew = renderWindow(came);
     building = (builtAt || performance.now()) - start;
     const p = state.selected ?? "none";
     const screen = state.mode.kind === "settings" ? "settings" : state.role === "fresh" ? "welcome" : inSetup() ? "setup" : ["settings", "add", "inbox", "people"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
@@ -190,6 +193,8 @@ function render(came?: ReadonlySet<string>) {
       dialog.dataset.scrollScope = `dialog:${project}:${dialog.getAttribute("aria-label") ?? dialog.className}`;
     }
   });
+  // Once each part of the window has its name and its scroll.
+  if (drew) notePlace();
   followModal(focused);
   announceRestarts(root);
   void askNameOnOpen().catch((e) => console.warn("Yoke: asking for a name:", e));
@@ -199,7 +204,8 @@ function render(came?: ReadonlySet<string>) {
 /** The setup checklist fills the window, but for Settings and Add project: an invite link opens the second. */
 const inSetup = () => state.setup && state.mode.kind !== "settings" && state.mode.kind !== "add";
 
-function renderWindow(came?: ReadonlySet<string>) {
+/** Draws the window; false for the welcome and setup screens, which are no place to come back to. */
+function renderWindow(came?: ReadonlySet<string>): boolean {
   // On every screen: whatever the window shows, a stop and its Resume are on it.
   const bar = stopBar();
   root.classList.toggle("is-stopped", bar !== null);
@@ -222,11 +228,11 @@ function renderWindow(came?: ReadonlySet<string>) {
     // The form's fields are kept between renders; so is the focus and caret in them.
     // The Sign in step stays on the page, or its error would be read out again on each redraw.
     keepingPlace(root, () => mount(root, [...top, welcome(start), signInOverlay()]));
-    return;
+    return false;
   }
   if (inSetup()) {
     keepingPlace(root, () => mount(root, [...top, setupView()]));
-    return;
+    return false;
   }
   // Building a view can move the focused element (the composer is one element, re-parented
   // each time), which blurs it, so focus is read before anything is built.
@@ -235,6 +241,7 @@ function renderWindow(came?: ReadonlySet<string>) {
   keepingFocus(() => draw(top, came), drawn?.showing !== showing());
   noteSeen(chat.threads.keys());
   composerShown();
+  return true;
 }
 
 function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
@@ -411,7 +418,6 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   mount(root, [...top, frame]);
   drawn = { showing: showing(), main, parts };
   redrawPersonCard();
-  notePlace();
 }
 
 if (!browserGuest) installCommandPalette(dismissGuestProjects);
@@ -435,7 +441,11 @@ compactWidth?.addEventListener("change", () => {
   guestPane = null;
   if (guestWindow()) render();
 });
-if (!browserGuest) installShortcuts();
+watchScroll();
+if (!browserGuest) {
+  installShortcuts();
+  installNavGestures();
+}
 onBoardTask(notePlace);
 loadPanes();
 

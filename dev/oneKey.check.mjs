@@ -50,8 +50,8 @@ async function run(engine) {
     await page.keyboard.press('Meta+2');
     const second = (await at()).project;
     assert.notEqual(second, first, `${name}: ⌘2`);
-    await lands('Meta+[', { project: first });
-    await lands('Meta+]', { project: second });
+    await lands('Meta+Shift+[', { project: first });
+    await lands('Meta+Shift+]', { project: second });
     await lands('Meta+1', { project: first });
     for (const [keys, title] of [['Meta+Shift+A', /agent/i], ['Meta+Shift+I', /invite|people|share/i]]) {
       await go('view', 'chat');

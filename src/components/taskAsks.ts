@@ -3,7 +3,7 @@
 // card doesn't go on its own as a toast does.
 import { call, select, setMode, setView, state } from "../app";
 import { inFront } from "../attention";
-import { boardTask, landOn, openBead } from "../board";
+import { boardTask, forgetLeftCard, landOn, openBead } from "../board";
 import { addedLead, addedLine, type AddedToList } from "../arciNotice";
 import { beadLabel } from "../boardLogic";
 import { button, h } from "../dom";
@@ -127,6 +127,8 @@ function draw() {
 export function chatAboutTask(project: string, task: string) {
   asks = asks.filter((a) => !(a.project === project && a.added.id === task));
   draw();
+  // Before any draw: the card its Board was left on would be a step on the way.
+  forgetLeftCard(project);
   setMode({ kind: "view" });
   const onBoard = state.selected === project && state.view === "board";
   select(project);

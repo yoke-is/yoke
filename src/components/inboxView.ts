@@ -15,7 +15,7 @@ import { isGuestIn, ownProjects, viewerIn } from "../role";
 import { blockedSupport, markSupportRead, openSupportConversation, unreadSupportMessages } from "../supportDm";
 import { clearForSupport } from "./supportDmPanel";
 import type { SupportInboxItem } from "../supportDmLogic";
-import { landOn, openBead } from "../board";
+import { forgetLeftCard, landOn, openBead } from "../board";
 import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
 import { dmLists, dmName, openDm, refreshDms } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
@@ -784,6 +784,8 @@ export function openTaskAsk(project: string, id: string) {
 }
 
 function openTaskCard(project: string, id: string) {
+  // Before any draw: the card its Board was left on would be a step on the way.
+  forgetLeftCard(project);
   leaveInboxFor(project);
   setMode({ kind: "view" });
   const onBoard = state.selected === project && state.view === "board";

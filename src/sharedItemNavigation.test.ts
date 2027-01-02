@@ -4,8 +4,9 @@ const state = { role: "host", setup: false, projects: [{ id: "01M9HVYV5NYG2WAZ2W
 const select = vi.fn();
 const showInChat = vi.fn();
 const openSharedBead = vi.fn();
+const forgetLeftCard = vi.fn();
 vi.mock("./app", () => ({ call: vi.fn(), select, setView: vi.fn(), state }));
-vi.mock("./board", () => ({ openSharedBead }));
+vi.mock("./board", () => ({ openSharedBead, forgetLeftCard }));
 vi.mock("./role", () => ({ isGuestIn: () => false, joinedIn: () => undefined }));
 vi.mock("./components/chatView", () => ({ showInChat }));
 vi.mock("./components/toast", () => ({ toast: vi.fn() }));
@@ -21,6 +22,14 @@ describe("a message link in the window", () => {
     expect(openSharedItem(message)).toBe(true);
     expect(select).toHaveBeenCalledWith("01M9HVYV5NYG2WAZ2W2D2HCSFV");
     expect(showInChat).toHaveBeenCalledWith("01M9HVYV5NYG2WAZ2W2D2HCSFV", "01MAB89KXCXZPW1PS1HE3E6YJK", expect.any(Function), false);
+    expect(forgetLeftCard).not.toHaveBeenCalled();
+  });
+
+  it("opens a task's link on the Board without the card that Board was left on", () => {
+    expect(openSharedItem({ ...message, kind: "task", id: "yoke-1" })).toBe(true);
+    expect(openSharedBead).toHaveBeenCalledWith(message.project, "yoke-1", "task", expect.any(Function));
+    expect(forgetLeftCard).toHaveBeenCalledWith(message.project);
+    expect(forgetLeftCard.mock.invocationCallOrder[0]).toBeLessThan(select.mock.invocationCallOrder[0]);
   });
 
   it("opens a thread's link at its first message, with the thread open", () => {
