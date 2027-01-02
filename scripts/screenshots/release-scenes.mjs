@@ -3737,7 +3737,8 @@ export const SCENES = {
       await setup.locator('.worker-tools li', { hasText: 'Yoke app' }).locator('.worker-ready').waitFor();
       await settled(page, '#mac-setup .worker-tools');
       await setup.locator('.worker-tools').evaluate((el) => el.scrollIntoView({ block: 'center' }));
-      return { selector: '.window', pad: 0 };
+      // Settings' own list, left of this, names tools a release picture can't show.
+      return { selector: '#mac-setup .worker-tools', pad: 24 };
     },
   },
 };
