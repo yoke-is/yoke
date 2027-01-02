@@ -5863,6 +5863,7 @@ pub(crate) mod tests {
         // id and secret link aren't left beside it.
         fs::write(d.join("sent/z.md.msg"), "m1").unwrap();
         fs::write(d.join("sent/z.md.link"), "a link").unwrap();
+        fs::write(d.join("sent/z.md.kept"), "lib-1").unwrap();
         fs::write(d.join("z.md"), "one\x1eYOKE-FILE two").unwrap();
         assert_eq!(files(), (vec!["z.md".into()], None));
         assert!(d.join("z.md").exists() && !d.join("sent/z.md").exists());
@@ -5870,6 +5871,7 @@ pub(crate) mod tests {
         assert_eq!(files(), (vec![], None));
         assert!(d.join("sent/z.md.why").exists() && !d.join("sent/z.md.msg").exists());
         assert!(!d.join("sent/z.md.link").exists());
+        assert!(!d.join("sent/z.md.kept").exists());
         fs::write(d.join("claimed/z.md"), "claimed before").unwrap();
         // One that can't be moved: what was claimed is read all the same.
         let set = |mode| {
