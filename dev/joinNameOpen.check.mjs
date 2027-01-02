@@ -2,17 +2,17 @@
 // time they open it (the one open at launch too), can say Not now, and isn't asked once they save one.
 // A host is never asked about the project they share from their Mac, where members see the Mac's
 // name, and Share's People tells them how a member with no name came in.
-//   python3 scripts/check-ui.py -- node dev/joinNameOpen.check.mjs OUT_DIR
+//   python3 scripts/check-ui.py -- node dev/joinNameOpen.check.mjs OUT_DIR [chromium|webkit]
 // Mock: ?members=3&nameless&signedin=1&noname&relay=up is a host sharing a project with a member who
 // has no name; ?mode=guest&signedin=1&noname&relay=up is a guest with no name in the host's project.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
-import { chromium } from 'playwright-core';
+import * as engines from 'playwright-core';
 
 const out = process.argv[2] ?? '.';
 await mkdir(out, { recursive: true });
 const tag = process.env.SHOT_TAG ?? 'after';
-const browser = await chromium.launch({ headless: true });
+const browser = await engines[process.argv[3] ?? 'chromium'].launch({ headless: true });
 
 /** Leave the open project and open it again, each drawn, as opening another in between does. */
 const reopen = (page) => page.evaluate(async () => {
@@ -142,6 +142,25 @@ try {
       await page.waitForTimeout(300);
       assert.equal(await dialog.count(), 0, `${time}: not in their own`);
     }
+    // A task opens over the Inbox, and its link to the chat leaves for that task's project, here one of
+    // their own. Back to Inbox then selects the joined one without showing it.
+    await go(true);
+    await dialog.getByRole('button', { name: 'Not now' }).click();
+    await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
+    await page.locator("main.inbox section[aria-label='Tasks that need you'] .inbox-item").first().click();
+    await page.locator('.task-panel .drawer button.refer').click();
+    await page.locator('main.chat').waitFor();
+    await page.getByRole('button', { name: 'Back to Inbox' }).click();
+    await page.locator('main.inbox').waitFor();
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: `${out}/${tag}-back-to-inbox.png` });
+    assert.equal(await page.evaluate(async () => {
+      const { state } = await import('/src/app.ts');
+      return state.joined.some((v) => v.room === state.selected);
+    }), true, 'Back to Inbox selects the joined project again');
+    assert.equal(await dialog.count(), 0, 'not over the Inbox');
+    await go(true);
+    await dialog.waitFor();
     assert.deepEqual(errors, []);
     await page.close();
   }

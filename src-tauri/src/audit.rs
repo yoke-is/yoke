@@ -33,8 +33,9 @@ use crate::room::Room;
 use crate::store::{read_json, Config};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::{HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -304,8 +305,8 @@ fn owner_of(o: Option<&owners::Owners>, project: &str, agent: &str) -> Option<ow
     o?.projects.get(project)?.get(agent).map(|o| o.who.clone())
 }
 
-/// Whether the host's agent `owner` is the host's own. Only the host's own messages are marked
-/// `NotRequired`, so the question is whether the host is its owner: no owner recorded, or this
+/// Whether the host's agent `owner` is the host's own. Only the host's own messages, and ones no
+/// agent was given (so with no owner), are marked `NotRequired`, so the question is whether the host is its owner: no owner recorded, or this
 /// Mac's account (no user id: Yoke records an owner only as `owners::current`, the person on
 /// this Mac), or the user id signed in here, `me`. A sign-in Yoke can't name counts as someone
 /// else, so the entry claims nothing.
@@ -453,44 +454,116 @@ pub(crate) fn host_did_to_task(app_dir: &Path, project: &str, task: &str, what: 
     }
 }
 
-/// `project`'s log, oldest first, and where its chain first breaks.
-pub fn read(app_dir: &Path, project: &str) -> io::Result<Log> {
+/// Entries in a page of the log.
+const PAGE: usize = 100;
+
+/// Part of a project's log, oldest first.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Page {
+    pub entries: Vec<Entry>,
+    /// The position (from 0) of the first of `entries`: how many older ones there are, and what
+    /// `page` takes as `before` for the next page back.
+    pub from: usize,
+    /// How many entries the whole log has.
+    pub total: usize,
+    /// As in `Log`, over the whole log.
+    pub broken_at: Option<usize>,
+    /// The entries before the page that are about the same things as those in it: a reply's
+    /// says which project's agent answered.
+    pub context: Vec<Entry>,
+}
+
+/// Hand each entry of `project`'s log to `each` with its position, oldest first, holding one line
+/// at a time. Returns how many entries there are and where the chain first breaks.
+fn scan(
+    app_dir: &Path,
+    project: &str,
+    mut each: impl FnMut(usize, Entry),
+) -> io::Result<(usize, Option<usize>)> {
     let file = path(app_dir, project)?;
-    // Not while an append is half written: its last line would read as torn.
-    let bytes = {
+    // Only the length is taken under the lock: what is there by then never changes, and an append
+    // half written after it isn't read.
+    let opened = {
         let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-        match fs::read(file) {
-            Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(e),
-        }
+        fs::File::open(file).and_then(|f| f.metadata().map(|m| (f, m.len())))
     };
-    let mut entries = Vec::new();
-    let mut broken_at = None;
+    let (f, len) = match opened {
+        Ok(found) => found,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((0, None)),
+        Err(e) => return Err(e),
+    };
+    let mut lines = BufReader::new(f.take(len));
+    let (mut total, mut broken_at) = (0, None);
     let mut prev = String::new();
-    let lines = bytes
-        .split(|&b| b == b'\n')
-        .filter(|l| !l.iter().all(u8::is_ascii_whitespace));
-    for line in lines {
+    let mut line = Vec::new();
+    while {
+        line.clear();
+        lines.read_until(b'\n', &mut line)? > 0
+    } {
+        if line.ends_with(b"\n") {
+            line.pop();
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
         // A line that isn't UTF-8 (a crash cut a character in two) is no entry: a break.
-        match std::str::from_utf8(line)
+        match std::str::from_utf8(&line)
             .ok()
             .and_then(|l| serde_json::from_str::<Entry>(l).ok())
         {
             Some(e) => {
                 if broken_at.is_none() && e.prev != prev {
-                    broken_at = Some(entries.len());
+                    broken_at = Some(total);
                 }
-                entries.push(e);
+                each(total, e);
+                total += 1;
             }
             // A line that isn't an entry was changed or cut short: the chain breaks here.
             None => {
-                broken_at.get_or_insert(entries.len());
+                broken_at.get_or_insert(total);
             }
         }
-        prev = hash_line(line);
+        prev = hash_line(&line);
     }
+    Ok((total, broken_at))
+}
+
+/// `project`'s log, oldest first, and where its chain first breaks.
+pub fn read(app_dir: &Path, project: &str) -> io::Result<Log> {
+    let mut entries = Vec::new();
+    let (_, broken_at) = scan(app_dir, project, |_, e| entries.push(e))?;
     Ok(Log { entries, broken_at })
+}
+
+/// The last `PAGE` entries of `project`'s log, or the last before the position `before`.
+pub fn page(app_dir: &Path, project: &str, before: Option<usize>) -> io::Result<Page> {
+    let mut entries = VecDeque::new();
+    let mut from = 0;
+    let (total, broken_at) = scan(app_dir, project, |at, e| {
+        if before.is_none_or(|b| at < b) {
+            if entries.len() == PAGE {
+                entries.pop_front();
+                from += 1;
+            }
+            entries.push_back(e);
+        }
+    })?;
+    let mut context = Vec::new();
+    if from > 0 {
+        let about: HashSet<_> = entries.iter().filter_map(|e| e.link.as_deref()).collect();
+        scan(app_dir, project, |at, e| {
+            if at < from && e.link.as_deref().is_some_and(|l| about.contains(l)) {
+                context.push(e);
+            }
+        })?;
+    }
+    Ok(Page {
+        entries: entries.into(),
+        from,
+        total,
+        broken_at,
+        context,
+    })
 }
 
 /// The message an entry is about, as `words` found it.
@@ -513,8 +586,13 @@ pub enum Words {
 /// entry about what an agent wrote gets the text with the hash it kept, so one of several replies
 /// to a message is never taken for another. Any other entry gets the person's message by its id.
 pub fn words(app_dir: &Path, threads: &Threads, project: &str, entry: &str) -> io::Result<Words> {
-    let log = read(app_dir, project)?;
-    let Some(entry) = log.entries.into_iter().find(|e| e.id == entry) else {
+    let mut found = None;
+    scan(app_dir, project, |_, e| {
+        if found.is_none() && e.id == entry {
+            found = Some(e);
+        }
+    })?;
+    let Some(entry) = found else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "That entry isn't in the log any more.",
@@ -575,6 +653,13 @@ fn agent_of(cook: &Option<String>) -> String {
     cook.clone().unwrap_or_else(|| "Concierge".into())
 }
 
+/// The hash of a message's words. The context's length first, so no other split of the same
+/// characters hashes alike.
+fn input_of(context: Option<&str>, text: &str) -> String {
+    let context = context.unwrap_or("");
+    hash(&format!("{}:{context}{text}", context.len()))
+}
+
 /// What a thread event adds to its project's log.
 pub fn from_event(e: &Event) -> Fact {
     Fact {
@@ -595,6 +680,14 @@ fn entered_as(e: &Event) -> Fact {
             context,
             ..
         } => {
+            if crate::chat::asked_no_agent(e) {
+                let action = format!("{} wrote to people in {to}", author.name);
+                let mut f = Fact::new(*at, "message", action, Actor::person(author));
+                f.approval = Some(Approval::NotRequired);
+                f.link = Some(format!("message:{id}"));
+                f.input = Some(input_of(context.as_deref(), text));
+                return f;
+            }
             let agent = agent_of(cook);
             let notice = author.role == Role::Notice;
             let (kind, did) = if notice {
@@ -615,9 +708,7 @@ fn entered_as(e: &Event) -> Fact {
             // which enters its own approval.
             f.approval = (author.role == Role::Host).then_some(Approval::NotRequired);
             f.link = Some(format!("message:{id}"));
-            // The context's length first, so no other split of the same characters hashes alike.
-            let context = context.as_deref().unwrap_or("");
-            f.input = Some(hash(&format!("{}:{context}{text}", context.len())));
+            f.input = Some(input_of(context.as_deref(), text));
             f
         }
         Event::Reply {
@@ -793,10 +884,13 @@ fn entered_as(e: &Event) -> Fact {
             id,
             at,
             resent,
+            ticket,
+            retry,
             author,
-            ..
         } => {
-            let how = if *resent {
+            let how = if *retry == Some(crate::chat::FROM_LIST) && ticket.is_none() {
+                "may have sent a message again"
+            } else if *resent {
                 "sent a message again"
             } else {
                 "reminded an agent of a message"
@@ -1284,6 +1378,66 @@ mod tests {
     }
 
     #[test]
+    fn a_page_holds_the_newest_entries_and_the_next_one_back_those_before_it() {
+        let d = dir();
+        let none = page(d.path(), "p", None).unwrap();
+        assert_eq!((none.entries.len(), none.from, none.total), (0, 0, 0));
+        let facts: Vec<_> = (0..250)
+            .map(|i| Fact::new(i, "message", format!("m{i}"), Actor::agent("a")))
+            .collect();
+        record(d.path(), "p", &facts).unwrap();
+        let held = |p: &Page| {
+            let at: Vec<_> = p.entries.iter().map(|e| e.at).collect();
+            (at[0], at[at.len() - 1], at.len(), p.from, p.total)
+        };
+        let newest = page(d.path(), "p", None).unwrap();
+        assert_eq!(held(&newest), (150, 249, 100, 150, 250));
+        // An entry written meanwhile moves nothing.
+        let later = Fact::new(250, "message", "m250".into(), Actor::agent("a"));
+        record(d.path(), "p", &[later]).unwrap();
+        let middle = page(d.path(), "p", Some(newest.from)).unwrap();
+        assert_eq!(held(&middle), (50, 149, 100, 50, 251));
+        let oldest = page(d.path(), "p", Some(middle.from)).unwrap();
+        assert_eq!(held(&oldest), (0, 49, 50, 0, 251));
+        assert_eq!(oldest.broken_at, None);
+    }
+
+    #[test]
+    fn a_page_says_where_the_log_breaks_outside_it() {
+        let d = dir();
+        let facts: Vec<_> = (0..150)
+            .map(|i| Fact::new(i, "message", format!("m{i}"), Actor::agent("a")))
+            .collect();
+        record(d.path(), "p", &facts).unwrap();
+        let file = path(d.path(), "p").unwrap();
+        let raw = fs::read_to_string(&file).unwrap();
+        fs::write(&file, raw.replace("\"m7\"", "\"edited\"")).unwrap();
+        let newest = page(d.path(), "p", None).unwrap();
+        assert_eq!((newest.from, newest.broken_at), (50, Some(8)));
+    }
+
+    #[test]
+    fn a_page_brings_the_older_entries_its_own_are_about() {
+        let d = dir();
+        let about = |at: u64, kind: &str, link: &str| {
+            let mut f = Fact::new(at, kind, format!("{kind} {at}"), Actor::agent("a"));
+            f.link = Some(link.into());
+            f
+        };
+        let mut facts = vec![
+            about(0, "message", "message:asked"),
+            about(1, "message", "message:other"),
+        ];
+        facts.extend((2..101).map(|i| about(i, "agent_message", &format!("agent:{i}"))));
+        facts.push(about(101, "reply", "message:asked"));
+        record(d.path(), "p", &facts).unwrap();
+        let newest = page(d.path(), "p", None).unwrap();
+        assert_eq!((newest.entries.len(), newest.from), (100, 2));
+        let context: Vec<_> = newest.context.iter().map(|e| e.action.as_str()).collect();
+        assert_eq!(context, ["message 0"]);
+    }
+
+    #[test]
     fn chains_on_from_the_last_line_across_appends_and_a_torn_line() {
         let d = dir();
         record(
@@ -1344,6 +1498,24 @@ mod tests {
             ("bot", "DROdio", Some("bot:b1"))
         );
         assert_eq!(e.output.as_deref(), Some(hash("hello").as_str()));
+    }
+
+    #[test]
+    fn a_message_the_waiting_list_sent_again_is_entered_as_sure_only_when_it_was() {
+        let entered = |more: serde_json::Value| {
+            let mut line = serde_json::json!({"type": "asked_again", "id": "m1", "at": 1, "resent": true,
+                "author": {"name": "Yoke", "role": "notice"}});
+            (line.as_object_mut().unwrap()).extend(more.as_object().unwrap().clone());
+            from_event(&events(&[line])[0]).action
+        };
+        let sure = "Yoke sent a message again";
+        assert_eq!(
+            entered(serde_json::json!({"retry": 0, "ticket": "t2"})),
+            sure
+        );
+        assert_eq!(entered(serde_json::json!({"retry": 1})), sure);
+        let unsure = "Yoke may have sent a message again";
+        assert_eq!(entered(serde_json::json!({"retry": 0})), unsure);
     }
 
     #[test]

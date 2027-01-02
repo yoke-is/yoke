@@ -53,6 +53,10 @@ pub enum Ask {
         mime: String,
         #[serde(default)]
         url: Option<String>,
+        /// The task or epic it is added on. Left out when there is none: a host from before it
+        /// refuses the field, and still takes an add without one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card: Option<String>,
         /// The item it follows up. Left out when unused: an older host refuses a field it
         /// doesn't know.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -83,6 +87,16 @@ pub enum Ask {
     },
     /// What the host's Memory has found in the project's chat: an admitted Owner's only.
     Memory {},
+    /// The project's GitHub merge queue: anyone's who is let in.
+    Queue {},
+    /// Move a queued pull request to the front, or take that back while it still waits: an
+    /// admitted Owner's only.
+    QueueJump {
+        number: u64,
+    },
+    QueueUndo {
+        number: u64,
+    },
     /// Put the asker in public channel `channel`, or take them out. A Viewer's window asks this
     /// way; anyone else's sends `OwnerAsk::JoinChannel` or `LeaveChannel`, as older hosts know those.
     Channel {
@@ -95,6 +109,10 @@ pub enum Ask {
         #[serde(default)]
         have: BTreeMap<String, String>,
     },
+    /// The asker has the project in front of them now. It says nothing else: not where in it.
+    CheckIn {},
+    /// How long ago each person checked in: an admitted Owner's only.
+    CheckIns {},
 }
 
 impl Ask {
@@ -116,6 +134,8 @@ pub const LEAD_EDIT: &str = "A Team lead can't change or remove what an Admin or
 pub const OWNERS_MEMORY: &str = "Only an Admin the owner let in can open the project's Memory";
 /// Why a guest who isn't an admitted Owner can't see the agents' latest pictures.
 pub const OWNERS_PICTURES: &str = "Only an Admin the owner let in can see the agents' pictures";
+/// Why a guest who isn't an admitted Owner can't see who checked in.
+pub const OWNERS_CHECK_INS: &str = "Only an Admin the owner let in can see who checked in";
 /// Why the host's app can't answer with them yet.
 pub const PICTURES_UNREADY: &str =
     "The owner's Yoke can't read the agents' pictures right now. Trying again.";
@@ -145,6 +165,10 @@ pub enum Reply {
     Memory {
         moments: Vec<crate::sparkle::Moment>,
     },
+    /// The merge queue, as `merge_queue::View::for_members` gives it.
+    Queue {
+        view: crate::merge_queue::View,
+    },
     /// Whether the asker is in public channel `channel` now.
     Channel {
         channel: String,
@@ -153,6 +177,10 @@ pub enum Reply {
     /// The agents' latest pictures follow as JSON: [`crate::progress_pictures::Picture`]s, which
     /// can take more than a header may.
     Pictures {},
+    CheckedIn {},
+    CheckIns {
+        ages: crate::room::CheckInAges,
+    },
 }
 
 impl Reply {
@@ -231,10 +259,6 @@ pub const OTHER_REPLY: &str = "The owner's Yoke answered with something else; tr
 pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
     use crate::library::Kind;
     let kind = new.kind.ok_or("Say what kind of item this is.")?;
-    // The room's add carries no card: refused rather than added without its label.
-    if new.card.is_some() {
-        return Err("Files go on a card from the project owner's Mac only.".into());
-    }
     let payload = match kind {
         Kind::Url => Vec::new(),
         Kind::Text => new.text.unwrap_or_default().into_bytes(),
@@ -253,6 +277,7 @@ pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
         title: new.title,
         mime: new.mime,
         url: new.url,
+        card: new.card,
         follows: new.follows,
     };
     Ok((ask, payload))
@@ -275,6 +300,27 @@ pub const PICTURES_HOST_UPDATE: &str =
     "The owner's Yoke needs an update before it can share the agents' pictures.";
 const PICTURES_OFFLINE: &str =
     "The owner's Yoke has to be open and online to share the agents' pictures.";
+
+/// Adds `new` to the host's Library through `send`, which gives the host's answer. An older host
+/// can't read an add on a card, or a follow-up, at all, which its parser's own words would only
+/// confuse.
+pub fn add(
+    new: crate::library::NewItem,
+    send: impl FnOnce(&Ask, &[u8]) -> Result<(Reply, Vec<u8>), String>,
+) -> Result<crate::library::Item, String> {
+    let (on_card, follows) = (new.card.is_some(), new.follows.is_some());
+    let (ask, payload) = add_ask(new)?;
+    match send(&ask, &payload) {
+        Ok((Reply::Added { item }, _)) => Ok(item),
+        Ok(_) => Err(OTHER_REPLY.into()),
+        Err(e) if on_card && unread_ask(&e) => Err(CARD_HOST_UPDATE.into()),
+        Err(e) if follows => Err(follows_refusal(e)),
+        Err(e) => Err(e),
+    }
+}
+
+/// What the window says when the host's Yoke predates adding on a card over the room.
+pub const CARD_HOST_UPDATE: &str = "The owner's Yoke needs an update before you can add files on a card. You can still add them in the Library.";
 
 /// The finds the host's Memory keeps for `project` in `dir` (its signed-in person's Memory
 /// folder), as an admitted Owner sees them: none the host dismissed, and without which Library
@@ -656,17 +702,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_guests_add_on_a_card_is_refused_not_added_without_it() {
-        let new = crate::library::NewItem {
+    fn a_guests_add_carries_its_card_and_one_without_a_card_names_none() {
+        let header = |card: Option<&str>| {
+            let new = crate::library::NewItem {
+                kind: Some(crate::library::Kind::Text),
+                text: Some("words".into()),
+                card: card.map(str::to_owned),
+                ..Default::default()
+            };
+            serde_json::to_value(add_ask(new).unwrap().0).unwrap()
+        };
+        assert_eq!(header(Some("yoke-t1"))["card"], "yoke-t1");
+        // A host from before cards refuses a field it doesn't know, even an empty one.
+        assert!(header(None).get("card").is_none());
+    }
+
+    #[test]
+    fn an_older_hosts_refusal_names_the_card_or_follow_up_it_cant_read() {
+        let refused = |card: Option<&str>, error: &str| {
+            let new = crate::library::NewItem {
+                kind: Some(crate::library::Kind::Text),
+                text: Some("words".into()),
+                card: card.map(str::to_owned),
+                ..Default::default()
+            };
+            add(new, |_, _| Err(error.into())).unwrap_err()
+        };
+        // As a guest's app hands on the host's words: with a capital and a full stop.
+        let unread = "Not a Library ask: unknown field `card`.";
+        assert_eq!(refused(Some("yoke-t1"), unread), CARD_HOST_UPDATE);
+        assert_eq!(refused(None, unread), unread);
+        assert_eq!(refused(Some("yoke-t1"), TOO_MUCH), TOO_MUCH);
+        let follow_up = crate::library::NewItem {
             kind: Some(crate::library::Kind::Text),
-            text: Some("words".into()),
-            card: Some("yoke-t1".into()),
+            follows: Some("i1".into()),
             ..Default::default()
         };
-        assert_eq!(
-            add_ask(new).unwrap_err(),
-            "Files go on a card from the project owner's Mac only."
-        );
+        let unread = "Not a Library ask: unknown field `follows`.";
+        let said = add(follow_up, |_, _| Err(unread.into())).unwrap_err();
+        assert_eq!(said, FOLLOWS_HOST_UPDATE);
     }
 
     #[test]
@@ -897,6 +971,17 @@ mod tests {
         assert!(serde_json::from_str::<Ask>(r#"{"op":"list","role":"owner"}"#).is_err());
         assert!(serde_json::from_str::<Ask>(r#"{"op":"memory"}"#).is_ok());
         assert!(serde_json::from_str::<Ask>(r#"{"op":"memory","role":"owner"}"#).is_err());
+    }
+
+    #[test]
+    fn a_check_in_says_nothing_but_that_and_can_say_nothing_else() {
+        let sent = |ask: &Ask| serde_json::to_string(ask).unwrap();
+        assert_eq!(sent(&Ask::CheckIn {}), r#"{"op":"check_in"}"#);
+        assert_eq!(sent(&Ask::CheckIns {}), r#"{"op":"check_ins"}"#);
+        for more in [r#""channel":"c1""#, r#""draft":"hi""#, r#""at":1"#] {
+            let ask = format!(r#"{{"op":"check_in",{more}}}"#);
+            assert!(serde_json::from_str::<Ask>(&ask).is_err(), "{ask}");
+        }
     }
 
     #[test]

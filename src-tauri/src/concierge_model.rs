@@ -4,7 +4,6 @@
 use crate::bridge::{AgentState, BridgeError, KitchenBridge, Result};
 use crate::stop::Stop;
 use crate::store::{read_json, write_json, KitchenRef, Project, Store};
-use crate::yoked::log::now_secs;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -271,14 +270,10 @@ fn log(b: &KitchenBridge, project: &Project, end: End, was: &str, model: &str) {
         End::Unknown => "nothing said how it ended, so it may have changed",
     };
     let dir = b.store().dir();
-    let host = crate::audit::Actor {
-        name: crate::audit::host_name(dir).unwrap_or_else(|| "The owner".into()),
-        kind: "person".into(),
-        id: None,
-    };
     let action =
         format!("Asked the Concierge to restart and change its model from {was} to {model}: {how}");
-    let mut fact = crate::audit::Fact::new(now_secs(), "concierge_model", action, host);
+    let host = crate::audit::Actor::host(dir);
+    let mut fact = crate::audit::Fact::now("concierge_model", action, host);
     // It may have cut in on whatever the Concierge was doing, which isn't said here. One that isn't
     // running now may have been until this.
     fact.said = Some(crate::audit_subject::Said {
@@ -605,6 +600,9 @@ mod tests {
                 "Asked the Concierge to restart and change its model from opus to default: done",
             ]
         );
+        let log = crate::audit::read(s.dir(), &p.id).unwrap();
+        let times: Vec<_> = log.entries.iter().map(|e| e.at).collect();
+        assert!(times.iter().all(|at| *at > 1_700_000_000_000), "{times:?}");
     }
 
     #[test]
@@ -637,8 +635,19 @@ mod tests {
         rig.kitchen_cases(
             "  lead-model) echo '{}' ;;\n  status) d=\"$(dirname \"$0\")\"; cat \"$d/lead.json\"; echo garbled > \"$d/lead.json\" ;;",
         );
-        says(&rig, "null", true, "null");
-        let e = try_switch(&rig, &p, "opus").unwrap_err();
+        // That takes two looks, so the wait grows until both fit in it, however busy the Mac.
+        let mut wait = Duration::from_millis(1500);
+        let said = loop {
+            says(&rig, "null", true, "null");
+            let before = ran(&rig, "status").len();
+            let said = try_for(&rig, &p, "opus", wait);
+            if ran(&rig, "status").len() > before + 1 || wait > WAIT {
+                break said;
+            }
+            choose(rig.bridge.store(), &p, "default").unwrap();
+            wait *= 2;
+        };
+        let e = said.unwrap_err();
         assert!(matches!(e, BridgeError::Unconfirmed(_)), "{e:?}");
         assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
     }

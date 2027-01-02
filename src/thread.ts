@@ -119,7 +119,7 @@ export type ChatEvent =
   | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor }
   /** `author` asked again for an answer to message `id`, which waits afresh from `at`. `resent`: its
    *  words went again, since its agent no longer had it; otherwise its agent was reminded of it.
-   *  With a `retry` of `FROM_LIST`, nobody asked: only its ticket changed. */
+   *  With a `retry` of `FROM_LIST`, nobody asked: only its ticket changed, or without a `ticket` nothing did. */
   | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; retry?: number; author?: Author }
   /** How far sending message `id` has got, which was saved before anything was sent; the latest one
    *  holds. `lead`: the agent it was for had left, so the project's lead, so labelled, has it. */
@@ -163,11 +163,19 @@ function toPeople(e: ChatEvent): boolean {
   return role === "guest" || (role === "host" && (!e.label || authoredMentions(e.text).length > 0));
 }
 
+/** Whether `e` is a message to people that no agent was given: an invited person's
+ *  (`given_to_no_agent` in src-tauri/src/chat/people.rs), or the host's own in a project without agents. */
+function noAgent(e: ChatEvent): boolean {
+  return e.type === "sent" && !e.label && !e.cook && toPeople(e);
+}
+
 /** One message from the human and what came back for it. */
 export interface Turn {
   id: string;
   /** Written to people, not to an agent: no agent's answer is awaited, though one may come. */
   toPeople?: boolean;
+  /** No agent was given it, so none can be told to drop it. */
+  noAgent?: boolean;
   /** Shared by deliveries of one message. Each delivery keeps its own id for actions and replies. */
   group_id?: string;
   at: number;
@@ -296,6 +304,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       if (e.cook) t.cook = e.cook;
       if (e.group_id) t.group_id = e.group_id;
       if (toPeople(e)) t.toPeople = true;
+      if (noAgent(e)) t.noAgent = true;
       byId.set(e.id, t);
       out.push(part(e, t));
     } else if (e.type === "bot" && e.role === "me") {
@@ -369,7 +378,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       t.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final, ...(isFrontReply(e) ? { front: true } : {}), ...(e.from ? { from: e.from } : {}), ...(models.has(`${e.id}/${e.file}`) ? { model: models.get(`${e.id}/${e.file}`) } : {}) }));
       t.answered ||= e.is_final;
       // A researcher's findings on what the lead handed it: the message waits for the lead again.
-      if (e.from && !e.is_final) [t.handedOff, t.foundAt] = [false, e.at];
+      if (e.from && !e.is_final && !isFrontReply(e)) [t.handedOff, t.foundAt] = [false, e.at];
     }
   }
   // Progress notes in order, the answer last.
@@ -419,7 +428,7 @@ export function busyLeadLine(name: string, queued: number | null | undefined): s
 export const AUTO_RETRIES = 13;
 /** The `retry` of a message that joined another's ticket and went again as its own (`FROM_LIST` in
  *  src-tauri/src/chat.rs): no retry, and not a person asking. */
-const FROM_LIST = 0;
+export const FROM_LIST = 0;
 /** After this many the thread says there is no answer: about five minutes after the message. */
 const TELL_AFTER = 5;
 
@@ -737,6 +746,10 @@ const GREETING_WORD = String.raw`(?:hey|hi|hello|ok|okay|so|thanks|thank you)`;
 // Words that turn a leading name into a request without a comma: "otter can you…", "otter please…".
 const ASKING = String.raw`(?:(?:can|could|would|will) you|please|pls)`;
 
+/** Bold, italic and strikethrough marks beside words: "**otter:** look" speaks to otter. A list's star has a space after it. */
+const EMPHASIS = /(?<=\S)\*+|\*+(?=\S)|~~/gu;
+const UNDERSCORES = /(?<![\p{L}\p{N}_])_+(?=\S)|(?<=\S)_+(?![\p{L}\p{N}_])/gu;
+
 /**
  * The project's own agent that `text` speaks to by plain name, with no "@": one it opens with
  * ("otter, can you…", "Hey otter: …", "otter can you…") or closes on after a comma ("…, otter?").
@@ -744,7 +757,12 @@ const ASKING = String.raw`(?:(?:can|could|would|will) you|please|pls)`;
  * don't count, as with @-mentions.
  */
 export function addressedCook(text: string, cooks: readonly Cook[]): Cook | undefined {
-  const prose = mentionSource(text).replace(/\0+/g, " ");
+  const prose = mentionSource(text).replace(/\0+/g, " ").replace(EMPHASIS, "");
+  // An underscore can be a mark or the name's own.
+  return spokenTo(prose, cooks) ?? spokenTo(prose.replace(UNDERSCORES, ""), cooks);
+}
+
+function spokenTo(prose: string, cooks: readonly Cook[]): Cook | undefined {
   for (const cook of cooks) {
     for (const said of new Set([cook.name, cook.label])) {
       if (!said || /\s/.test(said)) continue;

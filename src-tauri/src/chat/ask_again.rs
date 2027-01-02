@@ -25,8 +25,8 @@
 //! can't be looked for, and one to another Mac while its agent's screen reports a blocked state,
 //! shows a prompt, or can't be read. A retry whose own send fails is tried again after the gap that
 //! follows. Once a copy of the words arrived before a pause cut it off, or may have arrived, they
-//! say from then on that they may be a second copy (known limit: not after Yoke restarts, which
-//! forgets it).
+//! say from then on that they may be a second copy (known limit: Yoke forgets this when it
+//! restarts, except of a message that went again from the waiting list).
 //!
 //! While the agent is at work on the message ([`Threads::at_work`]), or the swarm can't be read to
 //! tell, no retry goes, and the gap counts from when it was last seen at work on it.
@@ -422,15 +422,17 @@ impl Threads {
         unanswered: &HashSet<String>,
         now: u64,
     ) {
-        if !self.retrying.load(std::sync::atomic::Ordering::Relaxed)
-            || crate::remote_recovery::running(bridge).is_err()
-        {
+        if !self.retrying.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         let Ok(due) = self.open_index(thread, |index| index.retries_due(now)) else {
             return;
         };
         for (id, to, retry) in due {
+            // A Stop pressed while an earlier one went holds back the rest.
+            if crate::remote_recovery::running(bridge).is_err() {
+                return;
+            }
             if unanswered.contains(&to)
                 || crate::waiting::ticket_of(bridge.store().dir(), &id).is_some()
             {
@@ -462,7 +464,10 @@ impl Threads {
                 }
             }
         }
-        self.look_at_waiting(bridge, thread, unanswered, now);
+        // Nor is any agent looked at while everything is stopped.
+        if crate::remote_recovery::running(bridge).is_ok() {
+            self.look_at_waiting(bridge, thread, unanswered, now);
+        }
     }
 
     /// Retry number `retry` for the host's message `message`, unless it was asked again by hand,
@@ -729,19 +734,19 @@ impl Threads {
             )?;
             deliver::step("resending");
         }
-        let sent = bridge.send_ticket_in_thread(
-            &project,
-            &agent,
-            &words,
-            if resent { context } else { None },
-            if resent { &me } else { &notice },
-            message,
-            thread,
-            self,
-            false,
-            // By the person's own text: `words` can start with a note from Yoke.
-            resent && crate::preamble::in_card_discussion(own_words(text)),
-        );
+        let context = if resent { context } else { None };
+        let from = if resent { &me } else { &notice };
+        // By the person's own text: `words` can start with a note from Yoke.
+        let card = resent && crate::preamble::in_card_discussion(own_words(text));
+        let sent = if retry.is_some() {
+            bridge.send_retry(
+                &project, &agent, &words, context, from, message, thread, self, card,
+            )
+        } else {
+            bridge.send_ticket_in_thread(
+                &project, &agent, &words, context, from, message, thread, self, false, card,
+            )
+        };
         // Lost after the ticket command ran, the words may have been queued.
         let maybe = matches!(
             sent,
@@ -776,6 +781,10 @@ impl Threads {
                     } else {
                         self.restore(thread, message, attempt, state, went_with)?;
                     }
+                }
+                // Held back or cut off by a Stop, not failed: it is due again after Resume.
+                if retry.is_some() && crate::remote_recovery::running(bridge).is_err() {
+                    return Ok(None);
                 }
                 return Err(e);
             }
@@ -1861,6 +1870,272 @@ mod tests {
         let stop = s.rig.bridge.store().dir().join(crate::stop::FILE);
         fs::write(&stop, "{}").unwrap();
         assert_eq!(retries(&s, 0, 7200), Vec::<u64>::new());
+    }
+
+    fn stop_file(s: &Swarm) -> std::path::PathBuf {
+        s.rig.bridge.store().dir().join(crate::stop::FILE)
+    }
+
+    /// Presses Stop while the swarm answers its next status read that `when` (shell) is true of.
+    fn stop_at_status(s: &Swarm, when: &str) {
+        let stop = stop_file(s);
+        let hook = format!("if {when}; then : > '{}'; fi", stop.display());
+        fs::write(s.rig.dir.path().join("on-status"), hook).unwrap();
+    }
+
+    /// One look for retries 10 seconds after `m1` was sent, then one after Resume, whose tickets
+    /// it returns: a Stop holds a retry back and doesn't count against it.
+    fn after_resume(s: &Swarm) -> Vec<u64> {
+        assert_eq!(went(s, [10]), Vec::<u64>::new());
+        assert!(stop_file(s).exists(), "Stop was pressed during the retry");
+        assert_eq!(retry_lines(s), Vec::<u8>::new());
+        let failed: Vec<u8> = (s.threads.retry_held.lock().unwrap().values())
+            .map(|held| held.failed)
+            .collect();
+        assert_eq!(failed, [0], "a Stop isn't a failed send");
+        fs::remove_file(stop_file(s)).unwrap();
+        fs::write(s.rig.dir.path().join("on-status"), "").unwrap();
+        went(s, [40])
+    }
+
+    #[test]
+    fn a_stop_pressed_after_a_retrys_check_keeps_it_from_going_here() {
+        // Its words again, then a reminder.
+        for status in ["failed", "delivered"] {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t0");
+            s.says(&[("sous", idle())], &[("t0", "sous", status)]);
+            stop_at_status(&s, "true");
+            assert_eq!(after_resume(&s), vec![40], "{status}");
+        }
+    }
+
+    /// Presses Stop, once, while the first SSH call whose script holds `words` still connects.
+    fn stop_while_connecting(s: &Swarm, words: &str) {
+        let dir = s.rig.dir.path();
+        let real = dir.join("ssh-real");
+        fs::rename(dir.join("ssh"), &real).unwrap();
+        let script = format!(
+            r#"#!/bin/sh
+s=$(cat)
+case "$s" in *'{words}'*) [ -e {once} ] || {{ : > {once}; : > '{stop}'; sleep 2; }} ;; esac
+printf '%s\n' "$s" | {real} "$@"
+"#,
+            once = dir.join("connecting").display(),
+            stop = stop_file(s).display(),
+            real = real.display(),
+        );
+        fs::write(dir.join("ssh"), script).unwrap();
+        let mode = fs::metadata(&real).unwrap().permissions();
+        fs::set_permissions(dir.join("ssh"), mode).unwrap();
+    }
+
+    #[test]
+    fn a_stop_pressed_while_a_retry_connects_to_another_mac_keeps_it_from_going() {
+        for (status, note) in [("failed", true), ("delivered", false)] {
+            let s = Swarm::on("box");
+            s.message("m1", "t0");
+            s.says(&[("sous", idle())], &[("t0", "sous", status)]);
+            stop_while_connecting(&s, "Fix the login page");
+            assert_eq!(after_resume(&s), vec![40], "{status}");
+            // Cut off on its way, the words may have arrived all the same.
+            assert_eq!(tickets(&s)[0].contains(MAYBE_SENT), note, "{status}");
+        }
+    }
+
+    #[test]
+    fn a_stop_pressed_while_a_joining_retry_connects_leaves_it_kept_to_go_again() {
+        let s = Swarm::on("box");
+        s.message("m1", "t0");
+        let tickets_now = [("t0", "sous", "failed"), ("t9", "sous", "queued")];
+        s.says(&[("sous", idle())], &tickets_now);
+        let dir = s.rig.bridge.store().dir();
+        crate::waiting::set_last_ticket(dir, &s.project.id, "sous", "t9").unwrap();
+        stop_while_connecting(&s, crate::waiting::DIR);
+        assert_eq!(went(&s, [10]), Vec::<u64>::new());
+        assert!(stop_file(&s).exists(), "Stop was pressed");
+        let folder = (s.rig.dir.path()).join(crate::waiting::folder(&s.project.id, "sous"));
+        assert!(!folder.exists(), "nothing for the agent to read");
+        assert_eq!(crate::waiting::ticket_of(dir, "m1").as_deref(), Some("t9"));
+        assert_eq!(retry_lines(&s), Vec::<u8>::new());
+
+        // After Resume it waits for the ticket it joined, then goes once as its own.
+        fs::remove_file(stop_file(&s)).unwrap();
+        assert_eq!(went(&s, [40]), Vec::<u64>::new());
+        s.says(&[("sous", idle())], &[("t9", "sous", "completed")]);
+        let now = now_ms();
+        for at in [now, now + 2 * MINUTE] {
+            (s.threads).settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), at);
+        }
+        let sent = tickets(&s);
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("Fix the login page"));
+    }
+
+    /// The whole words of `m1`, as a ticket from the waiting list.
+    const WHOLE: &str = "ticket --kitchen k -- sous Fix the login page";
+
+    /// `WHOLE`, called a possible second copy.
+    fn whole_again() -> String {
+        WHOLE.replace("Fix", &format!("{MAYBE_SENT}\n\nFix"))
+    }
+
+    /// `m1` with the waiting list, the ticket it joined over without an answer to it.
+    fn about_to_go_from_the_list(host: &str) -> Swarm {
+        let s = Swarm::on(host);
+        s.message("m1", "t0");
+        joined(&s);
+        s.says(&[("sous", idle())], &[("t0", "sous", "completed")]);
+        settle_list(&s, &s.threads, 1);
+        s
+    }
+
+    fn settle_list(s: &Swarm, threads: &Threads, minute: u64) {
+        let at = s.sent + minute * MINUTE;
+        threads.settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), at);
+    }
+
+    /// The tickets of the polls after Resume, up to the first that sends one, in a Yoke that
+    /// restarted: only what is on disk is left.
+    fn sent_after_resume(s: &Swarm) -> Vec<String> {
+        assert!(stop_file(s).exists(), "Stop was pressed");
+        fs::remove_file(stop_file(s)).unwrap();
+        let before = tickets(s).len();
+        let threads = Threads::new(s.rig.bridge.store().dir());
+        threads.ask_again_on_its_own();
+        for minute in 10..20 {
+            settle_list(s, &threads, minute);
+            let at = s.sent + minute * MINUTE;
+            threads.retry_unanswered(&s.rig.bridge, &s.project.id, &HashSet::new(), at);
+            if tickets(s).len() > before {
+                break;
+            }
+        }
+        tickets(s).split_off(before)
+    }
+
+    #[test]
+    fn a_stop_pressed_just_before_the_waiting_list_sends_a_message_here_holds_it_back() {
+        let s = about_to_go_from_the_list(LOCAL);
+        let kitchen = s.rig.dir.path().join("kitchen");
+        let away = s.rig.dir.path().join("kitchen-away");
+        // The swarm's program goes missing after the look at the ticket, so the send, past its own
+        // look for Stop, waits to find it.
+        let hook = format!("mv '{}' '{}'", kitchen.display(), away.display());
+        fs::write(s.rig.dir.path().join("on-status"), hook).unwrap();
+        std::thread::scope(|scope| {
+            let lookup = s.rig.hold_tool_lookup();
+            let sending = scope.spawn(|| settle_list(&s, &s.threads, 3));
+            let from = std::time::Instant::now();
+            while !away.exists() {
+                assert!(from.elapsed().as_secs() < 20, "the ticket wasn't looked at");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            assert!(!sending.is_finished(), "the send waits");
+            fs::write(stop_file(&s), "").unwrap();
+            fs::remove_file(s.rig.dir.path().join("on-status")).unwrap();
+            fs::rename(&away, &kitchen).unwrap();
+            drop(lookup);
+        });
+        assert_eq!(tickets(&s), Vec::<String>::new());
+        // It never went, so it isn't called a possible second copy.
+        assert_eq!(sent_after_resume(&s), [WHOLE]);
+    }
+
+    #[test]
+    fn a_stop_pressed_while_the_waiting_list_connects_to_another_mac_holds_the_message_back() {
+        // Cut off once, then again on its way after Resume: it says so once.
+        for cut_off in [1, 2] {
+            let s = about_to_go_from_the_list("box");
+            stop_while_connecting(&s, "Fix the login page");
+            for time in 0..cut_off {
+                if time > 0 {
+                    fs::remove_file(stop_file(&s)).unwrap();
+                    fs::remove_file(s.rig.dir.path().join("connecting")).unwrap();
+                }
+                settle_list(&s, &s.threads, 3 + 2 * time);
+                assert!(stop_file(&s).exists(), "Stop was pressed");
+                assert_eq!(tickets(&s), Vec::<String>::new());
+            }
+            assert_eq!(sent_after_resume(&s), [whole_again()]);
+        }
+    }
+
+    #[test]
+    fn a_waiting_message_cut_off_once_its_ticket_command_ran_goes_again_as_a_possible_second_copy()
+    {
+        let s = about_to_go_from_the_list("box");
+        // The swarm takes the ticket, and Stop comes before its answer is back.
+        s.rig.kitchen_cases(&format!(
+            "  ticket) : > '{}'; sleep 5 ;;",
+            stop_file(&s).display()
+        ));
+        settle_list(&s, &s.threads, 3);
+        assert_eq!(tickets(&s), [WHOLE]);
+        s.rig
+            .kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#);
+        assert_eq!(sent_after_resume(&s), [whole_again()]);
+    }
+
+    #[test]
+    fn a_stop_pressed_as_a_retry_joins_a_waiting_message_keeps_it_out_of_the_folder() {
+        for host in [LOCAL, "box"] {
+            let s = Swarm::on(host);
+            s.message("m1", "t0");
+            let tickets = [("t0", "sous", "failed"), ("t9", "sous", "queued")];
+            s.says(&[("sous", idle())], &tickets);
+            let dir = s.rig.bridge.store().dir();
+            crate::waiting::set_last_ticket(dir, &s.project.id, "sous", "t9").unwrap();
+            // The rig logs each call before it answers: this one is the look at t9 alone.
+            let log = s.rig.dir.path().join("kitchen.log");
+            let last = format!("tail -c 20 '{}' | tr '\\0' ' '", log.display());
+            stop_at_status(&s, &format!("{last} | grep -q -- '--tickets t9'"));
+            assert_eq!(went(&s, [10]), Vec::<u64>::new(), "{host}");
+            assert!(stop_file(&s).exists(), "{host}: Stop was pressed");
+            let folder = (s.rig.dir.path()).join(crate::waiting::folder(&s.project.id, "sous"));
+            assert!(!folder.exists(), "{host}: nothing for the agent to read");
+            assert_eq!(crate::waiting::ticket_of(dir, "m1"), None, "{host}");
+            assert_eq!(retry_lines(&s), Vec::<u8>::new(), "{host}");
+        }
+    }
+
+    #[test]
+    fn no_agent_is_looked_at_between_retries_while_everything_is_stopped() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        failed(&s);
+        assert_eq!(retries(&s, 0, 70), vec![10, 30, 70]);
+        let asked = |at: u64| {
+            let before = s.rig.calls().len();
+            assert_eq!(went(&s, [at]), Vec::<u64>::new());
+            s.rig.calls().len() - before
+        };
+        fs::write(stop_file(&s), "{}").unwrap();
+        assert_eq!(asked(110), 0);
+        fs::remove_file(stop_file(&s)).unwrap();
+        assert!(asked(110) > 0, "the look was due");
+    }
+
+    #[test]
+    fn a_stop_pressed_during_one_retry_holds_back_the_next_message_too() {
+        for host in [LOCAL, "box"] {
+            let s = Swarm::on(host);
+            s.message("m1", "t0");
+            s.message("m2", "t0");
+            failed(&s);
+            // Stop comes as the first one's ticket is taken, so that one is with the swarm.
+            s.rig.kitchen_cases(&format!(
+                "  ticket) : > '{}'; exit 99 ;;",
+                stop_file(&s).display()
+            ));
+            assert_eq!(went(&s, [10]), vec![10], "{host}");
+            let last = s.rig.calls().pop().unwrap();
+            assert_eq!(
+                last[0], "ticket",
+                "{host}: nothing is asked for m2 after it"
+            );
+        }
     }
 
     /// The tickets the swarm was asked to take back, in order.
