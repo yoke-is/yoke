@@ -84,6 +84,9 @@ export interface GuestView {
   people?: string[];
   /** The host's member id once the relay has named it: whom a direct message to the host goes to. */
   host_id?: string | null;
+  /** While this person waits to be let in: who was asked (their name, empty when they have none), and
+   *  whether that person's Yoke is connected now; none from an older server. */
+  asked?: { name: string; here: boolean } | null;
   /** The channels this person can read, where each message is, and the names of the people the
    *  channels are for; none until the host shares them, as an older Yoke never does. */
   channels?: (import("./channelsLogic").ChannelsView & { names: Record<string, string> }) | null;

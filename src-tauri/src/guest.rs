@@ -744,6 +744,8 @@ pub struct GuestView {
     /// The host's member id, as the relay named it: whom a direct message to the host goes to.
     /// `None` until the relay has said.
     pub host_id: Option<String>,
+    /// While this guest waits for Admit: whom that waits for. `None` from a relay that doesn't say.
+    pub asked: Option<Asked>,
     /// The channels this person can read, and where each message is; `None` when the host's app
     /// hasn't shared any, as an older Yoke never does.
     pub channels: Option<GuestChannels>,
@@ -763,6 +765,15 @@ pub struct GuestView {
     /// The project's messages for those agents that wait for this person's Approve or are under
     /// way.
     pub agent_asks: Vec<AskView>,
+}
+
+/// Who lets a waiting guest in, as the relay said.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Asked {
+    /// Empty when they have none.
+    pub name: String,
+    /// Their Yoke is connected now.
+    pub here: bool,
 }
 
 /// A joined project's channels as the window draws them.
@@ -786,6 +797,8 @@ pub struct GuestRoom {
     path: PathBuf,
     connected: bool,
     host_seen: Option<Instant>,
+    /// Said again at every hello that leaves this guest waiting, so it isn't saved.
+    asked: Option<Asked>,
     problem: Option<String>,
     /// A host frame came under an epoch newer than this guest's key, at this seq: it sends
     /// nothing until it has that epoch's key (K6a). The label and the seq are the relay's to
@@ -1312,6 +1325,7 @@ impl GuestRoom {
             path,
             connected: false,
             host_seen: None,
+            asked: None,
             problem: None,
             newer: None,
             device: Default::default(),
@@ -2360,6 +2374,7 @@ impl GuestRoom {
         access: Option<crate::room::RoomRole>,
     ) -> bool {
         self.connected = true;
+        self.asked = None;
         self.device_connected();
         // Until Admit the relay sends nothing it kept.
         self.caught_up = admitted.then(|| Instant::now() + REPLAY_MOST);
@@ -2416,8 +2431,19 @@ impl GuestRoom {
         }
     }
 
+    /// The relay's word, while this guest waits, on whom that waits for and whether they are here.
+    pub fn asked(&mut self, name: &str, here: bool) {
+        if !self.j.admitted {
+            self.asked = Some(Asked {
+                name: crate::chat::display_name(name),
+                here,
+            });
+        }
+    }
+
     pub fn disconnected(&mut self) {
         self.connected = false;
+        self.asked = None;
         if now_ms().abs_diff(self.j.reads_said) < READS_SURE_MS {
             self.j.reads_said = 0;
             self.persist();
@@ -3472,6 +3498,7 @@ impl GuestRoom {
             outbox: self.j.outbox.clone(),
             host: self.shared_host(),
             host_id: self.j.host.clone(),
+            asked: self.asked.clone(),
             moved_from: self.moved_from.clone(),
             channels: self.j.shared.as_ref().map(|s| GuestChannels {
                 view: crate::channels::View {
@@ -3940,6 +3967,14 @@ fn session(
                                     return greeted;
                                 }
                             }
+                            changed();
+                        } else if f.kind == "waiting" {
+                            let v =
+                                serde_json::from_str::<serde_json::Value>(&t).unwrap_or_default();
+                            lock().asked(
+                                v["name"].as_str().unwrap_or(""),
+                                v["here"].as_bool() == Some(true),
+                            );
                             changed();
                         } else {
                             // Presence changes nothing shown; a canvas part wakes only the canvas.
@@ -8887,6 +8922,71 @@ pub(crate) mod tests {
         }))
         .unwrap();
         while ws.read().is_ok() {}
+    }
+
+    #[test]
+    fn a_waiting_guest_hears_who_was_asked_and_whether_they_are_here_until_let_in() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, g) = pair(d.path());
+        let room = Mutex::new(g);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/ws", l.local_addr().unwrap());
+        let stop = AtomicBool::new(false);
+        let (told, shown) = mpsc::channel();
+        let (told, shown) = (Mutex::new(told), Mutex::new(shown));
+        let hello = |admitted: bool| serde_json::json!({"v": 1, "type": "hello", "member": "m1", "role": "guest", "admitted": admitted, "seq": 0});
+        let waiting = |here: bool| serde_json::json!({"v": 1, "type": "waiting", "name": "Hana  Ito", "here": here});
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let _ = stand_in(&l, |ws| {
+                    // Each is taken in before the next goes.
+                    for frame in [
+                        hello(false),
+                        waiting(false),
+                        waiting(true),
+                        hello(true),
+                        // One crossing the Admit on its way changes nothing.
+                        waiting(false),
+                    ] {
+                        ws.send(Message::text(frame.to_string())).unwrap();
+                    }
+                    let seen: Vec<_> = (0..5)
+                        .map(|_| {
+                            shown
+                                .lock()
+                                .unwrap()
+                                .recv_timeout(Duration::from_secs(10))
+                                .unwrap()
+                        })
+                        .collect();
+                    let hana = |here| {
+                        Some(Asked {
+                            name: "Hana Ito".into(),
+                            here,
+                        })
+                    };
+                    assert_eq!(seen, [None, hana(false), hana(true), None, None]);
+                    close_with(ws, 4003, "revoked");
+                });
+            });
+            run(&room, &tokens(), &url, &stop, &|| {
+                let _ = told
+                    .lock()
+                    .unwrap()
+                    .send(room.lock().unwrap().view(Instant::now()).asked);
+            });
+        });
+    }
+
+    #[test]
+    fn a_waiting_guest_who_loses_the_relay_no_longer_says_who_is_here() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut g) = pair(d.path());
+        g.hello(false, None, None);
+        g.asked("Hana Ito", true);
+        assert!(g.view(Instant::now()).asked.is_some());
+        g.disconnected();
+        assert_eq!(g.view(Instant::now()).asked, None);
     }
 
     #[test]

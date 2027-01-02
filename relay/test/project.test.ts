@@ -434,7 +434,7 @@ describe("attach since N", () => {
     await log.until((m) => m.type === "error");
     await p.api(p.host, "POST", "/tasks", { title: "T" });
     await log.until((m) => m.kind === "task");
-    expect(log.got.map((m) => m.kind ?? m.type)).toEqual(["hello", "live", "member", "error", "task"]);
+    expect(log.got.map((m) => m.kind ?? m.type)).toEqual(["hello", "live", "people", "member", "error", "task"]);
     expect(old.got.some((m) => m.kind === "task")).toBe(false);
   });
 });

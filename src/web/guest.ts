@@ -1,11 +1,13 @@
 import { encode as encodeBytes, parseKey, validId, seal, open } from './seal';
 import { parseInvitePath } from '../invitePath';
+import { askedOf } from './askedOf';
 import { BrowserStore, RoomChangedError, takeFallback, type RoomRecord, type Pending } from './store';
 import { askBody, isKeywrap, unwrap } from './keywrap';
 import { HOST_UPDATE, isLibrary, LibraryAsks, LIBRARY_OFFLINE, NO_ANSWER, NOT_AN_ASK, OTHER_REPLY, type LibraryAsk } from './library';
 import { channelRefusal, channelsView, noteJoined, readsDue, readsFrame, takeHandout, takePrivate } from './channels';
 import { GENERAL } from '../channelsLogic';
 import { NO_NAME } from '../peopleMentionLogic';
+import type { GuestView } from '../app';
 import type { CheckInAsk } from './library';
 import type { Member } from '../room';
 import type { Part } from '../canvas/canvasSync';
@@ -88,7 +90,7 @@ export interface GuestEnv {
 const LATER = "Yoke couldn't join this project just now. Try again.";
 const GONE = "This project can't be opened any more. Ask the owner for a new link.";
 export class GuestRoom {
-  socket: WebSocket | null = null; connected = false; host: string | null = null; hostSeen = 0;
+  socket: WebSocket | null = null; connected = false; host: string | null = null; hostSeen = 0; asked: GuestView['asked'] = null;
   removed = false; deleted = false; left_org = false; problem: string | null = null;
   /** A join still waiting to finish: whether its last try failed, and the reason once it is refused for good. */
   joinFailed = false;
@@ -275,7 +277,7 @@ export class GuestRoom {
     if (this.stopped) return;
     if (f.type === 'hello') {
       this.connected = true; this.backoff = 1000; this.host = typeof f.host === 'string' ? f.host : null;
-      this.dmRelay = f.dm === true;
+      this.dmRelay = f.dm === true; this.asked = null;
       const admitted = !!f.admitted; if (admitted && !this.record.admitted) this.sent.clear();
       let finishedJoin = false;
       if (!await this.save(record => {
@@ -305,6 +307,7 @@ export class GuestRoom {
       this.settle();
       return;
     }
+    if (f.type === 'waiting') { this.asked = this.record.admitted ? null : askedOf(f); this.env.changed(); return; }
     if (!this.host || f.from !== this.host) return;
     if (f.type === 'yjs') { await this.onCanvasPart(f.body, f.seq); return; }
     if (isStored(f) || (STORED.includes(f.type) && this.isOld(f))) return this.onStored([f]);
@@ -697,5 +700,5 @@ export class GuestRoom {
     if (this.left_org) return "Your Yoke account can't open this project now. Ask the owner.";
     return this.joinFailed ? "Yoke couldn't join this project yet. Trying again…" : null;
   }
-  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, name: this.ownName(), ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), people: this.sharedPeople(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem ?? this.joinTrouble(), outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
+  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, name: this.ownName(), ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), people: this.sharedPeople(), channels: channelsView(this.record), connected: this.connected, asked: this.connected ? this.asked : null, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem ?? this.joinTrouble(), outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
 }

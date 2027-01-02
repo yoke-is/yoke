@@ -256,7 +256,10 @@ async function connect(room: string): Promise<Client> {
   const inbox: Msg[] = [];
   let wake: (() => void) | undefined;
   ws.addEventListener("message", (e) => {
-    inbox.push(JSON.parse(e.data as string));
+    const m = JSON.parse(e.data as string);
+    // Whom a guest waits for comes whenever the host connects or leaves: waitingToJoin.test.ts has it.
+    if (m.type === "waiting") return;
+    inbox.push(m);
     wake?.();
   });
   const closed = new Promise<number>((r) => ws.addEventListener("close", (e) => r(e.code)));

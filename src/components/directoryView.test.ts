@@ -340,3 +340,34 @@ it("says when each other member checked in, by account, and that it isn't known 
     leaveDirectory();
   }
 });
+
+it("lists who waits to be let in above everyone else, and reads the people again once they are in", async () => {
+  const { directoryView, leaveDirectory } = await import("./directoryView");
+  const { waitingToJoin } = await import("../room");
+  leaveDirectory();
+  const answers = app.call.getMockImplementation()!;
+  let admitted = false;
+  app.call.mockImplementation(async (cmd: string, args?: { photo?: string; id?: string }) => {
+    const members = [{ id: "ana", name: "Ana Lee", admitted: true, role: "owner" }, { id: "wren", name: "Wren Ito", admitted, role: "collaborator" }];
+    if (cmd === "room_act") admitted = true;
+    if (cmd === "room_view" || cmd === "room_act") return { online: true, held: [], members: members.map((m) => ({ ...m, admitted: m.admitted || admitted })) } as never;
+    return answers(cmd, args);
+  });
+  Object.assign(app.state, { relayUp: true, mode: { kind: "people" }, selected: "p", joined: [] });
+  try {
+    const p = app.state.projects[0] as never;
+    await vi.waitFor(() => expect(waitingToJoin(p)).toHaveLength(1));
+    await vi.waitFor(() => expect([...directoryView().querySelectorAll("section")].map((x) => x.getAttribute("aria-label")).slice(0, 3)).toEqual(["Waiting to be let in", "DROdio", "Ana Lee"]));
+    const el = directoryView();
+    expect(el.querySelector("section")!.textContent).toContain("Wren Ito Collaborator");
+    [...el.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Let Wren Ito in")!.click();
+    await vi.waitFor(() => {
+      const names = [...directoryView().querySelectorAll("section")].map((s) => s.getAttribute("aria-label"));
+      expect(names).toContain("Wren Ito");
+      expect(names).not.toContain("Waiting to be let in");
+    });
+  } finally {
+    app.call.mockImplementation(answers);
+    leaveDirectory();
+  }
+});

@@ -113,7 +113,7 @@ export async function project({ moved = true, team = false } = {}) {
 }
 
 /** A socket that keeps what it is sent. `log` connects to the project's log, else to the room's frames. */
-export async function socket(room: string, who: Someone, since?: number, log = true) {
+export async function socket(room: string, who: Someone, since?: number, log = true, device?: string) {
   const res = await SELF.fetch(`${BASE}/api/${log ? "projects" : "rooms"}/${room}/ws`, { headers: { upgrade: "websocket" } });
   expect(res.status).toBe(101);
   const ws = res.webSocket!;
@@ -128,7 +128,7 @@ export async function socket(room: string, who: Someone, since?: number, log = t
     if (!m) throw new Error(`not among ${JSON.stringify(got)}`);
     return m;
   }, { timeout: 3000, interval: 10 });
-  send({ type: "auth", token: who.token, since });
+  send({ type: "auth", token: who.token, since, ...(device && { device }) });
   /** The events it got, but for who joined or left: those come with every `member` a test adds. */
   const events = () => got.filter((m) => m.type === "event" && m.kind !== "member");
   return { ws, got, closed, send, until, events };

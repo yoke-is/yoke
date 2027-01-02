@@ -688,8 +688,13 @@ server, the host gets
 with no `name`, so a host from before this frame ignores it. A client can't send a `member` frame (`bad_type`), and `"relay"`
 is never a member id.
 
-A guest who has redeemed but not been admitted can send `send` frames (the host
-holds them) and receives nothing else; on admit it gets a second `hello` with
+A guest who has redeemed but not been admitted is told who can let them in and whether
+that person is here: `{"v":1,"type":"waiting","name","here"}` after their `hello`, and again
+each time `here` changes. `name` is the room creator's Clerk name (or `""`), and `here` says whether the
+creator's app or browser has a socket open; their phone, which can't admit, doesn't count. It isn't stored and has no `seq`.
+
+They can send `send` frames (the host
+holds them) and receive nothing else; on admit it gets a second `hello` with
 `admitted: true` and the backlog. A refused frame gets
 `{"v":1,"type":"error","error":"bad_type"|"bad_body"|"host_only"|"remote_only"|"not_admitted"|"held_full"|"viewer"}`;
 a held member may have at most 20 `send` frames waiting.
@@ -946,7 +951,9 @@ project takes them out of its private channels.
 1. Within 5 s, send `{"type":"auth","token":"<Clerk access token>","since":<last seq>}`. The close codes are the
    room socket's, below.
 2. The server answers `{"type":"hello","member","host","role","admitted"}`. Someone waiting for Admit gets only
-   that until they are let in.
+   that and `{"v":1,"type":"waiting","name","here"}` ([who was asked, and whether they are here](#websocket-get-apiroomsroomws))
+   until they are let in. The project's creator is sent `{"type":"people"}` whenever who is in the project, or
+   waits for Admit, changes: it says to read `/members` again.
 3. Then each event after `since`, as `{"type":"event",…}`, and at the end of a page either `{"type":"more","seq"}`,
    which waits for `{"type":"attach"}` before sending the next, or `{"type":"live","seq"}`. Once live, each event is
    sent as it happens.

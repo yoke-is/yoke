@@ -2080,8 +2080,18 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 
 /* People and agents: who to ask and what they can do, agents under their person. */
 .directory > * { width: min(860px, 100% - 64px); margin-inline: auto; }
+/* However many wait, each keeps its row and the rest of the window its place. */
+.waiting-bar { flex: none; max-height: 40vh; overflow-y: auto; }
+.waiting-bar > * { flex: none; }
+.waiting-bar .member-avatar { flex: none; }
+.directory .dir-waiting { margin-bottom: 18px; padding: 12px 14px; border-radius: var(--radius-control); background: var(--info-wash); }
+.dir-waiting h2 { font-size: 15px; margin: 0 0 8px; }
+.dir-waiting ul { list-style: none; margin: 0; padding: 0; }
+.dir-waiting li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 4px 0; font-size: 13px; }
+.dir-waiting-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dir-waiting .limit-problem { flex-basis: 100%; margin: 0; font-weight: 600; }
 .directory .dir-person { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--rule); }
-.directory .dir-person:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.directory .dir-person:first-child, .directory .dir-waiting + .dir-person { margin-top: 0; padding-top: 0; border-top: 0; }
 .directory .dir-person h2 { display: flex; align-items: baseline; gap: 8px; font-size: 15px; margin: 0 0 6px; }
 .directory .dir-person h2 .member-avatar { align-self: center; }
 .directory .dir-person-name { border: 0; padding: 0; background: none; font: inherit; color: inherit; cursor: pointer; }

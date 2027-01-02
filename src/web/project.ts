@@ -1,6 +1,7 @@
 // A project on the server, as the web app works in it. The server holds the one copy of its tasks,
 // chat and channels, so nothing here is sealed or kept in the browser: opening it reads what is there,
 // and its numbered events keep that current (relay/README.md, "Project server").
+import { askedOf } from './askedOf';
 import { NEEDS_YOU, type Bead, type BeadDetail, type Comment } from '../boardLogic';
 import { GENERAL, type Channel } from '../channelsLogic';
 import type { ChatEvent } from '../thread';
@@ -118,7 +119,7 @@ export class ServerProject {
   private tasks = new Map<string, Task>();
   private said = new Map<string, LogEvent>();
   private channels: Channel[] = [];
-  private people = new Map<string, Person>(); private host = '';
+  private people = new Map<string, Person>(); private host = ''; private asked: GuestView['asked'] = null;
   /** Names outlive membership: what someone wrote stays theirs after they go. */
   private names = new Map<string, string>();
   private requests: Record<string, { state: string; reason?: string }> = {};
@@ -272,9 +273,11 @@ export class ServerProject {
     if (m.type === 'hello') {
       const was = this.listed.admitted;
       this.listed = { ...this.listed, role: m.role, admitted: m.admitted };
-      this.connected = true; this.backoff = 1000;
+      this.connected = true; this.backoff = 1000; this.asked = null;
       // Read again when they are let in, or let back in: their place decides what they may read.
       if (m.admitted && (!was || !this.loaded)) await this.read();
+      // Someone may have begun to wait while this was away, which no event says.
+      else if (m.admitted && this.host === this.sub) await this.readPeople();
       if (!m.admitted) this.loaded = false;
       await this.flush();
     } else if (m.type === 'event') {
@@ -283,7 +286,10 @@ export class ServerProject {
     } else if (m.type === 'more' || m.type === 'live') {
       this.seq = Math.max(this.seq, m.seq);
       if (m.type === 'more') this.socket?.send(JSON.stringify({ type: 'attach' }));
-    } else return;
+    } else if (m.type === 'waiting') this.asked = this.listed.admitted ? null : askedOf(m);
+    // Someone started or stopped waiting to be let in, which only the project's creator is told.
+    else if (m.type === 'people') { if (this.loaded) return this.readPeople(); }
+    else return;
     this.env.changed();
   }
   private async apply(e: LogEvent) {
@@ -474,7 +480,7 @@ export class ServerProject {
       room: this.id, member: this.sub, name: this.name(this.sub), connected: this.connected, admitted, access: role,
       // No Mac has to be online for this project.
       host_online: this.connected, server: { requests: this.requests, mine: this.host === this.sub, people: this.members(), at: relayHost(this.api.relay), leases: this.taken() },
-      removed: this.removed, revoked: this.removed && !this.left_org, deleted: this.deleted, left_org: this.left_org, problem: null, omitted_beads: 0,
+      removed: this.removed, revoked: this.removed && !this.left_org, deleted: this.deleted, left_org: this.left_org, problem: null, omitted_beads: 0, asked: this.connected ? this.asked : null,
       outbox: waiting, host: null,
       channels: this.channels.length ? { channels: this.channels, placed, names: Object.fromEntries(this.names) } : null,
     };

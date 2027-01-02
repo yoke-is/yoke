@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), onProjectReadable: vi.fn(), projectReadable: vi.fn(() => true), state: { relayUp: false, status: new Map<string, unknown>() } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), onProjectReadable: vi.fn(), projectReadable: vi.fn(() => true), state: { relayUp: false, projects: [], status: new Map<string, unknown>() } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
@@ -274,7 +274,7 @@ describe("member avatars in the project header", () => {
     const people = () => [...roomFacts(q).querySelectorAll(".share-person")].map((r) => [r.querySelector(".share-person-name")!.textContent, face(r)]);
     await vi.waitFor(() => expect(header()).toEqual([["Sam Ortiz", "data:https://img.clerk.com/sam"], ["Priya Nair", "PN"], ["Bo Chen", "BC"]]));
     await vi.waitFor(() => expect(people()).toEqual([
-      ["Sam Ortiz", "data:https://img.clerk.com/sam"], ["Wren Ito", "data:https://img.clerk.com/wren"], ["Priya Nair", "PN"], ["Bo Chen", "BC"],
+      ["Wren Ito", "data:https://img.clerk.com/wren"], ["Sam Ortiz", "data:https://img.clerk.com/sam"], ["Priya Nair", "PN"], ["Bo Chen", "BC"],
     ]));
   });
 });
