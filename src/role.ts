@@ -75,8 +75,14 @@ export function accessIn(id: Id): Access {
   return access === "viewer" ? "viewer" : "collaborator";
 }
 
-/** What the viewer sees in project `id` beyond Build. */
-export const featuresIn = (id: Id): Features => onServer(id) ? ON_SERVER : featuresFor(accessIn(id));
+/** What the viewer sees in project `id` beyond Build. An invited person's Deploy is the merge queue,
+ *  which the project's Mac sends only to someone let in. */
+export function featuresIn(id: Id): Features {
+  if (onServer(id)) return ON_SERVER;
+  const features = featuresFor(accessIn(id)), v = joinedIn(id);
+  if (!isGuestIn(id) || (v?.admitted && !shutOut(v))) return features;
+  return { ...features, deploy: false };
+}
 
 /** Whether the viewer may see the latest pictures of project `id`'s agents: its host, or an Owner the host let in. */
 export const seesPictures = (id: Id): boolean => !isGuestIn(id) || !!admittedOwner(id);

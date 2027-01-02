@@ -210,8 +210,9 @@ function carryTo(p: Project, channel: string) {
 }
 
 /** A removed channel is back under another id: its box goes with it, and so does what another channel's
- *  box took up from it, on screen or not, unless something in there is for another channel. */
-onPutBack((id, was, now) => {
+ *  box took up from it, on screen or not, unless something in there is for another channel. While the
+ *  chat stays where it is, so does what its box holds, and Send asks where that goes. */
+onPutBack((id, was, now, stays) => {
   const [from, to] = [channelSpot(was), channelSpot(now)];
   eachMap((map) => {
     const had = map.get(parked(id, from));
@@ -224,7 +225,7 @@ onPutBack((id, was, now) => {
     if (spot.startsWith("#") && spot !== to && isWritten(key) && !undecided(key, now)) fold(key, parked(id, to));
   }
   const p = state.projects.find((x) => x.id === id);
-  if (p && !switching && !going.has(id) && isWritten(id) && !undecided(id, now)) carryTo(p, now);
+  if (p && !stays && !switching && !going.has(id) && isWritten(id) && !undecided(id, now)) carryTo(p, now);
 });
 
 /** What waits in a channel that is gone can't be reached there: an empty box takes it up, and Send

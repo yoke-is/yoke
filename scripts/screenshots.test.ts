@@ -37,7 +37,11 @@ it("takes release pictures with a made-up name for the sample data's other Mac",
     setDefaultTimeout() {}, goto: async () => {}, locator: () => ({ waitFor: async () => {} }),
     route: async (url: string, answer: (route: unknown) => Promise<void>) => { routes.set(url, answer); },
   };
-  await openMock({ newContext: async () => ({ newPage: async () => page }) }, new URL("http://127.0.0.1/dev/mock.html"), "");
+  const granted: unknown[] = [];
+  const context = { newPage: async () => page, grantPermissions: async (...args: unknown[]) => { granted.push(args); } };
+  await openMock({ newContext: async () => context }, new URL("http://127.0.0.1:4321/dev/mock.html"), "");
+  // Without these a copy is refused, and the Share pictures show that.
+  expect(granted).toEqual([[["clipboard-read", "clipboard-write"], { origin: "http://127.0.0.1:4321" }]]);
   let sent = "";
   await routes.get("**/dev/mock.ts*")!({ fetch: async () => ({ text: async () => code }), fulfill: async (answer: { body: string }) => { sent = answer.body; } });
   expect(sent).toContain('id: "01SEEDREMOTE", name: "Sunroom iMac"');
@@ -541,7 +545,7 @@ it("loads the mock page again when the dev server drops the first connection", a
     },
     locator: () => ({ async waitFor() {} }),
   };
-  const browser = { newContext: async () => ({ newPage: async () => page, async close() {} }) };
+  const browser = { newContext: async () => ({ newPage: async () => page, async grantPermissions() {}, async close() {} }) };
   try {
     await openMock(browser, url, "default-src 'self'");
     expect(served).toEqual([{ body: "<h1>Mock</h1>", csp: "default-src 'self'" }]);

@@ -436,6 +436,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       const kept: KeptDraft | null = draft && drawnIn && drawnIn !== UNPLACED ? { ...draft, channel: drawnIn } : draft;
       return call("sketch_draft", { id: p.id, draft: kept, clear: draft === null });
     },
+    past: () => { void import("./libraryView").then(({ openSketchLibrary }) => openSketchLibrary(p.id)); },
     history: {
       list: () => call<SketchHistoryItem[]>("sketch_history", { id: p.id }),
       keep: async (keep, thumb) => call<{ id: string }>("sketch_history_keep", { id: p.id, keep, thumb: await blobToBase64(thumb) }),

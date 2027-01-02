@@ -2377,15 +2377,19 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
 
 describe("a channel removed with unsent words in its box, and added back with Undo", () => {
   it.each([
-    ["General's box was empty", "", false],
-    ["General's box had words of its own", "Hi all", false],
-    ["General's empty box took them up, and the chat went on to another channel", "", true],
-  ])("has them again when %s", async (_, own, on) => {
+    ["has them again when General's box was empty", "", false, false],
+    ["has them again when General's box had words of its own", "Hi all", false, false],
+    ["has them again when General's empty box took them up, and the chat went on to another channel", "", true, false],
+    ["leaves them, asking where they go, in the channel whose settings are open", "", false, true],
+  ])("%s", async (_, own, on, set) => {
     const back = { ...secret, id: "c9" };
     const usual = call.getMockImplementation()!;
+    let remove = () => {};
+    const removing = new Promise<void>((done) => { remove = done; });
     call.mockImplementation(async (cmd, a) => {
       if (cmd === "channels_latest") return { channels: hostChannels, placed: {} };
       if (cmd === "channel_remove") {
+        await removing;
         hostChannels = [general, other];
         return { removed: secret, channels: hostChannels, placed: {} };
       }
@@ -2414,10 +2418,23 @@ describe("a channel removed with unsent words in its box, and added back with Un
       panel.openChannelSettings("p", "c1");
       await settled();
       await press(".channel-remove");
-      expect(panel.currentChannel("p")).toBe("general");
+      if (set) panel.openChannelSettings("p", "c2");
+      remove();
+      await settled();
+      expect(panel.currentChannel("p")).toBe(set ? "c2" : "general");
       expect(box().value).toBe(own || "Our secret");
       if (on) await go("c2");
       await press(".channel-removed button");
+      if (set) {
+        expect(panel.currentChannel("p")).toBe("c2");
+        expect(document.querySelector(".channel-settings-panel")).not.toBeNull();
+        expect(box().value).toBe("Our secret");
+        expect(asks()).toContain("You wrote this message for secret");
+        await enter();
+        expect(went()).toEqual([]);
+        pick("c9");
+        await settled();
+      }
       expect(panel.currentChannel("p")).toBe("c9");
       expect([box().value, asks()]).toEqual(["Our secret", ""]);
       await enter();

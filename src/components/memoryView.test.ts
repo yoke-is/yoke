@@ -30,6 +30,10 @@ let saved: { key: string; text: string; priority: number | null; said: Said }[] 
 ];
 /** Who signedInPerson() says is signed in, by user id; null is signed out. */
 let account: string | null = "ana";
+/** What an earlier launch read of the saved memories, and what a new read of them waits for. */
+let kept: typeof saved | null = null;
+let holdLast: Promise<void> | null = null;
+let holdList: Promise<void> | null = null;
 /** When set, memory_read waits for it, then answers what `memory` was when the read began. */
 let holdRead: Promise<void> | null = null;
 /** Each account's own Memory, as the core keeps one file per user id; `memory` for any other. */
@@ -65,7 +69,12 @@ vi.mock("../app", () => ({
       current.feedback = a?.dismissed ? [{ action: 1, moment: a.moment, dismissed: true, actor: "Ada", at: 1000 }] : [];
       return current.feedback;
     }
+    if (cmd === "memories_last") {
+      if (holdLast) await holdLast;
+      return kept;
+    }
     if (cmd === "memories_list") {
+      if (holdList) await holdList;
       const read = saved;
       const fails = heldLists ? await new Promise<boolean | undefined>((done) => heldLists!.push(done)) : listFails;
       if (fails) throw { kind: "failed", message: "bd is busy" };
@@ -541,6 +550,101 @@ describe("the Memory view", () => {
     expect(el.querySelectorAll(".mem-timeline .mem-row.saved")).toHaveLength(2);
     answer();
     await flush();
+  });
+
+  describe("the first read after Yoke opens", () => {
+    let answer = () => {};
+    beforeEach(() => {
+      kept = [{ key: "crawl-cap", text: "Cap it at 9x", priority: 2, said: null }];
+      holdList = new Promise<void>((done) => { answer = done; });
+    });
+    afterEach(() => { answer(); kept = holdList = null; });
+    const row = () => memoryView(p).querySelector('[data-id="mem:crawl-cap"]')!;
+    const button = (name: string) => row().querySelector<HTMLButtonElement>(name)!;
+
+    it("shows what was last read at once, and lets it be changed once it is read again", async () => {
+      await drawn();
+      expect(row().textContent).toContain("Cap it at 9x");
+      expect(memoryView(p).textContent).toContain("These are from the last time Yoke read them.");
+      expect([button(".mem-edit-open").disabled, button(".mem-delete").disabled]).toEqual([true, true]);
+      button(".mem-open").click();
+      expect(memoryView(p).querySelector(".mem-edit")).toBeNull();
+      answer();
+      await flush();
+      expect(row().textContent).not.toContain("Cap it at 9x");
+      expect(memoryView(p).textContent).not.toContain("These are from the last time");
+      expect([button(".mem-edit-open").disabled, button(".mem-delete").disabled]).toEqual([false, false]);
+      expect(memoryView(p).querySelector<HTMLTextAreaElement>(".mem-edit textarea")!.value).toBe(saved[0].text);
+    });
+
+    it("scrolls to a pill's memory once while it is old, then opens it for editing", async () => {
+      const { render } = await import("../app");
+      const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+      vi.mocked(render).mockImplementation(() => document.body.replaceChildren(memoryView(p)));
+      try {
+        focusMemory("crawl-cap");
+        document.body.replaceChildren(memoryView(p));
+        await flush();
+        expect(document.querySelector('[data-id="mem:crawl-cap"]')!.textContent).toContain("Cap it at 9x");
+        expect(scroll).toHaveBeenCalledTimes(1);
+        answer();
+        await flush();
+        expect(document.querySelector('.mem-edit[data-id="mem:crawl-cap"] textarea')).not.toBeNull();
+        expect(scroll).toHaveBeenCalledTimes(2);
+      } finally { vi.mocked(render).mockReset(); scroll.mockRestore(); }
+    });
+
+    it("says nothing about what isn't in it, even once the new read has failed", async () => {
+      listFails = true;
+      try {
+        focusMemory("saved-since");
+        await drawn();
+        answer();
+        await flush();
+        expect(memoryView(p).textContent).toContain("Couldn't refresh saved memories: bd is busy");
+        expect(memoryView(p).textContent).not.toContain("Nothing is saved as");
+      } finally { listFails = false; }
+    });
+
+    it("isn't shown when it is empty", async () => {
+      kept = [];
+      listFails = true;
+      try {
+        await drawn();
+        expect(memoryView(p).querySelector(".mem-saved-notes")!.textContent).toBe("Loading…");
+        answer();
+        await flush();
+        expect(memoryView(p).querySelector(".mem-saved-notes")!.textContent).toBe("Can't read saved memories: bd is busy");
+      } finally { listFails = false; }
+    });
+
+    it.each([[false], [true]])("comes in after the new read has answered (failed: %s)", async (failed) => {
+      let last = () => {};
+      holdLast = new Promise<void>((done) => { last = done; });
+      listFails = failed;
+      try {
+        await drawn();
+        answer();
+        await flush();
+        last();
+        await flush();
+        expect(row().textContent!.includes("Cap it at 9x")).toBe(failed);
+        expect(button(".mem-edit-open").disabled).toBe(failed);
+        expect(memoryView(p).textContent!.includes("Couldn't refresh saved memories: bd is busy")).toBe(failed);
+      } finally { last(); holdLast = null; listFails = false; }
+    });
+
+    it("keeps showing it, and says why, when the new read fails", async () => {
+      listFails = true;
+      try {
+        await drawn();
+        answer();
+        await flush();
+        expect(row().textContent).toContain("Cap it at 9x");
+        expect(memoryView(p).textContent).toContain("Couldn't refresh saved memories: bd is busy");
+        expect(button(".mem-delete").disabled).toBe(true);
+      } finally { listFails = false; }
+    });
   });
 
   it("keeps the caret where the person is typing when Sparkle's part lands", async () => {
@@ -2179,6 +2283,28 @@ describe("Memory left open while the account changes", () => {
     expect((await drawn()).querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:crawl-cap"] textarea')!.value).toBe("Ben typed this before signing in");
   });
 
+  it("waits for the new list, not an old copy, to say what was typed signed out isn't in it", async () => {
+    account = null;
+    await typeUnsaved("Typed before signing in");
+    let answer = () => {};
+    holdList = new Promise<void>((done) => { answer = done; });
+    kept = [{ key: "other", text: "Another", priority: null, said: null }];
+    const before = saved;
+    saved = before.filter((m) => m.key !== "crawl-cap");
+    account = "ana";
+    try {
+      const old = await drawn();
+      expect(old.textContent).toContain("These are from the last time Yoke read them.");
+      expect(old.textContent).not.toContain("isn't in the saved list now");
+      expect(old.querySelector(".mem-edit")).toBeNull();
+      answer();
+      await flush();
+      const now = memoryView(p);
+      expect(now.textContent).toContain("mem:crawl-cap isn't in the saved list now.");
+      expect(now.querySelector<HTMLTextAreaElement>(".mem-saved-notes .mem-edit textarea")!.value).toBe("Typed before signing in");
+    } finally { answer(); kept = holdList = null; saved = before; }
+  });
+
   it("keeps what Ana typed while signed out over her set-aside edit when she signs in again", async () => {
     memory = { state: "no_key" };
     await typeUnsaved("Ana's first words");
@@ -2523,6 +2649,29 @@ describe("Memory left open while the account changes", () => {
       await signIn("ben");
       expect(row("never-idle")).not.toBeNull();
       expect(row("crawl-cap")).toBeNull();
+    });
+
+    it("lets Ben change a list Ben had only from an earlier launch, once Ana's reload replaced it", async () => {
+      before = saved;
+      memory = { state: "no_key" };
+      kept = structuredClone(saved);
+      heldLists = [];
+      try {
+        account = "ben";
+        await drawn();
+        const remove = () => row("never-idle")!.querySelector<HTMLButtonElement>(".mem-delete")!;
+        expect(remove().disabled).toBe(true);
+        await signIn("ana");
+        await answer(1);
+        memoryView(p).querySelector<HTMLButtonElement>('[aria-label="Delete mem:crawl-cap"]')!.click();
+        await flush(); await flush();
+        await answer(2);
+        // Ben's own new read is still held, so this is the copy from before.
+        await signIn("ben");
+        expect(row("crawl-cap")).toBeNull();
+        expect(remove().disabled).toBe(false);
+        expect(memoryView(p).textContent).not.toContain("These are from the last time");
+      } finally { kept = null; }
     });
   });
 
