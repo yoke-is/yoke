@@ -16718,6 +16718,7 @@ mod tests {
             note: "Move the heading".into(),
             channel: None,
             message: None,
+            unsure: false,
             entry: None,
         };
         let id = super::sketch_project(&store, &g, room).unwrap();

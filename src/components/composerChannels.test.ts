@@ -1372,7 +1372,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     panel = await import("./channelsPanel");
     (await import("../stopSignal")).observeStop(false);
     (await import("./attachments")).useCanvasAdapter(async () => ({
-      mount: (_host, _initial, onChange) => ((change = onChange), { destroy: vi.fn(), toScene: () => drawn ?? scene, toPng: async () => new Blob(["picture"]) }),
+      mount: (_host, initial, onChange) => ((change = onChange), { destroy: vi.fn(), toScene: () => drawn ?? initial ?? scene, toPng: async () => new Blob(["picture"]) }),
       preview: async () => new Blob(["picture"]),
     }));
     // A Mac that never saw this project's channels.
@@ -1475,7 +1475,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     return { drawn, message };
   };
 
-  it("a picture for the Library says the channel it was drawn in, wherever the chat is, and none for a past sketch nobody can place", async () => {
+  it("a picture for the Library says the channel it was drawn in, wherever the chat is, and none for a past sketch", async () => {
     pastSketches = [{ id: "h1", name: "Secret plan", kind: "attached", at: 1, thumb: null }];
     panel.choose("p", "c1");
     draw();
@@ -1501,7 +1501,38 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     await launch();
     await canvas();
     await openPast("Plan");
-    expect(await kept()).toEqual({ drawn: { channel: "c1" }, message: undefined });
+    // Its history doesn't say what it was drawn over, which can be private though c1 is open now.
+    expect(await kept()).toEqual({ drawn: { channel: null }, message: undefined });
+    await keepDraft();
+    expect(keptSketch).toMatchObject({ note: "Plan", channel: "c1" });
+    await launch();
+    await canvas();
+    expect(await kept()).toEqual({ drawn: { channel: null }, message: undefined });
+  });
+
+  it("a picture for the Library of an attached sketch says no channel once a person chose another for it", async () => {
+    const answer = call.getMockImplementation()!;
+    const id = "01JF0000000000000000000001";
+    call.mockImplementation(async (cmd, a) => (cmd === "drawing_save" ? `/tmp/Sketch-${id}.png` : cmd === "sketch_scene" ? scene : answer(cmd, a)));
+    try {
+      panel.choose("p", "c1");
+      draw();
+      type("Before the map, ");
+      await canvas();
+      change({ text: scene, empty: false });
+      await attach();
+      panel.showChannel("p", "general");
+      draw();
+      pick("general");
+      await flush();
+      const { editSketch } = await import("./attachments");
+      await editSketch(p as never, id, "Map");
+      await flush();
+      expect(document.querySelector(".sketch-place")!.textContent).toBe("for #General");
+      expect(await kept()).toEqual({ drawn: { channel: null }, message: undefined });
+    } finally {
+      call.mockImplementation(answer);
+    }
   });
 
   it("a sketch started in an open channel is a private one's once it is drawn on there", async () => {
