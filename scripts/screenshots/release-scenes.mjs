@@ -347,7 +347,7 @@ export const SCENES = {
       await mine.getByRole('list', { name: 'Kind of your agent' }).getByRole('button', { name: 'Codex' }).click();
       await mine.locator('[name="own-agent"]').fill('builder-kai');
       await settled(page, '.dialog form[aria-label="Your own agent"]');
-      return { selector: '.dialog', pad: 30 };
+      return { selector: '.dialog form[aria-label="Your own agent"]', pad: 30 };
     },
   },
   'usage-note': {
