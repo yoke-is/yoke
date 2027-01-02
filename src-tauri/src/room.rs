@@ -2933,6 +2933,7 @@ impl HostRoom {
                     let by_server = matches!(f.by.as_deref(), Some("address" | "domain"));
                     if f.admitted == Some(true)
                         && (self.link_admits(role, f.invite.as_deref()) || by_server)
+                        && self.still_in(id, role, members)
                     {
                         // That link holds the room key. On the relay's word alone it never goes out.
                         self.room.key_asks.remove(id);
@@ -5989,6 +5990,28 @@ impl HostRoom {
             .links
             .iter()
             .any(|l| Some(l.id.as_str()) == invite && l.role == role && l.live(now))
+    }
+
+    /// Whether the relay's member list, read now, has `id` let in as `role`. The frame saying they
+    /// joined may be older than their leaving, with what they sent right behind it. Someone let in
+    /// here already isn't asked about, and a list that can't be read leaves them waiting for Admit.
+    /// Someone the room doesn't have (`joined` leaves out anyone the host removed) isn't let in.
+    fn still_in(&mut self, id: &str, role: RoomRole, members: &dyn Members) -> bool {
+        match self.member(id) {
+            None => return false,
+            Some(m) if m.admitted => return true,
+            Some(_) => {}
+        }
+        let list = match members.list() {
+            Ok(list) => list,
+            Err(e) => {
+                eprintln!("yoke: checking whether someone who joined is still in: {e}");
+                return false;
+            }
+        };
+        let listed = (list.iter()).any(|m| m.id == id && m.admitted && m.role == role);
+        self.merge(list);
+        listed
     }
 
     /// The host's reusable link for `role`, made on the relay (kept until revoked) if there is
@@ -16315,7 +16338,7 @@ pub(crate) mod tests {
         h.on_frame(
             joined(1, "m8", "a1b2c3d4e5f60718", "address"),
             &sous,
-            &sam(),
+            &with_ada(),
         );
         assert!(matches!(h.member("m8"), Some(m) if m.admitted && m.role == RoomRole::Viewer));
         assert!(!h.room.key_asks.contains_key("m8"));
@@ -16328,7 +16351,11 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = host_room(d.path());
-        h.on_frame(joined(1, "m8", "domain:ibm.com", "domain"), &sous, &sam());
+        h.on_frame(
+            joined(1, "m8", "domain:ibm.com", "domain"),
+            &sous,
+            &with_ada(),
+        );
         assert!(matches!(h.member("m8"), Some(m) if m.admitted && m.role == RoomRole::Viewer));
         // Their verified ibm.com address lapsed: the relay took them out and says why.
         let left = r#"{"v":1,"seq":2,"from":"relay","type":"member","body":"","member":"m8","left":true,"left_domain":"ibm.com"}"#;
@@ -16348,7 +16375,11 @@ pub(crate) mod tests {
         let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
         assert_eq!(saved.room.left_domain.len(), 1);
         // Back through the domain: the mark goes.
-        h.on_frame(joined(3, "m8", "domain:ibm.com", "domain"), &sous, &sam());
+        h.on_frame(
+            joined(3, "m8", "domain:ibm.com", "domain"),
+            &sous,
+            &with_ada(),
+        );
         assert!(h.room.left_domain.is_empty());
         assert!(h.member("m8").is_some_and(|m| m.admitted));
     }
@@ -16394,7 +16425,12 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = host_room(d.path());
-        h.on_frame(joined(1, "m8", "domain:ibm.com", "domain"), &sous, &sam());
+        h.on_frame(
+            joined(1, "m8", "domain:ibm.com", "domain"),
+            &sous,
+            &with_ada(),
+        );
+        assert!(h.member("m8").is_some_and(|m| m.admitted));
         let left =
             r#"{"v":1,"seq":2,"from":"relay","type":"member","body":"","member":"m8","left":true}"#;
         // What the relay sends for each person a domain's removal takes out.
@@ -16410,6 +16446,103 @@ pub(crate) mod tests {
         relay_frame(&format!(
             r#"{{"v":1,"seq":{seq},"from":"relay","type":"member","body":"","member":"{member}","name":"Ada","role":"viewer","invite":"{invite}","admitted":true,"by":"{by}"}}"#
         ))
+    }
+
+    /// `sam`, once Ada is let in at Viewer too.
+    fn with_ada() -> FakeMembers {
+        let mut list = sam().0;
+        list.push(Member {
+            id: "m8".into(),
+            name: "Ada".into(),
+            admitted: true,
+            role: RoomRole::Viewer,
+            ..Default::default()
+        });
+        FakeMembers(list)
+    }
+
+    #[test]
+    fn a_join_doesnt_let_in_someone_the_host_removed_though_the_relay_still_lists_them() {
+        for by in ["reusable", "address", "domain"] {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = host_room(d.path());
+            h.room.links.push(SecretLink {
+                id: "l1".into(),
+                role: RoomRole::Viewer,
+                secret: "s".into(),
+                created: 0,
+                expires: None,
+                lasts: None,
+                by: None,
+                by_role: None,
+            });
+            // The relay never said it recorded their removal, and lists them let in.
+            h.room.revoked = vec!["m8".into()];
+            h.on_frame(joined(1, "m8", "l1", by), &sous, &with_ada());
+            assert!(!h.let_in("m8"), "{by}");
+            assert_eq!(h.room.revoked, ["m8"], "{by}");
+            // The member list read on connecting has them wait for the host's Admit.
+            h.merge(with_ada().0);
+            assert!(h.member("m8").is_some_and(|m| !m.admitted), "{by}");
+        }
+    }
+
+    #[test]
+    fn a_join_the_relays_list_no_longer_bears_out_lets_no_request_through() {
+        use crate::risk::{save, Autonomy, Definitions};
+        let ada = |admitted, role| {
+            let mut list = with_ada().0;
+            list[1].admitted = admitted;
+            list[1].role = role;
+            FakeMembers(list)
+        };
+        let collaborator = RoomRole::Collaborator;
+        for (now, members, goes) in [
+            ("in", ada(true, collaborator), true),
+            ("left", sam(), false),
+            ("waiting", ada(false, collaborator), false),
+            ("a Viewer", ada(true, RoomRole::Viewer), false),
+            ("unread", FakeMembers(vec![]), false),
+        ] {
+            for by in ["reusable", "address", "domain"] {
+                let d = tempfile::tempdir().unwrap();
+                let sous = FakeSous::default();
+                let mut h = host_room(d.path());
+                h.room.auto_approve = false;
+                let defs = Definitions {
+                    autonomy: Some(Autonomy::Yolo),
+                    ..Default::default()
+                };
+                save(d.path(), &defs).unwrap();
+                h.room.links.push(SecretLink {
+                    id: "l1".into(),
+                    role: collaborator,
+                    secret: "s".into(),
+                    created: 0,
+                    expires: None,
+                    lasts: None,
+                    by: None,
+                    by_role: None,
+                });
+                // The member list this connection read names no one but Sam. Ada's join and their
+                // request were already on the way.
+                h.merge(sam().0);
+                let mut join = joined(1, "m8", "l1", by);
+                join.role = Some(collaborator);
+                h.on_frame(join, &sous, &members);
+                let hi = send(&h, 2, "m8", "c1", serde_json::json!({"text": "hi"}));
+                let out = h.on_frame(hi, &sous, &members);
+                let sent = matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]);
+                assert_eq!(sent, goes, "{now}, by {by}");
+                assert_eq!(
+                    sous.sent.borrow().len(),
+                    usize::from(goes),
+                    "{now}, by {by}"
+                );
+                assert_eq!(h.let_in("m8"), goes, "{now}, by {by}");
+            }
+        }
     }
 
     #[test]
@@ -16451,7 +16584,7 @@ pub(crate) mod tests {
             by: None,
             by_role: None,
         });
-        h.on_frame(joined(1, "m8", "l1", "reusable"), &sous, &sam());
+        h.on_frame(joined(1, "m8", "l1", "reusable"), &sous, &with_ada());
         assert!(matches!(h.member("m8"), Some(m) if m.admitted));
         // A single-use invite of this Mac's, for someone new: the relay holds them for Admit.
         h.room.invites.push("inv-1".into());
@@ -19033,6 +19166,8 @@ pub(crate) mod tests {
         held: RefCell<Vec<RelayInvite>>,
         dropped: RefCell<Vec<String>>,
         people: RefCell<Vec<Joiner>>,
+        /// Its member list; none when that can't be read.
+        pub(crate) listed: RefCell<Option<Vec<Member>>>,
         pub(crate) now: RefCell<u64>,
         /// Set: it can't make a link that stops at a set time, as a relay from before `until`.
         pub(crate) no_until: std::cell::Cell<bool>,
@@ -19452,7 +19587,7 @@ pub(crate) mod tests {
 
     impl Members for FakeLinks {
         fn list(&self) -> Result<Vec<Member>, String> {
-            Err("not asked".into())
+            self.listed.borrow().clone().ok_or("not asked".into())
         }
         fn admit(&self, _: &str) -> Result<(), String> {
             Ok(())
@@ -19615,6 +19750,7 @@ pub(crate) mod tests {
             }))
             .unwrap()
         };
+        relay.listed.replace(Some(sam().0));
         h.on_frame(joined(1, "m1", "collaborator"), &sous, &relay);
         // No live link for Owner: the relay's word alone admits no one.
         h.on_frame(joined(2, "m2", "owner"), &sous, &relay);
@@ -19699,6 +19835,7 @@ pub(crate) mod tests {
             }))
             .unwrap()
         };
+        relay.listed.replace(Some(sam().0));
         h.on_frame(by_link(1), &sous, &relay);
         assert!(h.room.members[0].admitted);
         let token = link_token(&mut h);
