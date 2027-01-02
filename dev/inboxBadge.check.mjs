@@ -19,6 +19,8 @@ try {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.addInitScript(({ project }) => {
+    // The task badge can arrive before the unread chat items.
+    window.__slowHistory = 1000;
     const at = Date.now() - 120_000;
     localStorage.setItem(`yoke-mock-thread-${project}`, JSON.stringify([
       { type: 'sent', id: '01INBOXBADGE', at, text: 'Summarise the launch review.', to: project, label: 'AD' },
@@ -42,7 +44,7 @@ try {
     await page.screenshot({ path: join(output, name), clip: { x: box.x, y: box.y, width: box.width, height: 220 } });
   };
 
-  await pill.waitFor();
+  await row.locator('.inbox-badge.unread').waitFor();
   const before = await look();
   assert.equal(before.unread, true, `Unread items make the pill red: ${JSON.stringify(before)}`);
   assert.equal(before.bg, 'rgb(166, 27, 27)');

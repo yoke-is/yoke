@@ -58,6 +58,7 @@ export async function speech(request: Request, env: Env, path: string): Promise<
   if (result.ok) return json({ ok: true, balance_units: result.entry.balance_units }, 200);
   if (result.error === "insufficient_credits") return json({ error: "insufficient_credits" }, 402);
   if (result.error === "operation_conflict") return json({ error: "operation_conflict" }, 409);
+  if (result.error === "billing_hold" || result.error === "account_closed") return json({ error: result.error }, 409);
   return json({ error: result.error }, 400);
 }
 
@@ -138,7 +139,7 @@ async function synthesize(request: Request, env: Env, person: Verified) {
   let first: Clip | Extract<SpeechEvent, { type: "done" }>;
   try {
     const error = await account.reserveSpeech(operation, reservation, [...text].length, billableChars, price);
-    if (error) return json({ error }, error === "insufficient_credits" ? 402 : error === "operation_closed" ? 409 : 429);
+    if (error) return json({ error }, error === "insufficient_credits" ? 402 : ["operation_closed", "billing_hold", "account_closed"].includes(error) ? 409 : 429);
     signal.throwIfAborted();
     if (!(await budget.spendSpeechBudget(billableChars, monthly))) {
       await finish();
