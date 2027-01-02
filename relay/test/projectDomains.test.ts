@@ -28,7 +28,7 @@ it("lets someone with a code-verified address at the domain list and join it at 
   expect((await p.api(ada, "GET", "/tasks")).status).toBe(403);
   expect((await p.api(ada, "POST", "/join", { domain: "ibm.com" })).body).toMatchObject({ member: ada.user, role: "viewer", admitted: true });
   expect((await p.api(ada, "GET", "/tasks")).status).toBe(200);
-  expect((await list(ada)).projects).toEqual([{ project: p.room, name: "Garden", role: "viewer", admitted: true, host: p.host.user.slice(5) }]);
+  expect((await list(ada)).projects).toEqual([{ project: p.room, name: "Garden", role: "viewer", admitted: true, membership: expect.stringMatching(/^[0-9a-f]{32}$/), host: p.host.user.slice(5) }]);
   expect(await offers(ada, p.room)).toEqual([]);
   expect((await p.api(p.host, "GET", "/domains")).body).toEqual({ domains: [{ domain: "ibm.com", role: "viewer", created: expect.any(Number), joined: 1 }] });
   // A link or Google's sign-in proves the mailbox too.

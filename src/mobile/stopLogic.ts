@@ -2,6 +2,11 @@
 
 import type { Link } from "./shellLogic";
 
+/** Work on the Mac that had begun and can't be called back, which its stop still waited for. */
+interface Waits {
+  finishing?: string[];
+}
+
 export type Stop =
   | { kind: "idle" }
   /** Asked: one more tap sends it. */
@@ -14,13 +19,13 @@ export type Stop =
    *  `late` once it is overdue (the Mac lost its connection, or runs a version without it). */
   | { kind: "received"; id: string; late?: boolean }
   /** The Mac's report: every swarm stopped. */
-  | { kind: "stopped" }
+  | ({ kind: "stopped" } & Waits)
   /** Some swarms are still running or couldn't be reached. */
-  | { kind: "partly"; swarms: Swarm[] }
+  | ({ kind: "partly"; swarms: Swarm[] } & Waits)
   /** The Mac's stop pass hadn't settled when it reported. */
-  | { kind: "stopping"; swarms: Swarm[] }
+  | ({ kind: "stopping"; swarms: Swarm[] } & Waits)
   /** Nothing left running that the Mac knows of, but it couldn't check its swarms. */
-  | { kind: "unchecked" }
+  | ({ kind: "unchecked" } & Waits)
   | { kind: "not_stopped" }
   /** The app couldn't queue it. */
   | { kind: "error"; message: string };
@@ -35,7 +40,8 @@ export interface Swarm {
 }
 
 /** Where the Mac's stop pass left its swarms, sent in a second ack for the same stop. */
-export interface StopReport {
+export interface StopReport extends Waits {
+  /** Of the swarms alone: `finishing` doesn't hold it back. */
   settled: boolean;
   checked: boolean;
   stopping: Swarm[];
@@ -81,10 +87,11 @@ export function afterState(stop: Stop, id: string, c: CommandState | null): Stop
 }
 
 function outcome(r: StopReport): Stop {
-  if (r.not_stopped.length) return { kind: "partly", swarms: r.not_stopped };
-  if (!r.settled) return { kind: "stopping", swarms: r.stopping };
-  if (!r.checked) return { kind: "unchecked" };
-  return { kind: "stopped" };
+  const waits: Waits = r.finishing?.length ? { finishing: r.finishing } : {};
+  if (r.not_stopped.length) return { kind: "partly", swarms: r.not_stopped, ...waits };
+  if (!r.settled) return { kind: "stopping", swarms: r.stopping, ...waits };
+  if (!r.checked) return { kind: "unchecked", ...waits };
+  return { kind: "stopped", ...waits };
 }
 
 /** The wait for the Mac's report on stop `id` ran out. */
@@ -115,6 +122,12 @@ export interface StopView {
 const again = [{ label: "Stop", does: "ask" as const }];
 
 export function stopView(stop: Stop, link: Link): StopView | null {
+  const view = swarmView(stop, link);
+  if (!view || !("finishing" in stop) || !stop.finishing) return view;
+  return { ...view, line: `${view.line} When it answered, Stop was still waiting for ${stop.finishing.join(" and ")} to end. Check on the Mac.` };
+}
+
+function swarmView(stop: Stop, link: Link): StopView | null {
   if (!canStop(link)) return null;
   const mac = link.mac;
   switch (stop.kind) {

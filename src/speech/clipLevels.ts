@@ -1,5 +1,5 @@
 // Loudness of a natural-voice clip, measured on this Mac from the MP3 already delivered for
-// playback, so the Responding waveform moves as it does for Mac voices, muted or not.
+// playback, so the Responding waveform moves as it does for Mac voices.
 
 /** The Mac voice reports one RMS reading per 20 ms of output (`speech/output.rs`). */
 export const LEVEL_WINDOW_S = 0.02;

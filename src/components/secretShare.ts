@@ -23,6 +23,8 @@ export type SecretShareLink = Readonly<{
   sending?: boolean;
   /** A live stream's end, when its server ends it by itself, in ms since the epoch. */
   ends_at?: number;
+  /** A thread's link that takes in what is written in the thread later. */
+  follows?: boolean;
   /** A live stream its server holds paused: while everything is stopped, or `held` by something a
    *  Resume here doesn't undo. */
   paused?: boolean | "held";
@@ -40,6 +42,8 @@ export type SecretShareItem = {
   thread?: boolean;
   /** What of the thread is for chosen people only: whether its name is, and how many messages; or it couldn't be read. */
   private?: { name: boolean; messages: number } | "unread";
+  /** Why the thread's link takes in nothing more, if it doesn't: now, and `watch` as that changes. */
+  stopped?: { now(): keyof typeof THREAD_STOPPED | undefined; watch(told: () => void): () => void };
   /** The project's links live in a room only its owner is in (its own room is on another relay,
    *  such as the test server), so a members-only link opens for the owner alone. */
   membersApart?: boolean;
@@ -68,6 +72,15 @@ export class KnownLink extends Error {
     super("The link is known.");
   }
 }
+
+const THREAD_FOLLOWED = "Shows the thread as it goes on: later messages are added while Yoke is open on this Mac. Once any of the thread is in a channel that is private, or may have been, nothing more is added.";
+/** Of a link that takes in nothing more. */
+const THREAD_STOPPED = {
+  private: "No longer takes in later messages: some of the thread is in a channel that is private, or may have been.",
+  too_large: "No longer takes in later messages: the thread is too long for one page.",
+};
+/** Of a link made before links took in later messages, whose host was told so. */
+const THREAD_FIXED = "Holds the messages in the thread when the link was made. To include later ones, revoke it and make a new link. Changing who can view it can include them too.";
 
 // Not the older key, whose "anyone" could be the old default rather than a person's choice.
 const itemChoice = { key: "yoke.secret-share.visibility.chosen", version: 0 };
@@ -212,7 +225,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   });
   const send = h("button", { type: "submit", class: "btn" }, "Send link");
   const form = h("form", { class: "secret-share-field-row" }, email, send);
-  const opens = h("p", { class: "secret-share-muted" }, item.stream ? "Opens a read-only view of the whole project, live" : item.thread ? "Holds the messages in the thread when the link was made. To include later ones, revoke it and make a new link. Changing who can view it can include them too." : "Opens at this section");
+  const opens = h("p", { class: "secret-share-muted" }, item.stream ? "Opens a read-only view of the whole project, live" : item.thread ? THREAD_FOLLOWED : "Opens at this section");
   const setLiveAction = item.stream ? actions.setLive?.bind(actions) : undefined;
   const setLive = setLiveAction ? button("Set live", () => {
     const current = link;
@@ -296,6 +309,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
         h("h3", { class: "secret-share-label" }, icon(Mail), "Share link via email"), form) : null),
     h("footer", {}, status, h("div", {}, revoke, close)), confirmation);
   const unsubscribe = onStop(finish);
+  const unwatch = item.stopped?.watch(refresh);
 
   function closeConfirmation() {
     confirmation.close();
@@ -345,6 +359,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     opening.made?.(null);
     lifetime.abort();
     unsubscribe();
+    unwatch?.();
     dialog.remove();
     // The browser gives focus back only to the element that had it, which a redraw may have replaced.
     if (opening.from && document.activeElement === document.body) focusAgain(opening.from);
@@ -358,6 +373,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     // A stream made for members holds the project as it is: opening it to anyone takes a new one.
     const membersStream = !!item.stream && !!link && !link.hide;
     anyoneOption.disabled = membersStream;
+    const why = link && item.stopped?.now();
+    if (item.thread) opens.textContent = link && !link.follows ? THREAD_FIXED : why ? THREAD_STOPPED[why] : THREAD_FOLLOWED;
     // Not offered to members, who see everything in the app already: not greyed, not there. A link
     // sealed before it existed says so in its place: that it shows the original text now is what the
     // host needs to know, and Revoke below stops it.

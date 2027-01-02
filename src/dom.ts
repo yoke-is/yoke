@@ -14,7 +14,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
-export function button(label: Child | Child[], onClick: () => void, cls = ""): HTMLButtonElement {
+export function button(label: Child | Child[], onClick: (e: MouseEvent) => void, cls = ""): HTMLButtonElement {
   const b = h("button", { type: "button", class: cls }, ...(Array.isArray(label) ? label : [label]));
   b.addEventListener("click", onClick);
   return b;

@@ -1,3 +1,4 @@
+import { threadLinkStopped } from "./threadLinkState";
 import { agentName } from "./agentLogic";
 import { agents } from "./agents";
 import { call, showNotice, state } from "./app";
@@ -42,7 +43,7 @@ function headersIn(text: string): string {
 
 /** The names the project answers to now, for the link's page to draw its @-mentions as pills, and
  *  the full names of its people other than this Mac's, for a message's card to hide. */
-function mentionTable(project: string): { who: ShareMention[]; names: string[] } {
+export function mentionTable(project: string): { who: ShareMention[]; names: string[] } {
   const p = state.projects.find((x) => x.id === project);
   if (!p) return { who: [], names: [] };
   const status = state.status.get(project);
@@ -129,7 +130,7 @@ export const itemSharePublisher = {
         // The host reads what is private first: no link is made, or made again, until they press.
         const wait = kept && (!link || again);
         if (wait) clip?.give(null);
-        openSecretShare({ title, ...copies, ...(root !== null ? { thread: true } : {}), ...(kept ? { private: kept } : {}), link: link ?? undefined, membersApart }, {
+        openSecretShare({ title, ...copies, ...(root !== null ? { thread: true, stopped: threadLinkStopped(project, id) } : {}), ...(kept ? { private: kept } : {}), link: link ?? undefined, membersApart }, {
           addressLink: (visibility, hide, signal) =>
             change<SecretShareLink>("item_share_create", signal, { ...words(), visibility, hide, address: true }),
           createLink: (visibility, hide, signal) =>

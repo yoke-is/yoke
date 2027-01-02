@@ -1,9 +1,10 @@
 // Every control a phone guest taps is a 44px target, on a touch screen only.
 // npm run build:web && python3 scripts/check-ui.py -- node dev/webPhoneTaps.check.mjs [OUT_DIR]
 // The mock (YOKE_MOCK_URL) covers a joined guest's window; dist-web covers the browser's signed-out page.
+import { screenshotFolder } from './screenshotFolder.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -12,8 +13,7 @@ import { webBuild } from './webBuild.mjs';
 
 const dist = webBuild();
 if (!process.env.YOKE_MOCK_URL) throw Error('Run through scripts/check-ui.py');
-const out = process.argv[2] ?? 'evidence/web/phone-taps';
-await mkdir(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
 const phone = { viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true };
 
 /** Fails unless a tap 21px above, below, left and right of each visible match's centre lands on it,
@@ -68,15 +68,24 @@ try {
   await page.goto(guest);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.locator('main.chat').waitFor();
-  await assertTargets(page, 'chat', ['.app-bar .modes button', '.sub-seg button', 'main.chat dd button.link']);
+  await assertTargets(page, 'chat', ['.app-bar .modes button', '.sub-seg button', 'main.chat dd button.link', '.vc-tool:not([hidden])', '.vc-send', '.thread-bar', '.who-tools .copy', '.who-tools .message-reply', '.who-tools .more']);
   await page.screenshot({ path: `${out}/chat.png` });
   await page.getByRole('button', { name: 'Agents', exact: true }).tap();
-  await assertTargets(page, 'agents', ['.agent .caret.agent-pill']);
+  await assertTargets(page, 'agents', ['.agent .caret.agent-pill', '.panel .fold-caret', '.panel .help-ask']);
   await page.screenshot({ path: `${out}/agents.png` });
+  await page.getByRole('button', { name: 'Projects', exact: true }).tap();
+  await assertTargets(page, 'projects', ['.side .side-home', '.side .command-launch', '.side .add']);
+  await page.locator('button.account-row').tap();
+  await assertTargets(page, 'account', ['.account-menu .item', '.theme-choices button', 'button.account-row']);
+  await page.screenshot({ path: `${out}/account.png` });
+  await page.keyboard.press('Escape');
   await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
   await page.locator('.card .task-id-pill .pill-open').first().waitFor();
-  await assertTargets(page, 'board', ['.card .task-id-pill .pill-open']);
+  await assertTargets(page, 'board', ['.card .task-id-pill .pill-open', '.board-filters .filter-btn']);
   await page.screenshot({ path: `${out}/board.png` });
+  await page.locator('.card').first().tap();
+  await assertTargets(page, 'a task', ['.drawer .close', '.drawer .refer', '.drawer .task-places button', '.drawer .vc-send']);
+  await page.screenshot({ path: `${out}/task.png` });
 
   // A Mac's pointer is fine, never coarse: the same narrow window keeps its own sizes.
   const mac = await browser.newPage({ viewport: phone.viewport });
