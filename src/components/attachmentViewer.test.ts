@@ -707,20 +707,20 @@ describe("the attachment viewer", () => {
     viewer = annotated();
     vi.spyOn(navigator.clipboard, "write").mockRejectedValueOnce(new Error("denied")).mockResolvedValue(undefined);
     shareButton(viewer).click();
-    shareChoice(viewer, "Open X composer").click();
+    shareChoice(viewer, "X").click();
     await flush();
     viewer.click();
     expect(asked(), "a failed copy keeps nothing").not.toBeNull();
     asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-cancel")!.click();
     shareButton(viewer).click();
-    shareChoice(viewer, "Open X composer").click();
+    shareChoice(viewer, "X").click();
     await flush();
     viewer.click();
     expect([asked(), viewer.isConnected]).toEqual([null, false]);
 
     viewer = annotated();
     shareButton(viewer).click();
-    shareChoice(viewer, "Share via macOS").click();
+    shareChoice(viewer, "macOS").click();
     await flush();
     viewer.click();
     expect([asked(), viewer.isConnected]).toEqual([null, false]);

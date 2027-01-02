@@ -246,7 +246,9 @@ describe("the list of dialogs", () => {
     const src = join(__dirname, "..");
     const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((d) =>
       d.isDirectory() ? (d.name === "upstream" ? [] : files(join(dir, d.name))) : /(?<!\.test)\.tsx?$/.test(d.name) ? [join(dir, d.name)] : []);
-    const found = files(src).flatMap((f) => dialogsIn(relative(src, f), readFileSync(f, "utf8")));
+    // Parsing is slow, so only the files that hold one of the words dialogsIn looks for.
+    const may = /aria-modal|["'`]dialog["'`]|\/modal["'`]/;
+    const found = files(src).flatMap((f) => { const source = readFileSync(f, "utf8"); return may.test(source) ? dialogsIn(relative(src, f), source) : []; });
     const names = (closes: boolean) => found.filter((d) => d.closes === closes).map((d) => d.name).sort();
     expect(names(false)).toEqual([
       // Fills the window too, and its save or its own question on the page decides whether it closes.
