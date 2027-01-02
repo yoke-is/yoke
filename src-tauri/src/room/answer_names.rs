@@ -136,16 +136,24 @@ impl<'a> AnswerNames<'a> {
 }
 
 /// Whether everyone in the project may read every line of the thread message `message` is in:
-/// none of it was written in private. False when there is no such message. `written` has been
-/// `through` `events`.
-pub(crate) fn all_open(events: &[Event], view: &View, written: &Written, message: &str) -> bool {
+/// none of it was written in private, nor in an added channel that `unsure` names. False when
+/// there is no such message. `written` has been `through` `events`.
+pub(crate) fn all_open(
+    events: &[Event],
+    view: &View,
+    written: &Written,
+    message: &str,
+    unsure: impl Fn(&str) -> bool,
+) -> bool {
     let mut thread = AnswerNames::new(events, view, written, 0);
     thread.link();
     let root = thread.root(message).to_string();
     let mut lines = (events.iter().enumerate())
         .filter(|(_, e)| thread.root(id_of(e)) == root)
         .peekable();
-    lines.peek().is_some() && lines.all(|(at, e)| private_at(view, written, at, e).is_none())
+    let sure = |e: &Event| (view.placed.get(id_of(e))).is_none_or(|id| !unsure(id));
+    lines.peek().is_some()
+        && lines.all(|(at, e)| private_at(view, written, at, e).is_none() && sure(e))
 }
 
 /// The message a line is, or is about.

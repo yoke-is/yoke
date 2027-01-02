@@ -2,7 +2,7 @@ import { BrowserStore, RoomChangedError, sameJoin, type RoomRecord } from './sto
 import { GuestRoom, parseLink, type GuestEnv } from './guest';
 import { newSecret } from './keywrap';
 import { checkInAges, itemContent, latestPictures, listedItems, picturesProblem } from './library';
-import { ApiError, ProjectApi, ServerProject, UNNAMED, OPENS_LATER, onMacOf, type Listed, type MyProjects } from './project';
+import { ApiError, ProjectApi, ServerProject, UNNAMED, OPENS_LATER, JOINED_AGAIN, onMacOf, type Listed, type MyProjects } from './project';
 import { notAtDomain } from '../serverProjectLogic';
 import { namesHelp } from '../help';
 
@@ -10,12 +10,13 @@ import { namesHelp } from '../help';
 const LAST = 'yoke.web.project';
 const LIST_FRESH = 30_000;
 const LIST_WAIT = 3_000;
-/** The longest a leave waits for the relay to hear of it. */
+/** The longest a leave waits before it can send, while sign-in is unavailable. */
 const LEAVE_WAIT = 2_000;
 import { numberedEvents } from './channels';
 import { nthPicture, referPictures } from './roomImages';
 import { spelled } from '../spelledName';
 import { showBanner, type WebBanner } from './attention';
+import { mergeQueue, queueRefusal } from './library';
 /** The transport boundary; the shell injects sign-in and confirmation UI. A command reaches it last:
  *  the shell's invoke in `src/web/main.ts` answers some first (`set_badge`, `open_url`), then the
  *  client in `src/web/client.ts` (`auth_*`), so wire and test a command in the layer that answers it. */
@@ -24,6 +25,8 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   let room: GuestRoom | null = null;
   /** The server project on screen, instead of `room`. */
   let server: ServerProject | null = null;
+  /** The browser incarnation present when that server view opened, not one joined since. */
+  let serverCopy: RoomRecord | undefined;
   const api = new ProjectApi(env, relay);
   let mine: { person: string; at: number; list: MyProjects } | null = null;
   let asking: { person: string; until: number; done: Promise<boolean> } | null = null;
@@ -77,13 +80,14 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   async function openServer(listed: Listed, person: string) {
     if (server?.id === listed.project && server.sub === person && !server.view().removed) return server;
     const turn = ++opening;
+    const copy = (await store.rooms(person)).find(r => r.room === listed.project);
     const name = (await store.snapshot()).record?.name ?? '';
     const opened: ServerProject = new ServerProject(api, { id: person, name }, listed, { ...env, changed: () => { if (server === opened) { env.changed(); emit('guest-changed'); } } });
     await opened.open();
     if (sub() !== person) { opened.stop(); throw { kind: 'auth', message: 'Your browser account changed. Try again.' }; }
     // Another project was opened meanwhile: that one is on screen.
     if (turn !== opening) { opened.stop(); if (server?.id === listed.project && server.sub === person) return server; throw { kind: 'project', message: 'Another project was opened.' }; }
-    server?.stop(); server = opened;
+    server?.stop(); server = opened; serverCopy = copy;
     if (room?.record.secret) recoveries.set(room.record.room, room); else room?.stop();
     room = null;
     if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(LAST, listed.project);
@@ -119,7 +123,24 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'room_task_changes': return null;
       case 'guest_leave': {
         const { removed, revoked } = p.view();
-        if (!removed) await p.write('POST', '/leave', {});
+        // Capture the join before the access token can wait or another device joins again.
+        const membership = p.membership();
+        if (!removed) {
+          try {
+            await p.leave(membership, async () => {
+              if (await joinedAgain(p.sub, p.id, copy)) {
+                const current = (await store.rooms(p.sub)).find(r => r.room === p.id);
+                await p.refreshMembership(current?.membership);
+                if (server === p) serverCopy = current;
+                throw { kind: 'failed', message: JOINED_AGAIN };
+              }
+              if (!await store.valid(p.sub) || sub() !== p.sub) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
+            });
+          } catch (e) {
+            if (e instanceof ApiError && e.code === 'joined_again') throw { kind: 'failed', message: JOINED_AGAIN };
+            throw e;
+          }
+        }
         if (server === p) server = null;
         p.stop(); mine = null;
         // A join another tab made meanwhile stays, and so does what the tabs show of it.
@@ -154,9 +175,10 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
    *  the server stops listing it. */
   async function dropSaved(person: string, saved?: RoomRecord, revoked = false) {
     if (!saved) return;
-    recoveries.get(saved.room)?.stop(); recoveries.delete(saved.room);
     try {
       const { room, join_id } = await store.removeRoom(person, saved);
+      const pending = recoveries.get(saved.room);
+      if (pending && sameJoin(pending.record, saved)) { pending.stop(); recoveries.delete(saved.room); }
       channel?.postMessage({ room, join_id, revoked });
     } catch (error) {
       // Another tab removed it first, or joined again since: that one stays.
@@ -245,12 +267,19 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   }
   /** The relay takes out someone still waiting, or let in to a project on the server. For one let in to
    *  a project on its owner's Mac it changes nothing. */
-  async function notifyLeave(person: string, record: RoomRecord) {
+  async function notifyLeave(person: string, record: RoomRecord, sending: () => void) {
     const { relay, room, member } = record;
+    const membership = record.membership;
     if (!member || sub() !== person) return;
     const token = await env.token();
     if (!await store.valid(person) || await joinedAgain(person, room, record) || sub() !== person) return;
-    await env.fetch(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, keepalive: true });
+    sending();
+    const response = await env.fetch(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ membership }), keepalive: true, signal: AbortSignal.timeout(15_000) });
+    if (response.status === 409) {
+      const answer = await response.json().catch(() => ({}));
+      if (answer.error === 'joined_again') throw new ApiError('joined_again', true, false,
+        typeof answer.membership === 'string' || answer.membership === null ? answer.membership : undefined);
+    }
   }
   function verifyRooms(records: RoomRecord[]) {
     for (const open of [room, ...recoveries.values()]) {
@@ -302,12 +331,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     };
     const global = ['app_mode', 'guest_join', 'guest_open', 'list_projects', 'web_invites', 'web_accept_invite', 'web_create_project', 'relay_up', 'stop_state', 'agent_aliases', 'log_ui', 'notify', 'set_title'];
     if (server && !global.includes(cmd) && (args.id == null || args.id === server.id)) {
-      const open = server, copy = records.find(saved => saved.room === open.id);
-      if (cmd === 'guest_leave' && !open.view().removed) {
-        // The token can take a while, and the request must not end a join made meanwhile.
-        await env.token();
-        if (await joinedAgain(person, open.id, copy)) throw { kind: 'failed', message: "You joined this project again, so Yoke didn't leave it." };
-      }
+      const open = server, copy = serverCopy;
       return await onServer(open, cmd, args, copy) as T;
     }
     switch (cmd) {
@@ -331,13 +355,13 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         const { invites, failed } = await listMine(person);
         const invite = invites.find(i => i.project === args.project);
         if (!invite) throw { kind: 'project', message: failed ? "Yoke couldn't read your invites just now. Try again." : 'This invite was withdrawn or has run out. Ask for a new one.' };
-        const { role, admitted } = await api.join(invite.project, invite.domain).catch((e: unknown) => {
+        const { role, admitted, membership } = await api.join(invite.project, invite.domain).catch((e: unknown) => {
           throw e instanceof ApiError && e.code === 'not_at_domain' && invite.domain ? { kind: 'project', message: notAtDomain(invite.domain) } : e;
         });
         if (sub() !== person) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
         // What the server just said goes in the list as it is: asking again could answer late, or from before.
         const { domain: _through, ...listed } = invite;
-        const joined: Listed = { ...listed, role, admitted };
+        const joined: Listed = { ...listed, role, admitted, membership };
         asking = null;
         const had = mine?.person === person ? mine.list : { projects: [], invites: [] };
         const others = <T extends { project: string }>(list: T[]) => list.filter(p => p.project !== invite.project);
@@ -416,13 +440,27 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         const leaving = commandRoom(args.id);
         if (!leaving) break;
         try {
+          const snapshot = leaving.record;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const refused = await Promise.race([
+            notifyLeave(leaving.sub, snapshot, () => clearTimeout(timer)).then(() => null, error => error),
+            new Promise<null>(r => { timer = setTimeout(() => r(null), LEAVE_WAIT); }),
+          ]);
+          clearTimeout(timer);
+          if (refused instanceof ApiError && refused.code === 'joined_again') {
+            let membership = refused.membership;
+            if (membership === undefined) {
+              try { membership = (await new ProjectApi(env, snapshot.relay).call('GET', `/${snapshot.room}/members`)).membership; } catch { /* An older relay may not let someone waiting read it. */ }
+            }
+            if (membership !== undefined) {
+              try { leaving.record = await store.updateRoom(leaving.sub, snapshot, r => { r.membership = membership ?? ''; }); }
+              catch (e) { if (!(e instanceof RoomChangedError)) throw e; }
+            }
+            throw { kind: 'failed', message: JOINED_AGAIN };
+          }
           const record = await store.removeRoom(leaving.sub, leaving.record);
           channel?.postMessage({ room: record.room, join_id: record.join_id });
           if (room === leaving) { room = null; leaving.stop(); emit('guest-changed'); }
-          // The window reloads once this returns, which would drop a request still waiting for its sign-in token.
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          await Promise.race([notifyLeave(leaving.sub, record).catch(() => {}), new Promise<void>(r => { timer = setTimeout(r, LEAVE_WAIT); })]);
-          clearTimeout(timer);
         } catch (error) {
           if (!(error instanceof RoomChangedError)) throw error;
           forgotten(leaving.record.room, leaving.record.join_id);
@@ -465,6 +503,14 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         result = cmd === 'library_list'
           ? listedItems(await asked.askLibrary({ op: 'list' }))
           : itemContent(await asked.askLibrary({ op: 'get', item: String(args.item) }));
+        break;
+      }
+      case 'merge_queue': case 'merge_queue_jump': case 'merge_queue_undo': {
+        const asked = commandRoom(args.id);
+        if (!asked) throw new Error('Open a project first.');
+        const ask = cmd === 'merge_queue' ? { op: 'queue' as const }
+          : { op: cmd === 'merge_queue_jump' ? 'queue_jump' as const : 'queue_undo' as const, number: Number(args.pr) };
+        result = mergeQueue(await asked.askLibrary(ask).catch(e => { throw queueRefusal(e); }));
         break;
       }
       case 'room_pictures': {

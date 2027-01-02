@@ -395,7 +395,8 @@ pub fn shared_message(
 }
 
 /// Whether a thread's link may take in what the thread holds now: not once any of it was written
-/// in a private channel, whose people never chose to share it. Nothing it can't read counts as open.
+/// in a private channel, whose people never chose to share it, or in one that may have been private
+/// with no record of when. Nothing it can't read counts as open.
 pub fn thread_open(dir: &std::path::Path, project: &str, target: &Target) -> Result<bool, String> {
     let read = || -> crate::bridge::Result<bool> {
         let events = crate::chat::Threads::new(dir).load(project)?;
@@ -406,7 +407,11 @@ pub fn thread_open(dir: &std::path::Path, project: &str, target: &Target) -> Res
         let written = crate::channels::written(dir, project)?.through(&view, &events);
         let message = crate::chat::shared_id(&target.id);
         Ok(crate::room::answer_names::all_open(
-            &events, &view, &written, message,
+            &events,
+            &view,
+            &written,
+            message,
+            |channel| crate::channels::may_have_been_private(dir, project, channel),
         ))
     };
     read().map_err(|e| {
@@ -711,6 +716,17 @@ mod tests {
         );
         answer("B", 5);
         assert_eq!(open("A"), Ok(false));
+
+        let log = d.path().join("channels/P.jsonl");
+        let kept = std::fs::read(&log).unwrap();
+        std::fs::remove_file(&log).unwrap();
+        assert_eq!(
+            open("X"),
+            Ok(false),
+            "nothing says it was never private before"
+        );
+        std::fs::write(&log, kept).unwrap();
+        assert_eq!(open("X"), Ok(true));
 
         let thread = d.path().join("threads/P.jsonl");
         std::fs::remove_file(&thread).unwrap();
