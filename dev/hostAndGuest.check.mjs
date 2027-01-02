@@ -50,7 +50,8 @@ try {
   await shot('1-opened');
   await page.getByRole('button', { name: 'Join', exact: true }).click();
   await title('Launch');
-  assert.deepEqual(await names(), [...own, 'Launch']);
+  // The project just joined is open, so the menu lists it first.
+  assert.equal((await names())[0], 'Launch');
   await (await openReplies(page, 'app is writing it now')).getByText('app is writing it now').waitFor();
   await shot('2-joined');
   await closeReplies(page);

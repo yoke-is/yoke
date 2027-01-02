@@ -1,9 +1,10 @@
 // Headless check: a guest the host removed sees Leave in the notice on Chat and Board and in the
-// project switcher's menu, and a greyed message box that says why.
+// Browse all window, and a greyed message box that says why.
 //   python3 scripts/check-ui.py -- node dev/guestLeave.check.mjs OUT_DIR
 import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openProjectBrowser } from './projectMenu.mjs';
 
 const out = process.argv[2] ?? '.';
 await mkdir(out, { recursive: true });
@@ -23,10 +24,8 @@ try {
   const box = page.getByRole('textbox', { name: 'Message: Marlow removed you from this project', exact: true });
   await box.waitFor();
   assert.equal(await box.isDisabled(), true);
-  const side = page.getByRole('navigation', { name: 'Projects' });
-  // The projects list is in the switcher's menu.
-  await side.locator('.project-switch').click();
-  const leave = side.getByRole('button', { name: /^Leave / });
+  const projects = await openProjectBrowser(page);
+  const leave = projects.getByRole('button', { name: /^Leave / });
   await leave.waitFor();
   assert.equal(await leave.count(), 1);
   await page.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? 'after'}-switcher.png` });

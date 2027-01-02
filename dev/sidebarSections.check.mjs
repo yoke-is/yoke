@@ -1,4 +1,4 @@
-// Headless check of the sidebar's projects list at the default and the smallest window: counts stay
+// Headless check of the sidebar's project menu at the default and the smallest window: counts stay
 // inside the sidebar, names stay whole, the list ends above People, and agent conversations are not in
 // it (they open from the agents panel).
 //   python3 scripts/check-ui.py -- node dev/sidebarSections.check.mjs OUT_DIR
@@ -70,8 +70,8 @@ try {
     // The projects are in the dropdown under the current one: open it.
     await page.locator('nav.side .project-switch').click();
     const rows = page.locator('nav.side .project-menu .proj');
-    // The open project's chat is read on screen: every other project has a count.
-    await rows.locator('.unread-badge').nth(names.length - 2).waitFor({ state: 'attached' });
+    // The open project's chat is read on screen: the two others listed have a count.
+    await rows.locator('.unread-badge').nth(1).waitFor({ state: 'attached' });
     await page.screenshot({ path: `${out}/${tag}-${width}-lists.png` });
     const first = await page.evaluate(measure);
     console.log(tag, `${width}x${height}`, JSON.stringify(first));

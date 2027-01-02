@@ -15,6 +15,19 @@ it("provisions once while loading host projects, never during refresh",async()=>
  state.role="host";await loadProjects();await refreshProject("p");
  expect(invoke.mock.calls.filter(([cmd])=>cmd==="ensure_project_swarms")).toHaveLength(1);
 });
+it("a rename that goes through takes back the last one's failure, and no other notice",async()=>{
+ const {renameProject}=await import("./app");
+ let full=true;
+ invoke.mockImplementation(async(cmd:string)=>{
+  if(cmd==="rename_project"&&full) throw {kind:"invalid",message:"The disk is full."};
+  return cmd==="list_projects"||cmd==="ensure_project_swarms"?projects:{agents:[]};
+ });
+ state.role="host";
+ await renameProject("p","Q","");expect(state.notice).toBe("The disk is full.");
+ full=false;await renameProject("p","Q","");expect(state.notice).toBeNull();
+ full=true;await renameProject("p","R","");state.notice="Removed “B” from Yoke.";
+ full=false;await renameProject("p","R","");expect(state.notice).toBe("Removed “B” from Yoke.");
+});
 it("a guest never provisions swarms or gets a host-command notice",async()=>{
  state.role="guest";await loadProjects();await refreshProject("p");
  expect(invoke.mock.calls.some(([cmd])=>cmd==="ensure_project_swarms")).toBe(false);
@@ -140,6 +153,18 @@ it("forgetMac says why it couldn't, and leaves the person and the list as they w
  invoke.mockImplementation(async(cmd:string)=>{ if(cmd==="remove_project") throw {kind:"failed",message:"No such project."}; return listed; });
  expect(await forgetMac(mac as never)).toBe(false);
  expect([state.mode,state.projects.length,state.notice]).toEqual([{kind:"settings"},2,"No such project."]);
+});
+
+it("removeProject leaves the person on their page, unless it was about that project", async()=>{
+ const {removeProject}=await import("./app");
+ const gone={...projects[0],id:"gone",name:"Gone"};
+ invoke.mockImplementation(async(cmd:string)=>cmd==="remove_project"?null:cmd==="has_beads"?true:cmd==="list_projects"||cmd==="ensure_project_swarms"?projects:{agents:[]});
+ for (const [mode,after] of [[{kind:"inbox"},{kind:"inbox"}],[{kind:"rename",id:"gone"},{kind:"view"}]]) {
+  state.role="host";state.projects=[projects[0],gone];state.mode=mode as never;
+  await removeProject(gone as never);
+  expect(state.mode).toEqual(after);
+ }
+ state.mode={kind:"view"};
 });
 
 it("draws a project once when it's selected, without waiting for any read of it",async()=>{

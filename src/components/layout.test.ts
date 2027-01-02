@@ -260,17 +260,18 @@ describe("sidebar", () => {
     expect(app.setMode).not.toHaveBeenCalled();
   });
 
-  it("lists the projects in a dropdown headed by Add project, and Lucide icons", async () => {
+  it("lists the projects in a dropdown that ends with New project, and Lucide icons", async () => {
     const { sidebar } = await import("./sidebar");
     expect([sidebar().querySelector(".projects"), named(sidebar(), "Add project")]).toEqual([null, undefined]);
     const el = await openSidebar();
-    const make = el.querySelector<HTMLElement>(".project-menu > .menu-head:first-child > .menu-label + button.add-proj")!;
-    expect([make.getAttribute("aria-label"), await drawn(make, "Plus")]).toEqual(["Add project", true]);
+    const make = el.querySelector<HTMLElement>(".project-menu > button.add-proj:last-child")!;
+    expect([make.textContent, await drawn(make, "Plus")]).toEqual(["New project", true]);
     make.click();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
     // Settings, Swarms and the version moved into the account menu: the account row ends the sidebar.
     expect([named(el, "Settings"), named(el, "Swarms"), el.lastElementChild?.className]).toEqual([undefined, undefined, "account"]);
-    expect(await drawn(el.querySelector(".trash"), "Trash2")).toBe(true);
+    // Renaming and forgetting are in Browse all.
+    expect(named(el, `Remove ${p.name}`)).toBeUndefined();
     // A guest's sets up this Mac to host its own projects.
     app.state.role = "guest";
     expect((await openSidebar()).querySelector(".add-proj")).not.toBeNull();
@@ -278,14 +279,7 @@ describe("sidebar", () => {
 
   it("offers Rename in words in the menu, for a project of this Mac's own", async () => {
     const offer = async () => (await openSidebar()).querySelector<HTMLButtonElement>(".project-menu .rename-proj");
-    const rename = (await offer())!;
-    expect(rename.textContent).toBe("Rename Yoke…");
-    rename.click();
-    expect(app.setMode).toHaveBeenCalledWith({ kind: "rename", id: "p" });
-    // Its form has taken the row's place already.
-    app.state.mode = { kind: "rename", id: "p" };
-    expect(await offer()).toBeNull();
-    app.state.mode = { kind: "view" };
+    expect((await offer())!.textContent).toBe("Rename Yoke…");
     // A joined project's name is its host's.
     app.state.joined = [{ room: "p", name: "Sam" }] as never;
     try {
@@ -295,12 +289,16 @@ describe("sidebar", () => {
     }
   });
 
-  it("renames in place like the row: name and subtitle, focused; clicking away saves, Escape cancels", async () => {
-    app.state.mode = { kind: "rename", id: "p" };
-    const { sidebar } = await import("./sidebar");
-    let form = sidebar().querySelector<HTMLFormElement>("form.proj.rename")!;
-    document.body.append(form);
-    await flush();
+  it("renames in the form a row turns into: name and subtitle, focused; clicking away saves, Escape cancels", async () => {
+    const { renameForm } = await import("./sidebar");
+    const ended = vi.fn();
+    const open = async () => {
+      const form = renameForm(p, true, ended) as HTMLFormElement;
+      document.body.replaceChildren(form);
+      await flush();
+      return form;
+    };
+    let form = await open();
     const [name, sub] = form.querySelectorAll("input");
     expect([form.querySelector(".mono")!.textContent, document.activeElement === name, sub.placeholder]).toEqual(["Y", true, "yoke on this Mac"]);
     name.value = "Yoke app";
@@ -310,11 +308,12 @@ describe("sidebar", () => {
     sub.blur();
     await flush();
     expect(app.renameProject).toHaveBeenCalledWith("p", "Yoke app", "the app");
-    vi.resetModules();
-    form = (await import("./sidebar")).sidebar().querySelector<HTMLFormElement>("form.rename")!;
-    document.body.replaceChildren(form);
+    expect(ended).toHaveBeenCalledTimes(1);
+    vi.mocked(app.renameProject).mockClear();
+    form = await open();
     esc(form.querySelector("input")!);
-    expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+    expect([vi.mocked(app.renameProject).mock.calls.length, ended.mock.calls.length]).toEqual([0, 2]);
+    document.body.replaceChildren();
   });
 
   it("puts Chat, Catch up, People, Library and Memory indented under the current project's name, following it", async () => {
