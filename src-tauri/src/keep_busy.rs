@@ -15,7 +15,7 @@
 //! (`install`); worker setup adds them to a new worker's swarm, and the Concierge's preamble keeps
 //! them on every Mac with one short command (`keep_line`).
 
-use crate::preamble::{pull_next, pull_order, ROOM_OK};
+use crate::preamble::{pull_next, pull_order, CLAIM_SETTLE, ROOM_OK};
 use crate::quote::sh_quote;
 use crate::reserved::LIST;
 
@@ -120,11 +120,10 @@ kc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$@\"; else kitche
 }
 
 /// The script that writes the progress picture script, `budget.sh`, `pull-next.sh`, the two checks
-/// and `keep.sh` to `DIR`, each through a temporary file, so a schedule running meanwhile reads the
-/// old file or the new one whole. The picture script and `budget.sh` (`crate::task_budget`) go
-/// before `pull-next.sh`, whose tickets name them, and that one before the idle check, which names
-/// it. `budget.sh` and `pull-next.sh` have no prelude: they run in the agent's own environment,
-/// with the `kitchen` on that agent's PATH. `keep.sh FOLDER LEAD
+/// and `keep.sh` to `DIR`, each through a temporary file, so a schedule reads either whole version.
+/// The picture, budget and conflict helpers go before `pull-next.sh`, whose tickets name them,
+/// and that one before the idle check. `budget.sh` and `pull-next.sh` have no prelude: they run
+/// in the agent's own environment, with the `kitchen` on that agent's PATH. `keep.sh FOLDER LEAD
 /// [SWARM ID]` then keeps both schedules, each running `sh` on its file: the run stays a short
 /// line a re-run compares exactly, and a newer check reaches a schedule with the file. With
 /// `YOKE_KITCHEN` set, its path goes to `DIR/kitchen`, which every script calls `kitchen` through.
@@ -140,6 +139,7 @@ idle=\"sh \\\"{DIR}/idle-check.sh\\\"${{id:+ $id}}\"; drain=\"sh \\\"{DIR}/backl
     // First, since the next-task script's tickets name it.
     out.push_str(&crate::progress_pictures::install());
     for (file, body) in [
+        ("settle-claims.sh", CLAIM_SETTLE.to_owned()),
         ("budget.sh", crate::task_budget::script()),
         ("pull-next.sh", format!("{}\n", pull_next())),
         (
@@ -314,6 +314,10 @@ kitchen() {{ if [ \"$1\" = status ]; then printf '%s' '{status}'; else printf '<
             std::fs::read_to_string(file).unwrap(),
             format!("{command}\n")
         );
+        assert_eq!(
+            std::fs::read_to_string(home.path().join(".yoke/keep-busy/settle-claims.sh")).unwrap(),
+            CLAIM_SETTLE
+        );
     }
 
     /// The short line claims the first task, queues it to the agent that ran it through the
@@ -427,7 +431,7 @@ kitchen() {{ if [ \"$1\" = status ]; then printf '%s' '{status}'; else printf '<
         for (name, body) in [
             ("kitchen", format!("[ \"$1\" = --kitchen-id ] && [ \"$2\" = k1 ] || {{ echo \"wrong swarm: $*\" >&2; exit 9; }}; shift 2\n\
 case \"$1 $2\" in 'schedule ls') printf '%s' \"$EXISTING\";; status*) printf '%s' '{status}';; *) printf '%s\\0' \"$@\"; echo; [ \"$2\" != rm ] || [ -z \"$RM_FAILS\" ];; esac")),
-            ("bd", format!("case \"$1\" in list) echo '[]';; ready) printf '%s' '{READY}';; esac")),
+            ("bd", format!("case \"$1\" in dolt) [ \"$2 $3\" != 'remote list' ] || echo 'origin file:///tracker';; list) echo '[]';; ready) printf '%s' '{READY}';; show) echo '[{{\"status\":\"in_progress\",\"assignee\":\"nova\"}}]';; esac")),
             ("sysctl", "echo 80".into()),
             ("top", "for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, 90.0% idle'; done".into()),
             ("df", "echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '/dev/disk3s5 1 1 104857600 84% /'".into()),
