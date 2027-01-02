@@ -1182,6 +1182,24 @@ describe("Push to talk", () => {
     expect(sent).toEqual([""]);
     await holdSaying(c, fb, "", advance);
     expect(c.view().countdown, "nothing to send").toBeNull();
+
+    attached = true;
+    await holdSaying(c, fb, "", advance);
+    expect(c.view().countdown).not.toBeNull();
+    attached = false;
+    advance(100);
+    expect(c.view().countdown, "taken off the message").toBeNull();
+    expect(barState(c.view()).caption).not.toContain("Sending");
+
+    attached = true;
+    await holdSaying(c, fb, "", advance);
+    c.setPlayback(true);
+    c.setBackground(true);
+    now += 60_000;
+    c.setBackground(false);
+    c.setPlayback(false);
+    advance(20_000);
+    expect(sent, "away too long while a reply played").toEqual([""]);
   });
 
   it.each([

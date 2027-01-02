@@ -402,6 +402,7 @@ export class VoiceController {
       if (this.s.starting) void this.o.backend.stop().catch(() => {});
     } else if (now - (this.awaySince ?? now) > AUTO_SEND_STALE_MS) {
       this.command = null;
+      this.resumeAfterPlayback = false;
       this.timer = setArmed(this.timer, false);
       this.armTimer();
       // Until new words, not even a wordless noise starts a countdown on it.
@@ -761,6 +762,14 @@ export class VoiceController {
     if (this.lastGestureAt !== null && now - this.lastGestureAt >= TYPING_SETTLE_MS) {
       this.lastGestureAt = null;
       this.timer = resumeCountdown(this.timer, now);
+    }
+    // What was attached came off the message: nothing is left to count down to.
+    if (this.s.countdown && !this.s.draft.trim() && !this.o.canSendEmpty?.()) {
+      this.timer = setArmed(this.timer, false);
+      this.armTimer();
+      this.updateCountdown();
+      this.changed();
+      return;
     }
     const before = this.timer.phase;
     const d = evaluate(this.timer, now);
