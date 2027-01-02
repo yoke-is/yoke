@@ -98,7 +98,7 @@ export function addForm(without = false): HTMLElement {
       useExisting,
       swarmInfo,
       choice,
-      storage.element,
+      storage.fold,
       errors,
       h(
         "div",

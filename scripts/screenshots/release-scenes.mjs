@@ -824,18 +824,16 @@ export const SCENES = {
     },
   },
   'read-aloud': {
-    alt: 'Speak reads replies by default, with mute in the listening bar',
-    query: 'voice',
+    alt: 'Settings → Read aloud, with the switch for reading replies aloud in Speak',
+    query: 'voice&signedin=1',
     steps: [
-      { text: 'Speak reads new replies aloud by default.', at: '[data-mode="speak"]' },
-      { text: 'Mute reply audio here, or press ⌘⇧R. Muted playback still uses credits.', at: '.vc-mute' },
+      { text: 'Speak reads new replies aloud by default.', at: 'section[aria-label="Read aloud"] h2' },
+      { text: 'Turn that off here. Replies then arrive as text and use no reading credits.', at: 'section[aria-label="Read aloud"] [role="switch"]' },
     ],
     run: async ({ page }) => {
-      await view(page, 'chat');
-      await page.locator('[data-mode="speak"]').click();
-      await page.locator('.vc-mute').click();
-      await page.locator('.vc-mute[aria-pressed="true"]').waitFor();
-      return { selector: '.vc', pad: 16 };
+      const section = await settings(page, 'Read aloud');
+      await section.getByRole('switch', { name: 'Read replies aloud in Speak' }).waitFor();
+      return { selector: 'section[aria-label="Read aloud"]', pad: 24 };
     },
   },
   'image-feedback': {
