@@ -54,8 +54,8 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     }, SECTIONS);
     seen[name] = [];
     // The window's smallest size (tauri.conf.json minWidth and minHeight) up to a large one.
-    // 900 and 901 sit either side of where rows get denser.
-    for (const [width, height] of [[760, 520], [760, 600], [1024, 760], [1280, 820], [1024, 900], [1024, 901], [1440, 1000]]) {
+    // 1100 and 1101 sit either side of where rows get denser.
+    for (const [width, height] of [[760, 520], [760, 600], [1024, 760], [1280, 820], [1440, 1000], [1024, 1100], [1024, 1101]]) {
       const size = `${name} ${width}x${height}`;
       const shot = `${out}/settings-nav-${name}-${width}x${height}`;
       await page.setViewportSize({ width, height });
