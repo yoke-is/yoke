@@ -408,6 +408,12 @@ impl Fake {
         said.iter().map(|(id, _, _)| self.account(id)).collect()
     }
 
+    /// What each message gave its session.
+    pub(crate) fn words(&self) -> Vec<String> {
+        let said = self.said.lock().unwrap();
+        said.iter().map(|(_, _, text)| text.clone()).collect()
+    }
+
     pub(crate) fn runs(&self, session: &str) -> bool {
         self.runs.lock().unwrap().contains(session)
     }
@@ -1017,6 +1023,7 @@ fn who_can_read_a_channel_that_can_t_be_checked_gets_no_answer() {
     let (pool, set, node) = open();
     let general = scope("general", Writer::Host);
     let taken = pool.take(&general, HANG).unwrap();
+    let _parked = park(&set);
     let file = set.dir.path().join("front-line-epochs/p1.json");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "zqxv").unwrap();
@@ -1025,6 +1032,22 @@ fn who_can_read_a_channel_that_can_t_be_checked_gets_no_answer() {
     assert_eq!(node.said.lock().unwrap().len(), 0);
     let got = pool.take(&general, HANG).err();
     assert_eq!(got, Some(NoSession::Unchecked));
+}
+
+#[test]
+fn a_session_ends_by_itself_once_who_can_read_its_channel_can_t_be_checked() {
+    let (pool, set, node) = open();
+    let ours = scope("general", Writer::Host);
+    let mut other = ours.clone();
+    other.project = "p2".into();
+    let taken = pool.take(&ours, HANG).unwrap();
+    let theirs = pool.take(&other, HANG).unwrap();
+    let session = taken.session().session.clone();
+    let file = set.dir.path().join("front-line-epochs/p1.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "zqxv").unwrap();
+    wait_for("its end", || !node.runs(&session));
+    assert!(node.runs(&theirs.session().session), "another project's");
 }
 
 #[test]
@@ -1150,4 +1173,36 @@ fn an_account_that_failed_a_message_gets_the_next_one_last_and_loses_its_spares(
     wait_for("its replacement", || ready(&pool) == 2);
     taken.send("limit", |_| {}).unwrap_err();
     assert_eq!(ready(&pool), 2, "nothing could take their place");
+}
+
+#[test]
+fn this_mac_keeps_sessions_while_a_project_can_have_them_and_the_off_switch_is_not_there() {
+    let rig = crate::bridge::tests::Rig::new();
+    let desk = Mac {
+        bridge: Arc::new(rig.bridge),
+        readers: Readers::default(),
+        stop: Arc::new(Stop::load(rig.dir.path())),
+    };
+    let dir = desk.bridge.store().dir().to_path_buf();
+    assert!(!desk.switches().ai, "no project");
+    let swarm = crate::store::KitchenRef {
+        host: crate::store::LOCAL.into(),
+        name: "k".into(),
+    };
+    let project = desk.bridge.store().add_project("K", "/", swarm).unwrap();
+    let on = || (desk.switches().ai, desk.epochs(&project.id).is_ok());
+    assert_eq!(on(), (true, true));
+    assert!(desk.epochs("other").is_err());
+
+    let server = crate::project_chat::path(&dir, &project.id);
+    std::fs::create_dir_all(server.parent().unwrap()).unwrap();
+    for file in [server, dir.join(crate::chat::FRONT_LINE_OFF)] {
+        std::fs::write(&file, "{}").unwrap();
+        // One under way is given to no other session.
+        assert_eq!(on(), (false, false), "{file:?}");
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(on(), (true, true));
+    }
+    desk.bridge.set_ai_enabled(false).unwrap();
+    assert_eq!(on(), (false, false));
 }

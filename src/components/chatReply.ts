@@ -35,7 +35,7 @@ export function replyActions(
   const words = thread.thread === false ? "Reply" : "Reply in thread";
   reply.setAttribute("aria-label", words);
   reply.dataset.tip = words;
-  return [reply, ...(share ? [share] : []), msgMenu(text, { key, show: thread.show }, addToLibrary, remove, edit, move)];
+  return [reply, ...(share ? [share] : []), msgMenu(text, { key, show: thread.show }, addToLibrary, remove, move, edit)];
 }
 
 /** Persisted quotes remain readable even when their source has left the loaded history, but not once

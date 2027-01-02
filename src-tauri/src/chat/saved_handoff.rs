@@ -490,6 +490,29 @@ impl Threads {
         Ok(r.out_of_reach(&mut reach)?)
     }
 
+    /// The agent recorded message `id` is with in `project`, its ticket and when it went, as moves
+    /// off a usage limit have left it. None for a message with no record, or that no agent was given.
+    pub(super) fn handoff_now(
+        &self,
+        bridge: &KitchenBridge,
+        project: &str,
+        id: &str,
+    ) -> Result<Option<(String, Option<String>, u64)>> {
+        let Some(a) = (self.handoff_records().peek(id)?).and_then(|r| r.handoff) else {
+            return Ok(None);
+        };
+        if !a.state.is_out() {
+            return Ok(None);
+        }
+        let at = a.sent_at.or(a.at).unwrap_or(0);
+        let route = (a.ticket.as_deref())
+            .and_then(|t| crate::limit_move::ticket_route(bridge.store(), project, t));
+        Ok(Some(match route {
+            Some(route) => (route.cook, Some(route.ticket), at),
+            None => (a.reminded.unwrap_or(a.to.name), a.ticket, at),
+        }))
+    }
+
     /// Message `id` is cancelled, and the thread says so, which is what counts: its record follows,
     /// now or at a later look. The caller holds the message's turn.
     pub(super) fn cancel_handoff(&self, bridge: &KitchenBridge, thread: &str, id: &str) {
@@ -737,10 +760,12 @@ impl<'a> Reach<'a> {
         }
     }
 
-    /// The thread's lines about the message.
+    /// The thread's lines about the message, which says its newest words.
     fn events(&self) -> io::Result<Vec<Event>> {
         let lines = self.threads.naming(self.thread, self.id)?;
-        Ok(lines.into_iter().map(|(_, e)| e).collect())
+        let mut events: Vec<Event> = lines.into_iter().map(|(_, e)| e).collect();
+        fold_edits(&mut events);
+        Ok(events)
     }
 
     fn roster(&mut self) -> Option<&KitchenStatus> {
@@ -1741,6 +1766,7 @@ mod tests {
     use crate::instant::steps::{Line, MAX_ATTEMPTS, SEND_WITHIN};
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
+    mod instant;
     mod race;
 
     const WORDS: &str = "Why is the sidebar slow?";
@@ -2229,6 +2255,89 @@ mod tests {
         w.later(MINUTE);
         assert_eq!(w.progress(), Some(Progress::PickedUp));
         assert_eq!(w.delivered(), Some(Delivered::Queued));
+    }
+
+    #[test]
+    fn editing_holds_the_agent_the_message_was_handed_to_and_gives_it_the_new_words() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("eng1");
+        w.agents_run();
+        let dir = w.rig.dir.path().to_path_buf();
+        let agent = |name: &str| serde_json::json!({"name": name, "role": name, "state": "busy", "busy": true, "active": (name == "eng1").then_some("t1")});
+        let agents = [agent("sous"), agent("eng1")];
+        let plain = serde_json::json!({"kitchen_id": "i1", "agents": agents});
+        let views = agents.map(|a| serde_json::json!({"agent": a}));
+        let tickets = [serde_json::json!({"id": "t1", "cook": "eng1", "status": "delivered"})];
+        let full = serde_json::json!({"agents": views, "tickets": tickets});
+        fs::write(dir.join("plain.json"), plain.to_string()).unwrap();
+        fs::write(dir.join("full.json"), full.to_string()).unwrap();
+        w.screen("busy", &["✻ Working… (12s · esc to interrupt)", "  k/eng1"]);
+        let (b, thread) = (&w.rig.bridge, &w.project.id);
+        assert_eq!(
+            w.threads.pause_for_edit(b, thread, &w.id).unwrap(),
+            ["eng1"]
+        );
+        let pressed: Vec<_> = (w.rig.calls().into_iter())
+            .filter(|c| c[0] == "press")
+            .collect();
+        assert_eq!(pressed.len(), 1);
+        assert!(pressed[0].contains(&"eng1".to_string()), "{pressed:?}");
+        w.screen("busy", &["> "]);
+        w.threads
+            .edit(b, thread, &w.id, "Why is the footer slow?")
+            .unwrap();
+        let typed = w.typed();
+        assert_eq!(typed.len(), 1);
+        assert!(typed[0].0 == "eng1" && typed[0].1.ends_with("Why is the footer slow?"));
+        assert_eq!(w.tickets().len(), 1, "no notice to the lead");
+    }
+
+    #[test]
+    fn a_message_sent_again_after_an_edit_says_the_new_words_and_names_who_had_it() {
+        let mut w = World::on(LOCAL);
+        w.flag("unsure", true);
+        w.hand_to("eng1");
+        w.flag("unsure", false);
+        let (b, thread) = (&w.rig.bridge, &w.project.id);
+        w.threads
+            .edit(b, thread, &w.id, "Why is the footer slow?")
+            .unwrap();
+        let (agent, notice) = w.tickets().pop().unwrap();
+        assert!(
+            agent == "sous" && notice.contains("It went to eng1 as a ticket"),
+            "{notice}"
+        );
+        w.ask_again().unwrap();
+        let (_, text) = w.tickets().pop().unwrap();
+        let said = w.shell(
+            text.lines()
+                .find(|l| l.contains("/handoffs/take\""))
+                .unwrap(),
+        );
+        assert!(
+            said.contains("Why is the footer slow?") && !said.contains(WORDS),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_message_the_front_line_answered_itself_can_be_edited() {
+        let mut w = World::on(LOCAL);
+        w.answers_first(Line::Answer, "The badge redraws it.");
+        let (b, thread) = (&w.rig.bridge, &w.project.id);
+        assert!(w
+            .threads
+            .pause_for_edit(b, thread, &w.id)
+            .unwrap()
+            .is_empty());
+        w.threads
+            .edit(b, thread, &w.id, "Why is the footer slow?")
+            .unwrap();
+        let (agent, notice) = w.tickets().pop().unwrap();
+        assert!(
+            agent == "sous" && notice.contains("It is already answered"),
+            "{notice}"
+        );
     }
 
     #[test]

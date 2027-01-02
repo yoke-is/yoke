@@ -191,7 +191,11 @@ impl Threads {
             let route = ticket_of(&events, message)
                 .and_then(|t| crate::limit_move::ticket_route(bridge.store(), to, t));
             let helper = front_desk::helper_now(bridge, to, message)?;
+            let recorded = (self.handoff_now(bridge, to, message)?)
+                .map(|(agent, ..)| agent)
+                .filter(|agent| agent != crate::bridge::CHIEF_OF_STAFF);
             let has_it = (helper.as_deref())
+                .or(recorded.as_deref())
                 .or_else(|| route.as_ref().map(|r| r.cook.as_str()))
                 .or(cook.as_deref());
             let e = crate::bridge::Edit {
@@ -232,7 +236,8 @@ fn editable<'a>(events: &'a [Event], id: &str) -> Result<&'a str> {
     if fixed || cancelled || private_to_host(e) || given_to_no_agent(e) {
         return invalid(NOT_EDITABLE);
     }
-    if !deliver::went(events, id) {
+    // One the front line answered itself went to no agent.
+    if !deliver::went(events, id) && !front_desk::ended(events, id) {
         return invalid(STILL_GOING);
     }
     Ok(text)

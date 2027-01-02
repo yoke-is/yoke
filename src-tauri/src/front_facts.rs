@@ -12,7 +12,7 @@
 //! room never sent, such as the merge queue or an agent's hours, is left out.
 
 use crate::beads::{self, Bead};
-use crate::bridge::{AgentState, KitchenBridge};
+use crate::bridge::{AgentState, KitchenBridge, KitchenStatus};
 use crate::channels::{self, View, GENERAL};
 use crate::chat::{display_name, now_ms, Author, Event, Role, Threads};
 use crate::stop::{self, Halt};
@@ -334,6 +334,8 @@ struct Said {
     /// Who a person's message went to.
     to: Option<String>,
     text: String,
+    /// It goes with no message of the host's (`crate::chat::not_for_model`).
+    apart: bool,
 }
 
 /// What names event `e` among those the room carries; none for one a snapshot never shows.
@@ -474,6 +476,7 @@ impl Chat {
             author,
             to,
             text: line(&crate::secrets::redact(&text), MESSAGE_MAX),
+            apart: crate::chat::not_for_model(&e),
         };
         let channel = channel_of(view, &e);
         if waits {
@@ -589,7 +592,7 @@ pub(crate) fn note_room(file: &Path, facts: Option<RoomFacts>) {
 
 /// The project's room, from memory or, when it hasn't been opened since launch, from its file.
 /// None for a project that isn't shared.
-fn room_of(dir: &Path, project: &str) -> Result<Option<Arc<RoomFacts>>, &'static str> {
+pub(crate) fn room_of(dir: &Path, project: &str) -> Result<Option<Arc<RoomFacts>>, &'static str> {
     if let Some(facts) = lock(&ROOMS).get(&crate::room::path(dir, project)) {
         return Ok(Some(Arc::clone(facts)));
     }
@@ -655,6 +658,8 @@ struct Kept {
     name: String,
     tasks: Option<Timed<Tasks>>,
     agents: Option<Timed<Agents>>,
+    /// What `agents` was made from.
+    status: Option<Timed<KitchenStatus>>,
     chat: Option<Timed<Chat>>,
     shipping: Option<Timed<Shipping>>,
     /// The lead's "what matters now".
@@ -815,7 +820,7 @@ fn build(
     let said: Vec<&Said> = (kept.chat.iter())
         .filter_map(|c| c.what.by_channel.get(&channel.id))
         .flatten()
-        .filter(|s| readable(s))
+        .filter(|s| readable(s) && !(s.apart && asked.author.role == Role::Host))
         .collect();
     // The newest that fit, shown oldest first.
     let mut lines = Vec::new();
@@ -910,10 +915,17 @@ impl Facts {
         })
     }
 
-    /// Keep `project`'s facts current from now on. Nothing is read for a project nobody watches.
-    pub fn watch(self: &Arc<Self>, project: &str) {
-        lock(&self.kept).entry(project.into()).or_default();
+    /// Keep `project`'s facts current from now on, while the front line may have its messages.
+    /// Nothing is read for a project nobody watches. False when it was watched already.
+    pub fn watch(self: &Arc<Self>, project: &str) -> bool {
+        let mut kept = lock(&self.kept);
+        let new = !kept.contains_key(project);
+        if new {
+            kept.insert(project.into(), Kept::default());
+        }
+        drop(kept);
         self.start();
+        new
     }
 
     /// Stop reading `project` and forget its facts.
@@ -937,6 +949,12 @@ impl Facts {
         self.keep(project, |k| {
             k.note = (!text.is_empty()).then(|| Timed::new(now_ms(), text));
         });
+    }
+
+    /// The agents `project`'s swarm last listed, and when it was asked.
+    pub(crate) fn status(&self, project: &str) -> Option<(u64, Arc<KitchenStatus>)> {
+        let status = self.kept(project)?.status?;
+        Some((status.at, status.what))
     }
 
     /// The facts for `asked`, from memory. An error says why there are none.
@@ -969,7 +987,7 @@ impl Facts {
         let ids: Vec<String> = lock(&self.kept).keys().cloned().collect();
         let all = self.bridge.store().load_projects().ok().flatten();
         (all.unwrap_or_default().into_iter())
-            .filter(|p| ids.contains(&p.id))
+            .filter(|p| ids.contains(&p.id) && self.bridge.front_line(p))
             .collect()
     }
 
@@ -1084,6 +1102,7 @@ impl Facts {
         }
         if let Some(kept) = watched.get_mut(&project.id) {
             kept.agents = Some(Timed::new(at, agents));
+            kept.status = Some(Timed::new(at, status));
             lock(&self.tickets).insert(project.id.clone(), words);
         }
     }
@@ -2080,8 +2099,8 @@ mod tests {
             let facts = Facts::new(Arc::new(bridge), Arc::new(Threads::new(&data)));
             let governed = Governed(Arc::clone(&facts));
             governed.halt();
-            facts.watch(&slow.id);
-            facts.watch(&fast.id);
+            assert!(facts.watch(&slow.id) && facts.watch(&fast.id));
+            assert!(!facts.watch(&fast.id), "watched already");
             facts.keep(&fast.id, |k| {
                 k.agents = Some(Timed::new(now_ms() - 50_000, Agents::default()));
             });
@@ -2150,6 +2169,8 @@ mod tests {
         let both = TwoSwarms::new();
         both.until(|| both.dir.path().join("slow-started").exists());
         let first = both.fresh_fast(0);
+        let listed = |p: &Project| both.facts.status(&p.id).map(|(_, s)| s.agents.len());
+        assert_eq!((listed(&both.fast), listed(&both.slow)), (Some(1), None));
         let host = host();
         let asked = Asked {
             project: &both.fast.id,
@@ -2216,6 +2237,19 @@ mod tests {
             text.contains("tuesday") && !text.contains("monday"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn nothing_is_read_while_the_front_line_is_turned_off() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/");
+        let dir = rig.bridge.store().dir().to_path_buf();
+        let Rig { dir: _keep, bridge } = rig;
+        let facts = Facts::new(Arc::new(bridge), Arc::new(Threads::new(&dir)));
+        lock(&facts.kept).insert(p.id.clone(), Kept::default());
+        assert_eq!(facts.watched().len(), 1);
+        std::fs::write(dir.join(crate::chat::FRONT_LINE_OFF), "").unwrap();
+        assert_eq!(facts.watched().len(), 0);
     }
 
     #[test]

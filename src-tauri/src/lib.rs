@@ -4026,6 +4026,7 @@ fn own_image(g: &guest::Guest, id: &str, reference: &str) -> bool {
 #[allow(clippy::too_many_arguments)]
 async fn chat_send(
     b: State<'_, Bridge>,
+    instant: State<'_, Arc<chat::InstantReplies>>,
     t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
@@ -4040,6 +4041,7 @@ async fn chat_send(
     channel: Option<String>,
     message: Option<String>,
 ) -> R<Option<Event>> {
+    let instant = Arc::clone(instant.inner());
     let steer = steer.unwrap_or(false);
     let invalid = |why: &str| UiError {
         kind: "invalid".into(),
@@ -4109,19 +4111,34 @@ async fn chat_send(
             }
             // Naming the Concierge ("sous") skips the front desk and goes to the lead.
             let intake = cook.as_deref() != Some("sous");
-            let cook = cook.as_deref().filter(|c| *c != "sous");
-            t.send_from_host(
-                b,
-                &id,
-                &to,
-                cook,
-                &text,
-                context.as_deref(),
-                group_id,
-                &sketches.unwrap_or_default(),
-                intake,
-                message,
-            )
+            let named = cook.as_deref().filter(|c| *c != "sous");
+            let sketches = sketches.unwrap_or_default();
+            let several = group_id.is_some();
+            let usual = |message: Option<String>| {
+                t.send_from_host(
+                    b,
+                    &id,
+                    &to,
+                    named,
+                    &text,
+                    context.as_deref(),
+                    group_id,
+                    &sketches,
+                    intake,
+                    message,
+                )
+            };
+            let asked = chat::HostMessage {
+                thread: &id,
+                several,
+                sketched: !sketches.is_empty(),
+                text: &text,
+                context: context.as_deref(),
+                cook: cook.as_deref(),
+                channel: channel.as_deref(),
+                id: message,
+            };
+            instant.send_or(&to, asked, usual)
         };
         let dir = b.store().dir();
         let placed = |message: Option<String>| match message {
@@ -12286,6 +12303,12 @@ pub fn run() {
                 Arc::clone(app.state::<Arc<Threads>>().inner()),
             );
             stop.govern(Arc::new(front_facts::Governed(Arc::clone(&facts))) as Arc<dyn stop::Halt>);
+            app.manage(chat::InstantReplies::start(
+                Arc::clone(app.state::<Bridge>().inner()),
+                Arc::clone(app.state::<Arc<Threads>>().inner()),
+                Arc::clone(&facts),
+                Arc::clone(&stop),
+            ));
             app.manage(facts);
             stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
             limit_watch.start();

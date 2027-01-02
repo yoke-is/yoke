@@ -771,6 +771,20 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// Whether the front line may have the messages of `p`, a project hosted here. It may in every
+    /// one with agents, unless AI is off, [`FRONT_LINE_OFF`] is there or can't be looked for, or
+    /// the project's chat is on a server, whose readers can't be checked here.
+    ///
+    /// [`FRONT_LINE_OFF`]: crate::chat::FRONT_LINE_OFF
+    pub(crate) fn front_line(&self, p: &Project) -> bool {
+        let dir = self.store.dir();
+        let off = dir.join(crate::chat::FRONT_LINE_OFF).try_exists();
+        !off.unwrap_or(true)
+            && !self.config().no_ai_enabled
+            && !p.without_agents()
+            && !crate::project_chat::synced(dir, &p.id)
+    }
+
     /// Guest mode on or off: while on, every tool lookup and run is refused.
     pub fn set_guest(&self, on: bool) {
         self.guest.store(on, Ordering::SeqCst);

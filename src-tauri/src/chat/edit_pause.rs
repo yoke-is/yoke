@@ -139,13 +139,14 @@ impl Threads {
         let moved = |ticket: &str| crate::limit_move::ticket_route(bridge.store(), to, ticket);
         let (agent, ticket, at) = match front_desk::given_on(bridge.store().dir(), id)? {
             Some((helper, ticket, at)) => (helper, ticket, at),
-            None => match ticket_of(events, id) {
-                Some(ticket) => (
+            None => match (self.handoff_now(bridge, to, id)?, ticket_of(events, id)) {
+                (Some((agent, Some(ticket), at)), _) => (agent, ticket, at),
+                (None, Some(ticket)) => (
                     (cook.clone()).unwrap_or_else(|| crate::bridge::CHIEF_OF_STAFF.into()),
                     ticket.to_string(),
                     *at,
                 ),
-                None => return Ok(None),
+                _ => return Ok(None),
             },
         };
         let (agent, ticket) = match moved(&ticket) {

@@ -19,8 +19,9 @@ mod live_line;
 mod saved_handoff;
 pub(crate) use activity::OBSERVED_NOTE;
 pub(crate) use front_desk::{pick_researcher, HANDOFF, RESEARCHER};
+pub use instant_replies::{HostMessage, InstantReplies, FRONT_LINE_OFF};
 pub use live_line::{FrontText, HandoffLine};
-pub(crate) use people::NOT_FOR_YOU;
+pub(crate) use people::{not_for_model, NOT_FOR_YOU};
 pub use saved_handoff::NewMessage;
 pub(crate) mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
@@ -44,6 +45,7 @@ pub use deliver::Fate;
 pub(crate) use edit::fold_edits;
 pub(crate) use edit_pause::watch as watch_edit_pauses;
 mod front_desk;
+mod instant_replies;
 mod outbox_index;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
