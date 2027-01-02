@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { firstNew, inboxCount, inboxOf, inboxUnread, isAhead, mentions, seenAll, startCursors, unreadIn, withoutOwnName } from "./inboxLogic";
+import { firstNew, inboxCount, inboxOf, inboxUnread, isAhead, mentions, seenAll, startCursors, unreadByChannel, unreadIn, withoutOwnName } from "./inboxLogic";
 import { encodeReply } from "./replyLogic";
 import { HOST, NEEDS_ANSWER_MARKER, QUIET_MARKER, ROOM_MARKER, URGENT_MARKER, eventKey, type ChatEvent } from "./thread";
 
@@ -216,6 +216,42 @@ it("an older copy of a thread never moves a cursor back, though an event in it h
 it("startCursors starts a project with a loaded thread after its last event, and leaves the rest", () => {
   expect(startCursors([{ id: "p" }, { id: "q" }, { id: "r" }], new Map([["p", events], ["r", []]]), { q: { k: "x", n: 1 } })).toEqual({ p: { k: "agent_chat|a1", n: 6, before: ["posted|p1", "sent|s3", "sent|s2", "reply|s1|f", "sent|s1", "sent|s0"] }, r: { k: "", n: 0 } });
   expect(startCursors([{ id: "q" }], new Map(), { q: { k: "x", n: 1 } })).toBeNull();
+});
+
+describe("a read cursor of each channel", () => {
+  const said = (id: string, at: number, text = "Hello"): ChatEvent => ({ type: "sent", id, at, text, to: "p", label: "AD", author: ana });
+  const thread = [said("g1", 1), said("l1", 2), said("d1", 3), said("g2", 4), said("l2", 5, "@DROdio look")];
+  const channelAt = (id: string) => (id.startsWith("l") ? "c-launch" : id.startsWith("d") ? "c-design" : "general");
+  const start = { k: "sent|g1", n: 0 };
+  const end = { k: "sent|l2", n: 4 };
+  const count = (read: Record<string, { k: string; n: number }>) => Object.fromEntries(unreadByChannel("p", thread, read, HOST, channelAt));
+
+  it("counts each channel from its own cursor, or the project's while it has none", () => {
+    expect(count({ p: start })).toEqual({ "c-launch": 2, "c-design": 1, general: 1 });
+    expect(count({ p: start, "p#channel:c-launch": end })).toEqual({ "c-design": 1, general: 1 });
+    expect(count({ p: start, "p#channel:c-launch": { k: "sent|d1", n: 2 } })).toEqual({ "c-launch": 1, "c-design": 1, general: 1 });
+  });
+
+  it("everything read in the project is read in a channel whose own cursor is behind", () => {
+    expect(count({ p: end, "p#channel:c-launch": start })).toEqual({});
+    expect(count({})).toEqual({});
+  });
+
+  it("a question read with the whole project isn't fresh again in a channel whose own cursor is behind", () => {
+    const asked: ChatEvent[] = [...thread, { type: "posted", id: "l3", at: 6, file: "l", text: ask("Ship it?") }];
+    const fresh = (read: Record<string, { k: string; n: number }>) =>
+      inboxOf([project("p")], new Map([["p", asked]]), HOST, ["DROdio"], read, (_p, id) => channelAt(id)).answer.map((i) => [i.key, i.fresh ?? false]);
+    const behind = { "p#channel:c-launch": start };
+    expect(fresh({ p: start, ...behind })).toEqual([["l3", true]]);
+    expect(fresh({ p: { k: "posted|l3", n: 5 }, ...behind })).toEqual([["l3", false]]);
+  });
+
+  it("the Inbox lists a mention until the channel it is in is read, whatever is read in another", () => {
+    const listed = (read: Record<string, { k: string; n: number }>) =>
+      inboxOf([project("p")], new Map([["p", thread]]), HOST, ["DROdio"], read, (_p, id) => channelAt(id)).mentions.map((i) => i.key);
+    expect(listed({ p: start, "p#channel:general": end })).toEqual(["l2"]);
+    expect(listed({ p: start, "p#channel:c-launch": end })).toEqual([]);
+  });
 });
 
 describe("unreadIn", () => {
@@ -447,6 +483,7 @@ describe("a message someone else deleted", () => {
     const box = (events: ChatEvent[]) => inboxOf([project("p")], new Map([["p", events]]), HOST, ["DROdio"], { p: cursor });
     expect(inboxCount(box(deleted))).toBe(0);
     expect(unreadIn(deleted, cursor, HOST, "chat")).toBe(0);
+    expect([...unreadByChannel("p", deleted, { p: cursor }, HOST, () => "general")]).toEqual([]);
     // Both were there before.
     expect(inboxCount(box(deleted.slice(0, 3)))).toBe(2);
   });

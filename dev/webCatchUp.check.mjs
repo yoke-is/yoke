@@ -1,7 +1,8 @@
 // npm run build:web && node dev/webCatchUp.check.mjs [OUT_DIR]
 // Someone let in to a busy project from the browser: the relay sends its whole kept backlog, oldest
 // first, with the channel list and the agents after the messages. All of it has to be on
-// screen soon, not once every message has been saved and drawn by itself. Chromium and WebKit.
+// screen soon, not once every message has been saved and drawn by itself. Then a message in a channel
+// they aren't looking at makes that channel stand out until they open it. Chromium and WebKit.
 import { screenshotFolder } from './screenshotFolder.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -72,11 +73,12 @@ async function run(engine, name) {
       unexpected.push(`${url.origin}${url.pathname}`);
       return route.abort();
     });
-    let sentAt = 0;
+    let sentAt = 0, live;
     await context.routeWebSocket(`${relay.replace(/^http/, 'ws')}/api/rooms/${room}/ws`, (socket) => socket.onMessage((message) => {
       const said = JSON.parse(String(message));
       if (said.type !== 'auth') return;
       sentAt = Date.now();
+      live = socket;
       socket.send(JSON.stringify({ type: 'hello', member, host, admitted: true, access: 'viewer', dm: true }));
       for (const f of backlog) if (JSON.parse(f).seq > said.since) socket.send(f);
     }));
@@ -102,6 +104,15 @@ async function run(engine, name) {
     ]);
     await page.screenshot({ path: `${out}/${name}.png` });
     console.log(`${name}: ${MESSAGES} messages; ${Object.entries(took).map(([what, ms]) => `${what} after ${ms} ms`).join(', ')}`);
+    const design = page.locator('[data-channel="c-design"]'), count = design.locator('.channel-unread');
+    assert.equal(await count.count(), 0, `${name}: nothing was said in Design yet`);
+    live.send(frame('event', 'e9000', { type: 'sent', id: 'in-design', at: Date.now(), text: 'The first drawing is up.', to: 'catch-up', label: 'robin', author: { name: 'Dana', role: 'host' }, channel: 'c-design' }));
+    await page.locator('[data-channel="c-design"].unread').waitFor({ timeout: 10_000 });
+    assert.equal(await count.textContent(), '1');
+    await page.screenshot({ path: `${out}/${name}-unread.png` });
+    await design.click();
+    await page.locator('main.chat').getByText('The first drawing is up.', { exact: true }).waitFor();
+    await count.waitFor({ state: 'detached', timeout: 10_000 });
     assert.deepEqual(errors, []);
     assert.deepEqual(unexpected, []);
     for (const [what, ms] of Object.entries(took)) assert.ok(ms <= LIMIT_MS, `${name}: ${what} took ${ms} ms, over ${LIMIT_MS}`);

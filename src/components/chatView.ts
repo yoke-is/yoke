@@ -104,7 +104,7 @@ import { firstChatGuide } from "./firstChatGuide";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
 import { watchMentionsRead } from "./mentionReading";
-import { currentInbox, openInboxFor, openTaskAsk } from "./inboxView";
+import { currentInbox, openInboxFor, openTaskAsk, unreadChannels } from "./inboxView";
 import { needsYouTasks } from "./needsYouTasks";
 import { openAsksIn } from "../taskAsks";
 import type { InboxItem } from "../inboxLogic";
@@ -714,7 +714,7 @@ function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly 
   const people = channelPeople(p);
   // A Viewer can't write in a channel or start a direct message.
   const viewer = isGuestIn(p.id) && joinedIn(p.id)?.access === "viewer";
-  return channelsPanel(p, [...chatTurns(p), ...unsent, ...atPrompt], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length, viewer ? undefined : () => void openNewChat(p), pinnedMessages(p));
+  return channelsPanel(p, [...chatTurns(p), ...unsent, ...atPrompt], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length, viewer ? undefined : () => void openNewChat(p), pinnedMessages(p), unreadChannels(p.id));
 }
 
 /** The messages the viewer pinned that the chat has: one deleted, or in a channel they can't read, is left out. */

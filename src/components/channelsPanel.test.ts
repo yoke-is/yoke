@@ -250,6 +250,18 @@ describe("the Channels panel", () => {
     document.querySelector<HTMLButtonElement>('[data-channel="general"]')!.click();
   });
 
+  it("gives a channel with messages the person hasn't seen a bold row and a grey count, beside its blue one", () => {
+    const row = (id: string) => document.querySelector<HTMLElement>(`[data-channel="${id}"]`)!;
+    const drawWith = (unread: [string, number][]) => document.body.replaceChildren(panel.channelsPanel(p, turns, new Set(), [], [], new Set(["m2"]), 0, undefined, [], new Map(unread)));
+    drawWith([["c-launch", 3]]);
+    expect([row("c-launch").classList.contains("unread"), row("general").classList.contains("unread")]).toEqual([true, false]);
+    const count = row("c-launch").querySelector(".channel-unread")!;
+    expect([count.textContent, count.getAttribute("aria-label"), row("c-launch").querySelector(".channel-mentions")!.textContent]).toEqual(["3", "3 new messages", "@"]);
+    expect(row("general").querySelector(".channel-unread")).toBeNull();
+    drawWith([["c-launch", 1], ["general", 120]]);
+    expect([row("c-launch").querySelector(".channel-unread")!.getAttribute("aria-label"), row("general").querySelector(".channel-unread")!.textContent]).toEqual(["1 new message", "99+"]);
+  });
+
   it("opens a jumped-to message's channel once, so the person can leave it", () => {
     const jump = { key: "m2#0" };
     document.querySelector<HTMLButtonElement>('[data-channel="general"]')!.click();
@@ -697,6 +709,18 @@ describe("an invited person's Channels panel", () => {
     panel.placeSent("r", "s1", launch.id);
     document.querySelector<HTMLButtonElement>('[data-channel="c-launch"]')!.click();
     expect(panel.channelTurns("r", [{ id: "s1" }])).toHaveLength(1);
+  });
+
+  it("gives the same view after a steer until something in it changes", () => {
+    app.state.joined = [joined(shared)];
+    panel.placeSent("r", "s1", launch.id);
+    const view = panel.channelsOf("r");
+    expect(view.placed.s1).toBe(launch.id);
+    expect(panel.channelsOf("r")).toBe(view);
+    panel.placeSent("r", "s2", launch.id);
+    expect(panel.channelsOf("r").placed).toMatchObject({ s1: launch.id, s2: launch.id });
+    app.state.joined = [joined({ ...shared, channels: [general] })];
+    expect(panel.channelsOf("r").channels).toEqual([general]);
   });
 
   it("stays on a channel taken from them, showing nothing of General there, until they choose another", () => {
