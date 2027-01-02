@@ -2,7 +2,8 @@
 // Pointing at the middle of any message on screen shows its actions on screen, also when the
 // message's top is scrolled out of view: after a switch of channel, after closing a thread, after
 // scrolling up, as the chat scrolls under a still pointer, and in a thread. They can be pressed, over
-// a code block too, and the message stays the same element as another arrives. Runs in Chromium and WebKit, wide and with the narrow chat.
+// a code block too, or straight on the part the list's top leaves, and the message stays the same
+// element as another arrives. Runs in Chromium and WebKit, wide and with the narrow chat.
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
 
@@ -148,6 +149,27 @@ async function run(engine, width) {
     await page.locator('.thread-panel').waitFor({ state: 'detached' });
     await page.mouse.move(4, 4);
     await pointAt(chat, 'after closing a thread');
+
+    // The list's top cuts through a message's actions: pointed at directly, they stay there and take the press.
+    await page.mouse.move(4, 4);
+    const menu = chat.locator('[data-msg="tall#0"] .msg-menu');
+    await chat.evaluate((t) => { t.scrollTop += t.querySelector('[data-msg="tall#0"] .who-tools').getBoundingClientRect().top - t.getBoundingClientRect().top + 8; });
+    await page.waitForTimeout(500);
+    const [part, away] = await menu.evaluate((d) => {
+      const r = d.querySelector('summary').getBoundingClientRect(), m = d.closest('.msg').getBoundingClientRect(), top = d.closest('.thread').getBoundingClientRect().top;
+      return [{ x: r.x + r.width / 2, y: (Math.max(r.top, top) + r.bottom) / 2, cut: r.top < top && r.bottom > top + 4 }, { x: m.x + m.width / 2, y: m.y + 200 }];
+    });
+    assert.ok(part.cut, `${name}: the list's top cuts through the actions`);
+    await page.mouse.move(part.x, part.y);
+    await page.waitForTimeout(200);
+    if (out) await page.screenshot({ path: `${out}/${engine.name()}-${width}-cut${process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : ''}.png` });
+    await page.mouse.down();
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+    if (!await menu.evaluate((d) => d.open)) failed.push(`${name}: a press on actions cut by the list's top opened nothing`);
+    await page.keyboard.press('Escape');
+    await page.mouse.move(away.x, away.y);
+    await mustShow(chat, 'tall#0', 'on from its cut actions to the message');
 
     await wheelUp(480);
     await pointAt(chat, 'after scrolling up');

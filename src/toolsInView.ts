@@ -47,7 +47,11 @@ function point(msg: HTMLElement | null) {
 }
 
 document.addEventListener("pointerover", (e) => {
-  if (e.pointerType !== "touch") point(e.target instanceof Element ? e.target.closest<HTMLElement>(".msg") : null);
+  if (e.pointerType === "touch") return;
+  const at = e.target instanceof Element ? e.target : null;
+  const msg = at?.closest<HTMLElement>(".msg") ?? null;
+  // Straight onto the actions: they stay under the pointer, as moving them would take them from a press.
+  point(msg !== pointed && at?.closest(".who-tools") ? null : msg);
 }, { capture: true, passive: true });
 
 document.addEventListener("scroll", (e) => {
