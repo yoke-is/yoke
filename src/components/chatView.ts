@@ -2015,8 +2015,9 @@ export function sentWords(p: Project, body: string, roster: Mentionable[], scope
   const named = new Set(words.flatMap((w) => [...w.querySelectorAll<HTMLElement>(".lib-pill")].map((pill) => pill.dataset.libraryItem!)));
   if (!named.size) return words;
   const cards = h("div", { class: "attach-strip sent" }, ...[...named].map((id) => focusKeyed(libraryCard(p, id), `library-card:${scope}:${id}`)));
-  // With no words but the items, the cards say it all.
-  return splitLibraryRefs(body).every((r) => r.item || !r.text.trim()) ? [cards] : [...words, cards];
+  // With no words but the items, the cards say it all, but a recording plays only from its pill.
+  const plays = words.some((w) => w.querySelector(".lib-audio-play"));
+  return !plays && splitLibraryRefs(body).every((r) => r.item || !r.text.trim()) ? [cards] : [...words, cards];
 }
 
 /** A turn's nodes; each status line under the message (`.working`) names it in `data-for`, since it sits beside the message's node, not inside. */
