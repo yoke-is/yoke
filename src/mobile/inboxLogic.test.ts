@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PhoneInboxItem } from "../phoneInboxLogic";
-import { canSwipe, choices, inboxCount, inboxGroups, inboxReceipt, inboxSnapshot, isSwipe, newInbox, pendingInbox, rowTime, type InboxFilter, type InboxState } from "./inboxLogic";
+import { canSwipe, choices, inboxCount, inboxGroups, inboxReceipt, inboxSnapshot, isSwipe, newInbox, pendingInbox, rowTime, swipeSettled, type InboxFilter, type InboxState } from "./inboxLogic";
 import { inboxFor, type Mirror } from "./controlLogic";
 
 describe("the phone Inbox's receipts", () => {
@@ -97,6 +97,31 @@ describe("the phone Inbox's list", () => {
     expect(inboxCount(items, [{ ...answered, busy: true }])).toBe(6);
     expect(inboxCount(items, [answered])).toBe(5);
     expect(inboxGroups(items, "needs", [answered])[0].items).toHaveLength(4);
+  });
+  it("counts an answer that failed while its item is still listed, and not once it has left", () => {
+    const failed: InboxState = { ...newInbox(), selected: items[3], notice: "It changed.", actionNotice: "It changed." };
+    expect(inboxCount(items, [failed])).toBe(6);
+    const left = { ...failed, selected: { ...items[3], actions: [] } };
+    const without = items.filter((i) => i.id !== "question");
+    expect(inboxCount(pendingInbox(without, [left]), [left])).toBe(5);
+    expect(inboxGroups(pendingInbox(without, [left])!, "needs", [left])[0].items.map((i) => i.id)).toContain("question");
+  });
+  it("takes a swiped row off at the Mac's word alone, and lets a newer copy of it back", () => {
+    const s: InboxState = { ...newInbox(), selected: items[6], busy: true, swiped: true, command: "c1" };
+    expect(swipeSettled(s, items)).toBe(false);
+    inboxReceipt(s, "c1", { state: "acked", ack: { status: "done" } });
+    // No list tagged with the command ever comes, and the one here still has the item.
+    expect([s.busy, inboxGroups(pendingInbox(items, [s])!, "mentions", [s])]).toEqual([false, []]);
+    expect(inboxCount(items, [s])).toBe(5);
+    expect(swipeSettled(s, items)).toBe(false);
+    expect(swipeSettled(s, null)).toBe(false);
+    expect(swipeSettled(s, items.filter((i) => i.id !== "mention"))).toBe(true);
+    expect(swipeSettled(s, items.map((i) => (i.id === "mention" ? { ...i, revision: "newer" } : i)))).toBe(true);
+  });
+  it("keeps a swiped row that the Mac couldn't mark read, with why", () => {
+    const s: InboxState = { ...newInbox(), selected: items[6], busy: true, swiped: true, command: "c1" };
+    inboxReceipt(s, "c1", { state: "acked", ack: { status: "failed", error: "It changed." } });
+    expect([s.actionNotice, inboxGroups(items, "mentions", [s])[0].count]).toEqual(["It changed.", 1]);
   });
   it("lets only a mention or a reply be swiped away, never something that waits for an answer", () => {
     const seen = [{ id: "seen", label: "Mark read" }];

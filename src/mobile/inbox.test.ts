@@ -70,6 +70,12 @@ describe("the phone Inbox", () => {
     expect(failed.querySelector(".row-said")!.textContent).toBe("This item changed.");
     expect(labels(failed.querySelector("li")!)).toContain("Approve");
   });
+  it("says an item is still opening instead of dropping a press on its row", () => {
+    const act = actor();
+    const el = inboxView([question], newInbox(), act, { states: [{ ...newInbox(), selected: question, busy: true, reading: true }] });
+    expect(el.querySelector(".row-said")!.textContent).toBe("Still opening this on the Mac…");
+    expect([...el.querySelectorAll<HTMLButtonElement>(".row-answers button")].map((b) => [b.textContent, b.disabled])).toEqual([["Approve", true], ["Open", false]]);
+  });
   it("keeps the Mac's Undo on a row already dealt with", () => {
     const act = actor();
     const el = inboxView([{ ...question, settled: true, actions: [{ id: "handled", label: "Undo", quick: true }, { id: "open", label: "Open" }] }], newInbox(), act);

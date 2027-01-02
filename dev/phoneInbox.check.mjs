@@ -88,7 +88,8 @@ function core() {
       }
       catch (error) { ack = { status: 'failed', error: error.message }; }
       // Data before the receipt: the pending editor must adopt it when the receipt arrives.
-      await this.pulse(false, ack.status === 'done' ? id : null);
+      // The phone's core asks for a list tagged with its command only after a write (src-tauri-ios/src/link.rs).
+      await this.pulse(false, ack.status === 'done' && !['seen', 'close'].includes(requests[id].action) ? id : null);
       this.receipt(id, { state: 'acked', ack });
     },
   };

@@ -17,7 +17,7 @@ export interface InboxState {
   actionNotice: string;
   /** The last action, not a read, went through. */
   done: boolean;
-  /** Swiped off the list: nothing of it stays once the Mac has marked it read. */
+  /** Being marked read by a swipe: once the Mac says it is, the row goes, with no result to show. */
   swiped: boolean;
 }
 
@@ -66,7 +66,11 @@ export function inboxReceipt(s: InboxState, id: string, result: CommandState | n
   s.busy = false;
   s.command = null;
   s.phase = null;
-  if (result.ack.status === "done") {
+  if (result.ack.status === "done" && s.swiped) {
+    // The phone's core asks for no new list after marking something read, so this waits for none.
+    s.done = true;
+    s.notice = s.actionNotice = "";
+  } else if (result.ack.status === "done") {
     s.busy = s.confirmed = true;
     s.confirmedCommand = id;
     s.notice = "The Mac confirmed the action. Updating this item…";
@@ -100,15 +104,20 @@ export interface InboxGroup {
   count: number;
 }
 
-/** What the person has dealt with here and the Mac has confirmed: its row stays to say so. */
-const dealtWith = (states: readonly InboxState[]) => new Set(states.filter((s) => s.done && !s.busy && s.selected && !s.selected.actions.length).map((s) => s.selected!.id));
+/** Off the Mac's list, its row here only to say how an answer went. */
+const leftMac = (s: InboxState) => !s.busy && !!s.selected && !s.selected.actions.length;
+const swipedAway = (s: InboxState) => s.swiped && s.done;
+/** Whether the Mac's list has caught up with a swipe, so nothing needs to keep the row off it. */
+export const swipeSettled = (s: InboxState, items: readonly PhoneInboxItem[] | null): boolean =>
+  swipedAway(s) && !!items && items.find((i) => i.id === s.selected?.id)?.revision !== s.selected?.revision;
 
 /** The list: everything that waits on the person, newest first, then the Mac's other sections in its order. */
 export function inboxGroups(items: readonly PhoneInboxItem[], filter: InboxFilter = "all", states: readonly InboxState[] = []): InboxGroup[] {
-  const done = dealtWith(states);
+  const ids = (which: (s: InboxState) => boolean) => new Set(states.filter(which).map((s) => s.selected?.id));
+  const left = ids(leftMac), swiped = ids(swipedAway);
   const groups = new Map<string, PhoneInboxItem[]>([["Needs you", []]]);
   for (const i of items) {
-    if (i.listed === false) continue;
+    if (i.listed === false || swiped.has(i.id)) continue;
     const title = waitsOnYou(i) ? "Needs you" : i.section;
     groups.set(title, [...(groups.get(title) ?? []), i]);
   }
@@ -116,7 +125,7 @@ export function inboxGroups(items: readonly PhoneInboxItem[], filter: InboxFilte
   groups.get("Needs you")!.sort((a, b) => Number(!!a.settled) - Number(!!b.settled) || (b.at ?? 0) - (a.at ?? 0));
   const only = { all: null, needs: "Needs you", mentions: MENTIONS, threads: THREADS }[filter];
   return [...groups].filter(([title, list]) => list.length && (only === null || title === only))
-    .map(([title, list]) => ({ title, items: list, count: list.filter((i) => counts(i) && !done.has(i.id)).length }));
+    .map(([title, list]) => ({ title, items: list, count: list.filter((i) => counts(i) && !left.has(i.id)).length }));
 }
 
 /** The tab's number: what this list holds, so it can be lower than the Mac's. */

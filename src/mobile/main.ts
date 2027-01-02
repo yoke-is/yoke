@@ -4,7 +4,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { keepingFocus } from "../dom";
-import { inboxReceipt, inboxSnapshot, newInbox, type InboxFilter, type InboxState } from "./inboxLogic";
+import { inboxReceipt, inboxSnapshot, newInbox, swipeSettled, type InboxFilter, type InboxState } from "./inboxLogic";
 import { keepInboxEditor } from "./inbox";
 import { newMessageId } from "../messageIdLogic";
 import {
@@ -322,10 +322,13 @@ function adoptInboxSnapshot() {
     if (lost && current.opened && !current.busy && state.tab === "waiting" && document.visibilityState === "visible" && state.link.kind === "connected" && !state.pending) void inboxAction("open");
   };
   recover();
-  for (const s of inboxStates.values()) {
+  for (const [id, s] of inboxStates) {
+    if (s !== state.inbox && swipeSettled(s, items)) {
+      inboxStates.delete(id);
+      continue;
+    }
     if (!inboxSnapshot(s, items, state.control?.inbox_receipts) || !s.selected) continue;
     if (s.sentDraft !== null) inboxDrafts.delete(s.selected.id);
-    if (s.swiped && s !== state.inbox) inboxStates.delete(s.selected.id);
   }
   recover();
 }
@@ -391,7 +394,7 @@ function go(tab: Tab) {
   if (tab !== "waiting") {
     stopRenewingView();
     // What was answered here has said so; the next look at the list starts without it.
-    for (const [id, s] of inboxStates) if (s.done && !s.busy && s !== state.inbox) inboxStates.delete(id);
+    for (const [id, s] of inboxStates) if (s.done && !s.busy && !s.swiped && s !== state.inbox) inboxStates.delete(id);
   }
   // A link that waits for a pairing or a sign-in sends them to Settings, so it goes on waiting.
   if (missed) {

@@ -54,7 +54,9 @@ function row(i: PhoneInboxItem, s: InboxState | undefined, act: InboxActions): H
   // Only an answer shows on its row: opening an item and reading it says nothing here.
   const sending = !!s?.busy && !s.reading;
   const gone = !!s?.done && !i.actions.length;
-  const said = sending ? s!.notice : s?.done && (gone || i.settled) ? "Done" : s?.actionNotice ?? "";
+  // Until the Mac has answered an open, it takes nothing else for this item from here.
+  const opening = !!s?.busy && s.reading;
+  const said = opening ? "Still opening this on the Mac…" : sending ? s!.notice : s?.done && (gone || i.settled) ? "Done" : s?.actionNotice ?? "";
   const open = button([
     h("span", { class: "row-meta" }, h("span", { class: "row-mark", "aria-hidden": "true" }, [...i.project.trim()][0]?.toUpperCase() ?? ""),
       h("span", { class: "row-where" }, [i.project, i.from].filter(Boolean).join(" · ")), i.at ? h("time", {}, rowTime(i.at)) : null),
@@ -65,12 +67,13 @@ function row(i: PhoneInboxItem, s: InboxState | undefined, act: InboxActions): H
   open.disabled = gone;
   const quick = sending ? [] : i.actions.filter((a) => a.quick);
   const buttons = quick.map((a, n) => button(a.label, () => act.rowAction(i.id, a.id), n || i.settled ? "row-other" : "row-answer"));
+  if (opening) for (const b of buttons) b.disabled = true;
   if (waitsOnYou(i) && quick.length < 2 && !sending && !gone) buttons.push(button("Open", () => act.openItem(i.id), "row-other"));
   const el = h("li", { "data-inbox-item": i.id, class: i.settled || gone ? "settled" : "" }, open,
     said ? h("p", { class: "row-said", role: "status" }, said) : null,
     buttons.length ? h("div", { class: "row-answers" }, ...buttons) : null,
     sending && s!.phase === "queued" ? button("Don't send", () => act.withdrawInbox(i.id), "row-other") : null);
-  if (canSwipe(i) && !sending) swipeable(el, () => act.rowAction(i.id, "seen"));
+  if (canSwipe(i) && !s?.busy) swipeable(el, () => act.rowAction(i.id, "seen"));
   return el;
 }
 
