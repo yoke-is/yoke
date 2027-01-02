@@ -614,7 +614,16 @@ it("offers the live screen on Yoke's own note only to the host of an agent in th
     expect(grouped.querySelector(".agent-needs-card")?.textContent).toBe("Open card");
     app.state.status.set("p", { agents: [] });
     expect(row(busy)).toEqual(["Not started yet", "Open card", null]);
+    // The card it opens names whom the message went to, not the app.
+    expect(row(paused)).toEqual(["Needs you", "Open card", null]);
+    const { inboxCardOverlay, closeInboxCard } = await import("./inboxCard");
+    chatView(p as never).querySelector<HTMLButtonElement>('[data-msg="not-picked-up-m1"] .agent-needs-card')!.click();
+    await vi.waitFor(() => expect(app.setMode).toHaveBeenCalledWith({ kind: "inbox" }));
+    app.state.mode = { kind: "inbox" };
+    expect(inboxCardOverlay()?.querySelector("h2")?.textContent).toBe("Message to basil");
+    closeInboxCard();
   } finally {
+    app.state.mode = { kind: "view" };
     app.state.status.delete("p");
     chat.threads.delete("p");
   }

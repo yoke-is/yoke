@@ -1493,7 +1493,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
     // Loaded on use: the card's module reaches back into this one.
     const card = () => void import("./inboxCard").then(({ openInboxCard }) => {
       openInboxFor(p.id);
-      openInboxCard({ kind: "ask", item: { project: p.id, projectName: p.name, key: e.id, at: e.at, who: e.from.name, asker: e.from.name, text: e.text, agent: true }, discuss: () => showInChat(p.id, e.id) });
+      openInboxCard({ kind: "ask", item: { project: p.id, projectName: p.name, key: e.id, at: e.at, who: noteRecipient(chat.threads.get(p.id) ?? [], e)?.label ?? e.from.name, asker: e.from.name, text: e.text, agent: true }, discuss: () => showInChat(p.id, e.id) });
     }).catch(() => showInChat(p.id, e.id));
     if (isYokeNote(e.id)) {
       const waits = notStarted(e.id, e.text);
