@@ -3,8 +3,10 @@
 //
 // Modes:
 // - send:  mic closed; Enter or the Send button sends.
-// - ptt:   mic closed at rest; held ⌘ opens it; release sends once the last words are in,
-//          unless the hold heard only filler or a single word (see `finishPtt`).
+// - ptt:   mic closed at rest; the held talk key opens it; once the last words are in, a release
+//          starts the same countdown Speak runs, unless the hold heard only filler or a single
+//          word (see `finishPtt`). Pressing the key again stops it; typing or a click in the box
+//          holds it as in Speak.
 // - speak: mic open; after you go quiet a countdown runs (scaled by how finished the sentence
 //          sounds) and then sends. Talking cancels it; typing or moving the caret pauses it, and
 //          it restarts from a full wait a second after the last keystroke. Saying "send it" at
@@ -34,7 +36,7 @@ export const ROOM_WINDOW_MS = 10 * 60_000;
 export const ROOM_NOTICE = "Switched to Push to talk: I was hearing room conversation. Click Speak to turn it back on.";
 export const MODES: Mode[] = ["send", "ptt", "speak"];
 export const LEVEL_HISTORY = 48;
-/** How long a push-to-talk release waits for the last words before sending what it has. */
+/** How long a push-to-talk release waits for the last words before counting down with what it has. */
 export const FINAL_WAIT_MS = 8_000;
 
 export interface LevelSample {
@@ -119,7 +121,7 @@ export interface ControllerOptions {
   /** Whether Yoke's window is in front, checked when the Mac wakes or unlocks. */
   inFront?: () => boolean;
   /** The id of the thread a send goes to now, which the voice log names on the line of a
-   *  countdown or push-to-talk release that sends, so the message can be found after. */
+   *  countdown that sends and of a push-to-talk release, so the message can be found after. */
   thread?: () => string | undefined;
   /** The draft as it is sent, when that isn't quite as it stands (spaces beside a format's marker), or as it is kept for later when the person leaves it unsent. */
   asSent?: (draft: string, to: "send" | "keep") => string;
@@ -261,8 +263,9 @@ export class VoiceController {
   private resync = false;
   private pttSendPending = false;
   /** The hold in progress, or released and waiting for its last words: what it heard, and when
-   *  it began and ended. Null whenever no hold is live. */
-  private hold: { heard: string; downAt: number; upAt: number | null } | null = null;
+   *  it began and ended, whether its press stopped a send, and the finals still to come from
+   *  before it, until which words are an earlier hold's. Null whenever no hold is live. */
+  private hold: { heard: string; downAt: number; upAt: number | null; stopped: boolean; before: (() => void)[] } | null = null;
   /** The words of each segment held as not the owner's voice, oldest first. */
   private heldTexts: { text: string; unchecked?: Unchecked; places: string[] }[] = [];
   /** A send is in flight. A later Send with new words or attachments waits for it to
@@ -399,6 +402,7 @@ export class VoiceController {
       if (this.s.starting) void this.o.backend.stop().catch(() => {});
     } else if (now - (this.awaySince ?? now) > AUTO_SEND_STALE_MS) {
       this.command = null;
+      this.resumeAfterPlayback = false;
       this.timer = setArmed(this.timer, false);
       this.armTimer();
       // Until new words, not even a wordless noise starts a countdown on it.
@@ -450,6 +454,9 @@ export class VoiceController {
     this.hold = null;
     this.s.muted = false;
     this.s.micFailed = false;
+    // A countdown begun in the mode left, or held there by reply audio, doesn't send in this one.
+    this.timer = setArmed(this.timer, false);
+    this.resumeAfterPlayback = false;
     this.o.prefs?.set(MODE_KEY, mode);
     this.enterMode();
     this.changed();
@@ -495,7 +502,10 @@ export class VoiceController {
     this.command = null;
     this.timer = noteHandEdit(noteTranscript(this.timer, text, this.o.now()));
     // An emptied box has nothing to count down for.
-    if (!text.trim()) this.timer = noteSpeechResumed(this.timer);
+    if (!text.trim()) {
+      this.timer = noteSpeechResumed(this.timer);
+      this.resumeAfterPlayback = false;
+    }
     this.gesture();
     this.changed();
   }
@@ -530,11 +540,16 @@ export class VoiceController {
   }
   releaseAutomaticReply(): void {
     this.preparingReply = false;
-    if (!this.s.outputPlaying && this.resumeAfterPlayback) {
-      this.resumeAfterPlayback = false;
-      if (this.s.mode === "speak" && this.s.draft.trim()) this.timer = noteSpeechEnd(this.timer, this.o.now());
-    }
+    if (!this.s.outputPlaying) this.resumeCounting();
     void this.syncMic();
+  }
+
+  /** The countdown that reply audio interrupted starts again, from a full wait, unless its words
+   *  have been left for Send since. */
+  private resumeCounting(): void {
+    if (!this.resumeAfterPlayback) return;
+    this.resumeAfterPlayback = false;
+    if (this.s.mode !== "send" && !this.s.pauseWontSend) this.timer = noteSpeechEnd(this.timer, this.o.now());
   }
 
   private suppressPlayback = false;
@@ -552,10 +567,7 @@ export class VoiceController {
       this.s.interim = "";
       this.s.speaking = false;
       this.s.levels = [];
-    } else if (this.resumeAfterPlayback) {
-      this.resumeAfterPlayback = false;
-      if (this.s.mode === "speak" && this.s.draft.trim()) this.timer = noteSpeechEnd(this.timer, this.o.now());
-    }
+    } else this.resumeCounting();
     void this.syncMic();
     this.updateCountdown();
     this.changed();
@@ -646,6 +658,7 @@ export class VoiceController {
     this.command = null;
     // A failed send's error was about the old conversation.
     if (this.s.problem?.kind === "send") this.s.problem = null;
+    this.resumeAfterPlayback = false;
     // A pause from typing in the old conversation must not hold the next one's countdown.
     this.timer = resumeCountdown(noteManualSend(this.timer), this.o.now());
     this.updateCountdown();
@@ -675,8 +688,13 @@ export class VoiceController {
     this.s.micFailed = false;
     this.asked = true;
     this.s.pttHeld = true;
+    // A send on its way is stopped: its words stay in the box, and more can be added to them.
+    const stopped = this.pttSendPending || this.resumeAfterPlayback || this.timer.phase === "counting";
     this.pttSendPending = false;
-    this.hold = { heard: "", downAt: this.o.now(), upAt: null };
+    this.resumeAfterPlayback = false;
+    this.timer = noteSpeechResumed(this.timer);
+    this.updateCountdown();
+    this.hold = { heard: "", downAt: this.o.now(), upAt: null, stopped, before: [...this.finalWaiters] };
     void this.syncMic();
     this.changed();
   }
@@ -685,8 +703,9 @@ export class VoiceController {
     if (this.s.mode !== "ptt" || !this.s.pttHeld) return;
     this.s.pttHeld = false;
     this.pttSendPending = true;
-    if (this.hold) this.hold.upAt = this.o.now();
-    void this.syncMic().then(() => this.finishPtt());
+    const hold = this.hold;
+    if (hold) hold.upAt = this.o.now();
+    void this.syncMic().then(() => this.finishPtt(hold));
     this.changed();
   }
 
@@ -746,6 +765,11 @@ export class VoiceController {
     if (this.lastGestureAt !== null && now - this.lastGestureAt >= TYPING_SETTLE_MS) {
       this.lastGestureAt = null;
       this.timer = resumeCountdown(this.timer, now);
+    }
+    // What was attached came off the message: nothing is left to count down to.
+    if ((this.s.countdown || this.resumeAfterPlayback) && !this.s.draft.trim() && !this.o.canSendEmpty?.()) {
+      this.timer = noteSpeechResumed(this.timer);
+      this.resumeAfterPlayback = false;
     }
     const before = this.timer.phase;
     const d = evaluate(this.timer, now);
@@ -808,7 +832,7 @@ export class VoiceController {
         this.utteranceFrom ??= this.s.draft.length;
         this.command = null;
         this.s.draft = joinTranscript(this.s.draft, e.text);
-        if (this.hold) this.hold.heard = joinTranscript(this.hold.heard, e.text);
+        if (this.hold && !this.hold.before.some((w) => this.finalWaiters.includes(w))) this.hold.heard = joinTranscript(this.hold.heard, e.text);
         this.s.pauseWontSend = false;
         this.timer = noteTranscript(this.timer, this.s.draft, now);
         this.o.onDraftReplaced?.(this.s.draft);
@@ -823,6 +847,11 @@ export class VoiceController {
         // Silero closes a segment at 8 s even mid-sentence; that is not the user going quiet.
         if (this.s.speaking) {
           this.log("arm-skipped-speaking");
+          break;
+        }
+        // In Push to talk only the release starts the countdown, never a pause while it is held.
+        if (this.s.mode === "ptt") {
+          this.utteranceFrom = null;
           break;
         }
         // A segment that brought no words: the held command waits again from here.
@@ -842,7 +871,8 @@ export class VoiceController {
         // unless speech has added to them since.
         else if (this.timer.phase !== "disarmed" && this.s.pauseWontSend) this.log("arm-skipped-handed-back");
         else if (this.timer.phase !== "disarmed" && this.s.draft.trim() && !readsAsRequest(this.s.draft)) this.log("arm-skipped-not-request");
-        else this.timer = noteSpeechEnd(this.timer, now);
+        // A cough with an empty box sends nothing, whatever is attached.
+        else if (this.s.draft.trim()) this.timer = noteSpeechEnd(this.timer, now);
         break;
       }
       case "final":
@@ -973,11 +1003,13 @@ export class VoiceController {
           const final = this.waitForFinal();
           try {
             await this.o.backend.stop();
-            this.pendingFinal = final;
+            final.expire();
+            this.pendingFinal = final.came;
           } catch (e) {
             // A stream error already says why the mic stopped; keep that.
             if (this.s.problem?.kind !== "stream") this.s.problem = toVoiceError(e);
             this.pendingFinal = null;
+            final.done();
           }
           this.s.listening = false;
           this.stopForPlayback = false;
@@ -1000,23 +1032,26 @@ export class VoiceController {
     return new Promise((r) => this.idleWaiters.push(r));
   }
 
-  /** After a push-to-talk release: the mic is closed; send once the last words are in. */
-  private async finishPtt(): Promise<void> {
-    if (!this.pttSendPending || this.s.pttHeld) return;
-    if (this.pendingFinal) {
-      await this.pendingFinal;
-      this.pendingFinal = null;
+  /** After a push-to-talk release: the mic is closed; once the last words are in, count down to
+   *  the send as Speak does after a pause. */
+  private async finishPtt(hold: typeof this.hold): Promise<void> {
+    // Another press since has a hold of its own.
+    const over = () => !this.pttSendPending || this.s.pttHeld || this.hold !== hold;
+    if (over()) return;
+    const final = this.pendingFinal;
+    if (final) {
+      await final;
+      if (this.pendingFinal === final) this.pendingFinal = null;
     }
-    if (!this.pttSendPending || this.s.pttHeld) return;
+    if (over()) return;
     this.pttSendPending = false;
-    const hold = this.hold;
     this.hold = null;
     // The mic failed: it never opened (nothing said; a half-typed draft waits for the next
     // hold), or its stream died mid-hold, leaving a cut-off message in the box to finish.
     if (this.s.micFailed) return;
     // Releasing ⌘ is also a shortcut's last keystroke, so a hold can catch a stray "mm-hmm" or
     // "yeah" said to someone else. Words that thin stay in the box for Send; a hold that heard
-    // nothing still sends a typed draft.
+    // nothing still counts down to send a typed draft.
     const heard = hold?.heard ?? "";
     if (hold) this.log("ptt-release", { words: wordCount(heard), ms: (hold.upAt ?? this.o.now()) - hold.downAt }, this.o.thread?.());
     if (heard.trim() && tooShortToAutoSend(heard)) {
@@ -1029,18 +1064,36 @@ export class VoiceController {
       this.log("ptt-skipped-handed-back");
       return;
     }
-    await this.doSend();
+    // A press that only stopped a send: the words wait in the box.
+    if (!heard.trim() && hold?.stopped) return;
+    const now = this.o.now();
+    // Something attached with no words counts down as a finished sentence would.
+    const saying = this.s.draft.trim() ? this.s.draft : this.o.canSendEmpty?.() ? "Attached." : "";
+    this.timer = noteTranscript(this.timer, saying, now);
+    // Under a reply read aloud the countdown doesn't show: it starts once that ends.
+    if (this.s.outputPlaying) this.resumeAfterPlayback = !!saying;
+    else this.timer = noteSpeechEnd(this.timer, now);
+    this.updateCountdown();
+    this.changed();
   }
 
-  /** Resolves on the next `final` event, or after FINAL_WAIT_MS if it never comes. */
-  private waitForFinal(): Promise<void> {
-    return new Promise((resolve) => {
-      const t = setTimeout(resolve, FINAL_WAIT_MS);
-      this.finalWaiters.push(() => {
-        clearTimeout(t);
-        resolve();
-      });
-    });
+  /** `came` resolves on the next `final` event, or FINAL_WAIT_MS after `expire` if it never
+   *  comes. The mic's close is what calls `expire`: transcribing the last words can itself take
+   *  longer than that. */
+  private waitForFinal(): { came: Promise<void>; expire: () => void; done: () => void } {
+    let resolve = () => {};
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const came = new Promise<void>((r) => (resolve = r));
+    const done = () => {
+      clearTimeout(t);
+      this.finalWaiters = this.finalWaiters.filter((w) => w !== done);
+      resolve();
+    };
+    this.finalWaiters.push(done);
+    const expire = () => {
+      if (this.finalWaiters.includes(done)) t = setTimeout(done, FINAL_WAIT_MS);
+    };
+    return { came, expire, done };
   }
 
   private dropSend(): void {
@@ -1071,6 +1124,7 @@ export class VoiceController {
       return;
     }
     this.sending = true;
+    this.resumeAfterPlayback = false;
     const era = this.handOffs;
     this.s.draft = "";
     this.utteranceFrom = null;
@@ -1115,7 +1169,8 @@ export class VoiceController {
   }
 
   private armTimer(): void {
-    const on = this.s.mode === "speak" && this.s.autoSend && !this.s.muted;
+    // Auto-send is Speak's own switch; letting go of the talk key always asks for the send.
+    const on = this.s.mode === "ptt" || (this.s.mode === "speak" && this.s.autoSend && !this.s.muted);
     this.timer = setArmed(this.timer, on);
     this.updateCountdown();
   }
@@ -1130,7 +1185,8 @@ export class VoiceController {
     const now = this.o.now();
     const left = remainingMs(this.timer, now);
     const since = this.command ? now - (this.command.at ?? now) : 0;
-    const next = this.s.background
+    // Away from Yoke the wait is held. Push to talk still shows it, since its bar says nothing else of it.
+    const next = this.s.background && this.s.mode !== "ptt"
       ? null
       : this.command
       ? { remainingMs: Math.max(0, SEND_COMMAND_WAIT_MS - since), fraction: Math.max(0, 1 - since / SEND_COMMAND_WAIT_MS), paused: false }
