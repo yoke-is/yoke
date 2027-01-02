@@ -598,7 +598,8 @@ impl Hands for World {
     }
 
     fn taken_ago(&mut self, to: &str, id: &str, n: u32) -> Option<u64> {
-        self.files.taken_ago(to, id, n)
+        // The file's age is in real time, and `now` stands still: no time has passed since.
+        self.files.taken_ago(to, id, n).map(|_| 0)
     }
 
     fn withdraw(&mut self, to: &str, id: &str, n: u32, after_turn: bool) -> Place {
