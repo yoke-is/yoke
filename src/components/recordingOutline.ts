@@ -25,6 +25,17 @@ export function withRoom(rect: Edges, width: number, height: number): Edges {
   };
 }
 
+/** How near the line a press counts as on it. */
+const NEAR_PX = 6;
+
+/** Whether the point is on the line around the area being recorded. The line itself takes no presses. */
+export function onRecordingLine(x: number, y: number): boolean {
+  const line = document.querySelector(".recording-outline:not([hidden])")?.getBoundingClientRect();
+  if (!line) return false;
+  const within = (by: number) => x >= line.left - by && x <= line.right + by && y >= line.top - by && y <= line.bottom + by;
+  return within(NEAR_PX) && !within(-NEAR_PX);
+}
+
 export interface RecordingOutline {
   /** The page may be moving on the screen, which would carry the line into the area: hide it. */
   moving(): void;

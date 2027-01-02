@@ -2230,7 +2230,7 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 /* Camera bubble over a screen video's area, above the app's scrims and popovers. A native
    modal dialog (showModal) still covers it. Its controls are recorded with it, so they show only
    while the pointer or focus is on the bubble. */
-.camera-bubble { position: absolute; z-index: 10001; width: 160px; height: 160px; border-radius: 50%; background: var(--side); box-shadow: 0 2px 12px rgb(var(--shade) / 0.35), 0 0 0 3px var(--white); }
+.camera-bubble { user-select: none; -webkit-user-select: none; position: absolute; z-index: 10001; width: 160px; height: 160px; border-radius: 50%; background: var(--side); box-shadow: 0 2px 12px rgb(var(--shade) / 0.35), 0 0 0 3px var(--white); }
 .camera-bubble-video { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; transform: scaleX(-1); display: block; }
 .camera-bubble-note { position: absolute; inset: 12%; margin: 0; display: none; align-items: center; justify-content: center; text-align: center; font-size: 11px; line-height: 1.3; color: var(--muted); }
 .camera-bubble.failed .camera-bubble-video { display: none; }

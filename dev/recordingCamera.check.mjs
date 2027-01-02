@@ -95,6 +95,27 @@ try {
   await playing();
   await agree(true);
   const handle = page.locator("button.camera-bubble-resize");
+  // Dragging the bubble's corner resizes it and takes no picture, and neither does a drag on the area's line.
+  const noPicture = async (from, to, name) => {
+    await page.mouse.move(...from);
+    await page.mouse.down();
+    await page.mouse.move(...to, { steps: 6 });
+    await page.screenshot({ path: `${out}/${name}${process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : ""}.png` });
+    const boxes = await page.locator(".yk-box").count();
+    await page.mouse.up();
+    assert.equal(boxes, 0, `${name}: no box to take a picture`);
+    await page.waitForTimeout(300);
+    assert.equal(await viewer.count(), 0, `${name}: no picture opened`);
+  };
+  const grip = await handle.boundingBox();
+  const at = [grip.x + grip.width / 2, grip.y + grip.height / 2];
+  await noPicture(at, [at[0] + 50, at[1] - 50], "resize-camera");
+  assert.deepEqual(await box(), { ...corner, size: 210 });
+  await noPicture([area.right + 2, area.top + 150], [area.right + 90, area.top + 230], "drag-area-line");
+  await page.evaluate(() => localStorage.setItem("yoke.cameraBubble", '{"size":160,"on":true}'));
+  await press.click();
+  await press.click();
+  await playing();
   await handle.focus();
   for (let i = 0; i < 8; i++) await page.keyboard.press("ArrowUp");
   await handle.blur();
@@ -109,7 +130,7 @@ try {
   assert.equal(locked, true, "the camera button is off once Stop is pressed");
   await bar.getByText("Video saved").waitFor();
   assert.equal(await bubble.count(), 0);
-  assert.deepEqual(await live(), ["ended", "ended", "ended"], "every camera is off once the recording ended");
+  assert.deepEqual(await live(), ["ended", "ended", "ended", "ended"], "every camera is off once the recording ended");
   assert.deepEqual(errors, []);
   const clip = page.video();
   await context.close();
