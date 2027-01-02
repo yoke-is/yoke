@@ -6,6 +6,7 @@ const writeRequest = vi.hoisted(() => vi.fn());
 const role = vi.hoisted(() => ({ access: "contributor", server: undefined as object | undefined }));
 vi.mock("../app", () => app);
 vi.mock("../chat", () => chat);
+vi.mock("./chatView", () => ({ showInChat: vi.fn() }));
 vi.mock("./composer", () => ({ writeRequest }));
 vi.mock("../role", async (original) => ({ ...(await original<object>()), accessIn: () => role.access, onServer: () => role.server }));
 vi.mock("./starterCi", () => ({ starterCi: () => null, reloadCi: vi.fn() }));

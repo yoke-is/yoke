@@ -287,10 +287,10 @@ wired() { # name, job, then lines that must follow each other in it, ignoring in
     END { exit !ok }
   ' "$wf"; then echo "ok   $name"; else echo "FAIL $wf: $name"; fail=1; fi
 }
-wired "the default leg runs all but the shared modules" build-and-test "- name: Rust tests" "if: matrix.ui && matrix.rust" \
+wired "the default leg runs all but the shared modules" build-and-test "- name: Rust tests" "if: matrix.rest" \
   "working-directory: src-tauri" 'run: ../scripts/ci/voice-tests.sh rest ${{ matrix.features }}'
 wired "the voice leg runs its part" build-and-test "- name: Rust tests of the voice leg" \
-  "if: matrix.rust && !matrix.ui" "working-directory: src-tauri" 'run: ../scripts/ci/voice-tests.sh run ${{ matrix.features }}'
+  "if: matrix.rust && !matrix.rest" "working-directory: src-tauri" 'run: ../scripts/ci/voice-tests.sh run ${{ matrix.features }}'
 wired "both Rust legs list their tests" build-and-test "- name: List this build's Rust tests" "if: matrix.rust" \
   "working-directory: src-tauri" 'run: ../scripts/ci/voice-tests.sh list "$RUNNER_TEMP/rust-tests" ${{ matrix.features }}'
 wired "both Rust legs keep their lists" build-and-test "- uses: actions/upload-artifact@v4" "if: matrix.rust" "with:" \

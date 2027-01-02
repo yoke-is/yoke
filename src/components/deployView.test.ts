@@ -2,15 +2,18 @@
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), lastBuildView: () => "board", render: vi.fn(), setView: vi.fn(), swarmPreparing: vi.fn(() => false), state: { status: new Map() } }));
 vi.mock("../chat", () => ({ sendMessage: vi.fn(), threadTurns: vi.fn(() => []) }));
+vi.mock("./chatView", () => ({ showInChat: vi.fn() }));
 vi.mock("./sitePreview", () => ({ sitePreview: vi.fn(() => null), firstDeploy: () => null, reloadPreview: vi.fn() }));
 vi.mock("./composer", () => ({ writeRequest: vi.fn() }));
 vi.mock("./starterCi", () => ({ starterCi: () => null, reloadCi: vi.fn() }));
 vi.mock("./knightwatchAsk", () => ({ knightwatchAsk: () => null, reloadAsk: vi.fn() }));
 vi.mock("./shippingStats", () => ({ shippingSection: () => null, reloadShipping: vi.fn() }));
+vi.mock("./mergeQueue", () => ({ mergeQueueSection: () => null, queuedNumbers: () => new Set() }));
 import { conciergeReply, discoveryView, deployView, knightwatchSection, NOTE_POLL_MS } from "./deployView";
 import { call, render, setView, swarmPreparing } from "../app";
 import { onUsed } from "../called";
 import { sendMessage, threadTurns } from "../chat";
+import { showInChat } from "./chatView";
 import type { Turn } from "../thread";
 import { sitePreview } from "./sitePreview";
 import type { Project } from "../logic";
@@ -64,6 +67,28 @@ it("asks the project's Concierge once and switches to Chat only after sending su
  chat.click();
  expect(setView).toHaveBeenCalledTimes(2);
  expect(sendMessage).toHaveBeenCalledTimes(1);
+});
+it("opens Chat at the newest request, once sent and from the link, whichever agent it went to, and never at another message", async () => {
+ vi.mocked(sendMessage).mockResolvedValue(true);
+ const state = {loading:false,sending:false,sent:false,value:{repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true}};
+ discoveryView(project,state,vi.fn()).querySelector<HTMLButtonElement>(".deploy-document")!.click();
+ await vi.waitFor(()=>expect(state.sending).toBe(false));
+ expect(setView).toHaveBeenCalledWith("chat");
+ const text = vi.mocked(sendMessage).mock.calls[0][1];
+ const turn = (id: string, more: Partial<Turn> = {}): Turn => ({ id, at: 1, text, to: project.id, label: "AD", replies: [], answered: false, author: { name: "Dana", role: "host" }, ...more });
+ const press = () => discoveryView(project,state,vi.fn()).querySelector<HTMLButtonElement>(".deploy-chat-link")!.click();
+ vi.mocked(threadTurns).mockReturnValue([turn("old"), turn("cancelled", { cancelled: true }), turn("later", { text: "Thanks" })]);
+ press();
+ vi.mocked(threadTurns).mockReturnValue([turn("old"), turn("agent", { cook: "finch" })]);
+ press();
+ expect(vi.mocked(showInChat).mock.calls).toEqual([[project.id, "cancelled"], [project.id, "agent"]]);
+ // Sending it goes there too.
+ state.sent = false;
+ discoveryView(project,state,vi.fn()).querySelector<HTMLButtonElement>(".deploy-document")!.click();
+ await vi.waitFor(()=>expect(state.sending).toBe(false));
+ expect(vi.mocked(showInChat).mock.calls.slice(2)).toEqual([[project.id, "agent"]]);
+ expect(setView).toHaveBeenCalledTimes(1);
+ vi.mocked(threadTurns).mockReturnValue([]);
 });
 it("renders a failed request without claiming the file was written", async () => {
  vi.mocked(sendMessage).mockResolvedValue(false);
