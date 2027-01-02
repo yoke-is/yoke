@@ -558,12 +558,6 @@ if (params.has("members") && params.has("requests"))
     { member: "user_lena", name: "Lena Fischer", email: "lena@example.com", photo: params.has("photos") ? "https://img.clerk.com/mock-4" : null, status: "open", item: { kind: "task", id: "yoke-7k2.4" } },
     { member: "user_omar", name: "Omar Haddad", email: "omar@example.com", photo: null, status: "invited", item: { kind: "epic", id: "yoke-7k2" } },
   ];
-if (params.has("members") && params.has("backin")) {
-  const r = rooms.get("01SEEDLOCAL") as { members: { id: string; name: string; role?: string }[]; requests?: unknown[] };
-  const m = r.members.find((x) => x.name === "Priya Nair")!;
-  m.role = "owner";
-  r.requests = [{ member: m.id, name: m.name, email: "priya@example.com", photo: null, status: "open", item: null, back: true }, ...(r.requests ?? [])];
-}
 // `__adminBrings("finch")`: an Admin let in to the selected project adds an agent from their own Mac.
 (window as unknown as { __adminBrings: (project: string, name: string) => void }).__adminBrings = (project, name) => {
   const p = load().find((x) => x.name === project)!;
@@ -572,6 +566,12 @@ if (params.has("members") && params.has("backin")) {
   room.owner_agents = [{ member: "m-ana", owner: "Ana Ruiz", name, runtime: "claude" }];
   void emit("room-changed", p.id);
 };
+if (params.has("members") && params.has("backin")) {
+  const r = rooms.get("01SEEDLOCAL") as { members: { id: string; name: string; role?: string }[]; requests?: unknown[] };
+  const m = r.members.find((x) => x.name === "Priya Nair")!;
+  m.role = "owner";
+  r.requests = [{ member: m.id, name: m.name, email: "priya@example.com", photo: null, status: "open", item: null, back: true }, ...(r.requests ?? [])];
+}
 // `__guestLeft("mw")`: someone waiting to join leaves, as the relay tells the host's Yoke.
 (window as unknown as { __guestLeft: (member: string) => void }).__guestLeft = (member) => {
   for (const [id, r] of rooms) {
