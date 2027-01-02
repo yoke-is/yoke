@@ -1,3 +1,4 @@
+import { appModals } from "./components/modal";
 // Tiny DOM helpers: the UI is plain functions that return elements.
 
 export type Child = Node | string | null | false | undefined;
@@ -17,6 +18,13 @@ export function button(label: Child | Child[], onClick: () => void, cls = ""): H
   const b = h("button", { type: "button", class: cls }, ...(Array.isArray(label) ? label : [label]));
   b.addEventListener("click", onClick);
   return b;
+}
+
+/** A mouse press on `el` moves no focus. For a control in a pop-up that closes when focus leaves it:
+ *  WebKit focuses the nearest parent that takes focus (a thread's list, a dialog) instead of the pressed
+ *  button, so the pop-up would close before the click lands. */
+export function pressKeepsFocus(el: HTMLElement) {
+  el.addEventListener("mousedown", (e) => e.preventDefault());
 }
 
 /** Make `nodes` the children of `parent`, in order, leaving each one already in its place where it
@@ -99,7 +107,7 @@ function focusAwaited() {
 
 /** Whether a modal is open that `el` isn't in. */
 const behindModal = (el: HTMLElement) =>
-  [...document.querySelectorAll('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')].some((m) => !m.contains(el));
+  appModals('[aria-modal="true"], dialog[open]:not([aria-modal="false"])').some((m) => !m.contains(el));
 
 /** Focus `el`, or, once a redraw replaced it, the element keyed as it was (see focusKeyed).
  *  The element that took focus, if one did. */
@@ -123,6 +131,16 @@ export function focusKeyed<T extends HTMLElement>(el: T, key: string, ...fallbac
   if (fallbacks.length) el.dataset.focusFallback = fallbacks.join("\n");
   else delete el.dataset.focusFallback;
   return el;
+}
+
+/** Run `left` when the person leaves `field`, which has a key of its own (focusKeyed). Chromium also blurs a
+ *  field that a redraw takes off the page. By the end of the redraw the field being typed in has the focus
+ *  again, itself or the one drawn in its place: only a real leave counts. */
+export function onLeave(field: HTMLElement, left: () => void) {
+  field.addEventListener("blur", () => queueMicrotask(() => {
+    const at = document.activeElement;
+    if (!document.hasFocus() || !(at instanceof HTMLElement) || at.dataset.focusKey !== field.dataset.focusKey) left();
+  }));
 }
 
 /** The element on the page now carrying `data-focus-key` `key`. */

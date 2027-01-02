@@ -9,9 +9,9 @@ try {
  await page.screenshot({path:process.argv[2]+'-composer.png'});
  await page.evaluate(async()=> (await import('/src/app.ts')).setView('board'));
  await page.locator('.card .t').first().click();
- await page.locator('.drawer-head button[aria-label="Canvas"]').waitFor();
+ await page.locator('.drawer-head button[aria-label="Sketch"]').waitFor();
  await page.screenshot({path:process.argv[2]+'-task.png'});
- const buttonPaths=await page.locator('.drawer-head button[aria-label="Canvas"] path').evaluateAll(ps=>ps.map(p=>p.getAttribute('d')));
+ const buttonPaths=await page.locator('.drawer-head button[aria-label="Sketch"] path').evaluateAll(ps=>ps.map(p=>p.getAttribute('d')));
  assert.deepEqual(buttonPaths,composerPaths); assert.equal(buttonPaths.length,4);
  console.log('Composer and task button use the same four-path canvas glyph');
 }finally{await browser.close();}

@@ -1219,6 +1219,9 @@ fn the_real_hdiutil_tests_run_on_ci_alone_and_only_when_asked() {
 #[cfg(target_os = "macos")]
 mod real {
     use super::*;
+    // macOS can hold a disk for a moment after it was used, so a close that must work waits as the
+    // app's own does, for a limited time.
+    use crate::private_image::move_in::close_unforced;
 
     /// Refuses to go on anywhere else, so `--ignored` alone mounts nothing.
     fn asked() {
@@ -1274,7 +1277,7 @@ mod real {
         });
         drop(copied.unwrap());
         assert!(!Hdiutil.mounted(&second.at));
-        close(&p, &Hdiutil, false).unwrap();
+        close_unforced(&p, &Hdiutil).unwrap();
         assert!(!contains(&d.path().join("private"), b"private words"));
         assert_eq!(moving::contents(d.path()), words, "the originals changed");
         assert_eq!(cuts.borrow().len(), 10);
@@ -1347,11 +1350,11 @@ mod real {
         make(&p, &keys, &Hdiutil).unwrap();
         open(&p, &keys, &Hdiutil).unwrap();
         probe("prepare");
-        close(&p, &Hdiutil, false).unwrap();
+        close_unforced(&p, &Hdiutil).unwrap();
         probe("closed");
         open(&p, &keys, &Hdiutil).unwrap();
         probe("reopened");
-        close(&p, &Hdiutil, false).unwrap();
+        close_unforced(&p, &Hdiutil).unwrap();
     }
 
     #[test]
@@ -1366,7 +1369,7 @@ mod real {
         assert!(Hdiutil.mounted(&p.at));
         let marker = b"zebra-marker-7731";
         std::fs::write(p.at.join("thread.jsonl"), marker).unwrap();
-        close(&p, &Hdiutil, false).unwrap();
+        close_unforced(&p, &Hdiutil).unwrap();
         assert!(!Hdiutil.mounted(&p.at));
         assert!(!contains(&d.path().join("private"), marker));
         assert_eq!(
@@ -1399,16 +1402,7 @@ mod real {
         Hdiutil::run(&unlock, &[&p.bundle], &[], Some(&key)).unwrap();
         assert!(!Hdiutil.mounted(&p.at));
         assert!(Hdiutil::attached(&p.bundle).unwrap().is_some());
-        // macOS can be using a disk for a moment after it is attached, so busy is asked again.
-        let mut closed = close(&p, &Hdiutil, false);
-        for _ in 0..50 {
-            if closed != Err(Closing::Busy) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            closed = close(&p, &Hdiutil, false);
-        }
-        assert_eq!(closed, Ok(()));
+        close_unforced(&p, &Hdiutil).unwrap();
         assert_eq!(Hdiutil::attached(&p.bundle), Ok(None));
     }
 
@@ -1463,7 +1457,7 @@ mod real {
         );
         // The torn line, if any, is the write that failed, which `written` doesn't count.
         assert!(whole.len() as u64 <= written);
-        close(&p, &Hdiutil, false).unwrap();
+        close_unforced(&p, &Hdiutil).unwrap();
     }
 
     #[test]

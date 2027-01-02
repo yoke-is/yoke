@@ -6,6 +6,8 @@
 //!
 //! Each is kept in the joined room's file, so it runs once and its answer still goes after Yoke
 //! restarts. Every step is a line in `agent-asks.jsonl`, without the message's words.
+//! None starts before all the relay kept has come, as the word that it is over may be in that; that
+//! word also has its words forgotten here.
 
 use super::*;
 use crate::dm::{Ask, AskState, Sealed};
@@ -23,6 +25,10 @@ const EVERY_TROUBLED: Duration = Duration::from_secs(15);
 /// How many looks in a row a run must have ended without an answer: the node can hear that the
 /// agent's process ended just before it has read its last words.
 const SILENT_LOOKS: u8 = 3;
+const HOST_ENDED: &str = "the owner's app ended it";
+const STOPPED: Step = Step::Ended {
+    state: AskState::Stopped,
+};
 const CUT: &str = "\n\n[Cut here: too long to share.]";
 
 /// One message for one of this person's agents.
@@ -310,16 +316,24 @@ impl GuestRoom {
         }
     }
 
-    /// Message `id` is over for the host's app: it was stopped, or whoever sent it can't any more.
+    /// Message `id` is over for the host's app: it was stopped, or its sender or this person may no
+    /// longer read where it was written. Its words are forgotten here.
     pub(super) fn on_halt(&mut self, id: &str) {
-        if let Some(a) = self.j.asks.iter_mut().find(|a| a.ask.id == id) {
-            // One still going is reported once it has ended, not before: each word that it goes on
-            // brings another of these.
-            match a.step.ended() {
-                true => a.told = false,
-                false => a.halt = true,
-            }
+        let Some(a) = self.j.asks.iter_mut().find(|a| a.ask.id == id) else {
+            return;
+        };
+        a.ask.text.clear();
+        let from = a.step.clone();
+        // One still going is reported once it has ended, not before: each word that it goes on
+        // brings another of these.
+        match from.ended() {
+            true => a.told = false,
+            false => a.halt = true,
+        }
+        if from.ended() || matches!(from, Step::Running { .. }) {
             self.persist();
+        } else {
+            self.move_ask(id, &from, STOPPED, "stop", Some(HOST_ENDED));
         }
     }
 
@@ -330,6 +344,17 @@ impl GuestRoom {
         self.j.access == crate::room::RoomRole::Owner
             && !self.j.removed
             && (self.offer_at(name)).is_ok_and(|at| added(&self.j.offers[at]))
+    }
+
+    /// Whether message `id` may be a private channel's: its line in the thread is in one, or in a
+    /// channel this person isn't shown now, or isn't here to tell by.
+    fn maybe_private(&self, id: &str) -> bool {
+        let is = |e: &Event| crate::channels::message_of(e) == Some(id);
+        let open = |c: &String| {
+            let mut shared = self.j.shared.iter().flat_map(|s| &s.channels);
+            !self.j.channel_keys.contains_key(c) && shared.any(|s| s.id == *c && s.people.is_none())
+        };
+        !self.j.events.values().any(is) || self.placed().get(id).is_some_and(|c| !open(c))
     }
 
     fn stands(&self, id: &str, agent: &str, state: AskState) -> Frame {
@@ -558,10 +583,21 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
     let mut asking: Option<String>;
     let ids: Vec<String> = {
         let r = lock();
-        let open = || r.j.asks.iter().filter(|a| !a.step.ended());
+        let caught_up = r.caught_up.is_some_and(|at| at <= Instant::now());
+        let waited = r.let_in().is_ok() && Instant::now() >= r.saved_until;
+        let ready = |a: &&HeldAsk| match a.step {
+            Step::New => caught_up,
+            Step::Running { taken: true } => true,
+            // The node may have it and may not: ending it never waits, asking again does.
+            Step::Running { .. } if a.halt || !r.offered(&a.ask.agent) => true,
+            _ => waited || !r.maybe_private(&a.ask.id),
+        };
+        let open = || (r.j.asks.iter()).filter(|a| !a.step.ended()).filter(ready);
         let running = |a: &&HeldAsk| matches!(a.step, Step::Running { .. });
         busy.extend(open().filter(running).map(|a| a.ask.agent.clone()));
-        asking = open().find(|a| a.unanswered).map(|a| a.ask.id.clone());
+        // One that waits again after Admit still has its prompt up.
+        let prompt = (r.j.asks.iter()).find(|a| a.unanswered && !a.step.ended());
+        asking = prompt.map(|a| a.ask.id.clone());
         open().map(|a| a.ask.id.clone()).collect()
     };
     for id in ids {
@@ -583,9 +619,6 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
             done.changed |= moved;
             moved
         };
-        let stopped = || Step::Ended {
-            state: AskState::Stopped,
-        };
         let running = matches!(a.step, Step::Running { .. });
         // It is over for the host's app, or the agent left the project.
         if a.halt || !here {
@@ -593,11 +626,11 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
                 done.troubled = true;
             } else {
                 let why = if here {
-                    "the owner's app ended it"
+                    HOST_ENDED
                 } else {
                     "the agent left the project"
                 };
-                to(stopped(), "stop", Some(why));
+                to(STOPPED, "stop", Some(why));
             }
             continue;
         }
