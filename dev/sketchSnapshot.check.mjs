@@ -48,11 +48,12 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
     await page.locator('main.library').getByText('Give the title more room.png').first().waitFor();
     await page.screenshot({ path: `${out}/${engine}-library.png` });
     await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
+    await page.locator('.composer-wrap .vc-text').evaluate((el) => { el.value = 'Look at this'; el.dispatchEvent(new Event('input')); });
     await sketch.getByLabel('Sketch note', { exact: true }).fill('Attached, not sent');
-    await sketch.getByRole('button', { name: 'Attach sketch', exact: true }).click();
-    await page.getByText('Kept Attached, not sent in the Library.').waitFor();
+    await sketch.getByRole('button', { name: 'Send to chat', exact: true }).click();
+    await page.getByText("Your sketch is waiting in its message box. Press Send there when it's ready.").waitFor();
     await sketch.waitFor({ state: 'detached' });
-    assert.equal(await page.locator('.attach-strip').count(), 1, 'it waits in the message box');
+    assert.equal(await page.locator('.composer-wrap .attach-strip').count(), 1, 'it waits beside the message being written');
     await page.screenshot({ path: `${out}/${engine}-attached.png` });
     await page.evaluate(async () => (await import('/src/app.ts')).setView('library'));
     await page.locator('main.library').getByText('Attached, not sent').first().waitFor();

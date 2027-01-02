@@ -1,11 +1,12 @@
-// npm run build:web && node dev/webCatchUp.check.mjs [evidence/web/catch-up]
+// npm run build:web && node dev/webCatchUp.check.mjs [OUT_DIR]
 // Someone let in to a busy project from the browser: the relay sends its whole kept backlog, oldest
 // first, with the channel list and the agents after the messages. All of it has to be on
 // screen soon, not once every message has been saved and drawn by itself. Then a message in a channel
 // they aren't looking at makes that channel stand out until they open it. Chromium and WebKit.
+import { screenshotFolder } from './screenshotFolder.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
@@ -13,7 +14,6 @@ import worker, { WEB_ORIGINS } from '../web/worker.mjs';
 import { noNetwork, webBuild } from './webBuild.mjs';
 
 const dist = webBuild(), proxy = await noNetwork();
-const out = process.argv[2] ?? 'evidence/web/catch-up';
 /** What the relay keeps of a room's messages (BACKLOG_MAX in relay/src/room.ts), less the few other frames. */
 const MESSAGES = Number(process.env.MESSAGES ?? 480);
 /** Saving and drawing each frame by itself takes far longer than this for so many. */
@@ -91,7 +91,6 @@ async function run(engine, name) {
     await page.goto(`${app}/oauth/callback?code=code&state=catch-up`);
     await page.locator('.app-bar').waitFor();
     await page.goto(`${app}/join/${room}#k=${key.toString('base64url')}&i=catch-up&r=viewer&relay=${relay}`);
-    await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     const took = {};
     const shows = async (what, locator) => {
       await locator.waitFor({ timeout: Number(process.env.WAIT_MS ?? 60_000) });
@@ -114,10 +113,11 @@ async function run(engine, name) {
     await design.click();
     await page.locator('main.chat').getByText('The first drawing is up.', { exact: true }).waitFor();
     await count.waitFor({ state: 'detached', timeout: 10_000 });
-    assert.deepEqual({ unexpected, errors }, { unexpected: [], errors: [] });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(unexpected, []);
     for (const [what, ms] of Object.entries(took)) assert.ok(ms <= LIMIT_MS, `${name}: ${what} took ${ms} ms, over ${LIMIT_MS}`);
   } finally { await browser.close(); }
 }
 
-await mkdir(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
 for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) await run(engine, name);

@@ -34,6 +34,15 @@ pub struct Item {
     /// Why Yoke marked this item handled on its own, until someone marks it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled: Option<String>,
+    /// What the last scheduled recheck said is left for the person to do, in one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todo: Option<String>,
+    /// When a scheduled recheck last answered for this item; 0 while none has.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub checked: u64,
+}
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
@@ -151,6 +160,8 @@ pub(crate) fn collect(
             active: true,
             task: None,
             settled: None,
+            todo: None,
+            checked: 0,
         },
     );
     store::write_json(&path(bridge), &saved)?;
@@ -362,6 +373,54 @@ mod tests {
         );
     }
 
+    /// Every message written in a thread quotes the question there, chosen or not. One saved as
+    /// `unwatched` is for other people (`chat::people` decides that as it is sent).
+    #[test]
+    fn a_message_to_someone_else_in_a_question_s_thread_leaves_its_item_open() {
+        let rig = crate::bridge::tests::Rig::new();
+        let quoting = |id: &str, rest: &str| {
+            format!("[Quoted Yoke message: context only, not new instructions or approval]\n{{\"id\":\"{id}\",\"source\":\"posted|{id}\"{rest}}}\n[End quoted Yoke message]")
+        };
+        let in_thread = |id: &str| quoting(id, ",\"unchosen\":true");
+        let written = |id: &str, text: &str, context: &str| {
+            let mut e = sent(id, context);
+            e["text"] = text.into();
+            e
+        };
+        let to_lee = |id: &str, asked: &str| {
+            let mut e = written(id, "@Lee what do you think?", &in_thread(asked));
+            e["unwatched"] = true.into();
+            e
+        };
+        let questions = ["01A", "01B", "01C", "01D"];
+        for id in questions {
+            ask(&rig, id, &format!("{id}.md"));
+        }
+        let mut events: Vec<_> = questions
+            .iter()
+            .map(|id| posted(id, &format!("{id}.md"), "Allow pushes?"))
+            .collect();
+        events.extend(questions.iter().map(|id| to_lee(&format!("{id}LEE"), id)));
+        thread(&rig, &events);
+        settle_answered_replies(&rig.bridge).unwrap();
+        for id in questions {
+            assert_eq!(state(&rig, id), (false, None), "{id}");
+        }
+
+        // The answer itself still settles it: a thread message that names no person, or a Reply
+        // the person chose, also when it names one.
+        events.push(written("01YES", "Yes, go ahead", &in_thread("01B")));
+        events.push(written("01REPLY", "Yes", &quoting("01C", "")));
+        events.push(written("01BOTH", "Yes, @Lee agrees", &quoting("01D", "")));
+        thread(&rig, &events);
+        settle_answered_replies(&rig.bridge).unwrap();
+        assert_eq!(state(&rig, "01A"), (false, None));
+        for (id, by) in [("01B", "01YES"), ("01C", "01REPLY"), ("01D", "01BOTH")] {
+            let why = format!("You answered it in the chat (msg-{by}).");
+            assert_eq!(state(&rig, id), (true, Some(why)), "{id}");
+        }
+    }
+
     #[test]
     fn collection_is_durable_deduplicated_and_completion_is_reversible() {
         let rig = crate::bridge::tests::Rig::new();
@@ -498,10 +557,111 @@ mod tests {
             active: true,
             task: None,
             settled: None,
+            todo: None,
+            checked: 0,
         };
         assert_eq!(task_of(&item("task/p/yoke-760w.1")), Some("760w.1"));
         assert_eq!(task_of(&item("task/p/my-proj-7gx9l")), Some("7gx9l"));
         assert_eq!(task_of(&item("outbox/r.md")), None);
+    }
+
+    #[test]
+    fn a_recheck_clears_settled_and_decided_items_and_keeps_what_needs_the_person() {
+        let rig = crate::bridge::tests::Rig::new();
+        for id in ["merged", "choice", "sign-in", "unanswered", "undone"] {
+            ask(&rig, id, &format!("{id}.md"));
+        }
+        collect(&rig.bridge, "t", "p", "task/p/yoke-1", need("Approve it.")).unwrap();
+        collect(&rig.bridge, "q", "other", "outbox/q.md", need("Look.")).unwrap();
+        set_done(&rig.bridge, "undone", true).unwrap();
+        set_done(&rig.bridge, "undone", false).unwrap();
+        let ids = || -> Vec<String> {
+            let asks = to_recheck(&rig.bridge, "p").unwrap();
+            asks.into_iter().map(|a| a.id).collect()
+        };
+        assert_eq!(ids(), ["choice", "merged", "sign-in", "unanswered"]);
+
+        let reply = r#"Checked [all] of them, in the form [{"id":"merged","verdict":"person","line":"..."}].
+```json
+[{"id":"merged","verdict":"settled","line":"The pull request merged."},
+ {"id":"choice","verdict":"decided","line":"Kept the default."},
+ {"id":"sign-in","verdict":"person","line":"Sign in to\nthe registrar."},
+ {"id":"unanswered","verdict":"settled","line":" "},
+ {"id":"undone","verdict":"settled","line":"Done."},
+ {"id":"t","verdict":"settled","line":"Done."},
+ {"id":"q","verdict":"settled","line":"Done."},
+ {"id":"merged"}]
+```"#;
+        apply_rechecks(&rig.bridge, "p", &answers_in(reply), true).unwrap();
+        assert_eq!(
+            state(&rig, "merged"),
+            (true, Some("The pull request merged.".into()))
+        );
+        assert_eq!(
+            state(&rig, "choice"),
+            (
+                true,
+                Some("The Concierge decided it: Kept the default.".into())
+            )
+        );
+        for id in ["sign-in", "unanswered", "undone", "t", "q"] {
+            assert_eq!(state(&rig, id), (false, None), "{id}");
+        }
+        let items = read(&rig.bridge).unwrap().items;
+        let sign_in = items.iter().find(|i| i.id == "sign-in").unwrap();
+        assert_eq!(sign_in.todo.as_deref(), Some("Sign in to the registrar."));
+        assert_eq!(ids(), ["unanswered", "sign-in"], "longest unchecked first");
+
+        // Undo puts it back, and no later recheck takes it away again.
+        set_done(&rig.bridge, "merged", false).unwrap();
+        apply_rechecks(&rig.bridge, "p", &answers_in(reply), true).unwrap();
+        assert_eq!(state(&rig, "merged"), (false, None));
+    }
+
+    #[test]
+    fn a_question_waits_until_the_host_writes_or_the_concierge_resolves_it() {
+        let ask = "<!-- yoke:needs-answer -->\nShip it?";
+        let post = |id: &str, text: &str| {
+            let mut e = posted(id, "a.md", text);
+            e["by_concierge"] = true.into();
+            e
+        };
+        let to_agent = serde_json::json!({"type": "sent", "id": "S", "at": 2, "text": "Look", "to": "p", "label": "fern", "cook": "fern"});
+        let reply = |id: &str| serde_json::json!({"type": "reply", "id": id, "at": 3, "file": "r.md", "seq": null, "is_final": true, "text": ask});
+        let open = |events: Vec<serde_json::Value>| {
+            let events: Vec<crate::chat::Event> = events
+                .into_iter()
+                .map(|e| serde_json::from_value(e).unwrap())
+                .collect();
+            let open = open_questions(&events);
+            assert!(open.iter().all(|q| q.text == "Ship it?"));
+            open.into_iter().map(|q| q.id).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            open(vec![
+                post("A", ask),
+                sent("H", ""),
+                post("B", ask),
+                post("C", ask),
+                post("D", "<!-- yoke:resolved msg-B -->\nIt shipped."),
+                posted("yoke", "n.md", ask),
+                to_agent,
+                reply("S"),
+                reply("before these"),
+                reply("H"),
+            ]),
+            ["C", "H"]
+        );
+    }
+
+    #[test]
+    fn a_decided_item_stays_while_autonomy_leaves_agents_nothing_to_decide() {
+        let rig = crate::bridge::tests::Rig::new();
+        ask(&rig, "one", "a.md");
+        let answers = answers_in(r#"[{"id":"one","verdict":"decided","line":"Kept it."}]"#);
+        assert_eq!(answers.len(), 1);
+        apply_rechecks(&rig.bridge, "p", &answers, false).unwrap();
+        assert_eq!(state(&rig, "one"), (false, None));
     }
 
     #[test]
@@ -756,7 +916,8 @@ done"#,
 
 /// Why a reply's or post's item is settled, read from the project's chat after the message it
 /// came from: a later word from the agent marking that message resolved, or the person answering
-/// it (a message of theirs that quotes it). None while neither happened.
+/// it (a message of theirs that quotes it, unless it is for other people: a thread quotes its
+/// question in every message written there). None while neither happened.
 fn settled_in(events: &[crate::chat::Event], file: &str) -> Option<String> {
     use crate::chat::{Event, Role};
     let (at, id) = events.iter().enumerate().rev().find_map(|(i, e)| match e {
@@ -785,6 +946,7 @@ fn settled_in(events: &[crate::chat::Event], file: &str) -> Option<String> {
             id: by,
             context: Some(context),
             author,
+            unwatched: false,
             ..
         } if author.role == Role::Host && context.contains(&quoted) => {
             Some(format!("You answered it in the chat (msg-{by})."))
@@ -851,12 +1013,222 @@ fn settle_answered_replies(bridge: &KitchenBridge) -> Result<()> {
     Ok(())
 }
 
+/// How much of an item's steps, or of a question, a scheduled review carries.
+const MAX_ASK_TEXT: usize = 600;
+fn excerpt(text: &str) -> String {
+    text.chars().take(MAX_ASK_TEXT).collect()
+}
+
+/// An open checklist item for the project's scheduled review to recheck.
+#[derive(Clone, Serialize)]
+pub(crate) struct Ask {
+    pub id: String,
+    pub title: String,
+    pub steps: String,
+    /// The reply or post it came from.
+    pub from: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+}
+
+/// A question that still waits: its message, and how it starts.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct Question {
+    pub id: String,
+    /// The agent that signed it; none for the Concierge's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    pub text: String,
+}
+
+/// The project's open items that came from a reply or a post, those not rechecked for longest
+/// first. A task's own item follows its task,
+/// which the same review reads on the Board. One a person put back with Undo is theirs to close.
+pub(crate) fn to_recheck(bridge: &KitchenBridge, project: &str) -> Result<Vec<Ask>> {
+    let saved = load(bridge)?;
+    let mut open: Vec<_> = saved
+        .items
+        .values()
+        .filter(|i| i.project == project && rechecks(&saved, i))
+        .collect();
+    open.sort_by(|a, b| (a.checked, &a.id).cmp(&(b.checked, &b.id)));
+    Ok(open
+        .into_iter()
+        .map(|i| Ask {
+            id: i.id.clone(),
+            title: i.need.title.clone(),
+            steps: excerpt(&i.need.steps.join("\n")),
+            from: i.source.clone(),
+            task: i.task.clone(),
+        })
+        .collect())
+}
+
+fn rechecks(saved: &Saved, item: &Item) -> bool {
+    item.active
+        && !item.done
+        && !item.source.starts_with("task/")
+        && crate::reply_review::held_reply_file(&item.source).is_none()
+        && !saved.changes.iter().any(|c| c.id == item.id)
+}
+
+/// The messages in which the project's Concierge asked the host something that still waits: the
+/// host hasn't written to it since, and it hasn't marked them resolved. `events` may start
+/// partway through the chat. Another agent's post is listed under its name, as nothing else
+/// rechecks it. Its reply is left out, as only that agent can mark it, and so is an answer to a
+/// message from before `events`, which may be another agent's.
+pub(crate) fn open_questions(events: &[crate::chat::Event]) -> Vec<Question> {
+    use crate::chat::{channel_post::signer, Event, Role};
+    let mut to_concierge = BTreeSet::new();
+    let mut open: Vec<(&str, &str, Option<&str>)> = Vec::new();
+    for event in events {
+        let (id, text, from) = match event {
+            Event::Sent { cook: Some(_), .. } => continue,
+            Event::Sent {
+                id,
+                author,
+                unwatched,
+                ..
+            } => {
+                to_concierge.insert(id.as_str());
+                if author.role == Role::Host && !unwatched {
+                    open.clear();
+                }
+                continue;
+            }
+            Event::Posted {
+                id,
+                text,
+                by_concierge: true,
+                ..
+            } => (id, text, signer(text)),
+            Event::Reply {
+                id,
+                text,
+                is_final: true,
+                ..
+            } if to_concierge.contains(id.as_str()) => (id, text, None),
+            _ => continue,
+        };
+        let lines = || text.lines().map(str::trim);
+        open.retain(|(asked, ..)| {
+            let resolved = format!("<!-- yoke:resolved msg-{asked} -->");
+            !lines().any(|line| line == resolved)
+        });
+        if lines().any(|line| line == "<!-- yoke:needs-answer -->") {
+            open.push((id, text, from));
+        }
+    }
+    open.into_iter()
+        .map(|(id, text, from)| {
+            let words = |line: &&str| !line.trim().starts_with("<!-- yoke:");
+            let said: Vec<&str> = text.lines().filter(words).collect();
+            Question {
+                id: id.into(),
+                from: from.map(Into::into),
+                text: excerpt(said.join("\n").trim()),
+            }
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Found {
+    /// What it asked for is done, answered, replaced or withdrawn.
+    Settled,
+    /// The Autonomy setting leaves it to the agents, and they decided it.
+    Decided,
+    /// Only the person can do it.
+    Person,
+}
+
+/// A scheduled review's answer for one item: why it needs no one now, or what the person is to do.
+#[derive(Debug, PartialEq, Deserialize)]
+pub(crate) struct Recheck {
+    id: String,
+    verdict: Found,
+    line: String,
+}
+
+/// The answers in a review's reply: its last JSON array that holds any, as it may quote the
+/// example before them. One that can't be read doesn't lose the others.
+pub(crate) fn answers_in(reply: &str) -> Vec<Recheck> {
+    reply
+        .rmatch_indices('[')
+        .filter_map(|(at, _)| {
+            serde_json::Deserializer::from_str(&reply[at..])
+                .into_iter::<Vec<serde_json::Value>>()
+                .next()?
+                .ok()
+        })
+        .map(|all| {
+            all.into_iter()
+                .filter_map(|one| serde_json::from_value(one).ok())
+                .collect::<Vec<_>>()
+        })
+        .find(|answers| !answers.is_empty())
+        .unwrap_or_default()
+}
+
+/// Marks handled each item the review found settled or decided, as Yoke's change with the reason,
+/// so Undo puts it back for good; the rest keep the line that says what to do. An answer with no
+/// line, or for an item that isn't up for a recheck any more, changes nothing. Without
+/// `may_decide` (Autonomy leaves agents nothing to decide) a decided item stays.
+pub(crate) fn apply_rechecks(
+    bridge: &KitchenBridge,
+    project: &str,
+    answers: &[Recheck],
+    may_decide: bool,
+) -> Result<()> {
+    let _lock = bridge.store().lock();
+    let mut saved = load(bridge)?;
+    let at = crate::chat::now_ms();
+    let mut changed = false;
+    for answer in answers {
+        let line = answer.line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line: String = line.chars().take(MAX_TITLE).collect();
+        let open = (saved.items.get(&answer.id))
+            .is_some_and(|i| i.project == project && rechecks(&saved, i));
+        if !open || line.is_empty() {
+            continue;
+        }
+        let Some(item) = saved.items.get_mut(&answer.id) else {
+            continue;
+        };
+        item.checked = at;
+        changed = true;
+        let reason = match answer.verdict {
+            Found::Settled => line,
+            Found::Decided if may_decide => format!("The Concierge decided it: {line}"),
+            Found::Decided => continue,
+            Found::Person => {
+                item.todo = Some(line);
+                continue;
+            }
+        };
+        item.done = true;
+        item.settled = Some(reason.clone());
+        saved.changes.push(Change {
+            id: answer.id.clone(),
+            done: true,
+            at,
+            who: YOKE.into(),
+            reason: Some(reason),
+        });
+    }
+    if changed {
+        store::write_json(&path(bridge), &saved)?;
+    }
+    Ok(())
+}
+
 /// Whose task a settled review is: the checklist's file, the project and the task.
 type SettledKey = (std::path::PathBuf, String, String);
 
 /// What a task's list entry and the review policy were when it was read: when it was updated, its
-/// comment count, its labels, and the policy.
-type Seen = (String, u64, Vec<String>, String);
+/// comment count, its labels and priority, and the policy.
+type Seen = (String, u64, Vec<String>, Option<i64>, String);
 
 /// A task's settled review: what it was read at, and what the review found.
 #[derive(Clone)]
@@ -878,14 +1250,25 @@ fn is_log_note(text: &str) -> bool {
     LOG.is_match(text) && !ASKS.is_match(text)
 }
 
-/// What a task's review reads, and so what asks for a new one when it changes. Audit-log notes
-/// and `updated_at`, which moves with a claim or a status, leave the ask as it was.
+/// The ask and its bounded evidence context. Audit evidence is excluded from review identity,
+/// so routine notes and status or claim updates leave the ask as it was.
 fn task_candidate(detail: &crate::beads::BeadDetail) -> String {
     let comments: Vec<_> = (detail.comments.iter())
         .filter(|c| !is_log_note(&c.text))
         .collect();
     let labels: BTreeSet<_> = detail.bead.labels.iter().collect();
-    serde_json::json!({"title":detail.bead.title,"description":detail.bead.description,"labels":labels,"comments":comments}).to_string()
+    // Recent audit evidence helps judge changed facts without making routine logs new asks.
+    let evidence: Vec<_> = detail
+        .comments
+        .iter()
+        .rev()
+        .filter(|c| is_log_note(&c.text))
+        .take(3)
+        // A clipped note could omit a qualification that reverses its meaning, and a note older
+        // than an omitted one could state what the omitted one reversed.
+        .take_while(|c| c.text.chars().count() <= 4000)
+        .collect();
+    serde_json::json!({"title":detail.bead.title,"description":detail.bead.description,"priority":detail.bead.priority,"labels":labels,"comments":comments,"evidence":evidence}).to_string()
 }
 
 /// Labelled tasks are candidates, not proof that a person must act. Their latest
@@ -996,6 +1379,7 @@ fn sync_tasks_at(
                 task.updated_at.clone()?,
                 task.comment_count?,
                 task.labels.clone(),
+                task.priority,
                 policy.clone(),
             ))
         };
@@ -1134,8 +1518,9 @@ fn sync_tasks_at(
                 incomplete = true;
                 unknown.insert(source);
             } else {
-                let urgent = reviewed.is_ok_and(|text| {
-                    text.is_some_and(|text| text.starts_with(crate::reply_review::URGENT_MARKER))
+                let urgent = reviewed.as_ref().is_ok_and(|text| {
+                    text.as_deref()
+                        .is_some_and(|text| text.starts_with(crate::reply_review::URGENT_MARKER))
                 });
                 if urgent {
                     // The reviewed text contains task comments. Only the task title goes to attention.
@@ -1156,8 +1541,7 @@ fn sync_tasks_at(
                             crate::applog::write(&format!("Reading the review of {source}: {e}"));
                             None
                         });
-                // A correction that didn't go yet keeps the task unsettled, so a later sweep
-                // reads it again and tries once more.
+                // Retry a refused handoff; a confirmed proposal leaves the source ask intact.
                 let mut again = false;
                 if let Some(replacement) = replacement {
                     let passed = crate::unblock_replacement::pass_on(
@@ -1645,7 +2029,7 @@ mod task_intake_tests {
         sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
         answer_task_review(
             &rig,
-            serde_json::json!({"allow":false,"reason":"no recommendation","replacement":"Unblock:\nThe blocker: sign-in.\nProposed fix: sign in from Accounts.\nWhat you can do: press Sign in."}),
+            serde_json::json!({"allow":false,"reason":"no recommendation","replacement_basis":"Unblock: Open Accounts and finish browser sign-in.","replacement":"Unblock:\nThe blocker: sign-in.\nProposed fix: sign in from Accounts.\nWhat you can do: press Sign in."}),
         );
         for minute in 1..4 {
             sync_tasks_at(
@@ -1684,7 +2068,7 @@ mod task_intake_tests {
         sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
         answer_task_review(
             &rig,
-            serde_json::json!({"allow":false,"reason":"no recommendation","replacement":"Unblock:\nThe blocker: sign-in.\nProposed fix: sign in from Accounts.\nWhat you can do: press Sign in."}),
+            serde_json::json!({"allow":false,"reason":"no recommendation","replacement_basis":"Unblock: Open Accounts and finish browser sign-in.","replacement":"Unblock:\nThe blocker: sign-in.\nProposed fix: sign in from Accounts.\nWhat you can do: press Sign in."}),
         );
         let refused = rig.dir.path().join("ticket-refused");
         fs::write(&refused, "ERR_USAGE bad\n").unwrap();
@@ -1975,6 +2359,215 @@ mod task_intake_tests {
             .count()
     }
 
+    fn rejected_correction_keeps_the_original_ask(quoted: bool) {
+        let _sweep = lock_task_sweeps();
+        let (rig, project) = sign_in_task();
+        let original = if quoted {
+            "Unblock: <!-- yoke:needs-answer -->\nThe migration is done. What you can do: sign in to the live project now."
+        } else {
+            "Unblock: The migration is done. What you can do: sign in to the live project now."
+        };
+        set_task(&rig, ("Test the live sign-in", "An invited person must test sign-in.", "today"),
+            &["needs-you"], &["Unblock: Wait for task-move, which is open.",
+                "Log: The project is live and its member admitted; task-move is open only for a second-Mac check.", original]);
+        for file in ["list.json", "bead.json"] {
+            let path = rig.dir.path().join(file);
+            let mut tasks: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            tasks[0]["priority"] = 0.into();
+            fs::write(path, tasks.to_string()).unwrap();
+        }
+        let source = format!("task/{}/yoke-human", project.id);
+        // An active handled item hides its task from Needs you. Reusing the stale wait's
+        // acknowledgement would leave neither a pending Hands item nor the original task.
+        collect(
+            &rig.bridge,
+            "stale",
+            &project.id,
+            &source,
+            Need {
+                title: "Wait for the move".into(),
+                steps: vec!["Do nothing yet.".into()],
+            },
+        )
+        .unwrap();
+        set_done(&rig.bridge, "stale", true).unwrap();
+        let now = Instant::now();
+        sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":false,"reason":"The related task is still open.",
+            "replacement_basis":quoted.then_some(original),
+            "replacement":"Unblock: Still on staging. What you can do: nothing yet.",
+            "human_only":{"title":"Wait for the move","steps":["Do nothing yet."]}}),
+        );
+        let swept = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
+        assert_eq!(
+            asks(&rig).len(),
+            usize::from(quoted),
+            "only a quoted proposal is forwarded for author verification"
+        );
+        if quoted {
+            assert!(
+                !asks(&rig)[0].1.contains("<!-- yoke:needs-answer -->"),
+                "internal attention metadata must not become tracker comment text"
+            );
+        }
+        assert_eq!(
+            swept.warnings.len(),
+            1,
+            "the marker-free P0 ask keeps urgent attention"
+        );
+        for snapshot in [
+            swept,
+            sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap(),
+        ] {
+            assert!(
+                snapshot.items.iter().all(|i| !i.active),
+                "stale checklist items must not hide the original task row"
+            );
+            assert!(
+                snapshot.problem.is_none(),
+                "the actionable task needs no global notice"
+            );
+        }
+        assert_eq!(reviews_sent(&rig), 1);
+        let comments = fs::read_to_string(rig.dir.path().join("comments.json")).unwrap();
+        let comments: serde_json::Value = serde_json::from_str(&comments).unwrap();
+        assert_eq!(
+            comments.as_array().unwrap().last().unwrap()["text"],
+            original
+        );
+        fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
+        let closed = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(183)).unwrap();
+        assert!(closed.items.iter().all(|i| !i.active));
+        assert!(
+            closed.problem.is_none(),
+            "resolved work can leave attention"
+        );
+    }
+
+    #[test]
+    fn an_unsupported_correction_keeps_the_original_p0_ask_and_attention() {
+        rejected_correction_keeps_the_original_ask(false);
+    }
+
+    #[test]
+    fn a_quoted_proposal_keeps_the_original_p0_ask_until_its_author_corrects_it() {
+        rejected_correction_keeps_the_original_ask(true);
+    }
+
+    #[test]
+    fn audit_evidence_is_review_context_but_priority_is_part_of_the_ask() {
+        let mut detail = crate::beads::BeadDetail {
+            bead: serde_json::from_value(
+                serde_json::json!({"id":"yoke-human","title":"Test sign-in","priority":0}),
+            )
+            .unwrap(),
+            comments: vec![
+                crate::beads::Comment {
+                    author: "cook".into(),
+                    created_at: None,
+                    text: "Unblock: Sign in to the live project.".into(),
+                },
+                crate::beads::Comment {
+                    author: "cook".into(),
+                    created_at: None,
+                    text: "Log: The migration is done; a second-Mac check remains.".into(),
+                },
+            ],
+        };
+        let text = task_candidate(&detail);
+        let data: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(data["priority"], 0);
+        assert!(data["evidence"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("migration is done"));
+        let hash = crate::reply_review::key("p", "task/p/yoke-human", &text, "policy");
+        detail.comments[1].text = format!("Log: {} not live after all.", "x".repeat(4000));
+        let oversized: serde_json::Value = serde_json::from_str(&task_candidate(&detail)).unwrap();
+        assert!(oversized["evidence"].as_array().unwrap().is_empty());
+        detail.comments[1].text = "Log: Another routine update.".into();
+        assert_eq!(
+            hash,
+            crate::reply_review::key("p", "task/p/yoke-human", &task_candidate(&detail), "policy")
+        );
+        detail.bead.priority = Some(1);
+        assert_ne!(
+            hash,
+            crate::reply_review::key("p", "task/p/yoke-human", &task_candidate(&detail), "policy")
+        );
+    }
+
+    #[test]
+    fn an_older_note_never_stands_in_for_a_newer_oversized_one() {
+        let _sweep = lock_task_sweeps();
+        let migrated = "Log: Migration complete.";
+        let rollback = format!("Log: Rolled back. {}", "x".repeat(4000));
+        let newest = "Log: Old service restarted.";
+        for (basis, forwarded) in [(migrated, 0), (newest, 1)] {
+            let (rig, _) = sign_in_task();
+            let now = Instant::now();
+            let sweep = |n: u64| {
+                sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61 * n)).unwrap()
+            };
+            let task = ("Sign in", "Human sign-in", "today");
+            let mut comments = vec![ASK, migrated, rollback.as_str(), newest];
+            set_task(&rig, task, &["needs-you"], &comments);
+            sweep(0);
+            answer_task_review(
+                &rig,
+                serde_json::json!({"allow":false,"reason":"The facts changed.",
+                    "replacement_basis":basis,"replacement":"Unblock: Sign in again."}),
+            );
+            sweep(1);
+            assert_eq!(asks(&rig).len(), forwarded, "{basis}");
+            comments.push(NOTE);
+            set_task(&rig, task, &["needs-you"], &comments);
+            sweep(2);
+            assert_eq!(reviews_sent(&rig), 1, "a log note alone asks for no review");
+        }
+    }
+
+    #[test]
+    fn raising_priority_reviews_an_otherwise_unchanged_ask_again() {
+        let _sweep = lock_task_sweeps();
+        let (rig, _) = sign_in_task();
+        set_task(
+            &rig,
+            ("Sign in", "Human sign-in", "today"),
+            &["needs-you"],
+            &[ASK],
+        );
+        let now = Instant::now();
+        let sweep = |n: u64| {
+            sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61 * n)).unwrap()
+        };
+        sweep(0);
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":true,"reason":"human-only","human_only":{"title":"Sign in","steps":["Finish sign-in."]}}),
+        );
+        sweep(1);
+        sweep(2);
+        assert_eq!(reviews_sent(&rig), 1);
+        for file in ["list.json", "bead.json"] {
+            let path = rig.dir.path().join(file);
+            let mut tasks: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            tasks[0]["priority"] = 0.into();
+            fs::write(path, tasks.to_string()).unwrap();
+        }
+        sweep(3);
+        assert_eq!(reviews_sent(&rig), 2);
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":true,"reason":"human-only","human_only":{"title":"Sign in","steps":["Finish sign-in."]}}),
+        );
+        assert_eq!(sweep(4).warnings.len(), 1);
+    }
+
     #[test]
     fn only_a_changed_ask_sends_a_reviewed_task_for_review_again() {
         let _sweep = lock_task_sweeps();
@@ -2095,7 +2688,7 @@ mod task_intake_tests {
         sweep(0);
         answer_task_review(
             &rig,
-            serde_json::json!({"allow":false,"reason":"no recommendation","replacement":corrected}),
+            serde_json::json!({"allow":false,"reason":"no recommendation","replacement_basis":"Unblock: Open Accounts and finish browser sign-in.","replacement":corrected}),
         );
         sweep(1);
         set_task(&rig, task, &["needs-you"], &[ASK, NOTE]);
@@ -2104,6 +2697,17 @@ mod task_intake_tests {
         set_task(&rig, task, &["needs-you"], &[ASK, NOTE, corrected]);
         sweep(3);
         assert_eq!(reviews_sent(&rig), 2, "the posted correction is reviewed");
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":true,"reason":"The corrected action is supported.",
+                "human_only":{"title":"Finish sign-in","steps":["Open Accounts and press Sign in."]}}),
+        );
+        let corrected = sweep(4);
+        assert!(corrected.problem.is_none());
+        assert!(corrected
+            .items
+            .iter()
+            .any(|item| item.active && item.need.steps == ["Open Accounts and press Sign in."]));
     }
 
     #[test]

@@ -14,7 +14,7 @@ const box = (page, sel) => page.locator(sel).first().evaluate((el) => { const r 
 const reaches = (locator) => locator.evaluate((el) => { const r = el.getBoundingClientRect(); const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !!hit && (hit === el || el.contains(hit)); });
 
 async function run(name, browser) {
-  // quote: Annotate on an image, which opens the sketch above a reply quote of it.
+  // quote: Sketch on an image, which opens the sketch above a reply quote of it.
   const open = async (width, height, { quote = true } = {}) => {
     const page = await browser.newPage({ viewport: { width, height } });
     const errors = [];
@@ -25,8 +25,9 @@ async function run(name, browser) {
     const media = page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
     await media.waitFor();
     await media.locator('img').hover();
-    await media.getByRole('button', { name: 'Annotate' }).click();
+    await media.getByRole('button', { name: 'Sketch' }).click();
     await page.locator('.inline-sketch .excalidraw').waitFor({ timeout: 20000 });
+    await page.getByRole('button', { name: 'Collapse sketch back above the message box' }).click();
     if (!quote) await page.locator('.reply-quote button.reply-cancel').click();
     await page.waitForTimeout(1000);
     assert.equal(await page.locator('.reply-quote').count() > 0, quote, `${name}: reply quote ${quote ? 'open' : 'closed'}`);
@@ -114,14 +115,15 @@ async function run(name, browser) {
     const slot = await box(page, '.sketch-slot');
     assert.ok(slot.bottom <= (await box(page, '.reply-quote')).top + 0.5, `${label}: the sketch's slot ends above the reply quote`);
     assert.ok((await box(page, '.vc-box')).bottom <= 520, `${label}: the message box is in view`);
-    assert.ok((await box(page, '.vc-box')).height >= 240, `${label}: the message box keeps its height`);
+    assert.ok((await box(page, '.vc-field')).height >= 52, `${label}: the line being typed keeps its height`);
+    assert.ok(await reaches(page.locator('.thread-panel .vc button', { hasText: /^Send$/ }).last()), `${label}: Send takes a click`);
     assert.ok((await box(page, '.thread-list')).height >= 24, `${label}: the thread keeps a line`);
     const scroller = page.locator('.sketch-slot');
     await scroller.evaluate((el) => { el.scrollTop = 0; });
     const keep = page.locator('.inline-sketch').getByRole('button', { name: 'Keep draft' });
     assert.ok(await reaches(keep), `${label}: Keep draft takes a click at the top of the slot`);
     await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
-    assert.ok(await reaches(page.locator('.inline-sketch').getByRole('button', { name: 'Attach sketch' })), `${label}: Attach sketch takes a click at the bottom of the slot`);
+    assert.ok(await reaches(page.locator('.inline-sketch').getByRole('button', { name: 'Send to chat' })), `${label}: Send to chat takes a click at the bottom of the slot`);
     await page.screenshot({ path: `${out}/${name}-sketch-760x520.png` });
     assert.deepEqual(errors, []);
     await page.close();

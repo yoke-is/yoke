@@ -41,6 +41,44 @@ fi
 echo "This message is already in hand, or isn't yours. There is nothing to do for it: carry on with what you were doing, or end your turn."
 "#;
 
+/// [`Files`] for another Mac, as a shell script: `$1` is what to do, `$2` the agent and `$3` the
+/// attempt's file. It prints where the file is afterwards. Each move is one rename, as here.
+pub const REMOTE: &str = r#"umask 077; r="$HOME/.yoke/handoffs"; op=$1; f=$3
+w="$r/waiting/$2/$f"; t="$r/taken/$2/$f"; x="$r/withdrawn/$f"
+case "$op" in
+  look) ;;
+  withdraw|withdraw-taken) mkdir -p "$r/withdrawn" || exit 1
+    if [ -e "$w" ]; then mv "$w" "$x" 2>/dev/null; fi
+    if [ "$op" = withdraw-taken ] && [ -e "$t" ]; then mv "$t" "$x" || exit 1; fi ;;
+  delete) rm -f -- "$w" "$t" "$x" || exit 1 ;;
+  *) exit 64 ;;
+esac
+if [ -e "$w" ]; then echo waiting
+elif [ -e "$t" ]; then
+  # Moving a file changes the time its entry last changed, so that is when it was taken. One more
+  # second, as both times are whole ones.
+  c=$(stat -f %c "$t" 2>/dev/null) && echo "taken $(( $(date +%s) - c + 1 ))" || echo taken
+elif [ -e "$x" ]; then echo withdrawn
+else echo nowhere; fi
+"#;
+
+/// Where [`REMOTE`] says a file is.
+pub fn place(said: &str) -> Place {
+    match said.trim() {
+        "waiting" => Place::Waiting,
+        said if said.split(' ').next() == Some("taken") => Place::Taken,
+        "withdrawn" => Place::Withdrawn,
+        "nowhere" => Place::Nowhere,
+        _ => Place::Unknown,
+    }
+}
+
+/// How long ago, in ms, [`REMOTE`] says a taken file was taken, by its own Mac's clock.
+pub fn taken_ago(said: &str) -> Option<u64> {
+    let seconds: i64 = said.trim().strip_prefix("taken ")?.parse().ok()?;
+    Some(u64::try_from(seconds).unwrap_or(0).saturating_mul(1000))
+}
+
 /// The handoff folders on one Mac: `~/.yoke/handoffs`.
 #[derive(Debug, Clone)]
 pub struct Files {
@@ -48,14 +86,14 @@ pub struct Files {
 }
 
 /// One attempt's file name, refusing anything that could name another folder.
-fn name(id: &str, n: u32) -> io::Result<String> {
+pub(crate) fn name(id: &str, n: u32) -> io::Result<String> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(io::Error::new(ErrorKind::InvalidInput, "bad message id"));
     }
     Ok(format!("{id}.{n}.md"))
 }
 
-fn check_agent(agent: &str) -> io::Result<()> {
+pub(crate) fn check_agent(agent: &str) -> io::Result<()> {
     let ok = !agent.is_empty()
         && !agent.starts_with(['.', '-'])
         && (agent.bytes()).all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
@@ -134,6 +172,20 @@ impl Files {
             }
         }
         Ok(Place::Nowhere)
+    }
+
+    /// How long ago, in ms, `agent` took the file. None if it isn't there.
+    pub fn taken_ago(&self, agent: &str, id: &str, n: u32) -> Option<u64> {
+        use std::os::unix::fs::MetadataExt;
+        check_agent(agent).ok()?;
+        let taken = fs::metadata(self.taken(agent, &name(id, n).ok()?)).ok()?;
+        // Moving a file changes the time its entry last changed.
+        let at = taken.ctime() * 1000 + taken.ctime_nsec() / 1_000_000;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        let now = i64::try_from(now.as_millis()).ok()?;
+        Some(u64::try_from(now - at).unwrap_or(0))
     }
 
     /// Take the words, as `agent`: once, and only from its own folder. For agents that take

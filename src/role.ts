@@ -8,12 +8,16 @@ import type { Project } from "./logic";
 import { ownerWords } from "./ownerWords";
 import { browserGuest } from "./platform";
 import { featuresFor, ON_SERVER, type Access, type Features } from "./roleFeaturesLogic";
+import { spelled } from "./spelledName";
 import type { Author } from "./thread";
 
 type Id = string | null | undefined;
 
 /** The joined room of project `id`, if this Mac joined it. */
 export const joinedIn = (id: Id): GuestView | undefined => (id ? state.joined?.find((v) => v.room === id) : undefined);
+
+/** The room this browser is still joining, which its project list doesn't have yet. */
+export const pendingJoin = (): GuestView | undefined => (browserGuest ? state.joined?.find((v) => !v.member) : undefined);
 
 /** Whether this window has a guest's layout and controls. The web app always does, also before a project is open. */
 export const guestWindow = () => browserGuest || state.role === "guest";
@@ -33,7 +37,7 @@ export function roleIn(id: Id): typeof state.role {
  *  about a project this Mac didn't join stays as it is: its owner is someone else. */
 export const callOwner = (text: string, id: Id = state.selected): string => {
   const room = isGuestIn(id) ? joinedIn(id) : undefined;
-  return room ? ownerWords(text, room.host?.name) : text;
+  return room ? ownerWords(text, spelled(room.host?.name ?? "")) : text;
 };
 
 /** Whether the project on screen is someone else's. */
@@ -71,8 +75,17 @@ export function accessIn(id: Id): Access {
   return access === "viewer" ? "viewer" : "collaborator";
 }
 
-/** What the viewer sees in project `id` beyond Build. */
-export const featuresIn = (id: Id): Features => onServer(id) ? ON_SERVER : featuresFor(accessIn(id));
+/** What the viewer sees in project `id` beyond Build. An invited person's Deploy is the merge queue,
+ *  which the project's Mac sends only to someone let in. */
+export function featuresIn(id: Id): Features {
+  if (onServer(id)) return ON_SERVER;
+  const features = featuresFor(accessIn(id)), v = joinedIn(id);
+  if (!isGuestIn(id) || (v?.admitted && !shutOut(v))) return features;
+  return { ...features, deploy: false };
+}
+
+/** Whether the viewer may see the latest pictures of project `id`'s agents: its host, or an Owner the host let in. */
+export const seesPictures = (id: Id): boolean => !isGuestIn(id) || !!admittedOwner(id);
 
 /** The projects this Mac hosts, without the ones it joined. */
 export const ownProjects = (): Project[] => state.projects.filter((p) => !isGuestIn(p.id));

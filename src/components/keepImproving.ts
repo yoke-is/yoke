@@ -6,7 +6,7 @@ import { tellConcierge } from "../chat";
 import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import { improvingMessage } from "../improvingLogic";
-import type { Project, UiError } from "../logic";
+import { peopleOnly, type Project, type UiError } from "../logic";
 import { isGuestIn } from "../role";
 import { settingsHelp } from "../settingsDetails";
 
@@ -63,7 +63,8 @@ async function setImproving(p: Project, box: HTMLInputElement) {
     await loadProjects();
     // The Concierge sets up, or takes down, the improver; its reply shows in the thread.
     // Yoke's own setup: a paused Concierge takes it on resuming, without a note to the person.
-    const told = await tellConcierge(p, improvingMessage(p, on), true).catch(() => false);
+    // With no agents yet, the Concierge that comes later has the choice in its instructions.
+    const told = peopleOnly(p, state.status.get(p.id)) || await tellConcierge(p, improvingMessage(p, on), true).catch(() => false);
     if (!told) showNotice(`Keep improving is ${on ? "on" : "off"} for ${p.name}, but the Concierge didn't get the message to ${on ? "set up" : "remove"} the improver.`);
   } finally {
     box.disabled = false;
