@@ -322,15 +322,18 @@ impl Saved {
                 None => who.push(m.clone()),
             }
         }
-        // Nor may one that has left keep a word of a person's name from being hidden.
-        let named = |name: &str| {
-            (self.names.iter().flat_map(|n| n.split_whitespace()))
-                .any(|word| word.to_lowercase() == name)
-        };
-        who.retain(|m| {
+        // Nor may one that has left keep a person's name from being hidden: it goes when its name
+        // would be, were no agent's shown.
+        let here = |m: &Mention| {
             let name = m.name.to_lowercase();
-            m.agent.is_none() || now.iter().any(|n| n.name.to_lowercase() == name) || !named(&name)
-        });
+            now.iter().any(|n| n.name.to_lowercase() == name)
+        };
+        if who.iter().any(|m| m.agent.is_some() && !here(m)) {
+            let people: Vec<Mention> =
+                (who.iter().filter(|m| m.agent.is_none()).cloned()).collect();
+            let hides = redaction(Visibility::Anyone, true, &self.host, &people, &self.names);
+            who.retain(|m| m.agent.is_none() || here(m) || hides.text(&m.name) == m.name);
+        }
         let changed = self.who != who;
         self.who = who;
         changed
@@ -4684,10 +4687,18 @@ mod tests {
         );
         assert_eq!(share.who[1], person("Finch"));
 
-        share.names = vec!["Robin Chen".into(), "Robin Diaz".into()];
-        assert!(share.learn_who(&[agent("robin")]));
-        assert!(share.who.contains(&agent("robin")), "one working here now");
-        assert!(share.learn_who(&[agent("mary")]));
-        assert!(!share.who.contains(&agent("robin")), "a person's name too");
+        // Two people of one first name have no handle of their own, so only the full names are known.
+        for (left, people) in [
+            ("robin", ["Robin Chen", "Robin Diaz"]),
+            ("iris", ["Íris Chen", "Íris Diaz"]),
+            ("Robin", ["Robin-Lee Chen", "Robin-Ann Diaz"]),
+        ] {
+            share.who = vec![agent(left), agent("wren")];
+            share.names = people.map(String::from).to_vec();
+            share.learn_who(&[agent(left)]);
+            assert!(share.who.contains(&agent(left)), "{left} works here now");
+            assert!(share.learn_who(&[agent("mary")]));
+            assert_eq!(share.who, [agent("wren"), agent("mary")], "{people:?}");
+        }
     }
 }
