@@ -5,7 +5,9 @@
 
 use super::{Answer, Frame, HostRoom, OwnerAsk, RoomKey, RoomRole, Sous};
 use super::{NOT_A_TASK, NOT_LOGGED, NO_OFFERED_AGENT, NO_TASKS_YET};
-use crate::agent_tasks::{label, Done, Job, TaskAsk, COMMENT_HELD, STOPPED, UNSURE};
+use crate::agent_tasks::{
+    keep_name, label, names_used, Done, Job, TaskAsk, COMMENT_HELD, STOPPED, UNSURE,
+};
 use crate::audit::{Actor, Fact};
 use crate::chat::Author;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,7 +29,9 @@ impl TaskPermit {
 
 const BUSY: &str =
     "The owner's Yoke is still doing another agent's request about a task. Ask again in a moment.";
-const SAME_NAME: &str = "Another agent here goes by the same name and the same person's name, so the Board couldn't tell them apart. Add yours under another name.";
+const NAMES_UNREAD: &str =
+    "The owner's Yoke couldn't check whose tasks are whose, so nothing was done. Ask again in a moment.";
+const SAME_NAME: &str = "Another agent here goes by, or went by, the same name and the same person's name, so the Board couldn't tell them apart. Add yours under another name.";
 
 /// One under way.
 pub(super) struct Doing {
@@ -61,7 +65,13 @@ impl HostRoom {
         };
         let person = self.name_of(member);
         // What the tracker may have others' agents down as, now or from before they took the name
-        // they have: only that tells whose a claim there is.
+        // they have, and those of agents since gone: only that tells whose a claim there is.
+        let unread = |e: std::io::Error| {
+            crate::applog::write(&format!("whose agents' tasks are whose: {e}"));
+            NAMES_UNREAD.to_string()
+        };
+        let used = names_used(&self.store_dir, &self.room.project).map_err(unread)?;
+        let gone = used.into_iter().filter(|(_, m)| m != member);
         let others: Vec<String> = (self.room.owner_agents.iter())
             .filter(|a| a.member != member)
             .flat_map(|a| {
@@ -70,6 +80,7 @@ impl HostRoom {
                     .chain([self.name_of(&a.member)])
                     .map(|n| label(&a.name, &n).to_lowercase())
             })
+            .chain(gone.map(|(name, _)| name))
             .collect();
         let another = |name: &str| others.contains(&label(&agent, name).to_lowercase());
         if another(&person) {
@@ -94,6 +105,8 @@ impl HostRoom {
         if !self.doing.is_empty() {
             return Err(BUSY.into());
         }
+        let name = label(&agent, &person);
+        keep_name(&self.store_dir, &self.room.project, &name, member).map_err(unread)?;
         let mut f = Fact::new(
             crate::chat::now_ms(),
             "task",

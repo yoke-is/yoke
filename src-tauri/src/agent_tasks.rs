@@ -12,9 +12,12 @@
 use crate::beads::{self, Bead, Write};
 use crate::bridge::{BridgeError, KitchenBridge};
 use crate::risk::{Autonomy, Level};
-use crate::store::Project;
+use crate::store::{read_json, write_json, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
 
 /// The tools a reserved agent has for this, besides looking a task up.
 pub const TOOLS: &[&str] = &[
@@ -263,6 +266,35 @@ impl Job {
 /// `agent` as the Board names it: whose it is beside it.
 pub fn label(agent: &str, person: &str) -> String {
     format!("{agent} ({}'s)", one_line(person))
+}
+
+/// Whose agent each name went under here, by member id, the names in small letters. Kept apart from
+/// the room: a task stays claimed under a name after its agent, its person or the sharing is gone.
+type Names = BTreeMap<String, String>;
+
+fn names_file(dir: &Path, project: &str) -> PathBuf {
+    dir.join("agent-task-names").join(format!("{project}.json"))
+}
+
+pub fn names_used(dir: &Path, project: &str) -> io::Result<Names> {
+    Ok(read_json(&names_file(dir, project))?.unwrap_or_default())
+}
+
+/// Keep that `name` is `member`'s agent's, before the tracker first has it.
+pub fn keep_name(dir: &Path, project: &str, name: &str, member: &str) -> io::Result<()> {
+    let mut names = names_used(dir, project)?;
+    let was = names.insert(name.to_lowercase(), member.into());
+    if was.as_deref() == Some(member) {
+        return Ok(());
+    }
+    write_json(&names_file(dir, project), &names)
+}
+
+pub fn forget_project(dir: &Path, project: &str) -> io::Result<()> {
+    match std::fs::remove_file(names_file(dir, project)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 fn one_line(name: &str) -> String {

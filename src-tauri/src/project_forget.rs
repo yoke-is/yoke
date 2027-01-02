@@ -57,6 +57,10 @@ pub fn forget_records(b: &KitchenBridge, id: &str) {
             crate::concierge_model::forget_project(store, id),
         ),
         (
+            "names their agents' tasks are under",
+            crate::agent_tasks::forget_project(dir, id).map_err(Into::into),
+        ),
+        (
             "links to other projects",
             crate::project_links::project_removed(dir).map_err(Into::into),
         ),

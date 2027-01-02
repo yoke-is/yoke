@@ -276,7 +276,7 @@ fn two_peoples_agents_that_would_read_the_same_are_told_apart_first() {
     two.relay.0 = two.h.room.members.clone();
     let new = json!({"title": "Water"});
     let why = calls(&mut two, &sams(), "file_task", new.clone()).unwrap_err();
-    assert!(why.contains("goes by the same name"), "{why}");
+    assert!(why.contains("goes by, or went by, the same name"), "{why}");
     // They took another name; what their agent claimed before is still under this one.
     let them = two.h.room.members.iter_mut().find(|m| m.id == "m3");
     them.unwrap().name = "Alex".into();
@@ -284,7 +284,7 @@ fn two_peoples_agents_that_would_read_the_same_are_told_apart_first() {
     let earlier = vec!["Sam".to_string()];
     two.h.room.member_names.insert("m3".into(), earlier);
     let why = calls(&mut two, &sams(), "file_task", new.clone()).unwrap_err();
-    assert!(why.contains("goes by the same name"), "{why}");
+    assert!(why.contains("goes by, or went by, the same name"), "{why}");
     assert_eq!(asked(&two), 0);
     two.h.room.member_names.clear();
     let (old, theirs) = ("Samuel".to_string(), "Alex".to_string());
@@ -292,6 +292,95 @@ fn two_peoples_agents_that_would_read_the_same_are_told_apart_first() {
     *two.sous.does_task.borrow_mut() = Some(Box::new(|_| Ok(Done::default())));
     calls(&mut two, &sams(), "file_task", new).unwrap();
     assert_eq!(two.sous.task_jobs.borrow()[0].before, [old]);
+}
+
+/// A task stays claimed under "scout (Sam's)" after scout is gone. Kim, by now Sam too and with a
+/// scout of their own, can't let go of it; the Sam who claimed it can, once back.
+#[test]
+fn no_one_takes_the_name_a_task_is_claimed_under_once_its_agent_is_gone() {
+    type Leaves = fn(&mut Two);
+    let ways: [(&str, Leaves); 4] = [
+        ("withdrawn", |two| {
+            two.g.lock().unwrap().withdraw_offer("scout").unwrap();
+            two.trade();
+        }),
+        ("removed", |two| {
+            assert!(two.h.remove_owner_agent("m1", "scout"))
+        }),
+        ("no longer an Owner", |two| {
+            two.relay = people(Collaborator, Owner);
+            two.h.refresh(&two.relay).unwrap();
+        }),
+        ("sharing began again", |two| {
+            two.h.room.owner_agents.clear();
+            two.h.room.member_names.clear();
+        }),
+    ];
+    for (way, leaves) in ways {
+        let Some((mut two, r)) = with_tracker(&[]) else {
+            return;
+        };
+        let filed = calls(&mut two, &sams(), "file_task", json!({"title": "Water"})).unwrap();
+        let task = filed["task"].clone();
+        calls(&mut two, &sams(), "claim_task", claim(&task)).unwrap();
+        let (did, scout) = (asked(&two), two.h.room.owner_agents[0].clone());
+        leaves(&mut two);
+        assert!(two.h.room.owner_agents.is_empty(), "{way}");
+
+        let (sam, kim) = (two.relay.0[0].role, Owner);
+        two.relay = people(sam, kim);
+        two.relay.0[1].name = "Sam".into();
+        two.h.refresh(&two.relay).unwrap();
+        two.h.admit("m2", &two.sous, &two.relay).1.unwrap();
+        let mut theirs = scout.clone();
+        theirs.member = "m2".into();
+        two.h.room.owner_agents.push(theirs);
+        let release = OwnerAsk::AgentTask {
+            agent: "scout".into(),
+            what: TaskAsk::Release {
+                task: task.as_str().unwrap().into(),
+            },
+        };
+        let id = two.g.lock().unwrap().ask(release).unwrap();
+        let out = two.g.lock().unwrap().outgoing(&HashSet::new());
+        let out = out.into_iter().map(|(_, f)| f).collect();
+        for f in relayed(out, "m2", &mut two.seq) {
+            let back = two.h.on_frame(f, &two.sous, &two.relay);
+            two.deliver(back);
+        }
+        let said = two.g.lock().unwrap().answer(&id).expect("an answer");
+        let why = said.map(drop).unwrap_err();
+        assert!(why.contains("went by, the same name"), "{way}: {why}");
+        assert_eq!(asked(&two), did, "{way}");
+        assert_eq!(r.all()[0].assignee.as_deref(), Some("scout (Sam's)"));
+
+        if way == "sharing began again" {
+            two.h.room.owner_agents = vec![scout];
+            two.relay = people(Owner, Collaborator);
+            two.h.refresh(&two.relay).unwrap();
+            calls(&mut two, &sams(), "release_task", claim(&task)).unwrap();
+            assert_eq!(r.all()[0].status, "open");
+        }
+    }
+}
+
+/// With that record unreadable or unwritable, no one's claim is guessed at.
+#[test]
+fn nothing_is_done_while_whose_tasks_are_whose_is_unknown() {
+    let mut two = Two::new();
+    let new = json!({"title": "Water"});
+    let names = two.d.path().join("host/agent-task-names");
+    std::fs::write(&names, "a file where the folder goes").unwrap();
+    let why = calls(&mut two, &sams(), "file_task", new.clone()).unwrap_err();
+    assert!(why.contains("whose tasks are whose"), "{why}");
+    std::fs::remove_file(&names).unwrap();
+    *two.sous.does_task.borrow_mut() = Some(Box::new(|_| Ok(Done::default())));
+    calls(&mut two, &sams(), "file_task", new.clone()).unwrap();
+    let kept = std::fs::read_dir(&names).unwrap().next().unwrap().unwrap();
+    std::fs::write(kept.path(), "{").unwrap();
+    let why = calls(&mut two, &sams(), "file_task", new).unwrap_err();
+    assert!(why.contains("whose tasks are whose"), "{why}");
+    assert_eq!(asked(&two), 1);
 }
 
 /// What decides whose tasks a comment may go on is the host's own record.
