@@ -4,11 +4,11 @@ import { beforeEach, expect, it, vi } from "vitest";
 const site = { id: "site", name: "Site" }, plans = { id: "plans", name: "Plans" };
 const call = vi.hoisted(() => vi.fn());
 vi.mock("../app", () => ({ call, state: { role: "host", projects: [{ id: "site", name: "Site" }], selected: "site" }, render: () => {}, setMode: () => {} }));
-const guest = vi.hoisted(() => ({ is: false }));
-vi.mock("../role", () => ({ isGuestIn: () => guest.is }));
+const guest = vi.hoisted(() => ({ is: false, room: null as null | { connected: boolean; host_online: boolean; server?: object } }));
+vi.mock("../role", () => ({ isGuestIn: () => guest.is, admittedOwner: () => guest.room, callOwner: (s: string) => (guest.is ? s.replace(/[Tt]he owner/, "Marlow") : s) }));
 
-import { openLinkDialog, plusMenu, type LinksView, type ProjectLink } from "./projectLinks";
-import { sharingSection } from "../sharingSettings";
+import { answeredOn, openLinkDialog, plusMenu, type LinksView, type ProjectLink } from "./projectLinks";
+import { sharingDrawn, sharingSection } from "../sharingSettings";
 
 const link = (over: Partial<ProjectLink> = {}): ProjectLink => ({ id: "lnk_1", way: "reads", project: "plans", name: "Plans", by_name: "Sam", at: 1, paused: null, may_remove: true, ...over });
 const view = (over = {}): LinksView => ({ on: true, share_data: "admins", may_set: true, links: [], offers: [{ project: "plans", name: "Plans" }], left_out: null, ...over });
@@ -18,7 +18,9 @@ const flush = () => new Promise((r) => setTimeout(r));
 
 beforeEach(() => {
   call.mockReset();
-  guest.is = false;
+  vi.useRealTimers();
+  [guest.is, guest.room] = [false, null];
+  answeredOn.clear();
   document.body.innerHTML = '<div class="vc-box"><button id="attach"></button></div>';
 });
 const plus = () => plusMenu($("#attach")!);
@@ -158,9 +160,95 @@ it.each([["saved", "none", undefined], ["refused", "admins", "Sharing settings f
   expect([el.querySelector("select")!.value, document.activeElement, $(".toast")?.textContent]).toEqual([inForce, el.querySelector("select"), notice]);
 });
 
-it("asks nothing about a project shared with this Mac", () => {
-  guest.is = true;
+it.each([["anyone but an Admin", null], ["an Admin of one on the server", { connected: true, host_online: true, server: {} }]])("asks nothing about a joined project for %s", (_, room) => {
+  [guest.is, guest.room] = [true, room];
   plus()(site as never);
   expect(sharingSection(call as never)).toBeNull();
   expect(call).not.toHaveBeenCalled();
+});
+
+const admin = (host_online = true) => { guest.is = true; guest.room = { connected: true, host_online }; };
+const status = (el: HTMLElement) => el.querySelector("[role=status]")!.textContent;
+const SLOW = { kind: "failed", message: "The owner's Yoke didn't answer. It has to be open and online for this; try again." };
+const OLD = { kind: "failed", message: "The owner's Yoke needs an update before an Admin can do this." };
+
+it("gives an Admin of a joined project the + and the links, and says why two are paused", async () => {
+  admin();
+  const el = await settings(async () => view({ may_set: false, links: [link({ paused: "offline" }), link({ way: "read_by", paused: "elsewhere" })] }));
+  plus()(site as never);
+  await flush();
+  expect([!!$(".plus-button"), el.querySelector("select"), el.querySelectorAll("li button").length]).toEqual([true, null, 2]);
+  expect([...el.querySelectorAll("li .help")].map((x) => x.textContent)).toEqual(["Linked by Sam. Paused: Yoke can't confirm right now that whoever made this link is still an Admin of Plans.", "Linked by Sam. Paused: one of these projects hasn't finished moving to a server."]);
+});
+
+it("takes the + away while the Owner's Yoke is offline, and asks one that didn't answer again after a while", async () => {
+  admin();
+  call.mockResolvedValue(view());
+  const show = plus(), draw = async () => { show(site as never); await flush(); return [!!$(".plus-button"), call.mock.calls.length]; };
+  expect(await draw()).toEqual([true, 1]);
+  admin(false);
+  $(".plus-button")!.focus();
+  expect([await draw(), document.activeElement!.id]).toEqual([[false, 1], "attach"]);
+  admin();
+  call.mockRejectedValue(SLOW);
+  expect([await draw(), await draw()]).toEqual([[false, 2], [false, 2]]);
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 31_000 });
+  call.mockRejectedValue(OLD);
+  expect(await draw()).toEqual([false, 3]);
+  vi.setSystemTime(Date.now() + 31_000);
+  expect(await draw()).toEqual([false, 3]);
+});
+
+it("shows no old links while the Owner's Yoke is asked again or doesn't answer", async () => {
+  admin();
+  const el = await settings(async () => view({ may_set: false, links: [link()] }));
+  let fail = (_: unknown) => {};
+  call.mockImplementation(() => new Promise((_, no) => (fail = no)));
+  admin(false);
+  sharingDrawn();
+  expect([el.querySelector("li"), status(el)]).toEqual([null, "Asking Marlow's Yoke…"]);
+  fail(SLOW);
+  await flush();
+  expect(status(el)).toMatch(/^Marlow's Yoke didn't answer/);
+  call.mockResolvedValue(view({ may_set: false, links: [link()] }));
+  el.querySelector("button")!.click();
+  await flush();
+  // A Remove nobody answered: whether the link is still there isn't known, and nothing waits again.
+  call.mockClear();
+  call.mockRejectedValue(SLOW);
+  el.querySelector<HTMLButtonElement>("li button")!.click();
+  await flush();
+  expect([el.querySelector("li"), el.querySelector("button")!.textContent, call.mock.calls.length]).toEqual([null, "Check again", 1]);
+  expect(status(el)).toMatch(/^Marlow's Yoke didn't answer/);
+  guest.room = null;
+  sharingDrawn();
+  expect(el.hidden).toBe(true);
+});
+
+it.each(["Remove", "read"].flatMap((ask) => ["role lost", "asked again"].flatMap((since) => ["answered", "refused"].map((end) => [ask, since, end]))))("draws nothing of a %s overtaken by something newer: %s, then %s", async (ask, since, end) => {
+  admin();
+  const el = await settings(async () => view({ links: [link()] }));
+  let answer = () => {};
+  call.mockImplementation(() => new Promise((yes, no) => (answer = () => (end === "answered" ? yes(view({ links: [link()] })) : no({ kind: "failed", message: "Late." })))));
+  if (ask === "Remove") el.querySelector<HTMLButtonElement>("li button")!.click();
+  else { admin(false); sharingDrawn(); }
+  call.mockRejectedValue(SLOW);
+  if (since === "role lost") guest.room = null;
+  else admin(ask === "read");
+  sharingDrawn();
+  await flush();
+  answer();
+  await flush();
+  const lost = since === "role lost";
+  expect([el.hidden, el.querySelector("li"), el.querySelector("button")?.textContent, status(el)!.split(".")[0]]).toEqual([lost, null, lost ? undefined : "Check again", lost ? "" : "Marlow's Yoke didn't answer"]);
+  // The person pressed Remove, so they hear that it failed.
+  expect($(".toast")?.textContent).toBe(ask === "Remove" && end === "refused" ? "Sharing settings for Site: Late." : undefined);
+});
+
+it("says once that the Owner's Yoke is too old", async () => {
+  admin();
+  const old = async () => { throw OLD; };
+  const first = await settings(old);
+  expect([first.hidden, status(first), first.querySelector("button")]).toEqual([false, "Marlow's Yoke needs an update before an Admin can do this.", null]);
+  expect((await settings(old)).hidden).toBe(true);
 });

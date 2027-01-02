@@ -89,7 +89,6 @@ async function run(engine, name) {
     await page.goto(`${app}/oauth/callback?code=code&state=catch-up`);
     await page.locator('.app-bar').waitFor();
     await page.goto(`${app}/join/${room}#k=${key.toString('base64url')}&i=catch-up&r=viewer&relay=${relay}`);
-    await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     const took = {};
     const shows = async (what, locator) => {
       await locator.waitFor({ timeout: Number(process.env.WAIT_MS ?? 60_000) });
@@ -103,7 +102,8 @@ async function run(engine, name) {
     ]);
     await page.screenshot({ path: `${out}/${name}.png` });
     console.log(`${name}: ${MESSAGES} messages; ${Object.entries(took).map(([what, ms]) => `${what} after ${ms} ms`).join(', ')}`);
-    assert.deepEqual({ unexpected, errors }, { unexpected: [], errors: [] });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(unexpected, []);
     for (const [what, ms] of Object.entries(took)) assert.ok(ms <= LIMIT_MS, `${name}: ${what} took ${ms} ms, over ${LIMIT_MS}`);
   } finally { await browser.close(); }
 }

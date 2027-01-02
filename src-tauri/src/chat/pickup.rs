@@ -5,6 +5,7 @@
 //! session's inbox.
 
 use super::*;
+use crate::preamble::MAYBE_SENT;
 use std::collections::BTreeMap;
 use std::sync::TryLockError;
 
@@ -616,7 +617,8 @@ impl Threads {
     /// [`crate::waiting`]: forgets a message that joined a person's queued one once it is answered
     /// or cancelled, and sends it again as a ticket of its own once the ticket it joined is over
     /// without an answer to it, so a turn cut short or a restart never loses it. Nothing goes
-    /// while everything is stopped: kept messages stay kept until Resume.
+    /// while everything is stopped: kept messages stay kept until Resume, also one a Stop cut off on
+    /// its way, which then says it may be a second copy.
     pub(crate) fn settle_waiting(
         &self,
         bridge: &KitchenBridge,
@@ -828,7 +830,7 @@ impl Threads {
                         note(e, &format!("not sent again, that couldn't be kept: {err}"));
                         continue;
                     }
-                    let back = || {
+                    let back = |e: &waiting::Entry| {
                         if let Err(err) = waiting::keep(dir, e.clone()) {
                             note(e, &format!("not sent again, and not kept to be: {err}"));
                         }
@@ -839,7 +841,7 @@ impl Threads {
                         recorded(self.restore(thread, &e.id, attempt, state, ticket));
                     };
                     if !line(Delivered::Sending, None) {
-                        back();
+                        back(e);
                         continue;
                     }
                     let mut may_have_gone = true;
@@ -850,7 +852,7 @@ impl Threads {
                             &format!("not sent again, its file couldn't be removed: {err}"),
                         );
                         restore();
-                        back();
+                        back(e);
                         continue;
                     }
                     let replacement = crate::limit_move::replacement(
@@ -868,7 +870,7 @@ impl Threads {
                         Err(err @ (BridgeError::NotDelivered(_) | BridgeError::Unreachable(_))) => {
                             note(e, &format!("not sent again yet: {err}"));
                             restore();
-                            back();
+                            back(e);
                             // A move under way names its replacement well before this. The next
                             // look finds the note and stops trying.
                             if crate::bridge::unknown_cook(&err) {
@@ -884,6 +886,21 @@ impl Threads {
                                     }
                                 }
                             }
+                            continue;
+                        }
+                        // Cut off by a Stop, it may have arrived. The ticket it joined can count
+                        // as delivered, so Yoke's own retry could be only a reminder of words its
+                        // agent never got: it stays kept, to go again whole.
+                        Err(BridgeError::Unconfirmed(err))
+                            if crate::remote_recovery::running(bridge).is_err() =>
+                        {
+                            note(e, &format!("cut off by Stop, to be sent again: {err}"));
+                            restore();
+                            let mut again = e.clone();
+                            if !again.body.starts_with(MAYBE_SENT) {
+                                again.body = format!("{MAYBE_SENT}\n\n{}", e.body);
+                            }
+                            back(&again);
                             continue;
                         }
                         // It may have been queued, so it isn't sent a second time. One the swarm
