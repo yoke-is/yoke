@@ -103,6 +103,8 @@ export function merge(view: readonly El[], remote: readonly El[]): { elements: E
 const warned = new Set<string>();
 
 const LOCAL = "local";
+/** This window's edits that waited, now written. */
+const HELD = "held";
 const REMOTE = "remote";
 const SEED = "seed";
 /** The file changed outside Yoke and was taken in: it is the file, so nothing is written back. */
@@ -179,8 +181,22 @@ export class SharedCanvas {
     return [...this.elements.values()].some((e) => !e?.isDeleted && this.unshared.has(e?.fileId as string));
   }
 
-  /** This window's edit: an element goes in only if it beats what the document holds. */
+  /** Set by the room, which then calls `write` within BATCH_MS. */
+  later?: () => void;
+  /** Elements this window's editor changed since the last `write`. */
+  private readonly waiting = new Map<string, El>();
+
+  /** This window's edit: an element goes in only if it beats what the document holds. In a room it
+   *  waits for `write`, since the document keeps a record of every state written to it. */
   edit(elements: readonly El[], files: Files, origin: string = LOCAL) {
+    if (this.later && origin === LOCAL) {
+      for (const e of elements) {
+        const held = this.elements.get(e.id);
+        if (!held || wins(e, held)) this.waiting.set(e.id, e);
+      }
+      if (this.waiting.size) this.later();
+      elements = [];
+    }
     this.doc.transact(() => {
       for (const e of elements) {
         const cur = this.elements.get(e.id);
@@ -189,6 +205,13 @@ export class SharedCanvas {
       }
       this.addFiles(files, origin !== SEED);
     }, origin);
+  }
+
+  /** Take in the latest state of what waits; what someone else has since beaten is left out. */
+  write() {
+    const held = [...this.waiting.values()];
+    this.waiting.clear();
+    if (held.length) this.edit(held, {}, HELD);
   }
 
   /** The host's first read of the file. */
@@ -223,6 +246,7 @@ export class SharedCanvas {
 
   /** What the document holds that an editor can draw: anything malformed is left out. */
   scene(): { elements: El[]; files: Files } {
+    this.write();
     const elements = [...this.elements.entries()].filter(([k, e]) => isElement(e, k)).map(([, e]) => e);
     const files = Object.fromEntries([...this.unshared, ...this.files.entries()].filter(([k, f]) => !!f && typeof f === "object" && f.id === k));
     return { elements, files };
@@ -489,6 +513,7 @@ export class CanvasRoom {
       entry.ready.catch(() => this.docs.delete(doc));
     } else this.sync(doc, canvas);
     canvas.doc.on("update", (u: Uint8Array, origin: unknown) => this.changed(doc, entry, u, origin));
+    canvas.later = () => void (entry.timer ??= setTimeout(() => this.flush(doc, entry), BATCH_MS));
     return entry.ready;
   }
 
@@ -496,6 +521,8 @@ export class CanvasRoom {
   show(doc: string, on: boolean) {
     const e = this.docs.get(doc);
     if (!e) return;
+    // Before the room takes over saving: the tab has saved what waits.
+    e.canvas.write();
     e.shown = Math.max(0, e.shown + (on ? 1 : -1));
     // The tab saved it its own way: the next check takes the file as it finds it.
     if (!e.shown) e.known = undefined;
@@ -719,6 +746,7 @@ export class CanvasRoom {
    *  and any batch already on its way. Throws while a guest can't reach the host. */
   async flushNow(doc: string): Promise<void> {
     const e = this.docs.get(doc);
+    e?.canvas.write();
     if (!e) return;
     if (this.role === "guest" && !this.hostOnline && e.pending.length) throw { kind: "unsent", message: "Yoke can't reach the owner right now, so they don't have your latest drawing yet" };
     clearTimeout(e.timer);
@@ -728,6 +756,7 @@ export class CanvasRoom {
   }
 
   private flush(doc: string, e: Entry): Promise<void> | undefined {
+    e.canvas.write();
     e.timer = undefined;
     if (!e.pending.length || (this.role === "guest" && !this.hostOnline)) return;
     const update = Y.mergeUpdates(e.pending);

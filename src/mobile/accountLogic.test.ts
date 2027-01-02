@@ -10,6 +10,10 @@ describe("what Settings says about signing in", () => {
 
   it("offers Sign up or log in while signed out, and says what is happening while the sheet is up", () => {
     expect(accountView({ kind: "signed_out" }, null).action).toEqual({ label: "Sign up or log in", does: "sign_in", busy: false });
+    expect(accountView({ kind: "signed_out" }, null).lines).toEqual([
+      "Log in with the same Yoke account as your Mac, so this phone can connect to it.",
+      "Your Mac shows that account's email address in its Settings, under Your phone.",
+    ]);
     const busy = accountView({ kind: "signed_out" }, "sign_in");
     expect(busy.lines).toEqual(["Finish signing in on the page that opened."]);
     expect(busy.action).toEqual({ label: "Signing in…", does: "sign_in", busy: true });

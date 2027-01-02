@@ -5,6 +5,7 @@ import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { isRemote, plainSentence, validateNewProject } from "../logic";
 import { needsAgentTools, type Step } from "../setup";
+import { askedFolder } from "../askedFolder";
 
 /** The Add project form; `without` starts it on a project without agents. */
 export function addForm(without = false): HTMLElement {
@@ -30,6 +31,14 @@ export function addForm(without = false): HTMLElement {
     cant = alone.checked = alone.disabled = true;
     say();
   }, () => { /* Unknown: the choice stays, and Rust checks again. */ });
+  // Said before macOS's own prompt, which comes when Yoke or an agent first uses the folder.
+  const macAsks = h("p", { class: "muted add-mac-asks", role: "status" });
+  const showMacAsks = () => {
+    const asked = isRemote(host.value) ? null : askedFolder(folder.value);
+    macAsks.textContent = asked ? `This folder is in ${asked}, so macOS may ask to let Yoke or its agents use your ${asked} folder. They need it to work on this project.` : "";
+  };
+  folder.addEventListener("input", showMacAsks);
+  host.addEventListener("input", showMacAsks);
   const errors = h("ul", { class: "errors" });
   const submit = h("button", { type: "submit", class: "btn primary" }, "Add project");
   const cancel = button("Cancel", () => setMode({ kind: "view" }), "btn");
@@ -50,6 +59,7 @@ export function addForm(without = false): HTMLElement {
       const dir = await open({ directory: true, multiple: false });
       if (typeof dir === "string") {
         folder.value = dir;
+        showMacAsks();
         if (!name.value) name.value = dir.split("/").filter(Boolean).pop() ?? "";
       }
     }),
@@ -70,6 +80,7 @@ export function addForm(without = false): HTMLElement {
     { class: "add-existing", hidden: "" },
     h("label", {}, "Mac", host),
     h("label", {}, "Folder", h("span", { class: "row" }, folder, pick)),
+    macAsks,
   );
   const useExisting = button("Use an existing folder or another Mac…", () => {
     existing.hidden = false;

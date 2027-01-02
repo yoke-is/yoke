@@ -12,7 +12,7 @@ vi.mock("./adapter", () => ({
     }),
   }),
 }));
-import { CanvasRoom, CHANGE_TOO_BIG, TOO_BIG, type El, type Incoming, type Part } from "./canvasSync";
+import { CanvasRoom, TOO_BIG, type El, type Incoming, type Part } from "./canvasSync";
 import { guestPanel, guestTake, guestViewer, hostClosed, hostPanel } from "./live";
 
 /** Let the pictures asked for through, once one is: the file is hashed first, which on a busy Mac can take over a second. */
@@ -949,17 +949,17 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     expect([h.scenes.length, h.refused.length]).toEqual([1, 1]);
   });
 
-  it("when a batch of quick edits was too big to share, though the drawing isn't", async () => {
+  it("when every step of a quick drag together would be too big to share, as only the last goes", async () => {
     const h = await setup();
     const m1 = h.join("m1");
     const canvas = await m1.room.open("yoke-1/c1");
     await h.run(500);
-    // A drag: each step is a whole new version of the shape, and all go in one batch.
+    // A drag: each step is a whole new version of the shape.
     const text = "t".repeat(900_000);
     for (let version = 1; version <= 10; version++) canvas.edit([box("y", { version, x: version, text })], {});
     // As the panel does at a press of Send.
     await m1.room.flushNow("yoke-1/c1");
-    expect(m1.problems).toEqual([CHANGE_TOO_BIG]);
+    expect(m1.problems).toEqual([]);
     await h.send();
     await h.run(2_000);
     await h.answered(1);

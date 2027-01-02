@@ -7,6 +7,9 @@ export const WEB_MESSAGE_ID = "s-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
  *  base-32 characters, with `s-` in front when it was read from the server. */
 export const MESSAGE_ID = `(?:${WEB_MESSAGE_ID}|(?:s-)?[0-7][0-9A-HJKMNP-TV-Z]{25})`;
 
+/** A citation of a chat message in text, as a pattern whose group is the message's id. */
+export const MESSAGE_CITATION = `(?<![\\w./:-])(?:Yoke msg |msg-)(${MESSAGE_ID})(?![\\w-])`;
+
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 /** A new chat message id, a ULID as the core makes one: the time in ms as 10 characters, then

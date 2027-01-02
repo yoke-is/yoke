@@ -8,6 +8,7 @@
 use std::io;
 
 use super::files::Place;
+use super::follow_up::{Ahead, Told, MOVE_AFTER};
 use super::record::{
     Choice, Decision, DecisionState, Handoff, Leftover, Record, Reply, State, Target, Tell,
     Waiting, Why, GIVEN_ON,
@@ -53,6 +54,18 @@ pub enum Turn {
     Running,
     /// Known to be over.
     Over,
+    Unknown,
+}
+
+/// How the ticket that asks the lead to answer from the findings stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeadTicket {
+    Queued,
+    /// The lead is on it now.
+    Running,
+    /// The lead got it. Nothing shows whether it is still on it.
+    Taken,
+    /// It can't be read, or never reached the lead.
     Unknown,
 }
 
@@ -107,11 +120,38 @@ pub trait Hands {
     /// Tell an agent to stop, naming the message and attempt. Asked again only after
     /// `NotDelivered`, which is also the answer while everything is stopped.
     fn tell_to_stop(&mut self, to: &str, id: &str, n: u32) -> Sent;
-    /// Type the take command into the lead's session. It isn't asked how that went: only the
-    /// file in `taken` says.
-    fn type_take(&mut self, to: &str, id: &str, n: u32);
+    /// Type the take command into the lead's session. Whether the lead has the message, only the
+    /// file in `taken` says: the answer here is for the line a person reads.
+    fn type_take(&mut self, to: &str, id: &str, n: u32) -> Told;
     /// The lead isn't blocked or at a question.
     fn lead_can_be_steered(&mut self) -> bool;
+
+    // What following up asks (`Record::follow_up`).
+
+    /// Everything is stopped.
+    fn is_stopped(&mut self) -> bool;
+    /// The agent that has what went to `to`: a move off a usage limit can have given it to another.
+    fn has_it(&mut self, to: &str) -> String;
+    /// What a person calls `agent`.
+    fn name(&mut self, agent: &str) -> String;
+    /// A researcher that isn't in `not`, with nothing in hand or waiting.
+    fn free_researcher(&mut self, not: &[String]) -> Option<Target>;
+    /// What keeps `agent` from a message in its queue.
+    fn ahead(&mut self, agent: &str) -> Ahead;
+    /// The agent the message's agent passed it on to by itself, by name. Unlike `given_on`, one on
+    /// its way out may be missed: the next look sees it.
+    fn passed_to(&mut self) -> io::Result<Option<String>>;
+    /// How the ticket that asked the lead to answer from the findings stands.
+    fn lead_ticket(&mut self, record: &Record) -> LeadTicket;
+    /// Put the findings the lead was asked to answer from ahead of its other tickets. Fine to
+    /// repeat. True once they are known to be there.
+    fn move_up(&mut self, record: &Record) -> bool;
+    /// Tell the lead that another agent hasn't taken it, and that it is still that agent's.
+    fn tell_lead(&mut self, record: &Record) -> Told;
+    /// Ask the agent that has it for a line on how it stands.
+    fn ask_update(&mut self, record: &Record) -> Told;
+    /// The last note the attempt's agent wrote on its way to the answer, and when.
+    fn latest_note(&mut self, record: &Record) -> Option<(u64, String)>;
 }
 
 /// A session's first line, read and checked.
@@ -161,6 +201,7 @@ impl Record {
             asked_again_at: 0,
             asked_at: None,
             leftovers: Vec::new(),
+            follow: None,
         }
     }
 
@@ -366,11 +407,9 @@ impl Record {
         if !self.publish(session, h)? {
             return Ok(());
         }
-        // Before `can_show`, so nothing is judged by a mark that then goes.
-        let text = crate::reply_review::without_attention_markers(text);
-        if !super::said::can_show(&text) {
+        let Some(text) = super::said::shown(text) else {
             return self.winner_failed(h);
-        }
+        };
         // The model wrote about the target it chose; if another has it by now, say who.
         let moved = self.handoff.as_ref().filter(|a| a.n > 1);
         self.reply.written = moved.is_none();
@@ -643,12 +682,13 @@ impl Record {
             n,
             state: State::Saved,
             at: Some(now),
+            sent_at: None,
             slot: to.researcher.then(crate::store::new_id),
             to,
             ticket: None,
-            sent_at: None,
             reminded: None,
             steered: false,
+            steer_sent: false,
             taken_at: None,
             next: None,
             lead_asked: None,
@@ -737,7 +777,12 @@ impl Record {
             a.steered = true;
         }
         h.save(self)?;
-        h.type_take(&to.name, &self.id, n);
+        if h.type_take(&to.name, &self.id, n) == Told::Yes {
+            if let Some(a) = self.handoff.as_mut() {
+                a.steer_sent = true;
+            }
+            h.save(self)?;
+        }
         Ok(())
     }
 
@@ -973,7 +1018,6 @@ impl Record {
             Sent::Ticket(id) => {
                 if let Some(a) = self.handoff.as_mut() {
                     a.ticket = Some(id);
-                    a.sent_at = Some(h.now());
                 }
                 State::Queued
             }
@@ -981,6 +1025,9 @@ impl Record {
             Sent::Refused => State::Refused,
             Sent::Unknown => State::Unconfirmed,
         };
+        if let Some(a) = self.handoff.as_mut().filter(|_| state != State::Saved) {
+            a.sent_at = Some(h.now());
+        }
         self.to(state, h)
     }
 
@@ -1089,7 +1136,24 @@ impl Record {
             Outcome::Nothing if self.last_turn && turn == Turn::Over => {
                 self.end(Why::Unanswered, h)
             }
-            Outcome::Nothing => Ok(()),
+            Outcome::Nothing => {
+                // Only a note shows that it started, and so that it may have stopped.
+                let Some((posted, _)) = h.latest_note(self).filter(|_| !self.last_turn) else {
+                    return Ok(());
+                };
+                // A person who asked again had it reminded, and that takes a moment to start.
+                let asked = self.asked_at.unwrap_or(0);
+                let quiet = match turn {
+                    Turn::Running => false,
+                    Turn::Unknown => h.now() >= posted.max(asked).saturating_add(TAKEN_QUIET),
+                    Turn::Over => h.now() >= asked.saturating_add(MOVE_AFTER),
+                };
+                if quiet != self.attention {
+                    self.attention = quiet;
+                    h.save(self)?;
+                }
+                Ok(())
+            }
         }
     }
 
@@ -1102,13 +1166,15 @@ impl Record {
             Outcome::Nothing => {}
         }
         if turn != Turn::Over {
-            let since = a.taken_at.unwrap_or(0);
+            // A note on its way to the answer shows it was on it then.
+            let posted = h.latest_note(self).map(|(at, _)| at);
+            let since = a.taken_at.max(posted).unwrap_or(0);
             let quiet = turn == Turn::Unknown && h.now() >= since.saturating_add(TAKEN_QUIET);
             if quiet && !self.last_turn && !self.attention {
                 self.attention = true;
                 return h.save(self);
             }
-            if turn == Turn::Running && self.attention {
+            if !quiet && self.attention {
                 self.attention = false;
                 return h.save(self);
             }
