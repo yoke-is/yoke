@@ -58,10 +58,13 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
   const items = h("div", { class: "items", role: "menu", "aria-label": "More" }, item("grok"), item("codex"));
   const menu = h("details", { class: "msg-menu" }, summary, items) as HTMLDetailsElement;
   pressKeepsFocus(items);
-  // A long thread has one menu per message; the rest of its markup is built on opening.
-  menu.addEventListener("toggle", () => {
+  // Each opening starts over, here and not in the late "toggle", which can come after Move to channel was pressed.
+  summary.addEventListener("click", () => {
     menu.querySelector(".move-channels")?.remove();
     items.classList.remove("choosing");
+  });
+  // A long thread has one menu per message; the rest of its markup is built on opening.
+  menu.addEventListener("toggle", () => {
     if (!menu.open) return;
     if (!items.querySelector(".draft-label")) {
       items.prepend(h("p", { class: "draft-label", role: "none" }, "Draft in…"));
