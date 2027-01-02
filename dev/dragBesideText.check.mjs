@@ -69,9 +69,16 @@ async function check(name, engine) {
       assert.equal(await boxes.count(), 0, `${name}: Escape takes the box away`);
     };
     // To the right of a message's picture there are no words: the drag back over it takes a picture of it.
-    const image = page.locator('.thread .msg[data-msg] .message-image:not(.loading) img');
-    await image.scrollIntoViewIfNeeded();
-    const pic = await image.boundingBox();
+    // Found, scrolled to and measured in one step, as a redraw replaces it, until it holds still.
+    const pic = await (await page.waitForFunction(() => {
+      const img = document.querySelector('.thread .msg[data-msg] .message-image:not(.loading) img');
+      if (!img?.naturalWidth) return null;
+      img.scrollIntoView({ block: 'nearest' });
+      const { x, y, width, height } = img.getBoundingClientRect();
+      const at = JSON.stringify({ x, y, width, height }), still = window.pictureAt === at;
+      window.pictureAt = at;
+      return still && { x, y, width, height };
+    }, null, { polling: 200 })).jsonValue();
     const text = [...from];
     from.splice(0, 2, pic.x + pic.width + 60, pic.y + pic.height - 20);
     await drag([pic.x - 10, pic.y + 10], async () => {
@@ -83,7 +90,7 @@ async function check(name, engine) {
     await page.keyboard.press('Escape');
     await page.getByRole('dialog', { name: 'Selection' }).waitFor({ state: 'detached' });
     from.splice(0, 2, ...text);
-    await page.locator('.thread .msg[data-msg] p', { hasText: words }).scrollIntoViewIfNeeded();
+    await page.evaluate((words) => [...document.querySelectorAll('.thread .msg[data-msg] p')].find((p) => p.textContent === words).scrollIntoView({ block: 'nearest' }), words);
     // With ⌥ the space beside the words draws the box.
     await drag([line.left + 2, line.y + 40], () => boxed('an Option-drag beside the words'), ['Alt']);
     // Empty chrome: a spot of the sidebar with nothing in it.
