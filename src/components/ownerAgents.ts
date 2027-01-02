@@ -5,7 +5,7 @@
 import { call, render, showNotice, state } from "../app";
 import { kindOf } from "../agentLogic";
 import { controlContext, withContext } from "../context";
-import { button, focusKeyed, h } from "../dom";
+import { button, focusKeyed, h, pressOnce } from "../dom";
 import type { Project } from "../logic";
 import { offerActions, offerLine, ownerAgentCounts, ownerAgentGroups, ownerAgentLine, removeOwnerAgentQuestion, sortedOffers, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
 import { avatar } from "../photos";
@@ -176,13 +176,13 @@ function offerRow(p: Project, o: OwnerOffer): HTMLElement {
   const add = acts.add ? act("add", "Add", "owner-offer-add", `Add ${o.name}, your agent, to ${p.name} from this Mac`) : null;
   const withdraw = acts.withdraw ? act("withdraw", "Withdraw", "danger owner-offer-withdraw", `Withdraw ${o.name}, your agent, from ${p.name}`) : null;
   const again = acts.offerAgain ? act("offer", "Offer again", "owner-offer-again", `Offer ${o.name}, your agent, to ${p.name} again`) : null;
-  const li = h(
+  const li = pressOnce(h(
     "li",
     { class: `owner-agent owner-offer ${o.state}` },
     h("span", { class: "owner-agent-who" }, kind ? kindIcon(kind) : null, h("span", { class: "name" }, o.name), h("span", { class: "owner-offer-actions" }, add, withdraw, again)),
     h("span", { class: "note" }, callOwner(offerLine(o), p.id)),
     said ? h("span", { class: `note owner-offer-said${said.failed ? " error" : ""}` }, said.text) : null,
-  );
+  ));
   if (add || withdraw || again) return li;
   // With no button while a Withdraw waits, the row holds the focus, then hands it to Offer again, or
   // to Withdraw if that was refused.

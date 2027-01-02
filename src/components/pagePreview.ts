@@ -1,6 +1,6 @@
 import { callOwner } from "../role";
 import { messagePill } from "./messageReference";
-import { button, focusKeyed, h } from "../dom";
+import { button, focusKeyed, h, pressOnce } from "../dom";
 import { hostOnlyPage, type PageMedia } from "../pageMediaLogic";
 import { onStop, connectionPauseReason } from "../stopSignal";
 import "./pagePreview.css";
@@ -43,11 +43,6 @@ const surfaces = (key: string) => [...document.querySelectorAll<HTMLElement>(".p
 /** The button in `tools` that does what `held` does: a card and its live page have the same ones. */
 const sameButton = (tools: HTMLElement, held: Element) =>
   [...tools.querySelectorAll<HTMLButtonElement>("button")].find(b=>!b.disabled&&b.textContent===held.textContent);
-/** A held Enter presses one of these buttons once, and never the one that focus moves on to. */
-const pressOnce = (tools: HTMLElement) => {
-  tools.addEventListener("keydown",e=>{if(e.key==="Enter"&&e.repeat)e.preventDefault();});
-  return tools;
-};
 const write = (element: HTMLElement, text: string) => { if(element.textContent!==text)element.textContent=text; };
 
 function deploymentButton(page: PageMedia, access: PageAccess, status: HTMLElement): HTMLButtonElement | null {
@@ -213,7 +208,7 @@ export function pagePreview(page:PageMedia,access:PageAccess):HTMLElement {
     source,
     h("div",{class:"page-tools"},...(browserGuest ? [external] : [load,still,reload,expand,external,deploy])),surface,status,
     page.capturedAt?h("small",{},`Reported capture ${page.capturedAt}${page.revision?` · ${page.revision}`:""}`):null);
-  pressOnce(card.querySelector(".page-tools")!);
+  pressOnce(card.querySelector<HTMLElement>(".page-tools")!);
   live.get(key)?.adopt(card);
   schedule();return card;
 }
