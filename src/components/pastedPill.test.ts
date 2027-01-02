@@ -57,6 +57,28 @@ describe("a sent message's pastes", () => {
     }
   });
 
+  it("act on the copy a redraw put under the open dialog", async () => {
+    const [{ markdown }, { h }] = await Promise.all([import("./markdownView"), import("../dom")]);
+    const draw = () => document.body.querySelector("main")!.replaceChildren(...markdown(MESSAGE, undefined, undefined, "p:m6"));
+    document.body.append(h("main"));
+    draw();
+    const second = () => document.querySelectorAll<HTMLElement>(".paste-sent")[1];
+    const press = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => (b.getAttribute("aria-label") ?? b.textContent) === name)!.click();
+    const leave = { Escape: () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })), Close: () => press("Close") };
+    for (const [how, go] of Object.entries(leave)) {
+      second().querySelector<HTMLButtonElement>(".paste-open")!.click();
+      draw();
+      go();
+      expect(document.querySelector('[role="dialog"]'), how).toBeNull();
+      expect(document.activeElement, how).toBe(second().querySelector(".paste-open"));
+    }
+    second().querySelector<HTMLButtonElement>(".paste-open")!.click();
+    draw();
+    press("Show as regular text");
+    expect(second().querySelector(".paste-plain")?.textContent).toBe("second paste");
+    expect(document.activeElement).toBe(second().querySelector(".paste-fold"));
+  });
+
   it("opened again from another pill, leaves one dialog and Escape free for the rest of the window", async () => {
     const { markdown } = await import("./markdownView");
     document.body.append(...markdown(MESSAGE, undefined, undefined, "p:m3"));

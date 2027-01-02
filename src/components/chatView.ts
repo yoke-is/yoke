@@ -1240,7 +1240,7 @@ export function threadMessages(p: Project, root: string): { top: Node[]; replies
   return {
     top: replies.length ? [...top, ...notes] : top,
     replies: rows.sort((a, b) => a.at - b.at).map((r) => r.node),
-    notes: [...(replies.length ? [] : notes), ...pendingTurns(p, mine), ...sendingTurns(p, mine)],
+    notes: [...(replies.length ? [] : notes), ...pendingTurns(p, mine), ...sendingTurns(p, mine).map((el) => ofPlace(el, `${p.id}|thread`))],
     sum: summarize(first, replies, (t) => isMine(t, viewer), p.id),
   };
 }
@@ -1338,6 +1338,13 @@ interface Kept { t: Turn; sends: unknown; made: Made; nodes: Node[]; after: Repl
  *  is open are repainted); any other turn is drawn, and keeps its old nodes when it comes out the same. */
 const kept = new Map<string, { world: string; events: ChatEvent[] | undefined; turns: Map<string, Kept> }>();
 
+/** Marks a message drawn for `place`, an open thread. The channel can show it too, so the buttons of its
+ *  page cards and pasted texts are told apart by place. */
+function ofPlace<T extends ParentNode>(message: T, place: string): T {
+  for (const b of message.querySelectorAll<HTMLElement>(":is(.page-preview, .paste-sent) [data-focus-key]")) b.dataset.focusKey = `${place} ${b.dataset.focusKey}`;
+  return message;
+}
+
 /** Draws the turns of one redraw of `place` (a project's channel or its open thread), keeping the
  *  nodes of each that comes out as it was. `done` keeps what was drawn for the next redraw. */
 function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Turn, group: TurnGroup) => Kept; done: () => void } {
@@ -1351,9 +1358,7 @@ function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Tu
   const now = new Map<string, Kept>();
   const make = (t: Turn, group: TurnGroup, after: Replay[]) => {
     const fresh = turn(p, t, known, after, group);
-    // The channel can show this message too: the buttons of its page cards and pasted texts are told apart by place.
-    if (place !== p.id) for (const b of fresh.querySelectorAll<HTMLElement>(":is(.page-preview, .paste-sent) [data-focus-key]")) b.dataset.focusKey = `${place} ${b.dataset.focusKey}`;
-    return fresh;
+    return place === p.id ? fresh : ofPlace(fresh, place);
   };
   return {
     draw(t, group) {
@@ -2229,7 +2234,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         "div",
         { class: "bubble" },
         imessageNote(t),
-        ...sentWords(p, body, roster, `${p.id}:${t.id}`, mine ? pictureTools(p.id, t.id, beside) : imageTools(p, t.id, drawing?.panel), sourceOfPart(t)),
+        // By the id it had while it was being sent, which its copies to several agents share.
+        ...sentWords(p, body, roster, `${p.id}:${t.group_id ?? t.id}`, mine ? pictureTools(p.id, t.id, beside) : imageTools(p, t.id, drawing?.panel), sourceOfPart(t)),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(
           files.files, p.id, hostFiles, t.id,

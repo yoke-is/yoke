@@ -2,7 +2,7 @@
 // Clicking it opens the whole text, with Show as regular text and Copy.
 import { read } from "../messageReads";
 import { ClipboardList, Copy, X } from "lucide";
-import { focusKeyed, h } from "../dom";
+import { focusAgain, focusKeyed, h, nowShown } from "../dom";
 import { lineCount, summarize } from "../pasteLogic";
 import { icon, iconButton } from "./icons";
 import { modal } from "./modal";
@@ -36,13 +36,15 @@ export function pastedPill(text: string, n: number, actions: PillActions): HTMLE
 /** Closes the paste dialog that is open, if one is. */
 let closeOpen: ((refocus?: boolean) => void) | null = null;
 
-/** The whole paste over the window. Escape, a click outside or Close puts focus back on `from`. */
+/** The whole paste over the window. Escape, a click outside or Close puts focus back on `from`,
+ *  or on the button a redraw put in its place. */
 export function showPasted(text: string, n: number, asText: () => void, from?: HTMLElement) {
   // A dialog this one replaces leaves focus to this one.
   closeOpen?.(false);
   const close = (refocus = true) => {
     release(refocus);
     scrim.remove();
+    if (refocus && from && !from.isConnected) focusAgain(from);
     if (closeOpen === close) closeOpen = null;
   };
   closeOpen = close;
@@ -82,6 +84,8 @@ export function showPasted(text: string, n: number, asText: () => void, from?: H
 
 /** Sent pastes shown as regular text, by message and position, so a redraw keeps them open. */
 const expanded = new Set<string>();
+/** Draws a sent paste's slot again, by the slot. */
+const redraws = new WeakMap<Element, () => void>();
 
 /** A sent message's `n`th paste: the pill, or the text itself once asked for. `scope` names the
  *  message, so a redraw keeps it shown as text; without one it is kept only until the next redraw. */
@@ -101,8 +105,16 @@ export function sentPaste(text: string, n: number, scope: string): HTMLElement {
     key ? focusKeyed(el, slot.querySelector<HTMLElement>("[data-focus-key]")?.dataset.focusKey ?? `paste:${key}`) : el;
   const draw = () => {
     if (!isOpen()) {
-      const pill = pastedPill(text, n, { asText: () => (setOpen(true), draw(), slot.querySelector<HTMLElement>(".paste-fold")?.focus()) });
-      keyed(pill.querySelector<HTMLElement>(".paste-open")!);
+      const pill = pastedPill(text, n, {
+        asText: () => {
+          setOpen(true);
+          // A redraw under the open dialog can have put a new copy of the message on the page.
+          const shown = nowShown(button)?.closest(".paste-sent") ?? slot;
+          redraws.get(shown)?.();
+          shown.querySelector<HTMLElement>(".paste-fold")?.focus();
+        },
+      });
+      const button = keyed(pill.querySelector<HTMLElement>(".paste-open")!);
       slot.replaceChildren(pill);
       return;
     }
@@ -114,6 +126,7 @@ export function sentPaste(text: string, n: number, scope: string): HTMLElement {
     });
     slot.replaceChildren(fold, h("div", { class: "paste-plain" }, text));
   };
+  redraws.set(slot, draw);
   draw();
   return slot;
 }
