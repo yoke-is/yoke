@@ -1563,6 +1563,28 @@ describe("a room forgotten in another browser tab", () => {
     expect(cardDraft("r", "yoke-1")).toBe("");
     expect(cardDraft("next", "yoke-1")).toBe("Wait for the tests");
   });
+
+  it.each([
+    { how: "was left", why: undefined, after: "settings" },
+    { how: "refused the join it was finishing", why: "This invite has expired.", after: "view" },
+  ])("shows $after over an open Settings when the room behind another project $how", async ({ why, after }) => {
+    const { listen } = await import("@tauri-apps/api/event");
+    const { watchJoinLinks } = await import("./guest");
+    let forgotten!: (e: { payload: { room: string; why?: string } }) => void;
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      if (event === "guest-forgotten") forgotten = handler as typeof forgotten;
+      return () => {};
+    });
+    platform.browser = true;
+    Object.assign(app.state, { role: "guest", selected: "next", joined: [view({ room: "r" })], projects: [{ id: "r", folder: "" }, { id: "next", folder: "" }], mode: { kind: "settings" } });
+    app.call.mockResolvedValue(null);
+
+    await watchJoinLinks();
+    forgotten({ payload: { room: "r", why } });
+
+    // The reason shows in the Join form, which Settings would hide.
+    expect(app.state).toMatchObject({ joined: [], selected: "next", mode: { kind: after } });
+  });
 });
 
 describe("tasks that concern the guest", () => {
@@ -2078,6 +2100,84 @@ describe("a guest the host shut out leaves on their own", () => {
     await vi.waitFor(() => expect(toasts()).toHaveLength(1));
     expect(app.call).toHaveBeenCalledWith("guest_leave", { id: "r" });
     expect(toasts()).toEqual(["DROdio stopped sharing Hooli."]);
+  });
+
+  describe("in the web app, with another project picked since", () => {
+    const flowers = { id: "mac", name: "Flower shop", on_mac: true, kitchen: { host: "Dana's Mac" } };
+    const out = { removed: true, revoked: true, server: { mine: false, people: [] } };
+    // A browser tab keeps its notes in its own storage.
+    afterEach(() => sessionStorage.clear());
+    let now: ReturnType<typeof view>;
+    /** Hooli, on Yoke's server, is open; then a project still on a Mac is picked. */
+    const openThenPick = async () => {
+      const { showLater } = await import("./guest");
+      platform.browser = true;
+      now = view({ admitted: true, host_online: true, server: { mine: false, people: [] } });
+      Object.assign(app.state, { role: "guest", joined: [now], projects: [hooli, flowers], selected: "r" });
+      app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? now : cmd === "chat_history" ? [] : null));
+      watchGuest();
+      showLater("mac");
+    };
+
+    it("drops the project they were taken out of, says why, and stays on the one they picked", async () => {
+      await openThenPick();
+      now = view(out);
+      changed();
+      await vi.waitFor(() => expect(toasts()).toEqual(["You're no longer in Hooli."]));
+      expect(app.call).toHaveBeenCalledWith("guest_leave", { id: "r" });
+      expect(app.state.projects).toEqual([flowers]);
+      expect(app.state).toMatchObject({ joined: [], selected: "mac", role: "fresh" });
+      expect(reload).not.toHaveBeenCalled();
+    });
+
+    it("names the project though the list no longer has it", async () => {
+      await openThenPick();
+      app.state.projects = [flowers];
+      now = view({ ...out, server: { ...out.server, project: "Hooli" } });
+      changed();
+      await vi.waitFor(() => expect(toasts()).toEqual(["You're no longer in Hooli."]));
+      expect(app.state).toMatchObject({ projects: [flowers], joined: [], selected: "mac" });
+    });
+
+    it("starts over when reading the list, not the person, moved them to a project that isn't open", async () => {
+      await openThenPick();
+      const orchard = { ...hooli, id: "o", name: "Orchard" };
+      // Hooli was on screen, and the list dropped it before its own connection said why.
+      Object.assign(app.state, { projects: [orchard, flowers], selected: "r" });
+      app.loadProjects.mockImplementationOnce(async () => void (app.state.selected = "o"));
+      now = view({ ...out, server: { ...out.server, project: "Hooli" } });
+      changed();
+      await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+      expect(app.state.selected, "moved by the list").toBe("o");
+      expect(sessionStorage.getItem("yoke.guest.shutOutNote")).toContain("You're no longer in Hooli.");
+    });
+
+    it.each(["settings", "add"])("leaves the %s screen they opened since as it is", async (kind) => {
+      await openThenPick();
+      app.state.mode = { kind };
+      now = view(out);
+      changed();
+      await vi.waitFor(() => expect(toasts()).toEqual(["You're no longer in Hooli."]));
+      expect(app.state).toMatchObject({ joined: [], selected: "mac", mode: { kind } });
+    });
+
+    it("still reads nothing of the open project while they are in it", async () => {
+      await openThenPick();
+      changed();
+      await flush();
+      expect(app.call.mock.calls.map(([cmd]) => cmd)).toEqual(["guest_view"]);
+      expect(app.state).toMatchObject({ joined: [now], selected: "mac", projects: [hooli, flowers] });
+    });
+
+    it("starts over when the project they were taken out of is the one on screen", async () => {
+      await openThenPick();
+      app.state.selected = "r";
+      now = view(out);
+      changed();
+      await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+      expect(toasts()).toEqual([]);
+      expect(sessionStorage.getItem("yoke.guest.shutOutNote")).toContain("You're no longer in Hooli.");
+    });
   });
 
   it("leaves when the removal arrives while Yoke is open", async () => {

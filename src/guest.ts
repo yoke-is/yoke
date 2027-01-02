@@ -862,7 +862,8 @@ async function refreshGuest(room: string): Promise<GuestView | undefined> {
       return refreshGuest(room);
     }
   }
-  if (browserGuest && state.selected !== room) return;
+  // The web app's open project stays open behind one still on a Mac. Only being shut out of it matters then.
+  if (browserGuest && state.selected !== room && !(v && leavesOnItsOwn(v))) return;
   if (!browserGuest && (v?.room !== room || !joinedIn(room))) return void rereadRooms();
   if (v?.room !== room || !joinedIn(room)) return;
   keepView(v);
@@ -1046,6 +1047,8 @@ let autoLeaves: Promise<unknown> = Promise.resolve();
 /** The words of that note. */
 export function shutOutNote(v: GuestView, project: string): string {
   const host = spelled(v.host?.name ?? "") || "The owner";
+  // The list can drop the project before its own connection says why.
+  if (v.server?.project) project = v.server.project;
   if (v.server) return v.deleted ? `${project} was deleted.` : `You're no longer in ${project}.`;
   const agents = v.folder ? " Any agents you started for it on this Mac have stopped." : "";
   return (v.deleted ? `${host} stopped sharing ${project}.` : `${host} removed you from ${project}.`) + agents;
@@ -1131,6 +1134,14 @@ async function leaveRoom(room: string, sayFailed: (why: string) => void = toast)
     await call("guest_leave", { id: room });
     forgetCardDrafts(room);
     forgetProjectDrafts(room);
+    const shown = state.projects.find((p) => p.id === state.selected);
+    if (browserGuest && shown?.on_mac && shown.id !== room) {
+      // Starting over would take the person away from the project they picked. Only one still on a
+      // Mac shows without being opened: on any other, where reading the list can move them, the
+      // window has to start over to open it.
+      forgetBrowserRoom(room);
+      return "left";
+    }
     if (browserGuest || (state.role === "guest" && state.joined.length === 1)) {
       location.reload();
       return "reloading";
@@ -1166,8 +1177,8 @@ function forgetGuestRoom(room: string) {
   state.projects = state.projects.filter(p => p.id !== room);
 }
 
-/** The saved room is gone: another tab removed it, or the join it was finishing by itself was
- *  refused, and `why` then shows in the Join form. Forget this tab's view of it. */
+/** The saved room is gone: it was left, here or in another tab, or the join it was finishing by
+ *  itself was refused, and `why` then shows in the Join form. Forget this tab's view of it. */
 function forgetBrowserRoom(room: string, why?: string | null) {
   if (openingRoom === room) {
     ++browserOpen;
@@ -1184,11 +1195,16 @@ function forgetBrowserRoom(room: string, why?: string | null) {
   forgetCardDrafts(room);
   forgetGuestRoom(room);
   forgetProjectDrafts(room);
-  if (state.selected === room) state.selected = null;
+  const onScreen = state.selected === room;
+  if (onScreen) state.selected = null;
   if (active) {
     state.role = "fresh";
-    state.mode = { kind: "view" };
-    state.notice = null;
+    // Behind another project, it leaves what is on screen alone: Settings, or a project being added.
+    // A refused join still shows its Join form.
+    if (onScreen || why) {
+      state.mode = { kind: "view" };
+      state.notice = null;
+    }
     void import("./board").then(m => { if (!state.joined.length) m.stopBoard(); });
     void import("./canvas/live").then(m => { if (!joinedIn(room)) m.guestLeft(room); });
   }

@@ -142,7 +142,10 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
           }
         }
         if (server === p) server = null;
-        p.stop(); mine = null;
+        p.stop();
+        // A list on its way may still name this project. Until the next one, the held list serves without it.
+        asking = null;
+        if (mine) mine = { ...mine, at: -Infinity, list: { ...mine.list, projects: mine.list.projects.filter(x => x.project !== p.id) } };
         // A join another tab made meanwhile stays, and so does what the tabs show of it.
         if (!await joinedAgain(p.sub, p.id, copy)) channel?.postMessage({ project: p.id, person: p.sub, revoked });
         await dropSaved(p.sub, copy, revoked);
