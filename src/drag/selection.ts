@@ -33,8 +33,9 @@ export function mayStartDrag(e: { button: number; metaKey: boolean; ctrlKey: boo
 }
 
 /** Presses here are left alone: typing and selecting text, the popover itself, the prompt rail (a drag on it
- *  scrubs) and the canvas editor (a drag there draws or selects shapes; ⌥-drag duplicates them). */
-const OWN_GESTURES = "input, textarea, select, [contenteditable=''], [contenteditable='true'], .vc, .yk-pop, .rail, .canvas-host";
+ *  scrubs), the canvas editor (a drag there draws or selects shapes; ⌥-drag duplicates them), and a screen
+ *  video's camera bubble (a drag on its corner resizes it) and bar. */
+const OWN_GESTURES = "input, textarea, select, [contenteditable=''], [contenteditable='true'], .vc, .yk-pop, .rail, .canvas-host, .camera-bubble, .screen-video-bar";
 /** Things a press drags itself; ⌥ starts drag-to-ask on them anyway. */
 const DRAGGABLE = "[data-drag]";
 
@@ -62,6 +63,8 @@ type CaretDoc = Document & {
 /** What a person reads and selects from as one piece, the blank space inside it included: a message,
  *  a document, and a task's description and comments. */
 const TEXTS = ".msg, .doc-body, .drawer .desc, .drawer .text";
+/** A picture in one of those, with its caption and buttons. The space beside it has no line of words to select. */
+const PICTURES = ".message-media, .attach-strip.sent";
 
 /** Whether `el` holds words of its own, as a paragraph does: in it, or in inline elements in it. */
 function holdsWords(el: Element): boolean {
@@ -69,9 +72,14 @@ function holdsWords(el: Element): boolean {
     n instanceof Element && !n.matches(CONTROLS) && getComputedStyle(n).display === "inline" && holdsWords(n));
 }
 
-/** Whether a press on `target` is in an element with text to select, though maybe beside its words. */
-function inText(target: Element): boolean {
-  if (target.closest(TEXTS)?.textContent?.trim()) return true;
+/** Whether a press on `target` at height `y` is in an element with text to select, though maybe beside its words. */
+function inText(target: Element, y: number): boolean {
+  const texts = target.closest(TEXTS);
+  if (texts && [...texts.querySelectorAll(PICTURES)].some((p) => {
+    const r = p.getBoundingClientRect();
+    return y >= r.top && y <= r.bottom;
+  })) return false;
+  if (texts?.textContent?.trim()) return true;
   let block: Element | null = target;
   while (block && getComputedStyle(block).display === "inline") block = block.parentElement;
   return !!block && holdsWords(block);
@@ -79,15 +87,15 @@ function inText(target: Element): boolean {
 
 /**
  * Whether a press on `target` at (x, y) selects text: anywhere in an element that holds some, so a
- * drag can begin in the blank space past a line's end. With ⌥, only on a line of the text itself:
- * the space around it is then for drag-to-ask.
+ * drag can begin in the blank space past a line's end. Beside a picture, or with ⌥, only on a line of
+ * the text itself: the space around it is then for drag-to-ask.
  */
 export function pressOnText(target: Element, x: number, y: number, altKey = false): boolean {
   if (target.closest(CONTROLS)) return false;
   const s = getComputedStyle(target);
   // WebKit has only the prefixed property.
   if ((s.userSelect || s.webkitUserSelect) === "none" || (s.cursor !== "auto" && s.cursor !== "text" && s.cursor !== "")) return false;
-  if (!altKey && inText(target)) return true;
+  if (!altKey && inText(target, y)) return true;
   const d = document as CaretDoc;
   const node = d.caretPositionFromPoint?.(x, y)?.offsetNode ?? d.caretRangeFromPoint?.(x, y)?.startContainer ?? null;
   // The caret snaps to the nearest text even from empty space: the point must be on a line of it.

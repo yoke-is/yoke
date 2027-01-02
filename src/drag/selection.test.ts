@@ -150,6 +150,20 @@ describe("text keeps its own selection", () => {
   });
 });
 
+it("leaves the space beside a message's picture to the box, and the space beside its words to selecting", () => {
+  for (const picture of [
+    `<div class="message-media"><button class="message-image"><img></button><span class="media-caption">A chart</span></div>`,
+    `<div class="attach-strip sent"><div class="attach-sent"><span class="attach-tile"></span></div></div>`,
+  ]) {
+    document.body.innerHTML = `<div class="msg"><div class="text"><p>Here it is</p>${picture}</div></div>`;
+    vi.spyOn(document.querySelector(".message-media, .attach-strip")!, "getBoundingClientRect").mockReturnValue({ left: 100, top: 200, right: 700, bottom: 400 } as DOMRect);
+    for (const sel of [".msg", ".text", ".message-media, .attach-strip"]) {
+      const target = document.querySelector(sel)!;
+      for (const [y, selects] of [[199, true], [201, false], [399, false], [401, true]] as const) expect(pressOnText(target, 600, y), `${sel} at ${y}`).toBe(selects);
+    }
+  }
+});
+
 describe("a press beside words", () => {
   const press = (html: string, sel: string, altKey = false) => {
     document.body.innerHTML = html;
