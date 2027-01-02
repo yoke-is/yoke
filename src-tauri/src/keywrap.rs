@@ -20,7 +20,10 @@
 //! serves: a relay at another address serves its own, while yoke.is links open on the yoke.is site
 //! Worker's page, which an altered site Worker could read the same way. So the host's app wraps the
 //! key only at an Admit pressed after the ask
-//! (`HostRoom::on_key_ask`).
+//! (`HostRoom::on_key_ask`). Two invites are the exception, as the host made each for one person: the
+//! one Admit on a request to join makes, and one emailed to let its address's owner in. The host's
+//! app admits that person on their ask, on the relay's word for who they are, so there the relay is
+//! trusted not to ask in their name.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;

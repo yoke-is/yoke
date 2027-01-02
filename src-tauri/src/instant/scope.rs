@@ -343,6 +343,7 @@ mod tests {
             returning: false,
             asked_again: false,
             joined: None,
+            addressed: None,
         }
     }
 

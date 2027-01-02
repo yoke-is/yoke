@@ -650,6 +650,7 @@ it("keeps the next address typed while an invite goes, without saying Sent besid
   box().dispatchEvent(new Event("input"));
   went("i1");
   await vi.waitFor(() => expect(document.querySelector(".share-sent")?.textContent).toBe("Emailed to ada@example.com"));
+  expect(document.querySelector<HTMLElement>(".share-sent")?.title).toBe("Whoever opens the link first can join. Signed in with this address, they may get in without your Admit.");
   expect(box().value).toBe("bo@example.com");
   expect(sendButton().textContent).toBe("Email invite");
 });

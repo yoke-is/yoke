@@ -221,6 +221,10 @@ impl HostRoom {
         if self.frozen() {
             self.room.outs_read.extend(f.seq);
         }
+        if f.taken_out == Some(true) {
+            // As in `remove`: they may own the address of one still unused.
+            self.room.emailed_invites.clear();
+        }
         self.taken_out(id);
     }
 

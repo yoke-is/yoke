@@ -944,7 +944,7 @@ function emailSent(p: Project): HTMLElement | null {
   const last = lastEmailed.get(p.id);
   if (!last) return null;
   const sent = h("span", { class: "share-sent", role: "status" }, icon(Check, 14), `Emailed to ${last.email}`);
-  sent.title = "Whoever opens the link first can join.";
+  sent.title = "Whoever opens the link first can join. Signed in with this address, they may get in without your Admit.";
   return sent;
 }
 

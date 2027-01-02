@@ -1356,7 +1356,8 @@ impl Rooms {
         role: crate::room::RoomRole,
         name: Option<&str>,
     ) -> Result<Invite, String> {
-        let (i, _) = self.new_invite(project, bead, canvas, role, name.unwrap_or_default())?;
+        let (i, _) =
+            self.new_invite(project, bead, canvas, role, name.unwrap_or_default(), false)?;
         self.log_link(project, "invite", &i.id, Some(role), "withdraw the invite");
         Ok(i)
     }
@@ -1366,6 +1367,7 @@ impl Rooms {
     /// then. Asking it is logged, with whether it said the email went. An invite it didn't say it
     /// sent is withdrawn, as it may have gone out all the same. That goes ahead while everything
     /// is stopped, as `room_link_revoke` does: it only cuts people off.
+    /// Whoever owns the address is let in when they use the link, with no Admit.
     #[allow(clippy::too_many_arguments)]
     pub fn invite_by_email(
         &self,
@@ -1377,9 +1379,9 @@ impl Rooms {
         name: &str,
         stopped: impl Fn() -> bool,
     ) -> Result<String, String> {
-        let (i, mailer) = self.new_invite(project, bead, canvas, role, name)?;
+        let (i, mailer) = self.new_invite(project, bead, canvas, role, name, true)?;
         let mailer = mailer.filter(|_| !stopped());
-        if self.emailed(project, mailer, to, &i, role, name) {
+        if self.emailed(project, mailer, to, &i, role, name, true) {
             return Ok(i.id);
         }
         Err(match self.revoke_link(project, &i.id) {
@@ -1394,7 +1396,8 @@ impl Rooms {
     }
 
     /// Ask `mailer`, the relay when it can email, to send invite `i` to `to`, and log that with
-    /// whether it said the email went. Called off the room's lock, which a slow send would hold.
+    /// whether it said the email went. `admit` as in `Api::email_invite`. Called off the room's lock, which a slow send would hold.
+    #[allow(clippy::too_many_arguments)]
     fn emailed(
         &self,
         project: &str,
@@ -1403,17 +1406,20 @@ impl Rooms {
         i: &Invite,
         role: room::RoomRole,
         name: &str,
+        admit: bool,
     ) -> bool {
         let Some(api) = mailer else {
             return false;
         };
-        let sent = api.email_invite(to, &i.link, name);
+        let sent = api.email_invite(to, &i.link, name, admit);
         let done = if sent { "email" } else { "email_unconfirmed" };
         self.log_link(project, done, &i.id, Some(role), "withdraw the invite");
         sent
     }
 
-    /// A single-use invite, not sent yet, and the room's relay when it says it can email it.
+    /// A single-use invite, not sent yet, and the room's relay when it says it can email it. One it
+    /// can email is recorded `to_addressee` under the lock that makes it, so a removal at any time
+    /// after ends that.
     fn new_invite(
         &self,
         project: &str,
@@ -1421,6 +1427,7 @@ impl Rooms {
         canvas: Option<&str>,
         role: crate::room::RoomRole,
         name: &str,
+        to_addressee: bool,
     ) -> Result<(Invite, Option<Api>), String> {
         if let Some(b) = bead {
             crate::beads::check_bead_id(b).map_err(|e| e.to_string())?;
@@ -1428,6 +1435,9 @@ impl Rooms {
         self.with(project, |h, _, api| {
             let made = api.new_invite(role).and_then(|(id, secret, emails)| {
                 let link = keyless_link(h, &id, &secret, bead, canvas, role, name)?;
+                if emails && to_addressee {
+                    h.lets_addressee_in(&id, role);
+                }
                 Ok((Invite { id, link }, emails.then(|| api.clone())))
             });
             (made, Vec::new())
@@ -1560,7 +1570,8 @@ impl Rooms {
         let (id, link) = (made.id, made.link);
         let invite = Invite { id, link };
         let role = room::RoomRole::Viewer;
-        if self.emailed(project, mailer, &made.email, &invite, role, name) {
+        // For the person who asked, whoever owns the address: `admit_requester` lets them in.
+        if self.emailed(project, mailer, &made.email, &invite, role, name, false) {
             return Ok(());
         }
         let undone = self.answer_unless_since(project, member, "uninvite", Some(&invite.id));
@@ -4389,7 +4400,7 @@ mod tests {
         drop(cleanup);
     }
 
-    /// A relay stand-in that makes invite `i1`, answering `email` with it, and answers being asked
+    /// A relay stand-in that makes invite `i1` of the role asked, answering `email` with it, and answers being asked
     /// to email it with `sent`. Its address, and each request it got, whole.
     fn mailing_relay(
         email: serde_json::Value,
@@ -4475,6 +4486,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(id, "i1");
+        assert_eq!(room::tests::addressed_on_disk(d.path(), "p"), ["i1"]);
         let asked = asked.lock().unwrap();
         assert_eq!(asked.len(), 2);
         assert!(asked[0].starts_with(&format!("POST /api/rooms/{ROOM}/invites HTTP")));
@@ -4489,7 +4501,7 @@ mod tests {
         assert!(link.contains("i=s3cret") && link.contains("b=yoke-7k2.6&c=login-flow-2"));
         assert_eq!(
             body,
-            serde_json::json!({"to": ADA, "link": link, "project": "Site"})
+            serde_json::json!({"to": ADA, "link": link, "project": "Site", "admit": true})
         );
         let key = r
             .with("p", |h, _, _| (Ok(h.room.key.clone()), Vec::new()))
@@ -4512,6 +4524,25 @@ mod tests {
     }
 
     #[test]
+    fn admit_on_a_request_emails_an_invite_for_who_asked_not_for_who_owns_the_address() {
+        let d = tempfile::tempdir().unwrap();
+        let (base, asked) = mailing_relay(true.into(), SENT);
+        let r = hosting(d.path(), &base);
+        r.with("p", |h, _, _| {
+            h.set_requests(vec![room::tests::request("user_ada")], h.answers());
+            (Ok(()), Vec::new())
+        })
+        .unwrap();
+        r.admit_request("p", "user_ada", "Site", || false).unwrap();
+        let asked = asked.lock().unwrap();
+        let email = asked.iter().find(|a| a.contains("/invite-email HTTP"));
+        let body = email.unwrap().split_once("\r\n\r\n").unwrap().1;
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!((&body["to"], &body["admit"]), (&ADA.into(), &false.into()));
+        assert!(room::tests::addressed_on_disk(d.path(), "p").is_empty());
+    }
+
+    #[test]
     fn no_address_goes_to_a_relay_that_cant_email_or_once_everything_stopped_and_the_invite_is_withdrawn(
     ) {
         for (email, stopped) in [
@@ -4530,8 +4561,47 @@ mod tests {
             assert_eq!(asked.len(), 2, "the invite, then its withdrawal");
             assert!(asked[1].starts_with(&format!("DELETE /api/rooms/{ROOM}/invites/i1 HTTP")));
             assert!(asked.iter().all(|a| !a.contains("ada")));
+            assert!(room::tests::addressed_on_disk(d.path(), "p").is_empty());
             assert_eq!(link_actions(d.path()), ["withdraw"]);
         }
+    }
+
+    #[test]
+    fn a_removal_right_after_an_emailed_invite_is_made_ends_its_direct_entry() {
+        let d = tempfile::tempdir().unwrap();
+        let (base, asked) = mailing_relay(true.into(), SENT);
+        let r = hosting(d.path(), &base);
+        r.with("p", |h, _, _| {
+            h.room.members.push(room::Member {
+                id: "user_ada".into(),
+                name: "Ada".into(),
+                admitted: true,
+                ..Default::default()
+            });
+            (Ok(()), Vec::new())
+        })
+        .unwrap();
+        // The Stop check runs between the invite being made and its email.
+        let removed = std::cell::Cell::new(false);
+        let remove_once_made = || {
+            if !asked.lock().unwrap().is_empty() && !removed.replace(true) {
+                r.with("p", |h, _, api| (h.revoke("user_ada", api), Vec::new()))
+                    .unwrap();
+            }
+            false
+        };
+        r.invite_by_email(
+            "p",
+            ADA,
+            None,
+            None,
+            RoomRole::Owner,
+            "Site",
+            remove_once_made,
+        )
+        .unwrap();
+        assert!(removed.get());
+        assert!(room::tests::addressed_on_disk(d.path(), "p").is_empty());
     }
 
     #[test]
