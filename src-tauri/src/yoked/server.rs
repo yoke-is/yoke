@@ -761,7 +761,8 @@ impl Server {
     }
 
     /// What the run `agent` (the id of the request that started or woke it) answered: `working`
-    /// until it ended, then `done` with its turn's outcome and words, or `ended` when it has none.
+    /// until it ended, then `done` with its turn's outcome and words, or `ended` when it has none,
+    /// with whether the node has taken a request by that id (`known`).
     fn answer_of(&self, agent: &str) -> io::Result<Value> {
         let starting =
             self.starting.contains_key(agent) || self.waking.values().any(|by| by == agent);
@@ -775,7 +776,7 @@ impl Server {
         Ok(match (said("agent.turn"), said("agent.broken")) {
             (Some(t), _) => json!({"state": "done", "outcome": t["outcome"], "text": t["text"]}),
             (None, Some(b)) => json!({"state": "ended", "text": b["text"]}),
-            (None, None) => json!({"state": "ended"}),
+            (None, None) => json!({"state": "ended", "known": self.has_request(agent)}),
         })
     }
 

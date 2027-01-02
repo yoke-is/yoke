@@ -628,8 +628,9 @@ pub struct Joined {
     /// The latest of them that ended, by id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     asks_ended: Vec<String>,
-    /// What this person sent their own agents from this Mac, until it comes back for them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// What this person sent their own agents from this Mac since Yoke opened, until it comes back
+    /// for them. Never saved, as `HeldAsk::vouched` isn't.
+    #[serde(skip)]
     own_asks: Vec<asks::OwnAsk>,
 }
 
