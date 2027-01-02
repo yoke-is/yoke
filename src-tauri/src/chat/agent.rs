@@ -1675,7 +1675,7 @@ fn person_spoke(event: &Event) -> Option<&str> {
             author,
             ..
         } if host(author) && (!unwatched || people::to_people(event)) => Some(id),
-        Event::Steered { id, author, .. } if host(author) => Some(id),
+        Event::Steered { id, author, .. } if host(author) && !edit_pause::is_line(id) => Some(id),
         Event::AgentChat {
             id,
             from,
@@ -3484,6 +3484,14 @@ mod tests {
         assert!(said("@Dana look at this", "host"));
         assert!(!said("@Dana look at this", "guest"));
         assert!(!said("Keep improving is on.", "host"));
+        let steered = |id: &str| {
+            let e = serde_json::json!({"type": "steered", "id": id, "at": 1, "text": "Go on.",
+                "to": "P", "label": "eng1", "cook": "eng1", "entered": true,
+                "author": {"name": "Ana", "role": "host"}});
+            person_spoke(&serde_json::from_value(e).unwrap()).is_some()
+        };
+        assert!(steered("s1"));
+        assert!(!steered("edit-pause-1"));
     }
 
     /// The person writes in the project's chat; `unwatched` makes it Yoke's own setup message.

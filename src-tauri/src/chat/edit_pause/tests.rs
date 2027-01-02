@@ -176,6 +176,15 @@ fn the_agent_at_work_on_the_message_stops_while_it_is_edited_and_goes_on_when_it
     assert!(c.holds().is_empty());
     c.resume();
     assert_eq!(c.typed().len(), 1);
+    // Typed under the host's name, but told apart from their own word.
+    let events = c.threads.load(&c.p.id).unwrap();
+    let steers: Vec<_> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Steered { id, .. } => Some(is_line(id)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steers, [true]);
 }
 
 #[test]

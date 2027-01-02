@@ -1171,7 +1171,7 @@ function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: Readonl
   let hostWrote = false;
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
-    // Yoke's setup message and the Concierge's handoff to Plow go as the host's, but answer nothing.
+    // What Yoke sends under the host's name answers nothing.
     if (yokeSentAsHost(e)) continue;
     // Only the host's word lets paused agents go on, whoever is looking ([`agentsPaused`]).
     if (hostSpoke(e)) hostWrote = true;
@@ -1259,7 +1259,7 @@ export function noteOutcome(events: ChatEvent[], note: ChatEvent, viewer: Author
   const later = events.slice(at + 1);
   // As findWaitingAsks closes it: by whom the message was sent to, also once it has moved.
   const cook = recipientsOf(events).get(about);
-  if (later.some((e) => (e.type === "cancelled" && e.id === about) || ((e.type === "sent" || e.type === "steered") && (e.cook === undefined || e.cook === cook) && sameAuthor(e.author ?? HOST, viewer)))) return null;
+  if (later.some((e) => (e.type === "cancelled" && e.id === about) || ((e.type === "sent" || e.type === "steered") && !yokeSentAsHost(e) && (e.cook === undefined || e.cook === cook) && sameAuthor(e.author ?? HOST, viewer)))) return null;
   const own = later.filter((e) => e.type === "reply" && e.id === about && !e.text.startsWith(RECEIPT) && !isFrontReply(e));
   if (own.some((e) => e.type === "reply" && e.is_final)) {
     const place = turns(events).find((t) => t.id === about)?.replies.map((r) => r.isFinal).lastIndexOf(true) ?? -1;
@@ -1490,10 +1490,11 @@ function hostSpoke(e: ChatEvent): boolean {
 }
 
 /** Whether `e` is a line Yoke sent under the host's name that the host didn't write: an unwatched
- *  setup message (src/components/keepImproving.ts) or the Concierge's handoff to a Plow chat
- *  (`plow-outbox-` in PLOW_HANDOFF in src-tauri/src/audit.rs). */
+ *  setup message (src/components/keepImproving.ts), the Concierge's handoff to a Plow chat
+ *  (`plow-outbox-` in PLOW_HANDOFF in src-tauri/src/audit.rs), or what it types to an agent paused
+ *  while its message is edited (`edit-pause-` in LINE in src-tauri/src/chat/edit_pause.rs). */
 export function yokeSentAsHost(e: ChatEvent): boolean {
-  return (e.type === "sent" && !!e.unwatched && !toPeople(e)) || (e.type === "bot" && e.role === "me" && e.id.startsWith("plow-outbox-"));
+  return (e.type === "sent" && !!e.unwatched && !toPeople(e)) || (e.type === "bot" && e.role === "me" && e.id.startsWith("plow-outbox-")) || (e.type === "steered" && e.id.startsWith("edit-pause-"));
 }
 
 /** Whether Yoke holds the project's agents' thread: its note is in the chat, and the host hasn't

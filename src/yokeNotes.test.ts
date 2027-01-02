@@ -31,6 +31,9 @@ it("says what came of the message once its note ends", () => {
   expect(after(reply("m1", false))).toEqual({ kind: "started" });
   expect(after({ ...(note("Dragon picked it up.", "picked-up-m1") as object), at: 8 } as ChatEvent)).toEqual({ kind: "started" });
   expect(after(reply("m0", true))).toEqual({ kind: "finished_other" });
+  // What Yoke types to an agent paused for an edit isn't the person writing to it.
+  const steered = (id: string) => noteOutcome([sent("m1", 2, "basil"), n, { ...(sent(id, 7, "basil") as object), type: "steered", entered: true } as ChatEvent, reply("m1", true)], n, HOST as never);
+  expect([steered("edit-pause-1"), steered("s1")]).toEqual([{ kind: "answered", key: "m1#0" }, null]);
   // Writing to someone else meanwhile changes nothing.
   expect(after(sent("m2", 7, "basil"), reply("m1", true))).toEqual({ kind: "answered", key: "m1#0" });
   // Nor does writing to the agent it moved to, as the note waits on.

@@ -12,6 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const FILE: &str = "edit-pauses.json";
+/// What the id of a line this writes starts with. It goes under the host's name, but they didn't
+/// write it, so it answers nothing (`yokeSentAsHost` in src/thread.ts).
+const LINE: &str = "edit-pause-";
 /// How long a hold lasts past the window's last word. A hidden window's timers can run only once a
 /// minute.
 const LEASE_MS: u64 = 3 * 60_000;
@@ -36,6 +39,11 @@ struct Hold {
     ticket: String,
     at: u64,
     until: u64,
+}
+
+/// Whether line `id` is one Yoke typed for a pause, not the host's own word.
+pub(crate) fn is_line(id: &str) -> bool {
+    id.starts_with(LINE)
 }
 
 /// What came of telling a held agent something.
@@ -184,8 +192,11 @@ impl Threads {
         let dir = bridge.store().dir();
         let view = crate::channels::view(dir, thread)?;
         let channel = view.placed.get(message).map(String::as_str);
-        let id = crate::channels::place_new(dir, thread, channel)?;
-        Ok(id.unwrap_or_else(crate::store::new_id))
+        let id = format!("{LINE}{}", crate::store::new_id());
+        if let Some(channel) = channel.filter(|c| *c != crate::channels::GENERAL) {
+            crate::channels::place(dir, thread, &id, channel)?;
+        }
+        Ok(id)
     }
 
     /// The edit box for `message` closed: tell each agent held for it to go on. One that can't be

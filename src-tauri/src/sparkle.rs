@@ -524,7 +524,8 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
             }
             // A line the host typed straight into a working agent: said in the chat like a
             // sent one, though no reply answers it. One whose Enter didn't go through never
-            // reached the agent and may be retyped, so it isn't sent.
+            // reached the agent and may be retyped, so it isn't sent. Nor is what Yoke typed to one
+            // paused for an edit.
             Event::Steered {
                 id,
                 at,
@@ -532,7 +533,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 author,
                 entered: true,
                 ..
-            } if !deleted.contains(id.as_str()) => {
+            } if !deleted.contains(id.as_str()) && !crate::chat::is_edit_pause_line(id) => {
                 let who = if author.name.is_empty() {
                     host
                 } else {
@@ -2248,6 +2249,7 @@ mod tests {
             // Left in the agent's input, never entered: not said to anyone yet.
             steer("s2", 2500, "use the v3 API", Author::default(), false),
             steer("s3", 3000, "and keep the old flag", marcus, true),
+            steer("edit-pause-1", 3500, "Go on.", Author::default(), true),
         ];
         let (out, origins) = turns(&events, "Pat");
         let said: Vec<_> = out

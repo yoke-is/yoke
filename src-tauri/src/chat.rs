@@ -43,7 +43,7 @@ mod edit_pause;
 pub(crate) use deliver::shown;
 pub use deliver::Fate;
 pub(crate) use edit::fold_edits;
-pub(crate) use edit_pause::watch as watch_edit_pauses;
+pub(crate) use edit_pause::{is_line as is_edit_pause_line, watch as watch_edit_pauses};
 mod front_desk;
 mod instant_replies;
 mod outbox_index;
