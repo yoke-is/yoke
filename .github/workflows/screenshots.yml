@@ -71,7 +71,7 @@ jobs:
           path: ${{ runner.temp }}/release-scenes
           retention-days: 7
           if-no-files-found: ignore
-  # Its own job: capture takes up to 13 of its 15 minutes.
+  # Its own job: capture takes up to 13 of its 15 minutes. ci.yml's sketch job runs the same checks in the merge queue.
   sketch:
     runs-on: ubuntu-latest
     timeout-minutes: 15

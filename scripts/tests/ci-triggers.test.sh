@@ -299,6 +299,16 @@ web_leg() { # what it does, then a line the job must have, then the line right a
     fail=1
   fi
 }
+for job in capture sketch; do
+  name=$(tr a-z A-Z <<<"$job")
+  if grep -qE "^    needs: \\[(.*[[:space:],])?$job[],]" <<<"$gate" && grep -qF "$name: \${{ needs.$job.result }}" <<<"$gate" &&
+      grep -qF "[ \"\$$name\" = success ]" <<<"$gate" && grep -qF "[ \"\$$name\" = skipped ]" <<<"$gate"; then
+    echo "ok   ci-gate requires $job when a group changes the interface, and its skip otherwise"
+  else
+    echo "FAIL ci-gate must need $job, require success when wanted and skipped otherwise"
+    fail=1
+  fi
+done
 # The whole strategy, word for word: a leg lost to an `exclude:` is one ci-gate never hears of.
 # Comments are skipped first, as one indented like the job's keys would look like the block's end.
 strategy=$(awk '/^ *(#|$)/ { next } /^    strategy:/ { on = 1; next } on && /^    [^ ]/ { exit } on' <<<"$web_job")
@@ -499,21 +509,15 @@ chromium_install() (
     [ -f "$apt_fixture/microsoft-prod.list" ]
   fi
 )
-for wf in .github/workflows/ci.yml .github/workflows/screenshots.yml; do
-  if chromium_install "$wf" capture Linux 0 webkit && chromium_install "$wf" capture Linux 42 webkit; then
-    echo "ok   $wf capture installs Chromium and WebKit during a Microsoft APT outage and propagates install failures"
+for at in ci.yml:capture ci.yml:sketch screenshots.yml:capture screenshots.yml:sketch; do
+  wf=.github/workflows/${at%:*} job=${at#*:}
+  if chromium_install "$wf" "$job" Linux 0 webkit && chromium_install "$wf" "$job" Linux 42 webkit; then
+    echo "ok   $wf $job installs Chromium and WebKit during a Microsoft APT outage and propagates install failures"
   else
-    echo "FAIL $wf capture must install Chromium and WebKit during a Microsoft APT outage and propagate install failures"
+    echo "FAIL $wf $job must install Chromium and WebKit during a Microsoft APT outage and propagate install failures"
     fail=1
   fi
 done
-if chromium_install .github/workflows/screenshots.yml sketch Linux 0 webkit &&
-    chromium_install .github/workflows/screenshots.yml sketch Linux 42 webkit; then
-  echo "ok   the Sketch checks install Chromium and WebKit during a Microsoft APT outage and propagate install failures"
-else
-  echo "FAIL the Sketch checks must install Chromium and WebKit during a Microsoft APT outage and propagate install failures"
-  fail=1
-fi
 if chromium_install .github/workflows/ci.yml web-project Linux 0 webkit &&
     chromium_install .github/workflows/ci.yml web-project Linux 42 webkit; then
   echo "ok   web-project installs Chromium and WebKit during a Microsoft APT outage and propagates install failures"
