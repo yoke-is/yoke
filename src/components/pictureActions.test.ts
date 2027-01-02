@@ -6,6 +6,7 @@ vi.mock("../app", () => app);
 const { downloadAll, messagePictures, pictureButtons, pictureTools } = await import("./pictureActions");
 const { forgetImages, markUnshowable } = await import("../chatImages");
 const { messageImage } = await import("./messageImage");
+const { chat } = await import("../chat");
 
 const PNG = "data:image/png;base64,aGVsbG8=";
 const JPEG = "data:image/jpeg;base64,dGhlcmU=";
@@ -62,6 +63,21 @@ it("offers Copy and Download on a picture with no reactions, labelled for a scre
   const bar = el.querySelector('[role="toolbar"]')!;
   expect(bar.getAttribute("aria-label")).toBe("Dark: actions");
   expect([...bar.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Copy picture", "Download picture"]);
+});
+
+it("marks the note that names a saved picture when only the host sees its message", async () => {
+  chat.threads.set("p", [
+    { type: "sent", id: "m1", at: 1, to: "p", label: "AD", text: '<!-- yoke:imessage {"chat":"c","message":"m1"} Private. -->\nLook' },
+    { type: "sent", id: "m2", at: 2, to: "p", label: "AD", text: "Look" },
+  ] as never);
+  for (const [key, only] of [["m1#0", true], ["m2#0", false]] as const) {
+    document.body.replaceChildren();
+    const [, save] = put(...pictureButtons("p", key, picture(PNG), "image-tool"));
+    save.click();
+    await says("Saved Option A.png to Downloads.");
+    expect(document.querySelector(".toast")!.hasAttribute("data-host-only")).toBe(only);
+  }
+  chat.threads.delete("p");
 });
 
 it("copies the picture itself, and says so for a moment", async () => {

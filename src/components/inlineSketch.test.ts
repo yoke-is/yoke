@@ -665,8 +665,30 @@ it("Send DM while everything is stopped says so in a sender's words",async()=>{
  const r=await dmRig();r.tick("m1");r.io.running=()=>false;await r.sendDm();
  expect(r.status()).toBe("Stopped. Resume before sending.");expect(r.dm.send).not.toHaveBeenCalled();
 });
-
-
+it("marks the drawing and the note, and a past sketch's picture and name, that came from a row only the host sees, and leaves the buttons",async()=>{
+ const own=JSON.stringify({type:"excalidraw",elements:[{id:"picture",customData:{hostOnly:true}}],files:{}});
+ const r=rig({scene:own,note:"Move it"});const thumb="data:image/png;base64,AA==";
+ withHistory(r,[{id:"a1",name:"Own",kind:"attached",at:2,thumb,host_only:true},{id:"a2",name:"Plain",kind:"attached",at:1,thumb}]);
+ const root=await r.open();const marked=()=>[...root.querySelectorAll("[data-host-only]")].map(el=>el.closest("[data-entry]")?.getAttribute("data-entry")??(el.className||el.tagName));
+ expect(marked()).toEqual(["inline-sketch-editor canvas-host","INPUT","a1","a1"]);
+ root.querySelector<HTMLButtonElement>('[aria-label="Open attached sketch Plain"]')!.click();await flush();
+ expect(r.mount.mock.calls.at(-1)![1]).toBe(scene("kept-a2"));expect(marked()).toEqual(["a1","a1"]);
+});
+it("marks the words about a removed sketch from a row only the host sees, and never its Undo",async()=>{
+ const r=rig();const at={kind:"attached" as const,thumb:null};
+ withHistory(r,[{...at,id:"a1",name:"Own",at:2,host_only:true},{...at,id:"a2",name:"Plain",at:1}]);const root=await r.open();
+ for(const [name,only] of [["Own",true],["Plain",false]] as const){
+  bin(root,name).click();await flush();
+  const words=removedLine(root).querySelector("span")!;expect(words.textContent).toContain(`Removed ${name}.`);
+  expect(words.hasAttribute("data-host-only")).toBe(only);expect(removedLine(root).querySelector("button")!.closest("[data-host-only]")).toBe(null);
+ }
+});
+it("leaves a note begun on a drawing from a row only the host sees as the person's own",async()=>{
+ const r=rig({scene:JSON.stringify({type:"excalidraw",elements:[{id:"picture",customData:{hostOnly:true}}],files:{}}),note:""});
+ const root=await r.open();const note=root.querySelector<HTMLInputElement>('[aria-label="Sketch note"]')!;
+ note.value="Move it";note.dispatchEvent(new Event("input"));
+ expect(root.querySelector(".canvas-host")!.hasAttribute("data-host-only")).toBe(true);expect(note.hasAttribute("data-host-only")).toBe(false);
+});
 it("keeps the working sketch before opening all past sketches", async () => {
  const r=rig();const past=vi.fn();Object.assign(r.io,{past});
  const root=await r.openFull();r.edit("layout");

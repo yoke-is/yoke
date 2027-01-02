@@ -42,6 +42,9 @@ pub struct Entry {
     /// channels were saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
+    /// It is drawn on a picture from a row only the host sees (`hostOnlyScene` in src/imageFeedbackLogic.ts).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host_only: bool,
 }
 
 /// A line of `removed.json`. One the index lists too isn't removed: the index is written last on a
@@ -202,6 +205,8 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
         kind,
         at: now,
         channel,
+        // Words drawn in the sketch can't hold this: JSON escapes their quotes.
+        host_only: scene.contains(r#""hostOnly""#),
     };
     let files = [
         dir.join(format!("{id}.excalidraw")),
@@ -1094,6 +1099,7 @@ mod tests {
             kind: Kind::Draft,
             at: 1,
             channel: None,
+            host_only: false,
         };
         assert!(logged(&dir, 11, "Ada", "restore", &gone, full).is_err());
         assert_eq!(log(root), before);
@@ -1117,6 +1123,21 @@ mod tests {
         restore(root, "p", &id, "Ada", 12).unwrap();
         let back = list(root, "p").unwrap();
         assert_eq!(back[0].entry.channel.as_deref(), Some("c1"));
+    }
+
+    #[test]
+    fn an_entry_says_when_its_picture_is_from_a_row_only_the_host_sees() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let of = |element: &str| {
+            let scene = format!(r#"{{"type":"excalidraw","elements":[{element}],"files":{{}}}}"#);
+            keep(root, "p", None, "a", Kind::Draft, &scene, PNG, 1).unwrap();
+            list(root, "p").unwrap()[0].entry.host_only
+        };
+        assert!(of(r#"{"id":"a","customData":{"hostOnly": true}}"#));
+        assert!(!of(r#"{"id":"a"}"#));
+        // The same word written in the sketch.
+        assert!(!of(r#"{"id":"a","text":"say \"hostOnly\" here"}"#));
     }
 
     #[test]

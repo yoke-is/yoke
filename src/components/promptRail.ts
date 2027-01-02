@@ -4,6 +4,7 @@
 
 import { ago } from "../agoLogic";
 import { button, focusKeyed, h } from "../dom";
+import { HOST_ONLY } from "../imessageLogic";
 import { previewWords, withoutStrikes } from "../markdown";
 
 export { ago };
@@ -13,12 +14,15 @@ export interface RailPrompt {
   text: string;
   at: number;
   who: string;
+  /** Only the host sees it, so its card is marked as its row is. */
+  hostOnly?: boolean;
 }
 
 export interface RailAnswer {
   /** Its message, or the end of the rail its message is past when it isn't drawn. */
   el: HTMLElement | "start" | "end";
   label: string;
+  hostOnly?: boolean;
   open: () => void;
   /** A message that @-mentions the viewer, drawn blue; otherwise one waiting on their answer, red. */
   mention?: boolean;
@@ -241,6 +245,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     const p = prompts[d.first];
     const more = d.last > d.first ? ` · +${d.last - d.first} more here` : "";
     card.replaceChildren(h("div", { class: "rail-text" }, previewWords(withoutStrikes(p.text))), h("div", { class: "rail-meta" }, `${p.who} · ${ago(Date.now() - p.at)}${more}`));
+    card.toggleAttribute(HOST_ONLY, !!p.hostOnly);
     card.style.top = `${Math.max(0, Math.min(d.y - 20, thread.clientHeight - 110))}px`;
   };
   const jump = (i: number) => {
@@ -369,6 +374,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
       tick.classList.toggle("unanswered", !!a.unanswered);
       tick.setAttribute("aria-label", a.label);
       tick.title = a.label;
+      tick.toggleAttribute(HOST_ONLY, !!a.hostOnly);
       return tick;
     });
     const same = answerEls.length === answerMarks.children.length && answerEls.every((tick, i) => answerMarks.children[i] === tick);

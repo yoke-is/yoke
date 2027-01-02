@@ -9,7 +9,7 @@ import { pressInProgress } from "../pressHold";
 import { repliesLabel } from "../threadLogic";
 import "./threadPreview.css";
 
-export interface PreviewRow { /** The reply's own, the same in every read. */ key: string; who: string; when: string; text: string; /** Said on the way to an answer, so not a reply yet. */ progress: boolean }
+export interface PreviewRow { /** The reply's own, the same in every read. */ key: string; who: string; when: string; text: string; /** Said on the way to an answer, so not a reply yet. */ progress: boolean; /** Its message's `hostOnlyMark`. */ only?: Record<string, string> }
 export interface PreviewSource {
   /** The `data-focus-key` of the line's `button`, which the one that replaces it in a redraw has too. */
   key: string;
@@ -231,7 +231,7 @@ function draw(o: Open) {
   const reading = top === null ? null : rowsOf(was!).find((row) => row.offsetTop - was!.offsetTop + row.offsetHeight > top) ?? null;
   const into = reading ? top! - (reading.offsetTop - was!.offsetTop) : 0;
   const list = h("div", { class: "thread-preview-list" }, ...rows.map((r) =>
-    h("div", { class: "thread-preview-row", "data-row": r.key }, h("div", { class: "thread-preview-who" }, h("b", {}, r.who), h("span", {}, r.when)), h("p", {}, ...o.source.words(r.text)))));
+    h("div", { class: "thread-preview-row", "data-row": r.key, ...r.only }, h("div", { class: "thread-preview-who" }, h("b", {}, r.who), h("span", {}, r.when)), h("p", {}, ...o.source.words(r.text)))));
   // Tab goes on from the line, not into what lies over it: the thread has the same pills.
   for (const pill of list.querySelectorAll("button")) pill.tabIndex = -1;
   const replies = rows.filter((r) => !r.progress).length;

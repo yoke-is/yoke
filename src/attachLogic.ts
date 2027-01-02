@@ -11,6 +11,8 @@ export interface Attachment {
   image?: string;
   /** The id of the sketch this is the picture of, which the Library keeps once. */
   sketch?: string;
+  /** It is a sketch on a picture from a row only the host sees. */
+  hostOnly?: boolean;
 }
 
 /** Inline images from an invited member have no file path on the host's Mac. */

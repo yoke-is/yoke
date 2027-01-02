@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
+import { chat } from "../chat";
+import type { ChatEvent } from "../thread";
 import { replyQuote } from "./replyQuote";
 it("shows a compact quote and linked message pill without interpreting message markup", () => {
   const show = vi.fn(); const remove = vi.fn();
@@ -15,4 +17,12 @@ it("keeps the quote readable when the original is no longer in the loaded thread
   expect(el.querySelector<HTMLButtonElement>(".msg-pill")!.disabled).toBe(true);
   expect(el.textContent).toContain("Original unavailable");
   expect(el.textContent).toContain("Saved quote");
+});
+
+it("marks the words of a message that only the host sees, and no other's", () => {
+  const sent = (id: string, text: string) => ({ type: "sent", id, at: 1, to: "p", label: "AD", author: { name: "You", role: "host" }, text }) as ChatEvent;
+  chat.threads.set("p", [sent("A", "<!-- yoke:imessage {\"chat\":\"c\",\"message\":\"m\"} Private. -->\nTwo words"), sent("B", "Two words")]);
+  const marked = (id: string) => replyQuote({ id, source: `message|${id}`, from: "You", text: "Two words" }, null, undefined, null, "p").querySelector(".reply-quote-text")!.hasAttribute("data-host-only");
+  expect([marked("A"), marked("B")]).toEqual([true, false]);
+  chat.threads.clear();
 });

@@ -287,6 +287,19 @@ describe("an image's feedback toolbar", () => {
     expect(decodeReply((sendMessage.mock.calls[0] as unknown as unknown[])[2] as string)).toMatchObject({ image: 1, option: "B" });
   });
 
+  it("marks the scene when only the host sees the picture's message, and only then", async () => {
+    for (const mark of ["", '<!-- yoke:imessage {"chat":"c","message":"1"} Private. -->\n']) {
+      draw.mockClear();
+      const [sent, ...rest] = thread() as { text: string }[];
+      chat.threads.set("p", [{ ...sent, text: `${mark}Show me` }, ...rest]);
+      const el = await toolbar();
+      Object.defineProperty(el.querySelector("img")!, "naturalWidth", { value: 10 });
+      el.querySelector<HTMLButtonElement>('[aria-label="Sketch"]')!.click();
+      await flush();
+      expect(JSON.parse(draw.mock.calls[0][1] as string).elements.map((e: { customData?: unknown }) => e.customData)).toEqual([mark ? { hostOnly: true } : undefined]);
+    }
+  });
+
   it("annotates an option's image as that option", async () => {
     const el = await toolbar(2, "Option B");
     Object.defineProperty(el.querySelector("img")!, "naturalWidth", { value: 400 });

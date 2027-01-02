@@ -177,4 +177,9 @@ it("says where a shipped ask is when it was written inside an Inbox card, which 
   inboxView().querySelector<HTMLButtonElement>(".shipped-ask")!.click();
   vi.mocked(showInChat).mock.lastCall![2]!();
   expect(text(document.querySelector(".toast"))).toBe("You wrote that inside an Inbox card, not in the chat. The card is about: AD asks: Which colour?");
+  const marked = () => document.querySelector(".toast")!.hasAttribute("data-host-only");
+  expect(marked()).toBe(false);
+  world.threads.set("p", [{ ...(world.threads.get("p")![0] as object), text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nMake it blue' }]);
+  vi.mocked(showInChat).mock.lastCall![2]!();
+  expect(marked()).toBe(true);
 });

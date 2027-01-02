@@ -43,6 +43,7 @@ export function threadName(project: string, root: string): ThreadName {
   function edit() {
     const shown = words.textContent ?? "";
     const input = h("input", { value: shown, "aria-label": "Thread name", maxlength: String(THREAD_NAME_MAX), placeholder: "As its answers name it" });
+    input.toggleAttribute(HOST_ONLY, words.hasAttribute(HOST_ONLY));
     let open = true;
     const back = (focus: boolean) => {
       open = false;

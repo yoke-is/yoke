@@ -98,6 +98,12 @@ describe("the preview of a thread", () => {
     expect(document.getElementById(bar().getAttribute("aria-describedby")!)).toBe(card());
   });
 
+  it("marks the rows of a message only the host sees and of its answer", async () => {
+    await start([base[0], base[1], sent("b", 3, "<!-- yoke:imessage quoted Private. -->\nNice", under("a")), answer("b", later, "Thanks.")]);
+    await rest();
+    expect([...document.querySelectorAll(".thread-preview-row")].map((r) => r.hasAttribute("data-host-only"))).toEqual([false, true, true]);
+  });
+
   it("leaves out the front line's reply, which the channel shows", async () => {
     const t = await start();
     t.chat.threads.set("p", [base[0], { type: "reply", id: "a", at: 2, file: "front-a", seq: null, is_final: true, text: "Passing it on." }, ...base.slice(1)] as never);

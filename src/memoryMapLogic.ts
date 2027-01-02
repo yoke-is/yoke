@@ -3,6 +3,7 @@ import { memoryId } from "./memoryIdLogic";
 import type { Bead } from "./boardLogic";
 import { creditLine, type Item } from "./memoryLogic";
 import { memoryLinks } from "./memoryLinksLogic";
+import { hostOnlyMark } from "./imessageLogic";
 import { authorName, type ChatEvent, type Turn } from "./thread";
 import { spelled } from "./spelledName";
 
@@ -16,6 +17,8 @@ export interface Thought {
   item?: Item;
   /** Full chat key, including an exact reply index when recorded. */
   message?: string;
+  /** `HOST_ONLY` for a message only the host sees. */
+  only?: Record<string, string>;
 }
 export interface MemoryGraph {
   nodes: Map<string, Thought>;
@@ -39,7 +42,7 @@ export function mapGraph(items: Item[], beads: Bead[], turns: Turn[], events: Ch
       const turn = turns.find((t) => t.id === message)!;
       const part = reply === undefined ? undefined : turn.replies[Number(reply)];
       const chat = `chat:${key}`;
-      nodes.set(chat, { id: chat, kind: "chat", label: `msg-${message.slice(-7)}`, title: part?.text ?? turn.text, credit: part ? part.from ?? turn.cook ?? turn.label : authorName(turn.author), message: key });
+      nodes.set(chat, { id: chat, kind: "chat", label: `msg-${message.slice(-7)}`, title: part?.text ?? turn.text, credit: part ? part.from ?? turn.cook ?? turn.label : authorName(turn.author), message: key, only: hostOnlyMark(events, key) });
       edges.push({ from: chat, to: id, kind: "source" });
     }
   }

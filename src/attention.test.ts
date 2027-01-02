@@ -202,6 +202,21 @@ it("news told only by banner while Yoke was in the background is said in the win
   vi.unstubAllGlobals();
 });
 
+it("marks the notice of a mention in an answer that only the host sees", async () => {
+  vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => true, querySelector: () => ({ inert: false }) });
+  const { mentionHandlesFrom, noteThread } = await import("./attention");
+  mentionHandlesFrom(() => ["Mark"]);
+  state.projects = [{ id: "q", name: "Site" }];
+  state.selected = "other";
+  state.mode.kind = "view";
+  const asked = { ...sent("mine", HOST), text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nZebra' } as ChatEvent;
+  noteThread("q", [asked], HOST);
+  toast.mockClear();
+  noteThread("q", [asked, { type: "reply", id: "mine", at: 9, file: "mine.md", seq: null, is_final: true, text: "@Mark quokka" } as ChatEvent], HOST);
+  expect(toast.mock.calls).toEqual([[expect.stringContaining("@Mark quokka"), { plain: true, "data-host-only": "" }]]);
+  vi.unstubAllGlobals();
+});
+
 it("a mention in a project not on screen is a notice in the window while Yoke is in front, not a Mac banner", async () => {
   vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => true, querySelector: () => ({ inert: false }) });
   const { mentionHandlesFrom, noteThread } = await import("./attention");

@@ -12,6 +12,7 @@ import { mentionsAny } from "./peopleMentionLogic";
 import type { Project } from "./logic";
 import { drawnPlaces } from "./thread";
 import { readingMarker } from "./readingLogic";
+import { hostOnlyMark } from "./imessageLogic";
 import { readOnce } from "./readOnce";
 import { asksPerson, asksUnmarked, authorName, eventAsks, eventKey, goneFrom, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent } from "./thread";
 
@@ -344,7 +345,7 @@ export function noteThread(thread: string, events: ChatEvent[], viewer: Author) 
   if (unplaced.size) void askChannels(thread, unplaced, events, viewer);
   // In the project already, the channel says where; elsewhere in Yoke, or with no channels to see, the project does.
   const where = looks && place && channels?.shown(thread) ? `#${channels.name(thread, place)}` : project?.name;
-  if (banner?.inApp) toast(`${banner.title}${where ? ` in ${where}` : ""}: ${banner.body}`, { plain: true });
+  if (banner?.inApp) toast(`${banner.title}${where ? ` in ${where}` : ""}: ${banner.body}`, { plain: true, ...hostOnlyMark(events, banner.message ?? "") });
   else if (banner) void call("notify", { ...banner, title: project ? `${banner.title} · ${project.name}` : banner.title }).catch(() => {});
   showBadge();
 }

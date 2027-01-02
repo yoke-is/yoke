@@ -129,3 +129,13 @@ export function annotationScene(dataUrl: string, width: number, height: number):
     files: { [fileId]: { id: fileId, mimeType, dataURL: dataUrl, created: 1 } },
   });
 }
+
+/** `scene` with all it holds marked as from a row only the host sees. The mark is in the drawing, so it stays
+ *  through a draft, a kept sketch and an attached one. */
+export function hostOnlyScene(scene: string): string {
+  const drawn = JSON.parse(scene);
+  for (const element of drawn.elements) element.customData = { ...element.customData, hostOnly: true };
+  return JSON.stringify(drawn);
+}
+export const isHostOnlyScene = (scene: string | null): boolean =>
+  !!scene && !!JSON.parse(scene).elements?.some((element: { customData?: { hostOnly?: boolean } }) => element.customData?.hostOnly);

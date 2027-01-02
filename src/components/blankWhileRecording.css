@@ -1,0 +1,14 @@
+/* No fade: a row must be blank in the first frame that has it. No pointer: its hover text would show. */
+[data-blank-host-only] :is([data-host-only], [data-repeats-host-only]),
+[data-blank-host-only] :is([data-host-only], [data-repeats-host-only]) * { opacity: 0 !important; transition: none !important; pointer-events: none !important; }
+/* Opacity does nothing for an element that is `display: contents`, whose own words would show. A field
+   isn't hidden: it would lose the keyboard. */
+[data-blank-host-only] :is([data-host-only], [data-repeats-host-only]):not(input, textarea) { visibility: hidden !important; }
+[data-blank-host-only] :is([data-host-only], [data-repeats-host-only]) :is(input, textarea) { visibility: visible !important; }
+/* The Close of a view opened from such a row stays. What it is in is hidden, but not see-through: Close would be too. */
+[data-blank-host-only] :is([data-host-only], [data-repeats-host-only]):has([data-stays]),
+[data-blank-host-only] :is([data-host-only], [data-repeats-host-only]) :is(:has([data-stays]), [data-stays], [data-stays] *) { opacity: 1 !important; }
+[data-blank-host-only] :is([data-host-only], [data-repeats-host-only]) :is([data-stays], [data-stays] *) { visibility: visible !important; pointer-events: auto !important; }
+/* The canvas draws its Export image window, with the whole drawing in it, outside the editor. Over a large
+   picture the mark is on the view around the canvas. */
+[data-blank-host-only]:has(.canvas-host[data-host-only], [data-host-only] .canvas-host) .ImageExportModal__preview { visibility: hidden !important; }

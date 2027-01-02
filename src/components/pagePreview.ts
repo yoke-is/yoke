@@ -6,6 +6,7 @@ import { onStop, connectionPauseReason } from "../stopSignal";
 import "./pagePreview.css";
 import { publishedPage } from "../pagePublicationLogic";
 import { browserGuest } from "../platform";
+import { markedAs } from "./modal";
 
 export interface PageAccess {
   guest: boolean;
@@ -152,6 +153,7 @@ class Viewer {
     const tools=card.querySelector<HTMLElement>(".page-tools")!;
     const held=tools.contains(document.activeElement)?document.activeElement:null;
     this.adopt(card as HTMLElement);
+    markedAs(source,this.viewer,this.close);
     if(this.frame&&document.activeElement===this.start)this.reload.focus({preventScroll:true});
     this.start.hidden=!!this.frame;
     if(this.observed!==source){this.observer?.disconnect();this.observer?.observe(source);this.observed=source;}

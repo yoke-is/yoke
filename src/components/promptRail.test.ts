@@ -204,6 +204,21 @@ describe("the rail", () => {
     expect(tick()).toBe(0);
   });
 
+  it("marks the card and the tick of a message that only the host sees, until they show another", () => {
+    const mine = prompts.map((p, i) => ({ ...p, hostOnly: i === 50 }));
+    const r = promptRail(thread, mine);
+    document.body.append(r.el);
+    r.layout();
+    const marked = (at: number) => { pointer(r.el, "pointermove", at); const card = r.el.querySelector(".rail-card")!; return [card.textContent!.includes("prompt 50"), card.hasAttribute("data-host-only")]; };
+    const places = Array.from({ length: 60 }, (_, i) => marked(150 + i * 2));
+    expect(places.some(([its]) => its) && places.some(([its]) => !its)).toBe(true);
+    for (const [its, only] of places) expect(only).toBe(its);
+    for (const hostOnly of [true, false]) {
+      r.update(mine, [{ el: prompts[50].el, label: "question", hostOnly, open: () => {} }]);
+      expect(r.el.querySelector(".rail-answer")!.hasAttribute("data-host-only")).toBe(hostOnly);
+    }
+  });
+
   it("keeps the grab offset when a colored mark covers the thumb", () => {
     const r = promptRail(thread, prompts);
     document.body.append(r.el);

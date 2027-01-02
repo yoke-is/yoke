@@ -2,8 +2,10 @@
 import { Check, Copy, Download, ImageDown } from "lucide";
 import { call } from "../app";
 import type { SentFile } from "../attachLogic";
+import { chat } from "../chat";
 import { imageData, imageRef, isUnshowable } from "../chatImages";
 import { button, focusKeyed, h } from "../dom";
+import { hostOnlyMark } from "../imessageLogic";
 import { plainWords } from "../logic";
 import { parseMarkdown } from "../markdown";
 import { COPIED_MS } from "./copyButton";
@@ -66,7 +68,7 @@ async function download(key: string, project: string, pictures: MessagePicture[]
     if (!ready.length) return void toast(one ? "Couldn't load that picture. Try again." : "Couldn't load those pictures. Try again.");
     const names = await call<string[]>("picture_download", { id: project, pictures: ready });
     const left = pictures.length - ready.length;
-    if (one) toast(`Saved ${names[0]} to Downloads.`, { plain: true });
+    if (one) toast(`Saved ${names[0]} to Downloads.`, { plain: true, ...hostOnlyMark(chat.threads.get(project), key.slice(project.length + 1).split(":")[0]!) });
     else toast(left ? `Saved ${ready.length} of ${pictures.length} pictures to Downloads. The rest couldn't be loaded.` : `Saved ${ready.length} pictures to Downloads.`);
   } catch (e) {
     toast(`Couldn't save ${one ? "that picture" : "those pictures"}: ${plainWords(call, e, { from: "Yoke", failed: "something went wrong." })}`);

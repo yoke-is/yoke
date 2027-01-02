@@ -56,24 +56,48 @@ function readingsOf(text: string): string[][] {
   const one = written.replace(/\p{Default_Ignorable_Code_Point}+/gu, "").replace(/i\u0307|ı/g, "i").normalize();
   return (one === written ? [written] : [written, one]).map(wordsOf);
 }
-const runsOf = (words: string[]): string[] => words.slice(COPIED_WORDS - 1).map((_, i) => words.slice(i, i + COPIED_WORDS).join(" "));
+const runsOf = (words: string[], length: number): string[] => words.slice(length - 1).map((_, i) => words.slice(i, i + length).join(" "));
 
-/** Whether `said` repeats words of a line in `events` that only the host sees, or of an answer to
- *  one, wherever in the window it was read. Yoke's own notes don't count: their words are about any
- *  message, and what they quote is in the message itself. */
-export function repeatsHostOnly(events: readonly ChatEvent[], said: string): boolean {
-  const ids = hostOnlyIds(events);
-  if (!ids.size) return false;
-  const words = readingsOf(said);
-  const all = words.map((w) => ` ${w.join(" ")} `).join("\n");
-  const runs = new Set(words.flatMap(runsOf));
-  const spoken = new Set(words.flat());
-  return events.some((e) => {
-    if (!(e.type === "sent" || e.type === "reply" || (e.type === "agent_chat" && e.from.name !== "Yoke")) || !ids.has(e.id)) return false;
-    return readOnce(e, e.text, "words", (t) => readingsOf(withoutImessageMark(t).replace(/<!--[\s\S]*?-->/g, ""))).some((line) =>
-      line.length < COPIED_WORDS ? line.length >= SHORT_LINE_WORDS && all.includes(` ${line.join(" ")} `) : line.some((w, i) => spoken.has(w) && runs.has(line.slice(i, i + COPIED_WORDS).join(" "))));
+/** What copies the lines in `events` that only the host sees: each run of `COPIED_WORDS` words in one, or all
+ *  of a shorter one. Yoke's own notes don't count: their words are about any message, and what they quote is in
+ *  the message itself. */
+export function hostOnlyRuns(events: readonly ChatEvent[]): Set<string> {
+  let runs = copied.get(events);
+  if (!runs) {
+    const ids = hostOnlyIds(events);
+    copied.set(events, (runs = new Set(ids.size ? events.flatMap((e) => {
+      if (!(e.type === "sent" || e.type === "reply" || (e.type === "agent_chat" && e.from.name !== "Yoke")) || !ids.has(e.id)) return [];
+      return readOnce(e, e.text, "copied", (text) => {
+        return readingsOf(withoutImessageMark(text).replace(/<!--[\s\S]*?-->/g, "")).flatMap((line) => (line.length < SHORT_LINE_WORDS ? [] : runsOf(line, Math.min(line.length, COPIED_WORDS))));
+      });
+    }) : [])));
+  }
+  return runs;
+}
+const copied = new WeakMap<readonly ChatEvent[], Set<string>>();
+
+/** Some words in the order they are read, and whether they are `blank` already. */
+export interface Said { text: string; blank?: boolean }
+
+/** Whether `said` has one of `runs` in it that isn't all blank. */
+export function hasRun(runs: ReadonlySet<string>, said: readonly Said[]): boolean {
+  if (!runs.size) return false;
+  const read = said.map(({ text, blank }) => ({ readings: readingsOf(text), blank }));
+  return [0, 1].some((form) => {
+    const words = read.flatMap(({ readings, blank }) => (readings[form] ?? readings[0]!).map((word) => ({ word, blank })));
+    return words.some((_, i) => {
+      for (let length = SHORT_LINE_WORDS; length <= COPIED_WORDS && i + length <= words.length; length++) {
+        const run = words.slice(i, i + length);
+        if (run.some((w) => !w.blank) && runs.has(run.map((w) => w.word).join(" "))) return true;
+      }
+      return false;
+    });
   });
 }
+
+/** Whether `said` repeats words of a line in `events` that only the host sees, or of an answer to
+ *  one, wherever in the window it was read. */
+export const repeatsHostOnly = (events: readonly ChatEvent[], said: string): boolean => hasRun(hostOnlyRuns(events), [{ text: said }]);
 
 /** On a row or card that only the host sees: words selected there make no new message,
  *  since they would go without what says they're private. */

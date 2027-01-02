@@ -643,6 +643,14 @@ it("opens at the top of the window when the magnifier isn't on screen", () => {
   openCommandPalette(); expect(placed()[0]).toBe(false);
 });
 
+it("marks a result that only the host sees, and no other", () => {
+  const sent = (id: string, at: number, text: string) => ({ type: "sent", id, at, text, to: "local", label: "AD", author: { name: "You", role: "host" } });
+  chat.threads = new Map([["local", [sent("m1", 1, "<!-- yoke:imessage {\"chat\":\"c\",\"message\":\"m\"} Private. -->\nZebra xylophone"), { type: "reply", id: "m1", at: 2, file: "f", seq: 0, is_final: true, text: "Zebra noted" }, sent("m3", 3, "Zebra crossing")]]]);
+  openCommandPalette(); search("zebra");
+  const rows = [...document.querySelectorAll('[aria-label="Messages"] .command-option')];
+  expect(rows.map((r) => [r.querySelector(".command-snippet")!.textContent, r.hasAttribute("data-host-only")])).toEqual([["Zebra crossing", false], ["Zebra noted", true], ["Zebra xylophone", true]]);
+});
+
 it("opens beside inline Sketch pickers while still refusing app dialogs", () => {
   const host = document.createElement("div"); host.className = "canvas-host";
   host.innerHTML = '<div role="dialog" aria-modal="true"><button>Stroke</button></div>';

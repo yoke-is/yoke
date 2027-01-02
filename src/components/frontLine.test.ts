@@ -344,3 +344,14 @@ it("says Received on the project server only while a message waits on an agent",
     Object.assign(sent, { author: undefined, cook: undefined, label: "Dragon" });
   }
 });
+
+it("marks the reply being written to a message only the host sees", () => {
+  const marked = (text: string) => {
+    chat.threads.set("p", [{ ...sent, text }, reply("m1.md", false, "<!-- yoke:front-desk-receipt -->Passed on.")] as never);
+    tookFrontText({ thread: "p", id: "m1", text: "Koala" });
+    const el = chatView(p as never);
+    return [...el.querySelectorAll(".being-written, .working.note")].map((x) => [x.textContent!.includes("Koala") ? "writing" : "note", x.hasAttribute("data-host-only")]);
+  };
+  expect(marked("Zebra")).toContainEqual(["writing", false]);
+  expect(marked('<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nZebra')).toContainEqual(["writing", true]);
+});

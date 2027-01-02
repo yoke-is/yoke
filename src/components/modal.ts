@@ -4,12 +4,22 @@
 // <dialog> opened above it (a confirm) keeps its own Tab and Escape. 'On top' is the last modal
 // overlay in the page, so an overlay is appended to the end of <body> when it opens.
 
+import { HOST_ONLY } from "../imessageLogic";
+
 const FOCUSABLE = 'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
-function shown(el: Element): boolean {
+/** What a recording makes blank (blankWhileRecording.css). */
+const BLANK = `[data-blank-host-only] :is([${HOST_ONLY}], [data-repeats-host-only])`;
+
+/** Whether `el` is there to see. Its own visibility says so: a view's Close is visible in a blank view.
+ *  `blankToo`: also while a recording makes it blank, as a blank view is still open. */
+function shown(el: Element, blankToo = false): boolean {
+  let from: Element | null = el;
+  // Visibility is inherited, so what is around the blank part has what `el` would have.
+  if (blankToo) for (let blank; (blank = from?.closest(BLANK)); ) from = blank.parentElement;
+  if (from && getComputedStyle(from).visibility === "hidden") return false;
   for (let at: Element | null = el; at; at = at.parentElement) {
-    const style = getComputedStyle(at);
-    if (at.hasAttribute("hidden") || style.display === "none" || style.visibility === "hidden") return false;
+    if (at.hasAttribute("hidden") || getComputedStyle(at).display === "none") return false;
   }
   return true;
 }
@@ -17,16 +27,16 @@ function shown(el: Element): boolean {
 /** Inline drawing controls can call themselves modal; the editor owns them. Its real dialogs
  *  are portalled outside the canvas host and remain app overlays. */
 export function isAppModal(el: Element): boolean {
-  return !el.closest(".canvas-host") && shown(el);
+  return !el.closest(".canvas-host") && shown(el, true);
 }
 
-/** Visible app overlays, excluding inline drawing controls that the editor owns. Callers retain
- *  their native-dialog policy through the selector. */
+/** Open app overlays, one that a recording makes blank too, excluding inline drawing controls that
+ *  the editor owns. Callers retain their native-dialog policy through the selector. */
 export function appModals(selector = '[aria-modal="true"]'): HTMLElement[] {
   return [...document.querySelectorAll<HTMLElement>(selector)].filter(isAppModal);
 }
 
-/** The overlay on top: the last visible modal one in the page. */
+/** The overlay on top: the last open modal one in the page. */
 function top(): Element | undefined {
   return appModals('[aria-modal="true"], dialog[open]').at(-1);
 }
@@ -37,12 +47,22 @@ export function topLayer(): HTMLElement {
   return [...document.querySelectorAll<HTMLElement>('dialog[open]:not([aria-modal="false"])')].at(-1) ?? document.body;
 }
 
+/** Give `view`, which opens over the window, the `HOST_ONLY` of the row that `from` is in: it shows what that
+ *  row holds. While a video records it is then blank too, but for `close`. Whatever opens a view calls this.
+ *  Where the row is gone, as for a kept sketch, `from` says whether only the host saw it. */
+export function markedAs<T extends HTMLElement>(from: Element | boolean | null | undefined, view: T, close?: HTMLElement): T {
+  view.toggleAttribute(HOST_ONLY, typeof from === "boolean" ? from : !!from?.closest(`[${HOST_ONLY}]`));
+  close?.setAttribute("data-stays", "");
+  return view;
+}
+
 /** Make `el` modal until the returned release is called. `escape` runs on Escape while `el` is
  *  on top; release gives focus back to `from` when it is still on the page. `keepKey` leaves
- *  keys owned by embedded editors or menus to their own handlers. */
-export function modal(el: HTMLElement, o: { escape?: () => void; from?: HTMLElement | null; keepKey?: (e: KeyboardEvent) => boolean } = {}): (refocus?: boolean) => void {
+ *  keys owned by embedded editors or menus to their own handlers. `close` is its Close button. */
+export function modal(el: HTMLElement, o: { escape?: () => void; from?: HTMLElement | null; keepKey?: (e: KeyboardEvent) => boolean; close?: HTMLElement } = {}): (refocus?: boolean) => void {
   el.setAttribute("role", "dialog");
   el.setAttribute("aria-modal", "true");
+  markedAs(o.from, el, o.close);
   const key = (e: KeyboardEvent) => {
     // Taken off the page some other way: its keys are no longer its own.
     if (!el.isConnected) return document.removeEventListener("keydown", key, true);

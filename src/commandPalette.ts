@@ -34,6 +34,7 @@ import { pointTo } from "./components/activeOption";
 import { openCopyLogs } from "./components/copyLogs";
 import { focusSettingsSection } from "./settings";
 import { featuresIn, roleIn, viewerIn } from "./role";
+import { hostOnlyMark } from "./imessageLogic";
 import { spelled } from "./spelledName";
 import { isMine, type Author, type Turn } from "./thread";
 
@@ -263,6 +264,8 @@ function draw(current: Palette, keepSelection = true) {
       label.append(h("span", { class: "command-snippet" }, cut.before, cut.match ? h("mark", {}, cut.match) : null, cut.after));
     }
     const row = button([icon(icons[kind], 15), h("span", { class: "command-option-text" }, label, h("span", { class: "command-option-detail" }, entry.detail))], () => activate(entry), "command-option");
+    const at = entry.target;
+    if (at.kind === "message") for (const mark in hostOnlyMark(chat.threads.get(at.project), at.key)) row.setAttribute(mark, "");
     // A name cut short on its one line is read in full on hover.
     row.title = entry.detail ? `${entry.label}\n${entry.detail}` : entry.label;
     row.id = `command-result-${index}`; row.setAttribute("role", "option"); row.setAttribute("tabindex", "-1"); row.setAttribute("aria-selected", String(index === current.selected));

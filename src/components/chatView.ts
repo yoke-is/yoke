@@ -32,7 +32,7 @@ import { isSelectionBlock } from "../drag/selection";
 import { newChatPage, openNewChat } from "./newChat";
 import { channelName, channelPeople, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, movableTo, moveThread, openListed, revealChannel, showChannel, threadNamed, type PinnedMessage } from "./channelsPanel";
 import { channelOf, inChannel, splitChannelTags } from "../channelsLogic";
-import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
+import { HOST_ONLY, hostOnlyIds, hostOnlyMark, imessageOrigin, withoutImessageMark } from "../imessageLogic";
 import { hostOnlyLine } from "../channelsLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
@@ -595,9 +595,9 @@ export function chatView(p: Project): HTMLElement {
     const ticks = answers.flatMap((item): RailAnswer[] => {
       const key = answerKey(item, turns.find((t) => t.id === item.key));
       const el = near(key);
-      return el ? [{ el, label: `${notStarted(item.key, item.text) ? "Not started yet" : "Needs you"}: ${firstLine(item.text, 160)}`, open: () => showInChat(p.id, key) }] : [];
+      return el ? [{ el, label: `${notStarted(item.key, item.text) ? "Not started yet" : "Needs you"}: ${firstLine(item.text, 160)}`, hostOnly: hostOnlyRow(p.id, item.key), open: () => showInChat(p.id, key) }] : [];
     });
-    const mentionTick = (el: RailAnswer["el"], t: Turn, more = 0): RailAnswer => ({ el, mention: true, label: `Mentions you: ${firstLine(t.text, 160)}${more ? ` (and ${more} more ${el === "start" ? "above" : "below"})` : ""}`, open: () => {
+    const mentionTick = (el: RailAnswer["el"], t: Turn, more = 0): RailAnswer => ({ el, mention: true, hostOnly: hostOnlyRow(p.id, t.id), label: `Mentions you: ${firstLine(t.text, 160)}${more ? ` (and ${more} more ${el === "start" ? "above" : "below"})` : ""}`, open: () => {
       markOpened(browserStore(), p.id, mentionKey(t));
       showInChat(p.id, t.id);
     } });
@@ -610,7 +610,7 @@ export function chatView(p: Project): HTMLElement {
         if (at >= 0) (at < start ? above : below).push({ at, t });
       }
     }
-    const unansweredTick = (el: RailAnswer["el"], { t, tries, started }: Unanswered, more = 0): RailAnswer => ({ el, unanswered: true, label: `No ${started ? "finished " : ""}answer when Yoke stopped asking, despite ${tries} retries: ${firstLine(t.text, 160)}${more ? ` (and ${more} more ${el === "start" ? "above" : "below"})` : ""}`, open: () => showInChat(p.id, t.id) });
+    const unansweredTick = (el: RailAnswer["el"], { t, tries, started }: Unanswered, more = 0): RailAnswer => ({ el, unanswered: true, hostOnly: hostOnlyRow(p.id, t.id), label: `No ${started ? "finished " : ""}answer when Yoke stopped asking, despite ${tries} retries: ${firstLine(t.text, 160)}${more ? ` (and ${more} more ${el === "start" ? "above" : "below"})` : ""}`, open: () => showInChat(p.id, t.id) });
     const redAbove: { at: number; u: Unanswered }[] = [], redBelow: typeof redAbove = [];
     for (const u of unanswered) {
       const el = near(u.t.id);
@@ -1168,19 +1168,19 @@ function previewRows(p: Project, root: string, top: TurnGroup, threads: Threads)
   const viewer = viewerIn(p.id);
   const replies = threads.under.get(root) ?? [];
   // Put into words only for those shown: a thread can hold thousands.
-  const rows: { key: string; who: string; at: number; words: () => string; progress: boolean }[] = [];
-  const add = (key: string, who: string, at: number, words: () => string, progress = false) => rows.push({ key, who, at, words, progress });
+  const rows: { key: string; id: string; who: string; at: number; words: () => string; progress: boolean }[] = [];
+  const add = (key: string, id: string, who: string, at: number, words: () => string, progress = false) => rows.push({ key, id, who, at, words, progress });
   for (const group of [top, ...replies]) {
     const [first] = group;
-    if (group !== top && !first.posted) add(first.id, isMine(first, viewer) ? "You" : factsIn(p, first.author).name, first.at, () => quoteText(sentWithFiles(first.text)));
+    if (group !== top && !first.posted) add(first.id, first.id, isMine(first, viewer) ? "You" : factsIn(p, first.author).name, first.at, () => quoteText(sentWithFiles(first.text)));
     for (const t of group) {
       const said = underRoot(t, root) ? t.replies.filter((r) => !r.note && !onlyRoomMarker(r.text)) : [];
       const answered = said.some((r) => r.isFinal);
-      for (const r of said) if (r.isFinal || (!answered && r === said.at(-1))) add(r.key, r.from || answerName(p, t, group), r.at, () => quoteText(withoutTicket(r.text)), !r.isFinal);
+      for (const r of said) if (r.isFinal || (!answered && r === said.at(-1))) add(r.key, t.id, r.from || answerName(p, t, group), r.at, () => quoteText(withoutTicket(r.text)), !r.isFinal);
     }
   }
   rows.sort((a, b) => a.at - b.at);
-  return { rows: rows.slice(-MOST).map(({ key, who, at, words, progress }) => ({ key, who, when: lastReplyAt(at), text: words(), progress })), count: summarize(top, replies, (t) => isMine(t, viewer), p.id)?.count ?? 0 };
+  return { rows: rows.slice(-MOST).map(({ key, id, who, at, words, progress }) => ({ key, who, when: lastReplyAt(at), text: words(), progress, only: hostOnlyMark(chat.threads.get(p.id), id) })), count: summarize(top, replies, (t) => isMine(t, viewer), p.id)?.count ?? 0 };
 }
 
 export function lastReplyAt(at: number): string {
@@ -2187,7 +2187,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const keepable = hostFiles && p.kitchen.host === "local" && !hostOnlyRow(p.id, t.id);
     const editFile = (f: SentFile) => {
       const sketch = hostFiles ? sketchId(f.path) : undefined;
-      return sketch ? () => void editSketch(p, sketch, f.name) : undefined;
+      return sketch ? () => void editSketch(p, sketch, f.name, hostOnlyRow(p.id, t.id)) : undefined;
     };
     // Each other person's message carries their photo, or their initials.
     const face = mine ? null : factsIn(p, t.author);
@@ -2241,7 +2241,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       mine && group.some((x) => isReceived(x, Date.now(), !!onServer(p.id))) ? receivedLine(p) : null,
       reactionRow(p, t.id),
     );
-    after.push((prompts) => prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author) }));
+    after.push((prompts) => prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author), hostOnly: HOST_ONLY in only }));
     const recipients = group.map((member) => member.label).join(", ");
     f.append(withContext(sent, { kind: "chat-message", project: p.name, id: t.id, from: author, to: recipients, text: t.text }));
   }
@@ -2255,7 +2255,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     // One span: the line is a flex row, which would set each pill apart from the words around it.
     if (r.note) {
       let mentions: Mentionable[] | undefined;
-      return [h("div", { class: "working note" }, h("span", {}, ...agentRuns(p, mentionRuns(p, [r.text], () => (mentions ??= knownMentions(p))))))];
+      return [h("div", { class: "working note", ...only }, h("span", {}, ...agentRuns(p, mentionRuns(p, [r.text], () => (mentions ??= knownMentions(p))))))];
     }
     if (onlyRoomMarker(r.text)) return [];
     const out: Node[] = [];
@@ -2322,7 +2322,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     f.append(...nodes);
   }
   const partial = beingWritten(t);
-  if (partial !== undefined) f.append(writingNow(p, t, target ?? p, partial));
+  if (partial !== undefined) f.append(writingNow(p, t, target ?? p, partial, only));
   const ticket = pendingTicket(t);
   // Help is the host's, so filing its ticket is theirs.
   if (ticket && !isGuestIn(p.id) && !filedUnsaid(t)) f.append(helpCard(p, t, ticket));
@@ -2696,10 +2696,10 @@ function receivedLine(p: Project): HTMLElement {
 
 /** The front line's reply as it is written, in the lead's name, whoever the message names. The thread
  *  has its own copy once it is whole. */
-function writingNow(p: Project, t: Turn, target: Project, text: string): HTMLElement {
+function writingNow(p: Project, t: Turn, target: Project, text: string, only: Record<string, string>): HTMLElement {
   const named = namesYou(p, stripMarkers(text), false, true);
   const loud = speaksToPerson(text, () => named !== "");
-  return h("div", { class: `msg spoken under-ask being-written${loud ? " needs-person" : ""}${named}`, "aria-busy": "true" },
+  return h("div", { class: `msg spoken under-ask being-written${loud ? " needs-person" : ""}${named}`, "aria-busy": "true", ...only },
     h("div", { class: "who" }, agentFace(kindOf(leadOf(target)?.backend)), h("b", {}, conciergeName(target)), h("span", { class: "who-at" }, time(Date.now()))),
     h("div", { class: "reply-body" }, ...paragraphs(p, stripMarkers(text), `${p.id}:${t.id}#writing`)));
 }
