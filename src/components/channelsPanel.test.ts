@@ -144,9 +144,14 @@ describe("the Channels panel", () => {
   });
 
   it("undoes a move beside New chat without leaving what is being written there", async () => {
-    const { closeThreadList, showNewChat } = await import("../threadOpen");
+    const { closeThreadList, newChatShown, showNewChat } = await import("../threadOpen");
     const view = { channels: [general, launch], placed: {} };
-    const redraw = () => document.body.replaceChildren(panel.channelsPanel(p, turns, new Set(), [], [], new Set(), 0, () => {}));
+    // New chat is in the bar over the channels, marked while its page shows.
+    const bar = document.createElement("div");
+    const redraw = () => {
+      bar.innerHTML = `<button class="new-chat"${newChatShown("p") ? ' aria-current="true"' : ""}>New chat</button>`;
+      document.body.replaceChildren(bar, panel.channelsPanel(p, turns, new Set()));
+    };
     const undone = async () => {
       const show = vi.fn();
       app.call.mockResolvedValueOnce({ view, before: "general" });
@@ -605,7 +610,7 @@ describe("the Channels panel", () => {
 
 describe("groups", () => {
   const ana = [{ id: "m1", label: "Ana" }];
-  const drawFor = (people: typeof ana, newChat?: () => void) => document.body.replaceChildren(panel.channelsPanel({ id: "g" } as never, [], new Set(), [], people, new Set(), 0, newChat));
+  const drawFor = (people: typeof ana) => document.body.replaceChildren(panel.channelsPanel({ id: "g" } as never, [], new Set(), [], people));
   const press = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!.click();
 
   it("are made with a name and at least one person, and listed under Groups", async () => {
@@ -632,15 +637,6 @@ describe("groups", () => {
     drawFor(ana);
     expect(app.call).toHaveBeenCalledWith("channel_add", { id: "g", name: "Engineering", people: ["m1"] });
     expect([...document.querySelectorAll(".group-list .channel-name")].map((n) => n.textContent)).toContain("Engineering");
-  });
-
-  it("New chat shows only for someone who can start one", () => {
-    const open = vi.fn();
-    drawFor(ana);
-    expect(document.querySelector(".new-chat")).toBeNull();
-    drawFor(ana, open);
-    press(".new-chat");
-    expect(open).toHaveBeenCalledOnce();
   });
 });
 

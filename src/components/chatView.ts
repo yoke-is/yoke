@@ -29,7 +29,7 @@ import { agentGroupsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage
 import { controlContext, factsContext, withContext } from "../context";
 import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
-import { newChatPage, openNewChat } from "./newChat";
+import { newChatPage } from "./newChat";
 import { channelName, channelPeople, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, movableTo, moveThread, openListed, revealChannel, showChannel, threadNamed, type PinnedMessage } from "./channelsPanel";
 import { channelOf, inChannel, splitChannelTags } from "../channelsLogic";
 import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
@@ -712,9 +712,7 @@ function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly 
   const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...asks.map((e) => e.id), ...atPrompt.map((x) => x.id)]);
   const mentionIds = new Set(unopenedMentions(p, chatTurns(p), answerIds).map((t) => t.id));
   const people = channelPeople(p);
-  // A Viewer can't write in a channel or start a direct message.
-  const viewer = isGuestIn(p.id) && joinedIn(p.id)?.access === "viewer";
-  return channelsPanel(p, [...chatTurns(p), ...unsent, ...atPrompt], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length, viewer ? undefined : () => void openNewChat(p), pinnedMessages(p));
+  return channelsPanel(p, [...chatTurns(p), ...unsent, ...atPrompt], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length, pinnedMessages(p));
 }
 
 /** The messages the viewer pinned that the chat has: one deleted, or in a channel they can't read, is left out. */

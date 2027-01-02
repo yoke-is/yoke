@@ -24,8 +24,10 @@ vi.mock("../dm", () => ({ dmLists: m.dmLists, markReadWith: m.markReadWith, open
 vi.mock("../role", () => ({ isGuestIn: () => m.guest }));
 vi.mock("../sketchDm", () => ({ dmPeople: () => m.people, andList: (n: string[]) => (n.length < 2 ? n.join("") : `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`) }));
 vi.mock("./dmPanel", () => ({ dmLine: (x: { text: string }) => Object.assign(document.createElement("li"), { textContent: x.text }) }));
+vi.mock("./attachments", () => ({ viewing: () => false }));
 vi.mock("./toast", () => ({ toast: m.toast }));
 vi.mock("./channelsPanel", () => ({
+  hasChannels: () => true,
   showChannel: m.showChannel,
   makeGroup: m.makeGroup,
   channelPeople: () => m.people.map((x) => ({ id: x.id, label: x.name, old: m.old.includes(x.id) })),

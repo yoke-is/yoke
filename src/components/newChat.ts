@@ -1,14 +1,14 @@
 // New chat, a page in place of the channel: type who it goes to, a channel, a group, or one or more
 // people, and write the message. One person's past conversation shows under them. Several people
 // share one conversation, a group, where the person here can make one.
-import { Users } from "lucide";
+import { SquarePen, Users } from "lucide";
 import { used } from "../called";
 import { call, render, state } from "../app";
 import { channelOldLine, cleanChannelName, type Channel } from "../channelsLogic";
 import { chat, sendMessage } from "../chat";
 import { dmLists, markReadWith, openDm, readDm, refreshDms, sendDmTo } from "../dm";
 import { readUpTo, sameThread, type DmThread } from "../dmLogic";
-import { h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { plainSentence, type Project } from "../logic";
 import { initials } from "../memberAvatarsLogic";
 import { newMessageId } from "../messageIdLogic";
@@ -18,7 +18,8 @@ import { composing, sendKeyHint, sendsNow } from "../sendKey";
 import { andList, dmPeople } from "../sketchDm";
 import { closeThreadList, newChatShown, showNewChat } from "../threadOpen";
 import { pointTo } from "./activeOption";
-import { channelPeople, channelsOf, groupWith, makeGroup, showChannel } from "./channelsPanel";
+import { viewing } from "./attachments";
+import { channelPeople, channelsOf, groupWith, hasChannels, makeGroup, showChannel } from "./channelsPanel";
 import { dmLine } from "./dmPanel";
 import { icon } from "./icons";
 import { toast } from "./toast";
@@ -67,6 +68,17 @@ interface Page {
 }
 /** Each project's page, kept while another view shows, so leaving it loses nothing. */
 const pages = new Map<string, Page>();
+
+/** Opens New chat. Null for a Viewer, who can't write in a channel or start a direct message, and
+ *  for someone invited whose channels haven't come. */
+export function newChatButton(p: Project): HTMLElement | null {
+  if (viewing(p.id) || !hasChannels(p.id)) return null;
+  const b = focusKeyed(button([icon(SquarePen, 14), h("span", {}, "New chat")], () => void openNewChat(p), "new-chat"), `new-chat:${p.id}`);
+  b.title = "New chat";
+  b.setAttribute("aria-label", "New chat");
+  if (newChatShown(p.id)) b.setAttribute("aria-current", "true");
+  return b;
+}
 
 /** Show New chat in place of `p`'s channel, ready to type who it goes to. */
 export async function openNewChat(p: Project): Promise<void> {

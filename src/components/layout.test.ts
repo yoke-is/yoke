@@ -673,6 +673,27 @@ describe("toolbar", () => {
     expect([...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.textContent)).toEqual(["Chat"]);
   });
 
+  it("ends Discuss's bar with New chat, for whoever may start one, and not Build's", async () => {
+    const { buildBar } = await import("./toolbar");
+    const { GENERAL } = await import("../channelsLogic");
+    expect([...buildBar(p).children].map((c) => c.textContent)).toEqual(["ChatSketch", "New chat"]);
+    app.state.view = "board";
+    try {
+      expect(named(buildBar(p), "New chat")).toBeUndefined();
+    } finally { app.state.view = "chat"; }
+    app.state.role = "guest";
+    const me = { room: p.id, member: "m", name: "Mary", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };
+    const channels = { channels: [{ id: GENERAL, name: "General", at: 0 }], placed: {} };
+    const offered = (v: object) => {
+      app.state.joined = [{ ...me, ...v } as never];
+      return !!named(buildBar(p), "New chat");
+    };
+    expect(offered({ access: "collaborator", channels })).toBe(true);
+    // A Viewer can't write, and until the host's channels come there is nowhere to write to.
+    expect(offered({ access: "viewer", channels })).toBe(false);
+    expect(offered({ access: "collaborator" })).toBe(false);
+  });
+
   it("offers Chat alone on Discuss in the web app, whatever the role and while waiting to be let in", async () => {
     const { buildBar, withBuildBar } = await import("./toolbar");
     const { withChatSearch } = await import("../commandPalette");
