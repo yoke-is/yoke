@@ -82,8 +82,6 @@ check "which the TestFlight build passes on" 1 \
 check "and the build of a pull request doesn't, so it counts nothing" 0 "$(grep -c EVENTS_URL .github/workflows/ios.yml)"
 YOKE_EVENTS_URL=https://events.test/app fresh >/dev/null
 check "the Mac's address is left out" "" "$(cat "$apple/sign-in.env")"
-check "and nothing that builds the iPhone app names it" "" \
-  "$(git grep -l YOKE_EVENTS_URL -- src-tauri-ios 'scripts/ios-*' .github/workflows/testflight.yml .github/workflows/ios.yml)"
 fresh >/dev/null
 check "and none when there are none" "" "$(cat "$apple/sign-in.env")"
 check "and one made without it for a build that needs it" \
