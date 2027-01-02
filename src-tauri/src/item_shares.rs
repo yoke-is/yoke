@@ -273,6 +273,20 @@ struct Saved {
     follows: bool,
 }
 
+/// Where a thread's link stands after `item_share_update`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadLink {
+    /// Its page shows the thread as the window does.
+    Current,
+    /// Not brought up to date yet: everything was stopped, or a change of who can open it is on.
+    Later,
+    /// It takes in nothing more: some of the thread is, or may once have been, in private.
+    Private,
+    /// It takes in nothing more: the thread is too long for one page.
+    TooLarge,
+}
+
 impl Saved {
     /// Takes in the project's people as they are now, and whether that changed anything. A name
     /// once known stays hidden; the host's own name, never.
@@ -308,6 +322,15 @@ impl Saved {
                 None => who.push(m.clone()),
             }
         }
+        // Nor may one that has left keep a word of a person's name from being hidden.
+        let named = |name: &str| {
+            (self.names.iter().flat_map(|n| n.split_whitespace()))
+                .any(|word| word.to_lowercase() == name)
+        };
+        who.retain(|m| {
+            let name = m.name.to_lowercase();
+            m.agent.is_none() || now.iter().any(|n| n.name.to_lowercase() == name) || !named(&name)
+        });
         let changed = self.who != who;
         self.who = who;
         changed
@@ -1370,13 +1393,31 @@ impl Shares {
             .collect())
     }
 
-    /// Whether the link to `target` has a change of who can open it that didn't finish, which a
-    /// refresh waits for.
-    pub fn changing(&self, project: &str, target: &Target, room: &Room) -> Result<bool, String> {
+    /// `refresh` for a thread's link, and where that leaves it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn follow(
+        &self,
+        project: &str,
+        target: &Target,
+        snapshot: &Snapshot,
+        people: &[String],
+        room: &Room,
+        api: &Api,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<ThreadLink, String> {
+        match self.refresh(project, target, snapshot, people, room, api, may_send) {
+            Err(e) if e == TOO_LARGE => return Ok(ThreadLink::TooLarge),
+            sent => sent?,
+        };
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         let shares = self.load()?;
-        Ok(live_at(&shares, project, target, room)
-            .is_some_and(|at| shares[at].pending_visibility.is_some()))
+        let changing = live_at(&shares, project, target, room)
+            .is_some_and(|at| shares[at].pending_visibility.is_some());
+        Ok(if changing || !may_send() {
+            ThreadLink::Later
+        } else {
+            ThreadLink::Current
+        })
     }
 
     fn log(&self, share: &Saved, action: &str, undo: &str) {
@@ -4537,6 +4578,49 @@ mod tests {
     }
 
     #[test]
+    fn a_threads_link_says_whether_it_took_the_thread_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, _requests) = serve(3, |at, _| match at {
+            0 => reply("201 Created", ""),
+            1 => reply("204 No Content", ""),
+            _ => reply("413 Payload Too Large", ""),
+        });
+        let (target, snapshot) = thread("Which soup?");
+        let store = Shares::new(dir.path().into());
+        store
+            .create(
+                PROJECT,
+                &target,
+                &snapshot,
+                Visibility::Members,
+                false,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let follow = |text: &str, on: bool| {
+            store
+                .follow(PROJECT, &target, &thread(text).1, &[], &room, &api, &|| on)
+                .unwrap()
+        };
+        assert_eq!(follow("Pea.", false), ThreadLink::Later, "stopped");
+        assert_eq!(follow("Pea.", true), ThreadLink::Current);
+        assert_eq!(follow("Pea.", true), ThreadLink::Current, "nothing new");
+        let long = "Pea. ".repeat(MAX_PLAIN / 5);
+        assert_eq!(follow(&long, true), ThreadLink::TooLarge);
+        let pending = |to: Option<Visibility>| {
+            let mut shares = store.load().unwrap();
+            shares[0].pending_visibility = to;
+            store.save(&shares).unwrap();
+        };
+        pending(Some(Visibility::Anyone));
+        assert_eq!(follow("Mint.", true), ThreadLink::Later, "being changed");
+        pending(None);
+        assert_eq!(follow("Mint.", true), ThreadLink::TooLarge, "for the relay");
+    }
+
+    #[test]
     fn a_link_to_one_message_or_to_a_thread_from_before_links_followed_stays_as_it_was() {
         let dir = tempfile::tempdir().unwrap();
         let (room, api, requests) = serve(2, |_, _| reply("201 Created", ""));
@@ -4599,5 +4683,11 @@ mod tests {
             "a person's from now on"
         );
         assert_eq!(share.who[1], person("Finch"));
+
+        share.names = vec!["Robin Chen".into(), "Robin Diaz".into()];
+        assert!(share.learn_who(&[agent("robin")]));
+        assert!(share.who.contains(&agent("robin")), "one working here now");
+        assert!(share.learn_who(&[agent("mary")]));
+        assert!(!share.who.contains(&agent("robin")), "a person's name too");
     }
 }

@@ -9322,20 +9322,6 @@ async fn item_shares_followed(
     on_rooms(r, move |_| shares.followed_threads()).await
 }
 
-/// Where a thread's link stands after `item_share_update`.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum ThreadLink {
-    /// Its page shows the thread as the window does.
-    Current,
-    /// Not brought up to date yet: everything was stopped, or a change of who can open it is on.
-    Later,
-    /// It takes in nothing more: some of the thread is, or may once have been, in private.
-    Private,
-    /// It takes in nothing more: the thread is too long for one page.
-    TooLarge,
-}
-
 /// Bring a thread's link up to date with the thread as the window shows it now. Its address, who
 /// can open it and what it hides stay.
 #[tauri::command]
@@ -9352,9 +9338,10 @@ async fn item_share_update(
     text: String,
     who: Vec<item_shares::Mention>,
     people: Vec<String>,
-) -> R<ThreadLink> {
+) -> R<item_shares::ThreadLink> {
     let (shares, bridge) = (Arc::clone(shares.inner()), Arc::clone(b.inner()));
     let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
+    use item_shares::ThreadLink;
     on_rooms(r, move |r| {
         let may_send = || !stop.is_stopped() && guest.hosts(&id);
         if !may_send() {
@@ -9375,12 +9362,9 @@ async fn item_share_update(
         let rooms = (r.item_share_room(&id, false, &may_send)?.into_iter())
             .chain(r.earlier_item_share_room(&id));
         for (room, api) in rooms {
-            match shares.refresh(&id, &target, &snapshot, &people, &room, &api, &may_send) {
-                Err(e) if e == item_shares::TOO_LARGE => return Ok(ThreadLink::TooLarge),
-                sent => sent?,
-            };
-            if !may_send() || shares.changing(&id, &target, &room)? {
-                return Ok(ThreadLink::Later);
+            let stands = shares.follow(&id, &target, &snapshot, &people, &room, &api, &may_send)?;
+            if stands != ThreadLink::Current {
+                return Ok(stands);
             }
         }
         Ok(ThreadLink::Current)

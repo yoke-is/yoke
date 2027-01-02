@@ -1,5 +1,5 @@
 // Which threads' links take in nothing more, and why, as the Mac last said (`ThreadLink` in
-// src-tauri/src/lib.rs). Apart from threadLinks.ts, which the Share dialog's publisher can't import.
+// src-tauri/src/item_shares.rs). Apart from threadLinks.ts, which the Share dialog's publisher can't import.
 
 /** Where a link stands once the Mac was sent its thread. */
 export type ThreadLinkState = "current" | "later" | "private" | "too_large";
