@@ -40,6 +40,9 @@ const SKETCH_PARAM: &str = "yoke=sketch";
 pub const BRIEF_MAX: usize = 50;
 pub const BRIEF_BYTES: usize = 12 * 1024;
 const UNTITLED_FILE: &str = "Untitled file";
+/// Why a follow-up isn't added once the item it follows is out of the Library.
+const EARLIER_GONE: &str =
+    "The item this follows up isn't in the Library any more. Add it without the link.";
 
 /// Serializes every read-modify-write of an `items.json`, across projects.
 static LOCK: Mutex<()> = Mutex::new(());
@@ -95,12 +98,23 @@ pub struct Item {
     /// labels it with that card. None for an item added in the Library or the chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<String>,
+    /// The id of the item it follows up: each shows the other in the Library. It stays when that
+    /// item is removed, so Undo brings the thread back whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows: Option<String>,
     /// The labels people gave it. What Yoke labels by itself (Image, HTML) is read from the file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
     /// A picture of a sketch drawn in Yoke. Older entries have no record of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sketch: bool,
+    /// A sketch kept as a draft. The window labels it Draft until a message carries it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) draft: bool,
+    /// The file on this Mac it is a copy of, when that was attached to a message: what tells
+    /// whether one still carries it ([`mark_attached`]). Older entries have no record of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) copied_from: Option<String>,
 }
 
 /// The member who added a Library item over a room.
@@ -130,8 +144,11 @@ impl Item {
             room_adder: None,
             lead_edit: false,
             card: None,
+            follows: None,
             labels: Vec::new(),
             sketch: false,
+            draft: false,
+            copied_from: None,
         }
     }
 
@@ -151,13 +168,20 @@ pub struct Shown {
     #[serde(flatten)]
     pub item: Item,
     pub opens: bool,
+    /// A message the host sent carries it ([`mark_attached`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub attached: bool,
 }
 
 impl Item {
     /// The item for the window. `host`: the Library is this Mac's; a guest's never opens a file.
     pub fn shown(self, host: bool) -> Shown {
         let opens = host && self.file.as_deref().is_some_and(opens_file);
-        Shown { item: self, opens }
+        Shown {
+            item: self,
+            opens,
+            attached: false,
+        }
     }
 }
 
@@ -197,6 +221,9 @@ pub struct NewItem {
     /// The task or epic card it is added on ([`Item::card`]).
     #[serde(default)]
     pub card: Option<String>,
+    /// The item it follows up ([`Item::follows`]).
+    #[serde(default)]
+    pub follows: Option<String>,
 }
 
 /// A change to an item: a new title, its labels, and for a text item new words.
@@ -435,7 +462,7 @@ impl Library {
     }
 
     pub fn add(&self, new: NewItem, by: &str, now: u64) -> io::Result<Item> {
-        self.add_item(new, by, now, None, &|| Ok(true))
+        self.add_item(new, by, now, None, None, &|| Ok(true))
     }
 
     /// Keeps a camera picture sent from the owner's phone. `photo` names it across replays of its
@@ -511,7 +538,7 @@ impl Library {
         now: u64,
     ) -> io::Result<Item> {
         let still = || in_yoke(store, project);
-        Self::of(store.dir(), project)?.add_item(new, by, now, None, &still)
+        Self::of(store.dir(), project)?.add_item(new, by, now, None, None, &still)
     }
 
     /// `add_for`, for what the window keeps on this Mac: `message` is the chat row it came from,
@@ -546,7 +573,7 @@ impl Library {
         let store = Store::new(store_dir.to_path_buf());
         let still = || in_yoke(&store, project);
         let lib = Self::of(store_dir, project)?;
-        lib.add_item(new, by, now, Some(adder), &still)
+        lib.add_item(new, by, now, Some(adder), None, &still)
     }
 
     #[cfg(test)]
@@ -566,7 +593,7 @@ impl Library {
         adder: RoomAdder,
         now: u64,
     ) -> io::Result<Item> {
-        self.add_item(new, by, now, Some(adder), &|| Ok(true))
+        self.add_item(new, by, now, Some(adder), None, &|| Ok(true))
     }
 
     /// Who in a room added `item`, listed or removed; None when it wasn't added over a room or
@@ -584,6 +611,7 @@ impl Library {
         by: &str,
         now: u64,
         room_adder: Option<RoomAdder>,
+        copied_from: Option<String>,
         still: &dyn Fn() -> io::Result<bool>,
     ) -> io::Result<Item> {
         let kind = new
@@ -591,6 +619,7 @@ impl Library {
             .ok_or_else(|| invalid("Say what kind of item this is."))?;
         let mut item = Item::new(kind, &new.title, by, now, room_adder.is_some());
         item.room_adder = room_adder;
+        item.copied_from = copied_from;
         item.card = match new.card.as_deref() {
             None => None,
             Some(card) if is_card_id(card) => Some(card.to_string()),
@@ -678,6 +707,13 @@ impl Library {
             ));
         }
         let index = self.read().inspect_err(|_| self.drop_file(&item))?;
+        if let Some(earlier) = new.follows {
+            if !index.items.iter().any(|i| i.id == earlier) {
+                self.drop_file(&item);
+                return Err(invalid(EARLIER_GONE));
+            }
+            item.follows = Some(earlier);
+        }
         self.write_added(index, item, false)
     }
 
@@ -754,6 +790,7 @@ impl Library {
                 let mut item = Item::new(Kind::File, title, by, now, false);
                 item.mime = "image/png".into();
                 item.sketch = source == SKETCHES;
+                item.copied_from = item.sketch.then(|| path.to_string_lossy().into_owned());
                 (item, bytes)
             }
         };
@@ -1113,7 +1150,7 @@ impl Library {
             .strip_prefix("Sketch-")
             .and_then(|t| t.strip_suffix(".png"))
             .is_some_and(|id| ulid::Ulid::from_string(id).is_ok());
-        self.add(
+        self.add_item(
             NewItem {
                 kind: Some(Kind::File),
                 mime: if sketch {
@@ -1127,6 +1164,9 @@ impl Library {
             },
             by,
             now,
+            None,
+            Some(path.to_string()),
+            &|| Ok(true),
         )
     }
 
@@ -1335,6 +1375,9 @@ impl Library {
         }
         if !before.labels.is_empty() {
             line["labels"] = before.labels.clone().into();
+        }
+        if let Some(earlier) = &before.follows {
+            line["follows"] = earlier.as_str().into();
         }
         let mut log = fs::OpenOptions::new()
             .create(true)
@@ -1659,6 +1702,90 @@ pub fn save_markdown(dir: &Path, title: &str, text: &str) -> io::Result<PathBuf>
     save_copy(&mut text.as_bytes(), dir, &file_name(title), "md")
 }
 
+/// A picture shown in a message, to save on this Mac.
+#[derive(Deserialize)]
+pub struct Picture {
+    /// What the message calls it: its caption or its file's name.
+    pub name: String,
+    /// The picture as the message holds it, a `data:image/...;base64,` URL.
+    pub data: String,
+    /// The file it was drawn from, for one that message `msg` attached.
+    #[serde(default)]
+    pub msg: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// The picture formats a name can end in, as [`save_pictures`] reads one.
+const PICTURE_EXTS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "heic", "avif", "tif", "tiff", "bmp",
+];
+
+/// `name` and its extension, when that is a picture's.
+fn picture_name(name: &str) -> (&str, Option<&str>) {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if PICTURE_EXTS.contains(&ext.to_ascii_lowercase().as_str()) => {
+            (stem, Some(ext))
+        }
+        _ => (name, None),
+    }
+}
+
+/// Save each picture in `dir` under its own name, unchanged, as [`Library::download`] saves an
+/// item: the file it was attached from when `events` say its message attached that and it is still
+/// on this Mac, else the picture the message holds. Saves all of them or none.
+pub fn save_pictures(
+    dir: &Path,
+    pictures: &[Picture],
+    events: &[crate::chat::Event],
+) -> io::Result<Vec<PathBuf>> {
+    let mut ready: Vec<(String, String, Box<dyn Read>)> = Vec::new();
+    for p in pictures {
+        let (stem, _) = picture_name(&p.name);
+        let stem = if stem.chars().any(char::is_alphanumeric) {
+            file_name(stem)
+        } else {
+            "Picture".into()
+        };
+        let original = match (&p.msg, &p.path) {
+            (Some(msg), Some(path)) if attached_in(events, msg, path) => picture_name(path)
+                .1
+                .filter(|_| fs::metadata(path).is_ok_and(|m| m.is_file()))
+                .and_then(|ext| Some((ext.to_string(), fs::File::open(path).ok()?))),
+            _ => None,
+        };
+        if let Some((ext, file)) = original {
+            ready.push((stem, ext, Box::new(file)));
+            continue;
+        }
+        let kind = p.data.split_once(";base64,").map(|(kind, _)| kind);
+        let ext = match kind.map(str::to_ascii_lowercase).as_deref() {
+            Some("data:image/png") => "png",
+            Some("data:image/jpeg") => "jpg",
+            Some("data:image/gif") => "gif",
+            Some("data:image/webp") => "webp",
+            _ => return Err(invalid("That isn't a picture Yoke can save.")),
+        };
+        let bytes = crate::chat::image_bytes(&p.data)
+            .filter(|b| !b.is_empty())
+            .ok_or_else(|| invalid("That picture couldn't be read."))?;
+        ready.push((stem, ext.into(), Box::new(io::Cursor::new(bytes))));
+    }
+    let mut saved: Vec<PathBuf> = Vec::new();
+    for (stem, ext, mut source) in ready {
+        match save_copy(&mut source, dir, &stem, &ext) {
+            Ok(to) => saved.push(to),
+            Err(e) => {
+                for done in &saved {
+                    let _ = fs::remove_file(done);
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(saved)
+}
+
 /// Mark a file as downloaded, with the attribute and value format browsers write.
 #[cfg(target_os = "macos")]
 fn quarantine(path: &Path) -> io::Result<()> {
@@ -1708,7 +1835,16 @@ fn file_name(title: &str) -> String {
         })
         .collect();
     let clean = clean.trim().trim_start_matches('.').trim();
-    let clean: String = clean.chars().take(120).collect();
+    // A file name takes 255 bytes, and a number and an extension go after this.
+    let mut bytes = 0;
+    let clean: String = clean
+        .chars()
+        .take(120)
+        .take_while(|c| {
+            bytes += c.len_utf8();
+            bytes <= 230
+        })
+        .collect();
     let clean = clean.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
     if clean.is_empty() {
         "Library item".into()
@@ -1734,15 +1870,55 @@ pub fn attached_in(events: &[crate::chat::Event], msg: &str, path: &str) -> bool
         crate::chat::Event::Sent {
             id, text, author, ..
         } if id == msg && author.role == crate::chat::Role::Host => {
-            let mut list = text
-                .lines()
-                .skip_while(|l| *l != "Attached:")
-                .skip(1)
-                .take_while(|l| l.starts_with("- "));
-            list.any(|l| l.strip_prefix("- ") == Some(path))
+            attached_files(text).any(|f| f == path)
         }
         _ => false,
     })
+}
+
+/// The files a message's `text` lists under "Attached:".
+fn attached_files(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .skip_while(|l| *l != "Attached:")
+        .skip(1)
+        .map_while(|l| l.strip_prefix("- "))
+}
+
+/// Marks each of `items` whose file a message the host sent in `events` carries, unless that
+/// message was deleted.
+pub fn mark_attached(items: &mut [Shown], events: &[crate::chat::Event]) {
+    use crate::chat::{Event, Role};
+    let deleted: BTreeSet<&str> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Cancelled {
+                id, deleted: true, ..
+            } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let sent: BTreeSet<&str> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Sent {
+                id, text, author, ..
+            }
+            | Event::Steered {
+                id, text, author, ..
+            } if author.role == Role::Host && !deleted.contains(id.as_str()) => Some(text),
+            _ => None,
+        })
+        .flat_map(|text| attached_files(text))
+        .collect();
+    for shown in items {
+        let Some(from) = shown.item.copied_from.as_deref() else {
+            continue;
+        };
+        // A sketch's name is its own, and a message to agents on another Mac lists a copy there
+        // whose name ends in it.
+        let name = Path::new(from).file_name().and_then(|n| n.to_str());
+        let sketch = name.filter(|_| shown.item.sketch);
+        shown.attached =
+            sent.contains(from) || sketch.is_some_and(|n| sent.iter().any(|f| f.ends_with(n)));
+    }
 }
 
 /// A kept attachment's media type, by its name's extension, so the Library previews it.
@@ -2435,6 +2611,144 @@ mod tests {
         assert_eq!(to.parent().unwrap(), out.path());
         assert_eq!(to.file_name().unwrap(), "-..-.secret-plan-v2.png");
         assert_eq!(fs::read(to).unwrap(), b"PNG");
+    }
+
+    fn picture(name: &str, data: &str) -> Picture {
+        Picture {
+            name: name.into(),
+            data: data.into(),
+            msg: None,
+            path: None,
+        }
+    }
+
+    fn names(saved: &[PathBuf]) -> Vec<String> {
+        saved
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn pictures_save_their_own_bytes_under_their_captions_with_the_format_they_are_in() {
+        let out = tempfile::tempdir().unwrap();
+        // "hello", "there" and "again".
+        let long = "\u{7D75}".repeat(130);
+        let png = "data:image/png;base64,aGVsbG8=";
+        let jpeg = "data:image/jpeg;base64,dGhlcmU=";
+        let saved = save_pictures(
+            out.path(),
+            &[
+                picture("Option A: dark header", png),
+                picture("Option A: dark header", jpeg),
+                picture("Option A: dark header", png),
+                picture("shot.png", png),
+                picture("IMG_2041.HEIC", png),
+                picture("Version 1.2", "data:image/gif;base64,YWdhaW4="),
+                picture("../../.secret/plan", "data:image/webp;base64,YWdhaW4="),
+                picture(" .png", png),
+                picture(&long, png),
+                picture(&long, png),
+            ],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            names(&saved),
+            [
+                "Option A- dark header.png",
+                "Option A- dark header.jpg",
+                "Option A- dark header 2.png",
+                "shot.png",
+                "IMG_2041.png",
+                "Version 1.2.gif",
+                "-..-.secret-plan.webp",
+                "Picture.png",
+                // 230 bytes at most, at three a character.
+                &format!("{}.png", "\u{7D75}".repeat(76)),
+                &format!("{} 2.png", "\u{7D75}".repeat(76)),
+            ]
+        );
+        assert!(saved.iter().all(|p| p.parent().unwrap() == out.path()));
+        assert_eq!(fs::read(&saved[0]).unwrap(), b"hello");
+        assert_eq!(fs::read(&saved[1]).unwrap(), b"there");
+        assert_eq!(fs::read(&saved[5]).unwrap(), b"again");
+    }
+
+    #[test]
+    fn one_picture_that_cant_be_saved_leaves_none_of_them() {
+        let out = tempfile::tempdir().unwrap();
+        let png = "data:image/png;base64,aGVsbG8=";
+        for bad in [
+            "data:image/svg+xml;base64,aGVsbG8=",
+            "data:text/html;base64,aGVsbG8=",
+            "data:image/png;base64,",
+            "data:image/png;base64,a*b!",
+            "yoke-image:p.1.0.9",
+        ] {
+            assert!(
+                save_pictures(out.path(), &[picture("A", png), picture("B", bad)], &[]).is_err(),
+                "{bad}"
+            );
+            assert_eq!(fs::read_dir(out.path()).unwrap().count(), 0, "{bad}");
+        }
+        // The second has no name left, so the first is taken back.
+        for n in 1..1000 {
+            let name = if n == 1 {
+                "B.png".into()
+            } else {
+                format!("B {n}.png")
+            };
+            fs::write(out.path().join(name), "").unwrap();
+        }
+        assert!(save_pictures(out.path(), &[picture("A", png), picture("B", png)], &[]).is_err());
+        assert!(!out.path().join("A.png").exists());
+    }
+
+    #[test]
+    fn an_attached_picture_saves_as_the_file_it_came_from_only_when_its_message_attached_it() {
+        use crate::chat::Role;
+        let (dir, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let file = |name: &str| {
+            let to = dir.path().join(name);
+            fs::write(&to, "the original").unwrap();
+            to.to_string_lossy().into_owned()
+        };
+        let (photo, other, notes) = (file("IMG_1.heic"), file("other.png"), file("notes.txt"));
+        let gone = dir.path().join("gone.png").to_string_lossy().into_owned();
+        let body = format!("Look\n\nAttached:\n- {photo}\n- {gone}\n- {notes}");
+        let events = [
+            sent("m1", &body, Role::Host),
+            sent("m2", &body, Role::Guest),
+        ];
+        let save = |msg: &str, path: &str| {
+            let one = Picture {
+                msg: Some(msg.into()),
+                path: Some(path.into()),
+                ..picture("Beach", "data:image/png;base64,aGVsbG8=")
+            };
+            let saved = save_pictures(out.path(), &[one], &events).unwrap();
+            let bytes = fs::read(&saved[0]).unwrap();
+            fs::remove_file(&saved[0]).unwrap();
+            (names(&saved).remove(0), bytes)
+        };
+        assert_eq!(
+            save("m1", &photo),
+            ("Beach.heic".into(), b"the original".to_vec())
+        );
+        // A guest's message, a file no message attached, one that has gone, one that is no picture.
+        for (msg, path) in [
+            ("m2", &photo),
+            ("m1", &other),
+            ("m1", &gone),
+            ("m1", &notes),
+        ] {
+            assert_eq!(
+                save(msg, path),
+                ("Beach.png".into(), b"hello".to_vec()),
+                "{msg} {path}"
+            );
+        }
     }
 
     #[test]
@@ -3623,6 +3937,51 @@ mod tests {
     }
 
     #[test]
+    fn a_follow_up_keeps_its_link_and_never_names_an_item_that_isnt_there() {
+        let (d, l) = lib();
+        let follow = |text: &str, earlier: &str| {
+            let new = NewItem {
+                kind: Some(Kind::Text),
+                text: Some(text.into()),
+                follows: Some(earlier.into()),
+                ..Default::default()
+            };
+            l.add(new, "AD", 20)
+        };
+        let moment = add_text(&l, "Moment", "Can't stop thinking about it");
+        assert_eq!(moment.follows, None);
+        let next = follow("I woke up no longer thinking about this", &moment.id).unwrap();
+        assert_eq!(next.follows.as_deref(), Some(moment.id.as_str()));
+        // Read again from disk, and still there once the earlier item is taken out and put back.
+        let links = || {
+            let again = Library::of(d.path(), "01PROJECT").unwrap().list().unwrap();
+            let of = |id: &str| again.iter().find(|i| i.id == id).cloned();
+            (of(&moment.id).is_some(), of(&next.id).unwrap().follows)
+        };
+        assert_eq!(links(), (true, Some(moment.id.clone())));
+        l.remove(&moment.id, "AD", 21).unwrap();
+        assert_eq!(links(), (false, Some(moment.id.clone())));
+
+        // Nothing links to an item that is out of the Library, and the refused words leave no file.
+        let files = || fs::read_dir(l.files()).unwrap().count();
+        let before = files();
+        for gone in [moment.id.as_str(), "nosuchitem", ""] {
+            let err = follow("too late", gone).unwrap_err();
+            assert_eq!(err.to_string(), EARLIER_GONE);
+        }
+        assert_eq!((files(), l.list().unwrap().len()), (before, 1));
+
+        l.restore(&moment.id, "AD", 22).unwrap();
+        assert_eq!(links(), (true, Some(moment.id.clone())));
+
+        // The change log says what a follow-up was linked to before it is taken out.
+        l.remove(&next.id, "AD", 23).unwrap();
+        let log = fs::read_to_string(l.dir.join("changes.jsonl")).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["follows"], moment.id.as_str());
+    }
+
+    #[test]
     fn a_removed_item_can_be_restored_until_its_file_is_deleted() {
         let (dir, l) = lib();
         let add = |at| {
@@ -3782,6 +4141,84 @@ mod tests {
         };
         let sent = serde_json::to_string(&ask).unwrap();
         assert!(!sent.contains("labels"), "{sent}");
+    }
+
+    #[test]
+    fn an_item_is_attached_while_a_message_the_host_sent_carries_its_file() {
+        use crate::chat::{Event, Role};
+        let (dir, l) = lib();
+        let file = |name: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, b"png").unwrap();
+            path.to_str().unwrap().to_string()
+        };
+        let list = |path: &str| format!("look\n\nAttached:\n- {path}");
+        let marked = |events: &[Event]| {
+            let mut items: Vec<Shown> = l
+                .list()
+                .unwrap()
+                .into_iter()
+                .map(|i| i.shown(true))
+                .collect();
+            mark_attached(&mut items, events);
+            let on = items.into_iter().filter(|s| s.attached);
+            let mut on: Vec<String> = on.map(|s| s.item.title).collect();
+            on.sort();
+            on
+        };
+        let deleted = |id: &str, deleted: bool| Event::Cancelled {
+            id: id.into(),
+            at: 2,
+            deleted,
+        };
+        add_file(&l, "Uploaded.png", "image/png", b"png");
+        let shot = file("shot.png");
+        let sketch = file("Sketch-01JFDEMQ000000000000000001.png");
+        let first = sent("m1", &list(&shot), Role::Host);
+        l.add_attachment(std::slice::from_ref(&first), "m1", &shot, "AD", 1)
+            .unwrap();
+        let drew = sent("m2", &list(&sketch), Role::Host);
+        l.add_attachment(std::slice::from_ref(&drew), "m2", &sketch, "AD", 1)
+            .unwrap();
+        let sketch_title = "Sketch-01JFDEMQ000000000000000001.png";
+
+        assert!(marked(&[]).is_empty(), "nothing sent carries them");
+        assert_eq!(
+            marked(&[first.clone(), drew.clone()]),
+            [sketch_title, "shot.png"]
+        );
+        // Deleted, it carries nothing; only cancelled, it is still in the chat with its files.
+        assert_eq!(
+            marked(&[
+                first.clone(),
+                drew.clone(),
+                deleted("m1", true),
+                deleted("m2", false)
+            ]),
+            [sketch_title]
+        );
+        // Sent again in another message.
+        let again = sent("m3", &list(&shot), Role::Host);
+        assert_eq!(marked(&[first, deleted("m1", true), again]), ["shot.png"]);
+        // Agents on another Mac are given copies: a sketch's name is its own, a picture's isn't.
+        let there = |name: &str| {
+            list(&format!(
+                "/tmp/yoke-shots/yoke-attach-01JFDEMQ000000000000000009-{name}"
+            ))
+        };
+        assert_eq!(
+            marked(&[
+                sent("m4", &there(sketch_title), Role::Host),
+                sent("m5", &there("shot.png"), Role::Host)
+            ]),
+            [sketch_title]
+        );
+        // Someone else's message, or one that only names the file.
+        assert!(marked(&[
+            sent("m6", &list(&shot), Role::Guest),
+            sent("m7", &format!("see {shot}"), Role::Host)
+        ])
+        .is_empty());
     }
 
     #[test]

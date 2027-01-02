@@ -11,6 +11,7 @@ import re
 import shutil
 import signal
 import socket
+import shlex
 import subprocess
 import sys
 import time
@@ -34,18 +35,19 @@ def wait_for(child, timeout):
 
 def stop(child):
     # An unreaped live child pins its PID/group identity. Never find a process by port or name.
+    # macOS answers killpg with PermissionError when that child has exited since the poll.
     if child is None or child.poll() is not None:
         return
     try:
         os.killpg(child.pid, signal.SIGTERM)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
     try:
         wait_for(child, 3)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
         wait_for(child, 3)
 
@@ -82,6 +84,40 @@ def server_log(log, limit=8192):
         return
     if text:
         print(f"Dev server output{' (its end)' if size > limit else ''}:\n{text}", file=sys.stderr, flush=True)
+
+
+# check-ui's exit status for a check that didn't pass while files changed under it (EX_TEMPFAIL: try again).
+INVALID = 75
+
+
+def source_changes(log, repo):
+    """The files Vite named when it updated or reloaded pages, or itself, after a source file changed."""
+    try:
+        text = os.pread(log.fileno(), os.fstat(log.fileno()).st_size, 0).decode(errors="replace")
+    except OSError:
+        return []
+    text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+    named = re.findall(r"\[vite\] (?:\(client\) )?(?:"
+                       r"(?:page reload|hmr update) (.+?)(?: \(x\d+\))?$"
+                       r"|(.+) changed, restarting server"
+                       r"|changed tsconfig file detected: (.+) - Clearing cache)", text, re.M)
+    return list(dict.fromkeys(file.split("?")[0].removeprefix(f"{repo}/").lstrip("/") for found in named for file in "".join(found).split(", ")))
+
+
+def judged(result, log, repo):
+    """The run's exit status, once it is known whether the page's sources changed under it."""
+    changed = source_changes(log, repo)
+    if not changed:
+        return result
+    files = ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else "")
+    if result == 0:
+        print(f"Source files changed while this check ran, and Vite updated its page ({files}). It passed, but not on one "
+              "version of the code: run it again before you count on it.", file=sys.stderr, flush=True)
+        return 0
+    print(f"INVALID RUN: source files changed while this check ran, and Vite updated or reloaded its page ({files}). "
+          f"Don't read its result ({result}) as a bug in the app: run it again while nothing edits this checkout, "
+          "or from a worktree of its own.", file=sys.stderr, flush=True)
+    return INVALID
 
 
 def chromium_path(repo):
@@ -196,6 +232,23 @@ def node_too_old(repo):
     return None
 
 
+def zero_explained(repo, command, base, timeout=120, startup_timeout=30, **_options):
+    """Whether the command shows what its exit status 0 on `base` means; says so when it may mean nothing."""
+    if "SHOT_TAG=after" in command:
+        return True  # Its own tag wins, so nothing was skipped.
+    scripts = [arg for arg in command if Path(arg).suffix in (".mjs", ".js", ".cjs", ".ts", ".mts", ".py", ".sh") and (repo / arg).is_file()]
+    for script in scripts:
+        text = (repo / script).read_text(errors="replace")
+        if "SHOT_TAG" in text and re.search(r"""(?:[!=]==?|startsWith\(|includes\()\s*["'`]-?(?:before|after)["'`]""", text):
+            limits = "".join(f" {flag} {value:g}" for flag, value, default in (
+                ("--timeout", timeout, 120), ("--startup-timeout", startup_timeout, 30)) if value != default)
+            print(f"That 0 on {base} may mean nothing: {script} does something else when SHOT_TAG=before, so it may have skipped its asserts there. "
+                  f"To run them on {base}: python3 scripts/check-ui.py{limits} --base {base} -- env SHOT_TAG=after {shlex.join(command)} "
+                  "(give it another output folder: both sides save under the after names)", flush=True)
+            return True
+    return bool(scripts)
+
+
 def check(repo, command, timeout=120, startup_timeout=30, port=None, server_command=None, site=None, env=None,
           log_dir=None, name="check"):
     return run_check(repo, command, timeout, startup_timeout, port, server_command, site, env, log_dir, name)[0]
@@ -247,11 +300,11 @@ def run_check(repo, command, timeout=120, startup_timeout=30, port=None, server_
         result = wait_for(checker, timeout)
         if result != 0:
             server_log(log)
-        return (result if result >= 0 else 128 - result), True
+        return judged(result if result >= 0 else 128 - result, log, repo), True
     except subprocess.TimeoutExpired:
         print("UI check timed out; stopping its owned children", file=sys.stderr)
         server_log(log)
-        return 124, True
+        return judged(124, log, repo), True
     except NotStarted as error:
         print(str(error), file=sys.stderr)
         server_log(log)
@@ -304,6 +357,9 @@ def compare_both(repo, command, base, **options):
               "a case that needs this checkout's mock can't go red there. Mutation-check it instead (undo the fix, keep the mock), "
               "and make the check fail when its premise didn't hold.", flush=True)
     after, after_started = run_check(repo, command, env={"SHOT_TAG": "after"}, name="after", **options)
+    if after == INVALID:
+        print(f"The run on this checkout doesn't count, so {base} wasn't tried", flush=True)
+        return after, True
     with tempfile.TemporaryDirectory(prefix="check-ui-base-") as folder:
         archive = subprocess.Popen(["git", "-C", str(repo), "archive", found.stdout.strip()], stdout=subprocess.PIPE)
         untar = subprocess.run(["tar", "-x", "-C", folder], stdin=archive.stdout)
@@ -322,7 +378,7 @@ def compare_both(repo, command, base, **options):
         print(f"Vite didn't start on {' or '.join(missing)}, so nothing was compared", flush=True)
         return after or 1, True
     print(f"Check exited {after} on this checkout and {before} on {base}", flush=True)
-    if before == 0:
+    if before == 0 and not zero_explained(repo, command, base, **options):
         # One that skips its asserts under SHOT_TAG=before exits 0 whatever the base does.
         print("A check that skips its asserts when SHOT_TAG=before also exits 0 there, "
               "so read its before shots rather than that status.", flush=True)

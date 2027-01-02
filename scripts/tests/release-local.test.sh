@@ -50,6 +50,13 @@ clerk GH_ANSWERS=1; check "the Mac's own client id wins over the shared one" yes
 clerk GH_ANSWERS="YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID"; check "without the Mac's own client id, the shared one" yes "$(said 'Clerk client YOKE_CLERK_CLIENT_ID-value')"
 clerk GH_ANSWERS=1 YOKE_CLERK_ISSUER=https://x YOKE_CLERK_CLIENT_ID=y; check "the environment wins over both" yes "$(said 'Clerk client y$')"
 
+# Where anonymous usage goes: anything but an https address stops the release before the build.
+events() { clerk YOKE_EVENTS_URL= YOKE_CLERK_ISSUER=https://x YOKE_CLERK_CLIENT_ID=y "$@"; }
+events GH_ANSWERS=; check "no address for usage warns and goes on" "yes yes" "$(said "can't share anonymous usage") $(said "$stopped")"
+events GH_ANSWERS= YOKE_EVENTS_URL=https://x/ph/app; check "an address goes on" "no yes" "$(said "can't share anonymous usage") $(said "$stopped")"
+events GH_ANSWERS= YOKE_EVENTS_URL=http://x/ph/app; check "an open one stops it" "yes no" "$(said "isn't an https:// address") $(said "$stopped")"
+events GH_ANSWERS=YOKE_EVENTS_URL; check "the repository variable is read, and checked too" "yes no" "$(said "isn't an https:// address") $(said "$stopped")"
+
 # Notarization: the keychain profile unless NOTARY_PROFILE is unset and an App Store Connect key
 # (or Apple ID) is given, in which case notary.sh's route is used, and a partial one stops at once.
 notary() { env -u NOTARY_PROFILE -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
@@ -87,49 +94,69 @@ stub() { # file body: an executable that logs its name and arguments, then runs 
 }
 for s in build-tmux.sh verify-bundle.sh updater-artifacts.sh; do stub "$repo/scripts/$s" ''; done
 stub "$tmp/fake/security" 'echo "  1) ABC \"Developer ID Application: Test (ABCDE12345)\""'
-for t in node codesign gh; do stub "$tmp/fake/$t" ''; done
-stub "$tmp/fake/ditto" 'for a; do z="$a"; done; : > "$z"'
+for t in node codesign gh python3; do stub "$tmp/fake/$t" ''; done
+# DITTO=full fails partway through a symbol file's zip, as on a full disk; DITTO=killed kills the release there.
+stub "$tmp/fake/ditto" 'for a; do z="$a"; done; echo part > "$z"
+case "$DITTO $z" in "full "*/symbols/*) exit 1 ;; "killed "*/symbols/*) kill -KILL "$PPID" ;; esac'
 # Tauri's build: an app and a DMG, with the DMG script and icon it leaves beside the DMG.
 # The names of the variables it was handed are kept (never their values).
 stub "$tmp/fake/npx" 'compgen -e > "'"$tmp"'/build-env"
+env | sed -n "s/^CARGO_PROFILE_RELEASE_//p" | sort | paste -sd " " - > "'"$tmp"'/profile"
+for p in yoke yoke-session yoked; do d=src-tauri/target/release; mkdir -p "$d/out-$p/$p.dSYM"; ln -sfn "out-$p/$p.dSYM" "$d/$p.dSYM"; done
 b=src-tauri/target/release/bundle
 mkdir -p "$b/macos/Yoke.app" "$b/dmg"; : > "$b/dmg/Yoke_1.0_aarch64.dmg"; : > "$b/dmg/icon.icns"
 cp "'"$tmp"'/bundle_dmg.sh" "$b/dmg/"'
 # Tauri's create-dmg script: makes the DMG named next to last, from the app named last.
 printf '#!/bin/bash\nwhile [ $# -gt 2 ]; do shift; done\n: > "$1"\n' > "$tmp/bundle_dmg.sh"
 chmod +x "$tmp/bundle_dmg.sh"
+# Each program and its symbol file have one build id, but for the program NO_SYMBOLS names. The one NO_ID names has none.
+stub "$tmp/fake/dwarfdump" 'p="$(basename "$2" .dSYM)"; [ "$2" = "${2%.dSYM}" ] || [ "$p" != "$NO_SYMBOLS" ] || p=older
+[ "$p" != "$NO_ID" ] || exit 0
+echo "UUID: ID-$p (arm64) $2"'
+# HOG_HANGS=1 never finishes, and neither does a program it started. Each upload notes whether
+# the release's last file exists, and a folder that doesn't.
+stub "$tmp/fake/hog" '[ -d "$3" ] || echo "hog: no such folder" >> "'"$log"'"
+[ -e "'"$repo"'/src-tauri/target/release/bundle/Yoke.dmg" ] && echo "after the last file" >> "'"$log"'"
+[ -z "$HOG_HANGS" ] || { sleep 60 & echo $! >> "'"$tmp"'/hung"; wait; }
+[ -z "$HOG_FAILS" ]'
 stub "$tmp/fake/xcrun" 'if [ "$1 $2" = "notarytool submit" ]; then
   s="${FAKE_NOTARY:-Accepted}"
   for a; do case "$a" in *.dmg) s="${FAKE_NOTARY_DMG:-$s}" ;; esac; done
   echo "{\"id\":\"1\",\"status\":\"$s\"}"; exit "${FAKE_NOTARY_EXIT:-0}"
 fi'
-release() { # VAR=…: run the copy with those settings; prints its exit code
+release() { # VAR=…: run the copy with those settings, and any flags in $flags; prints its exit code
   : > "$log"; rm -f "$tmp/build-env"
   env -u NOTARY_PROFILE -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
     -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID -u FAKE_NOTARY -u FAKE_NOTARY_DMG -u FAKE_NOTARY_EXIT \
+    -u HOG_PERSONAL_API_KEY HOME="$tmp/home" \
     PATH="$tmp/fake:$PATH" APPLE_SIGNING_IDENTITY="Developer ID Application: Test (ABCDE12345)" \
     TAURI_SIGNING_PRIVATE_KEY_PATH="$tmp/notes.md" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=pw \
     YOKE_CLERK_ISSUER=https://x YOKE_CLERK_CLIENT_ID=y "$@" \
-    /bin/bash "$repo/scripts/release-local.sh" --notes "$tmp/notes.md" >"$tmp/out" 2>"$tmp/err"
+    /bin/bash "$repo/scripts/release-local.sh" --notes "$tmp/notes.md" ${flags:-} >"$tmp/out" 2>"$tmp/err"
   echo $?
 }
 # Named on purpose, the keychain profile is used even with no terminal attached, as here.
 with_profile() { release NOTARY_PROFILE=yoke-notary "$@"; }
-# The gate, uploads, staples, final check and update files, in order, with paths shortened.
-steps() { grep -E '^(node|xcrun (notarytool submit|stapler)|verify-bundle.sh .*--notarized|updater-artifacts.sh)' "$log" \
+# The gate, uploads, staples, the DMG's window and signature, final check and update files, in
+# order, with paths shortened.
+steps() { grep -E '^(node|xcrun (notarytool submit|stapler)|verify-bundle.sh .*--notarized|updater-artifacts.sh|python3|codesign)' "$log" \
   | sed "s|$repo/||g; s|src-tauri/target/release/bundle/||g; s|$tmp/||g"; }
 # The notary and updater credentials the build was handed, if any; "unseen" if it never ran.
 leaked() { [ -s "$tmp/build-env" ] || { echo unseen; return; }
-  grep -xE 'APPLE_(API_KEY|API_ISSUER|API_KEY_PATH|ID|PASSWORD|TEAM_ID)|TAURI_SIGNING_PRIVATE_KEY[A-Z_]*' "$tmp/build-env"; }
+  grep -xE 'APPLE_(API_KEY|API_ISSUER|API_KEY_PATH|ID|PASSWORD|TEAM_ID)|TAURI_SIGNING_PRIVATE_KEY[A-Z_]*|HOG_PERSONAL_API_KEY' "$tmp/build-env"; }
 P=--keychain-profile
 copy="node scripts/changelog/release-copy.mjs notes.md"
 gate="$copy
-node scripts/ci/release-gate.mjs --log release-gate.log"
+node scripts/ci/release-gate.mjs --log release-gate.log --notes notes.md"
 app_up="xcrun notarytool submit macos/Yoke.zip --wait --output-format json --no-s3-acceleration $P yoke-notary"
 dmg_up="xcrun notarytool submit dmg/Yoke_1.0_aarch64.dmg --wait --output-format json --no-s3-acceleration $P yoke-notary"
+# The window goes in before the signature, which covers it.
+dmg_made="python3 -I scripts/dmg_window.py dmg/Yoke_1.0_aarch64.dmg
+codesign --force --sign Developer ID Application: Test (ABCDE12345) --timestamp dmg/Yoke_1.0_aarch64.dmg"
 staged="$gate
 $app_up
 xcrun stapler staple macos/Yoke.app
+$dmg_made
 $dmg_up
 xcrun stapler staple dmg/Yoke_1.0_aarch64.dmg
 verify-bundle.sh --team ABCDE12345 macos/Yoke.app dmg/Yoke_1.0_aarch64.dmg --notarized
@@ -140,6 +167,50 @@ $staged
 $(steps)
 $(leaked)"
 check "it ends by naming what it signed, notarized and stapled" yes "$(grep -q 'Signed, notarized and stapled' "$tmp/out" && echo yes)"
+# The symbol files: kept on this Mac by build id, readable by its person alone, and uploaded only with a key.
+kept="$(cd "$tmp/home/.yoke-release/symbols" && find . -type f | sort | paste -sd ' ' -) $(stat -f %Lp "$tmp/home/.yoke-release/symbols")"
+check "without a PostHog key the symbol files are kept, not uploaded, and it says so" \
+  "./ID-yoke-session.zip ./ID-yoke.zip ./ID-yoked.zip 700 yes 0" \
+  "$kept $(said 'symbol files not uploaded') $(grep -c '^hog' "$log")"
+check "the build is told to put the names in symbol files" "DEBUG=line-tables-only SPLIT_DEBUGINFO=packed STRIP=symbols" "$(cat "$tmp/profile")"
+uploads="$(for p in yoke yoke-session yoked; do echo "hog error-tracking upload $(cd "$repo" && pwd -P)/src-tauri/target/release/out-$p"; done)"
+check "with a key each is uploaded, and the build never sees the key" "0 no
+$uploads
+" "$(with_profile HOG_PERSONAL_API_KEY=fake) $(said 'symbol files')
+$(grep '^hog' "$log")
+$(leaked)"
+rm -f "$repo/src-tauri/target/release/bundle/Yoke.dmg"
+with_profile HOG_PERSONAL_API_KEY=fake >/dev/null
+check "the uploads come last, after every release file and the publish steps" "updater-artifacts.sh hog after hog after hog after publish" \
+  "$(sed -n '/^updater-artifacts/,$p' "$log" | grep -vE '^(git|gh|node) ' | awk '{ print $1 }' | paste -sd ' ' -) $(sed '/Uploading its symbol files/,$d' "$tmp/out" | grep -q 'gh release edit' && echo publish)"
+check "a test build never uploads, even with a key" "0 yes yes 0" \
+  "$(flags='--update-url http://127.0.0.1:1' with_profile HOG_PERSONAL_API_KEY=fake) $(said 'TEST BUILD') $(said 'symbol files not uploaded') $(grep -c '^hog' "$log")"
+rm -f "$tmp/hung"
+check "an upload that hangs is stopped with what it started, warns, and the release goes on" "0 3 3 yes yes 0" \
+  "$(with_profile HOG_PERSONAL_API_KEY=fake HOG_HANGS=1 SYMBOL_UPLOAD_SECONDS=2) $(grep -c 'hog: stopped after 2 seconds' "$tmp/err") $(grep -c "PostHog didn't get" "$tmp/err") $(said_out 'Signed, notarized and stapled') $([ -s "$tmp/hung" ] && echo yes) $(ps -o stat= -p "$(paste -sd , "$tmp/hung")" | grep -vc Z)"
+check "an upload that fails warns and the release goes on" "0 yes yes" \
+  "$(with_profile HOG_PERSONAL_API_KEY=fake HOG_FAILS=1) $(said "PostHog didn't get the symbol files") $(grep -q 'Signed, notarized and stapled' "$tmp/out" && echo yes)"
+check "a program whose symbol file is another build's stops it before Apple" "1 yes
+$gate" "$(with_profile NO_SYMBOLS=yoked) $(said "yoked.dSYM isn't the symbol file")
+$(steps)"
+check "a program with no build id stops it before Apple" "1 yes
+$gate" "$(with_profile NO_ID=yoked) $(said "yoked.dSYM isn't the symbol file")
+$(steps)"
+zips() { find "$tmp/$1/.yoke-release/symbols" -name '*.zip' | grep -c .; }
+check "a full disk stops it before Apple, says why, and leaves no part of a symbol file" "1 yes 0 0
+$gate" "$(with_profile HOME="$tmp/full" DITTO=full) $(said "couldn't keep the symbol file of yoke in") $(zips full) $(find "$tmp/full" -type f | grep -c .)
+$(steps)"
+check "a run killed while keeping one leaves no cut-off zip" "137 0" "$(with_profile HOME="$tmp/killed" DITTO=killed 2>/dev/null) $(zips killed)"
+mkdir -p "$tmp/open/.yoke-release/symbols"; chmod 755 "$tmp/open/.yoke-release/symbols"
+check "a symbols folder others could open is made private" "0 700" \
+  "$(with_profile HOME="$tmp/open") $(stat -f %Lp "$tmp/open/.yoke-release/symbols")"
+# The command to try again, pasted into a shell from a checkout whose path has a space.
+mv "$repo" "$tmp/re po"; repo="$tmp/re po"
+with_profile HOG_PERSONAL_API_KEY=fake HOG_FAILS=1 >/dev/null
+: > "$log"; sed -n 's/.*before the next build: //p' "$tmp/err" | PATH="$tmp/fake:$PATH" /bin/bash
+check "the command to try again works from a folder with a space" "$(sed 's|/repo/|/re po/|' <<<"$uploads")" "$(grep '^hog' "$log")"
+repo="$tmp/repo"; mv "$tmp/re po" "$repo"
+with_profile >/dev/null
 mkdir -p "$repo/src-tauri"; printf '{\n  "productName": "Yoke",\n  "version": "0.1.30",\n' > "$repo/src-tauri/tauri.conf.json"
 with_profile >/dev/null
 check "the publish steps name the version tauri.conf.json gives" yes "$(said_out "gh release edit v0.1.30 --draft=false")"
@@ -150,7 +221,8 @@ check "it prints the publish steps, with the notes it was given and the DMG also
 # Run the printed export and publish steps as a person would paste them, against stand-ins.
 step() { grep -F -- "$1" "$tmp/out" | sed 's/^ *//'; }
 mkdir -p "$tmp/site/tools"
-stub "$tmp/fake/python3" 'while [ "$1" != -- ]; do shift; done; shift; YOKE_MOCK_URL=http://127.0.0.1:1/dev/mock.html exec "$@"'
+stub "$tmp/fake/python3" 'case " $* " in *" -- "*) ;; *) exit 0 ;; esac
+while [ "$1" != -- ]; do shift; done; shift; YOKE_MOCK_URL=http://127.0.0.1:1/dev/mock.html exec "$@"'
 stub "$tmp/fake/node" 'echo "$YOKE_APP_DIR $YOKE_APP_URL $PLAYWRIGHT_MODULE $*"'
 app="$(cd "$repo" && pwd -P)"
 check "the export step runs yoke-website's exporter on this checkout, with the tag and the notes" \
@@ -215,6 +287,7 @@ check "Apple rejecting the DMG stops the release with only the app stapled" "1 y
 $gate
 $app_up
 xcrun stapler staple macos/Yoke.app
+$dmg_made
 $dmg_up" "$(with_profile FAKE_NOTARY_DMG=Invalid) $(said 'Apple did not accept')
 $(steps)"
 check "with no terminal, the profile nobody named stops it before the gate and the build" "1 yes

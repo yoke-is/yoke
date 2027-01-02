@@ -93,6 +93,14 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
   await page.evaluate(() => window.core.say({ type: 'sent', id: 'n1', at: Date.now(), text: 'Order the seeds', to: 'p1', label: 'Garden plan', author: { name: 'Sam', role: 'host' } }));
   await page.getByText('Delivered').waitFor({ state: 'detached' });
   assert.equal(await page.getByText('Order the seeds').count(), 1, 'shown once');
+  // The Mac has it, and the first word on it comes as an ordinary message.
+  const asked = page.locator('.line.mine').filter({ hasText: 'Order the seeds' });
+  assert.equal((await asked.locator('.received').innerText()).trim(), 'Received');
+  await page.evaluate(() => window.core.say({ type: 'reply', id: 'n1', at: Date.now(), file: 'front-n1', seq: null, is_final: false, text: "I'm passing the seed order to a researcher now." }));
+  await page.getByText("I'm passing the seed order").waitFor();
+  assert.equal(await asked.locator('.received').count(), 1);
+  await fits('Received');
+  await shot('received');
 
   // The keyboard takes about the bottom 336 px. A browser here has none, so the page is told of one.
   const settled = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));

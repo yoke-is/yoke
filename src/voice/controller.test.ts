@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { onUsed } from "../called";
 import type { MicAuth, VoiceBackend, VoiceEvent, VoiceStatus } from "./backend";
 import { FINAL_WAIT_MS, joinTranscript, LOG_EVENTS, LOG_FIELDS, readsAsRequest, ROOM_NOTICE, VoiceController, type Mode } from "./controller";
 import { BACKGROUND, banner, barState } from "./present";
@@ -107,6 +108,11 @@ describe("joinTranscript", () => {
     expect(joinTranscript("Hello.", " world ")).toBe("Hello. world");
     expect(joinTranscript("Hello. ", "world")).toBe("Hello. world");
     expect(joinTranscript("Hello.", "  ")).toBe("Hello.");
+    // The chat draws no words on a code block's closing line.
+    expect(joinTranscript("```\nnpm ci\n```", "App, run this.")).toBe("```\nnpm ci\n```\nApp, run this.");
+    expect(joinTranscript("> ```\n> a\n> ``` ", "Run this.")).toBe("> ```\n> a\n> ```\nRun this.");
+    expect(joinTranscript("```\nnpm ci", "test")).toBe("```\nnpm ci test");
+    expect(joinTranscript("```\nnpm ci\n```\nApp,", "run this.")).toBe("```\nnpm ci\n```\nApp, run this.");
   });
 });
 
@@ -590,6 +596,20 @@ describe("hands-free sends (yoke-07q)", () => {
 
   it("logs only names the Rust side accepts", () => {
     expect({ events: [...LOG_EVENTS], fields: [...LOG_FIELDS] }).toEqual(voiceLog);
+  });
+});
+
+describe('spoken "send it" after a code block', () => {
+  it.each(["```\nnpm ci\n```", "```\nnpm ci\n``` ", "> ```\n> a\n> ```"])("sends the block alone: %j", async (draft) => {
+    const { c, fb, sent, advance } = await setup("speak");
+    c.typed(draft);
+    advance(5_000);
+    fb.emit({ type: "speaking", speaking: true });
+    fb.emit({ type: "speaking", speaking: false });
+    fb.emit({ type: "partial", text: "Send it." });
+    fb.emit({ type: "speech-end" });
+    advance(1_000);
+    expect(sent).toEqual([draft.trim()]);
   });
 });
 
@@ -1648,6 +1668,49 @@ describe("one send at a time", () => {
 
 describe("Speak in the background", () => {
   const starts = (calls: string[]) => calls.filter((x) => x === "start").length;
+
+  it("counts voice as used once for each time the person asks for it, not each time the mic opens", async () => {
+    const counted: string[] = [];
+    onUsed((f) => counted.push(f));
+    try {
+      const { c, fb } = await setup("send");
+      c.pickMode("speak");
+      await flush();
+      c.pickMode("speak");
+      for (let i = 0; i < 3; i++) {
+        c.setBackground(true);
+        await flush();
+        c.setBackground(false);
+        await flush();
+      }
+      expect([starts(fb.calls), counted]).toEqual([4, ["voice_used"]]);
+      c.setBackground(true);
+      await flush();
+      c.pickMode("speak");
+      c.setBackground(false);
+      await flush();
+      expect([starts(fb.calls), counted], "picked again while the mic is closed").toEqual([5, ["voice_used"]]);
+      c.pickMode("ptt");
+      await flush();
+      expect(counted).toHaveLength(1);
+      for (let i = 0; i < 2; i++) {
+        c.pttDown();
+        await flush();
+        c.pttUp();
+        await flush();
+      }
+      expect(counted).toHaveLength(3);
+      // Speak left on when Yoke quit, or picked in another message box, opens the mic by itself.
+      await setup("speak");
+      expect(counted).toHaveLength(3);
+      const refused = await setup("send", { startError: { kind: "mic-denied", message: "Off." } });
+      refused.c.pickMode("speak");
+      await flush();
+      expect(counted).toHaveLength(3);
+    } finally {
+      onUsed(null);
+    }
+  });
 
   it("closes the mic when Yoke loses focus and opens it again on focus", async () => {
     const { c, fb } = await setup("speak");

@@ -1,3 +1,4 @@
+import { appModals } from "./modal";
 import { ChevronDown, CircleAlert, House, Smartphone } from "lucide";
 import { render, state } from "../app";
 import { availability, availabilitySettings, configureAvailability, setAvailability, retryAvailability } from "../availability";
@@ -15,7 +16,7 @@ const close = () => void availabilitySettings();
 closeOnPressOutside((t) => !availability.open || (t instanceof Element && !!t.closest(".availability")), () => availability.open && close());
 // Capture, so Escape closes the settings before anything under them sees it. A window open over them has its own.
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || !availability.open || e.defaultPrevented || document.querySelector('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')) return;
+  if (e.key !== "Escape" || !availability.open || e.defaultPrevented || appModals('[aria-modal="true"], dialog[open]:not([aria-modal="false"])').length) return;
   e.preventDefault();
   e.stopPropagation();
   close();
@@ -44,15 +45,18 @@ export function availabilityControl(owner = false): HTMLElement | null {
     modes.append(b);
   }
   if (!local) return h("span", { class: "availability" }, modes);
+  // Away was pressed with no chat chosen yet.
+  const choose = availability.choosingAway && !availability.open;
   const settings = button(icon(ChevronDown, 12), () => void availabilitySettings(), "availability-settings");
   settings.setAttribute("aria-label", "Here/Away settings");
   settings.setAttribute("aria-haspopup", "dialog");
   focusKeyed(settings, OPENS);
   settings.setAttribute("aria-expanded", String(availability.open));
   const problem = availability.error ?? value?.problem;
-  const note = value?.stopped && value.mode === "away" ? "iMessage paused" : problem ? "iMessage needs attention" : value?.automatic ? "Automatically Away" : "";
+  const note = choose ? "Choose iMessage chat" : value?.stopped && value.mode === "away" ? "iMessage paused" : problem ? "iMessage needs attention" : value?.automatic ? "Automatically Away" : "";
   const wrap = h("span", { class: "availability" }, modes, settings,
-    note ? button([problem ? icon(CircleAlert, 12) : null, note], () => void availabilitySettings(), problem ? "availability-note problem" : "availability-note") : null);
+    note ? button([problem && !choose ? icon(CircleAlert, 12) : null, note], () => void availabilitySettings(), problem && !choose ? "availability-note problem" : "availability-note") : null);
+  if (choose) wrap.querySelector<HTMLElement>(".availability-note")!.title = "Away sends to your private iMessage chat. Choose it to go Away.";
   if (!availability.open) return wrap;
   const minutes = h("select", { "aria-label": "Automatically Away" });
   for (const [n, text] of [[0, "Never"], [5, "After 5 minutes"], [10, "After 10 minutes"], [30, "After 30 minutes"]] as const) {
@@ -62,7 +66,7 @@ export function availabilityControl(owner = false): HTMLElement | null {
   }
   minutes.disabled = disabled;
   minutes.addEventListener("change", () => void configureAvailability(value?.recipient?.id ?? null, Number(minutes.value)));
-  const dismiss = button("Close", () => { availability.open = false; render(); }, "link");
+  const dismiss = button("Close", () => { availability.open = availability.choosingAway = false; render(); }, "link");
   const popover = h("section", { class: "availability-popover", "aria-label": "Here/Away settings" },
     h("div", { class: "availability-heading" }, h("h3", {}, "Here / Away"), dismiss),
     h("p", {}, "Here keeps replies, updates and screenshots in Yoke."),

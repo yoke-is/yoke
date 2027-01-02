@@ -1,8 +1,10 @@
 // One project's chat on the phone. Its element is kept across redraws, so typing, the keyboard and
 // the scroll stay where they are while the Mac's messages come in.
 
+import { Check } from "lucide";
+import { icon } from "../components/icons";
 import { button, h, mount } from "../dom";
-import { afterCommand, chatLines, newPending, pendingLine, stillPending, type Line, type Pending } from "./chatLogic";
+import { afterCommand, chatLines, gapBefore, lineOf, newPending, pendingLine, stillPending, type Line, type Pending } from "./chatLogic";
 import { phoneMarkdown } from "./phoneMarkdown";
 import { preparePhoto, withPhoto } from "./photo";
 import { prepareSpeech } from "../speech/prepare";
@@ -13,11 +15,17 @@ import { canStop, type CommandState } from "./stopLogic";
 export interface ChatDeps {
   /** Hands the message to the app core, which returns its id for it. */
   send(project: string, text: string): Promise<string>;
+  /** Asks the Mac for a message older than the phone holds; the command's id, whose ack has it. */
+  fetch(project: string, message: string): Promise<string>;
+  /** Nothing waits for that message any more: the app core forgets the ask and its answer. */
+  drop(id: string): void;
   /** Takes one back; false once it has left the phone. */
   withdraw(id: string): Promise<boolean>;
   read(id: string): Promise<CommandState | null>;
   back(): void;
   voice: Voice;
+  /** The person asked for the mic, and it opened. */
+  voiceUsed(): void;
 }
 
 export interface ChatState {
@@ -31,10 +39,14 @@ export interface ChatState {
 export interface Chat {
   el: HTMLElement;
   update(s: ChatState): void;
+  /** Show message `id` of the open project, now or once the Mac has sent it. */
+  reveal(id: string): void;
   /** Just put on the page: its sizes can be read now. */
   shown(): void;
-  /** Off the page, or the app is: nothing listens or speaks. */
+  /** Taken off the page: what a link asked for there is over, and nothing listens or speaks. */
   left(): void;
+  /** The app is off the screen, the chat still open: nothing listens or speaks. */
+  quiet(): void;
   /** The app core reported on a command. */
   command(id: string, c: CommandState | null): void;
   /** The phone left its Mac: what was on its way there is gone. */
@@ -45,14 +57,34 @@ export interface Chat {
 
 /** How close to the end the list still follows new messages, in pixels. */
 const NEAR_END = 80;
+/** How long a linked message may take to come from a connected Mac before the chat says it isn't here. */
+const LOOK_MS = 5000;
 
-const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const ONLY_LATEST = "That message isn't on this phone. It has only the latest ones, so open the link on your Mac to see it.";
+
+const today = () => new Date().toDateString();
+/** The time, with the date when it wasn't today. */
+const clock = (at: number) => {
+  const d = new Date(at);
+  const time = { hour: "numeric", minute: "2-digit" } as const;
+  return d.toDateString() === today() ? d.toLocaleTimeString([], time) : d.toLocaleString([], { month: "short", day: "numeric", ...time });
+};
 
 export function createChat(deps: ChatDeps): Chat {
   let s: ChatState | null = null;
   let pending: Pending[] = [];
   let count = 0;
   const drafts = new Map<string, string>();
+  /** The message a link asked for, until the list shows it, or its answer when it has none yet. */
+  let wanted: string | null = null;
+  /** The wanted message was asked of the Mac; `id` once the app core has one for the command. */
+  let asked: { id: string | null } | null = null;
+  /** The Mac answered without it, and the note says so. */
+  let told = false;
+  /** An older message a link asked for and what surrounds it, while its chat is open. */
+  let older: unknown[] = [];
+  /** The line the link opened, marked until the person moves on. */
+  let marked: string | null = null;
   /** Projects whose text box holds words that were heard but cut off, which only a tap sends. */
   const unsure = new Set<string>();
   const drawn = new Map<string, { sig: string; el: HTMLElement }>();
@@ -65,6 +97,8 @@ export function createChat(deps: ChatDeps): Chat {
   const head = h("header", { class: "phone-head chat-head" });
   const list = h("ol", { class: "chat-lines", "aria-label": "Messages" });
   const page = h("main", { class: "phone-page chat-page" }, list);
+  const note = h("p", { class: "chat-note", role: "status", hidden: "" });
+  let giveUp: ReturnType<typeof setTimeout> | undefined;
   const box = h("textarea", { class: "chat-box", rows: "1", "aria-label": "Message", placeholder: "Message" });
   const photoInput = h("input", { type: "file", accept: "image/*", capture: "environment", hidden: "", "aria-label": "Choose a photo" });
   const photoView = h("div", { class: "chat-photo" });
@@ -100,9 +134,9 @@ export function createChat(deps: ChatDeps): Chat {
   const holdButton = h("button", { type: "button", class: "chat-talk" }, "Push to Talk");
   const speakButton = button("Speak", () => talk.toggleSpeak(), "chat-talk");
   const heard = h("div", { class: "chat-heard", role: "status" });
-  const el = h("div", { class: "phone chat" }, head, page, h("div", { class: "chat-composer" }, heard, box, h("div", { class: "chat-buttons" }, sendButton, holdButton, speakButton)));
+  const el = h("div", { class: "phone chat" }, head, note, page, h("div", { class: "chat-composer" }, heard, box, h("div", { class: "chat-buttons" }, sendButton, holdButton, speakButton)));
 
-  const talk = createTalk({ voice: deps.voice, place: () => s?.project.id ?? "", send: sendSpoken, keep: keepSpoken, changed: drawTalk });
+  const talk = createTalk({ voice: deps.voice, place: () => s?.project.id ?? "", send: sendSpoken, keep: keepSpoken, changed: drawTalk, used: deps.voiceUsed });
   box.before(photoView, photoInput);
   sendButton.before(photoButton);
   /** Agents' messages already here, or already read, while this chat is open. */
@@ -134,6 +168,7 @@ export function createChat(deps: ChatDeps): Chat {
   function sendSpoken(project: string, words: string) {
     const text = unsure.has(project) ? words : withDraft(project, words);
     if (!unsure.has(project)) setDraft(project, "");
+    if (s?.project.id === project) moveOn();
     dispatch(project, text);
     if (s?.project.id === project) toEnd();
   }
@@ -200,6 +235,7 @@ export function createChat(deps: ChatDeps): Chat {
     drawPhoto();
     box.value = "";
     drafts.delete(s.project.id);
+    moveOn();
     unsure.delete(s.project.id);
     dispatch(s.project.id, text);
     fit();
@@ -238,6 +274,7 @@ export function createChat(deps: ChatDeps): Chat {
   }
 
   function command(id: string, c: CommandState | null) {
+    if (asked?.id === id) return answered(c);
     const p = pending.find((p) => p.id === id);
     if (p) change(p.n, (q) => afterCommand(q, c));
   }
@@ -275,11 +312,97 @@ export function createChat(deps: ChatDeps): Chat {
     page.scrollTop = page.scrollHeight;
   }
 
+  /** The person took over: a message that arrives late no longer moves the list under them. */
+  function stopLooking() {
+    if (asked?.id) deps.drop(asked.id);
+    wanted = null;
+    asked = null;
+    told = false;
+    note.hidden = true;
+    lookAgain();
+  }
+  /** Not found yet is all the chat can say until it has waited for a Mac that is there. */
+  function lookAgain() {
+    clearTimeout(giveUp);
+    giveUp = undefined;
+    note.textContent = "Looking for that message…";
+  }
+  function moveOn() {
+    stopLooking();
+    drawn.get(marked ?? "")?.el.classList.remove("linked");
+    marked = null;
+  }
+  page.addEventListener("touchmove", stopLooking, { passive: true });
+
+  function ask(project: string, message: string) {
+    const mine: { id: string | null } = (asked = { id: null });
+    deps.fetch(project, message).then(
+      (id) => {
+        if (asked !== mine) return deps.drop(id);
+        mine.id = id;
+        // The Mac may have answered before the id came back.
+        refreshOne(id);
+      },
+      () => {
+        if (asked === mine) tell(ONLY_LATEST);
+      },
+    );
+  }
+
+  function answered(c: CommandState | null) {
+    if (c?.state !== "acked" || told) return;
+    // The event only says the message came: the read hands it over, once.
+    if (c.ack.status === "found" && !c.ack.events) return refreshOne(asked!.id!);
+    if (c.ack.status === "found" && c.ack.events) {
+      older = c.ack.events;
+      drawLines();
+    }
+    if (!wanted || !s || lineOf([...older, ...s.events], wanted)) return;
+    const mac = "mac" in s.link ? s.link.mac : "Your Mac";
+    // A Mac on an older Yoke refuses the question: it may still have the message.
+    tell(c.ack.status === "not_here" ? `${mac} can't show that message here. It may have been deleted, or be one that stays on the Mac.` : ONLY_LATEST);
+  }
+
+  function tell(line: string) {
+    clearTimeout(giveUp);
+    told = true;
+    note.textContent = line;
+  }
+
+  /** Bring the wanted message into view, or leave the note to say it isn't here. */
+  function find() {
+    if (!s || !wanted) return;
+    const key = lineOf([...older, ...s.events], wanted);
+    note.hidden = !!key;
+    if (!told) {
+      if (s.link.kind !== "connected") lookAgain();
+      else if (!key) {
+        if (!asked) ask(s.project.id, wanted);
+        giveUp ??= setTimeout(() => {
+          note.textContent = ONLY_LATEST;
+        }, LOOK_MS);
+      }
+    }
+    const line = key ? drawn.get(key)?.el : undefined;
+    // Before the chat is on the page there is nothing to scroll: `shown` looks again.
+    if (!key || !line || !el.isConnected) return;
+    if (key !== `turn|${wanted}`) stopLooking();
+    if (key === marked) return;
+    drawn.get(marked ?? "")?.el.classList.remove("linked");
+    marked = key;
+    line.classList.add("linked");
+    // Its start, for an answer taller than the screen.
+    page.scrollTop += line.getBoundingClientRect().top - page.getBoundingClientRect().top - 12;
+    // The newest message can't go to the top: the list still follows what comes after it.
+    following = nearEnd();
+  }
+
   /** The element for `key`, made again only when what it shows changed. */
   function kept(key: string, sig: string, make: () => HTMLElement): HTMLElement {
     const had = drawn.get(key);
     if (had?.sig === sig) return had.el;
     const made = make();
+    if (key === marked) made.classList.add("linked");
     drawn.set(key, { sig, el: made });
     return made;
   }
@@ -288,17 +411,25 @@ export function createChat(deps: ChatDeps): Chat {
     if (!s) return;
     pending = stillPending(pending, s.project.id, s.events);
     const mac = "mac" in s.link ? s.link.mac : "your Mac";
-    const lines = chatLines(s.events);
+    const lines = chatLines([...older, ...s.events]);
+    const gap = gapBefore(older, s.events);
+    // An answer to an older one may be among those that aren't here.
+    if (gap) for (const l of lines.slice(0, lines.findIndex((l) => l.key === gap))) delete l.received;
     const waiting = pending.filter((p) => p.project === s!.project.id);
     const rows = [
-      ...lines.map((l) => kept(l.key, JSON.stringify(l), () => lineRow(l))),
+      ...lines.flatMap((l) => [
+        ...(l.key === gap ? [kept("gap", "", () => h("li", { class: "chat-gap" }, "There may be messages here that aren't on this phone."))] : []),
+        kept(l.key, `${today()}|${JSON.stringify(l)}`, () => lineRow(l)),
+      ]),
       ...waiting.map((p) => kept(`pending|${p.n}`, `${p.state}|${p.error}|${mac}`, () => pendingRow(p, mac))),
     ];
     const live = new Set(rows);
     for (const [k, v] of drawn) if (!live.has(v.el)) drawn.delete(k);
     mount(list, rows.length ? rows : [h("li", { class: "chat-none" }, `No messages yet. Write to ${s.project.name} below.`)]);
     if (following) toEnd();
-    readNew(lines);
+    find();
+    // Not the older ones a link brought: they are history, not news.
+    readNew(older.length ? chatLines(s.events) : lines);
   }
 
   function pendingRow(p: Pending, mac: string): HTMLElement {
@@ -322,8 +453,20 @@ export function createChat(deps: ChatDeps): Chat {
     shown() {
       fit();
       toEnd();
+      find();
     },
-    left: () => talk.off(),
+    reveal(id) {
+      moveOn();
+      wanted = id;
+      find();
+    },
+    left() {
+      moveOn();
+      talk.off();
+      older = [];
+      drawLines();
+    },
+    quiet: () => talk.off(),
     command,
     forget() {
       pickedFor = null;
@@ -332,9 +475,13 @@ export function createChat(deps: ChatDeps): Chat {
       box.value = "";
       drawPhoto(); fit();
       pending = [];
+      older = [];
       drawLines();
     },
-    refresh: () => pending.forEach((p) => p.id && refreshOne(p.id)),
+    refresh() {
+      pending.forEach((p) => p.id && refreshOne(p.id));
+      if (asked?.id) refreshOne(asked.id);
+    },
     update(next) {
       const opened = s?.project.id !== next.project.id;
       if (opened) talk.off();
@@ -345,6 +492,8 @@ export function createChat(deps: ChatDeps): Chat {
         ...(next.stop.bar ? [next.stop.bar] : []),
       );
       if (opened) {
+        moveOn();
+        older = [];
         drawn.clear();
         known = new Set(chatLines(next.events).map((l) => l.key));
         box.value = drafts.get(next.project.id) ?? "";
@@ -352,7 +501,10 @@ export function createChat(deps: ChatDeps): Chat {
       drawPhoto();
       drawLines();
       fit();
-      if (opened) toEnd();
+      if (opened) {
+        toEnd();
+        find();
+      }
     },
   };
 }
@@ -388,5 +540,6 @@ function lineRow(l: Line): HTMLElement {
     h("div", { class: "line-who" }, h("span", { class: "who" }, l.who), h("time", {}, clock(l.at))),
     h("div", { class: "bubble" }, phoneMarkdown(l.text)),
     l.cancelled ? h("div", { class: "line-state" }, "Cancelled") : null,
+    l.received ? h("div", { class: "line-state received" }, icon(Check, 14), "Received") : null,
   );
 }

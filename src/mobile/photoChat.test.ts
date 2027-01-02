@@ -8,7 +8,7 @@ const state = (id = "p1"): ChatState => ({ project: { id, name: id }, events: []
 const flush = async () => { for (let n = 0; n < 12; n++) await Promise.resolve(); };
 function setup() {
   const send = vi.fn().mockResolvedValue("c1");
-  const chat = createChat({ send, withdraw: vi.fn(), read: vi.fn().mockResolvedValue({ state: "queued" }), back: vi.fn(), voice: { start: vi.fn(), stop: vi.fn(), cancel: vi.fn(), speak: vi.fn(), hush: vi.fn() } });
+  const chat = createChat({ send, withdraw: vi.fn(), read: vi.fn().mockResolvedValue({ state: "queued" }), fetch: vi.fn(async () => "f1"), drop: vi.fn(), back: vi.fn(), voiceUsed: vi.fn(), voice: { start: vi.fn(), stop: vi.fn(), cancel: vi.fn(), speak: vi.fn(), hush: vi.fn() } });
   document.body.replaceChildren(chat.el); chat.update(state());
   const button = (name: string) => [...chat.el.querySelectorAll("button")].find(b => b.textContent === name)!;
   const box = chat.el.querySelector("textarea")!;
