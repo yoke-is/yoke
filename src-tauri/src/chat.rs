@@ -47,6 +47,7 @@ pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
 pub(crate) use pickup::{is_pickup_note, phone_text};
 mod memory;
+mod moments;
 mod people;
 pub(crate) use people::{asked_no_agent, context_for_agents, given_to_no_agent};
 mod reaction;
@@ -2992,6 +2993,21 @@ impl Threads {
             // each file was written.
             let mut memory_waits = false;
             for mut post in posts {
+                if moments::is_request(&post.text) {
+                    if !deliver() || memory_waits {
+                        continue;
+                    }
+                    match self.agent_moments(bridge, project, &post, deliver) {
+                        Ok(()) => files.push(post.file),
+                        Err(error) => {
+                            memory_waits = true;
+                            if deliver() {
+                                failed.get_or_insert(error);
+                            }
+                        }
+                    }
+                    continue;
+                }
                 if post.text.starts_with(memory::MARKER) {
                     // It writes to the project server, so it waits for Resume like a request.
                     if !deliver() {
@@ -6288,12 +6304,12 @@ mod tests {
                 include_str!("../../test-fixtures/agents-md-command.sh")
             } else {
                 rendered
-                    .split_once("```sh\n")
-                    .expect("documented shell command")
-                    .1
-                    .split_once("```")
-                    .unwrap()
-                    .0
+                    .split("```sh\n")
+                    .skip(1)
+                    .filter_map(|block| block.split_once("```"))
+                    .map(|(command, _)| command)
+                    .find(|command| command.contains("<!-- yoke:agent-chat -->"))
+                    .expect("documented agent-chat shell command")
             };
             let command = command
                 .replace("PROJECT_ID", &source.id)
