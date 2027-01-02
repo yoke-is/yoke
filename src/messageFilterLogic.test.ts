@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import type { ChannelsView } from "./channelsLogic";
 import { messageMatches } from "./commandPaletteLogic";
+import { inboxOf } from "./inboxLogic";
 import { keeps, parseSearch, withoutThread, type Filters, type Toggle, type Viewpoint } from "./messageFilterLogic";
 import type { Author, ChatEvent } from "./thread";
 
@@ -15,7 +16,7 @@ const reply = (id: string, text: string, more: object = {}): ChatEvent => ({ typ
 const find = (events: ChatEvent[], f: { on?: Toggle[]; with?: string[] }, words = "", v: Partial<Viewpoint> = {}) => {
   const filters: Filters = { on: new Set(f.on ?? []), with: f.with ?? [] };
   const names = (a: Author) => (a.role === "host" ? ["Dan"] : a.id === "u2" ? ["Kim", "Kim-Lee"] : ["Kima", "Kima-Obi"]);
-  const full: Viewpoint = { viewer: dan, handles: ["Dan", "all"], names, view, inbox: [], ...v };
+  const full: Viewpoint = { viewer: dan, handles: ["Dan", "all"], names, agents: {}, view, inbox: [], ...v };
   return messageMatches([{ id: "p", chief: "AD" }], new Map([["p", events]]), words, 50, (all) => keeps(filters, all.map((s) => ({ ...s, v: full })))).map((m) => m.key).sort();
 };
 const talk = () => [
@@ -71,16 +72,17 @@ it("combines filters with each other and with the words", () => {
 it("keeps the very answer the Inbox lists, and nothing it doesn't", () => {
   const events = [sent("q", dan, "Status?"), reply("q", "Working on it", { is_final: false }), reply("q", "Done"), sent("r", kim, "Hi @Dan")];
   const done = events[2].at;
-  expect(find(events, { on: ["inbox"] }, "", { inbox: [{ key: "q", at: done }, { key: "gone", at: 1 }] })).toEqual(["q#1"]);
-  expect(find(events, { on: ["inbox"] }, "", { inbox: [{ key: "r", at: events[3].at }] })).toEqual(["r"]);
+  expect(find(events, { on: ["inbox"] }, "", { inbox: [{ key: "q", at: done, text: "Done" }, { key: "gone", at: 1, text: "Gone" }] })).toEqual(["q#1"]);
+  expect(find(events, { on: ["inbox"] }, "", { inbox: [{ key: "r", at: events[3].at, text: "Hi, as the Inbox words it" }] })).toEqual(["r"]);
 });
 it("finds an answer or a post the Inbox lists by its reviewer's edit", () => {
   const early = "_Shown before review._\n\n";
+  const words = (e: ChatEvent) => (e as { text: string }).text;
   const answer = [sent("q", dan, "Which plan?"), reply("q", `${early}Team`, { file: "a.md" }), reply("q", "_Reviewer edit: names it_\n\nTeam plan\n\n<!-- yoke:reviews a.md -->", { file: "b.md" })];
-  expect(find(answer, { on: ["inbox"] }, "", { inbox: [{ key: "q", at: answer[2].at }] })).toEqual(["q#0"]);
+  expect(find(answer, { on: ["inbox"] }, "", { inbox: [{ key: "q", at: answer[2].at, text: words(answer[2]) }] })).toEqual(["q#0"]);
   const post = (id: string, text: string) => ({ type: "posted", id, at: ++at, file: `${id}.md`, text }) as ChatEvent;
   const posts = [post("t", `${early}Out`), post("e", "_Reviewer edit: says what_\n\nThe site is out\n\nReply check for msg-t.")];
-  expect(find(posts, { on: ["inbox"] }, "", { inbox: [{ key: "e", at: posts[1].at }] })).toEqual(["t#0"]);
+  expect(find(posts, { on: ["inbox"] }, "", { inbox: [{ key: "e", at: posts[1].at, text: words(posts[1]) }] })).toEqual(["t#0"]);
 });
 it("finds a renamed agent by its handle as by its name", () => {
   const events = [sent("q", dan, "Status?", { cook: "fern", label: "Release captain" }), reply("q", "Done")];
@@ -91,4 +93,56 @@ it("lists a message sent to several agents once, and takes a thread channel by c
   expect(find(twice, { on: ["mine"] })).toEqual(["x"]);
   const apart = { channels: [{ id: "c2", name: "Two" }], placed: { under: "c2" } } as unknown as ChannelsView;
   expect(find(talk(), { on: ["thread"] }, "", { view: apart })).toEqual(["ask", "ask#0"]);
+});
+it("tells quotes and code apart line by line, as the chat does, when looking for the viewer's name", () => {
+  const events = [
+    sent("quoted", kim, "> earlier text\n@Dan please look"), sent("fenced", kim, "```\nmake\n```\n@Dan it failed"),
+    sent("inquote", kim, "See:\n> @Dan please look"), sent("incode", kim, "Run:\n```\nping @Dan\n```"), sent("hidden", kim, "Done, mail a@b.co\n<!-- yoke:thread-name Ask @Dan -->"),
+    sent("q", kim, "Status?"), reply("q", "> Status?\n\n@Dan it is green"),
+  ];
+  expect(find(events, { on: ["me"] })).toEqual(["fenced", "q", "q#0", "quoted"]);
+  const marked = [sent("bold", kim, "- **@Dan**: look"), sent("italic", kim, "*@Dan* look"), sent("code", kim, "**`@Dan`** is a handle"), sent("quote", kim, "See:\n> **@Dan** look")];
+  expect(find(marked, { on: ["me"] })).toEqual(["bold", "italic"]);
+});
+it("lists only the answer the Inbox shows, not a progress reply read with it at the same time", () => {
+  const [ask, working, done] = [sent("q", dan, "Status?"), reply("q", "Working on it", { is_final: false }), reply("q", "Done")];
+  working.at = done.at;
+  const project = { id: "p", name: "P", concierge: "AD", reachable: new Set<string>() };
+  // The last: the same words twice are still one answer.
+  for (const events of [[ask, working, done], [ask, done, working], [ask, { ...working, text: "Done" } as ChatEvent, done]]) {
+    const { replies } = inboxOf([project], new Map([["p", events]]), dan, ["Dan"], { p: { k: "", n: 0 } });
+    expect(replies.map((i) => i.text)).toEqual(["Done"]);
+    expect(find(events, { on: ["inbox"] }, "", { inbox: replies })).toEqual(["q#1"]);
+  }
+});
+it("finds a question the Inbox words as the chat draws it, not as it was saved", () => {
+  const page = { id: "site", url: "http://localhost:3000/", title: "Site" };
+  const fence = (o: object) => `\`\`\`preview\n${JSON.stringify({ ...page, ...o })}\n\`\`\``;
+  const ask = "\n\n<!-- yoke:needs-answer -->";
+  const published = { type: "posted", id: "pub", at: 99, file: "yoke-preview/one.json", text: fence({ url: "https://built.example.test/", publishedFrom: page.url }) } as ChatEvent;
+  const edit = reply("q", `_Reviewer edit: names it_\n\nShip the site?${ask}\n\n<!-- yoke:reviews a.md -->`, { file: "b.md" });
+  for (const after of [[reply("q", `Ship it?\n\n${fence({})}${ask}`), published], [reply("q", `Ship it?${ask}`, { file: "a.md" }), edit]]) {
+    const events = [sent("q", dan, "Status?"), ...after];
+    const { answer } = inboxOf([{ id: "p", name: "P", concierge: "AD", reachable: new Set<string>() }], new Map([["p", events]]), dan, ["Dan"], {});
+    expect(answer.map((i) => i.text)).not.toEqual([(after[0] as { text: string }).text]);
+    expect(find(events, { on: ["inbox"] }, "", { inbox: answer })).toEqual(["q#0"]);
+  }
+});
+it("finds a renamed researcher's findings under the lead's message by its handle, unless two agents had that name", () => {
+  const events = [sent("ask", dan, "Why is it slow?"), reply("ask", "The index is missing", { is_final: false, from: "Scout" })];
+  const by = (who: string, agents: Record<string, string>, more: ChatEvent[] = []) => find([...events, ...more], { with: [who] }, "index", { agents });
+  for (const who of ["researcher-1", "scout"]) expect(by(who, { "researcher-1": "Scout" })).toEqual(["ask#0"]);
+  // Called Scout when written to, and something else since.
+  const before = [sent("old", dan, "Look here", { cook: "researcher-1", label: "Scout" })];
+  expect(by("researcher-1", { "researcher-1": "Rook" }, before)).toEqual(["ask#0"]);
+  for (const now of [{ "researcher-1": "Scout", fern: "Scout" }, { fern: "Scout" }] as Record<string, string>[]) {
+    for (const who of ["researcher-1", "fern"]) expect(by(who, now, before)).toEqual([]);
+    expect(by("scout", now, before)).toEqual(["ask#0"]);
+  }
+});
+it("gives a Plow bot's reply no agent's handle, whatever name it goes by", () => {
+  const line = (role: string, from: string, text: string) => ({ type: "bot", id: "b", at: ++at, alias: "ops", role, from, text, author: dan }) as ChatEvent;
+  const events = [line("me", "Dan", "@ops ping"), line("bot", "Scout", "pong")];
+  expect(find(events, { with: ["fern"] }, "", { agents: { fern: "Scout" } })).toEqual([]);
+  expect(find(events, { with: ["ops"] }, "", { agents: { fern: "Scout" } })).toEqual(["b", "b#0"]);
 });

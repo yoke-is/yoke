@@ -211,8 +211,24 @@ fn ask_within(
     params: Value,
     limit: Option<Duration>,
 ) -> Result<Map<String, Value>, String> {
+    ask_hearing(dir, method, params, limit, &mut Map::new())
+}
+
+/// [`ask_within`], keeping the node's answer to `connect` in `connected`.
+fn ask_hearing(
+    dir: &Path,
+    method: &str,
+    params: Value,
+    limit: Option<Duration>,
+    connected: &mut Map<String, Value>,
+) -> Result<Map<String, Value>, String> {
     let id = new_id(method.split('.').next_back().unwrap_or("ask"));
-    match send_within(dir, &Message::request(&id, method, params), limit) {
+    match send_hearing(
+        dir,
+        &Message::request(&id, method, params),
+        limit,
+        connected,
+    ) {
         Sent::Answer { ok: true, body } => Ok(body),
         Sent::Answer { body, .. } => Err(refused(&body)),
         Sent::NotTaken(why) | Sent::Unanswered(why) => Err(why),
@@ -221,11 +237,17 @@ fn ask_within(
 
 /// Send the request `m` to the node listening in `dir`.
 fn send(dir: &Path, m: &Message) -> Sent {
-    send_within(dir, m, None)
+    send_hearing(dir, m, None, &mut Map::new())
 }
 
-/// [`send`], giving up after `limit` when that is sooner.
-fn send_within(dir: &Path, m: &Message, limit: Option<Duration>) -> Sent {
+/// [`send`], giving up after `limit` when that is sooner, and keeping the node's answer to `connect`
+/// in `connected`.
+fn send_hearing(
+    dir: &Path,
+    m: &Message,
+    limit: Option<Duration>,
+    connected: &mut Map<String, Value>,
+) -> Sent {
     use std::io::ErrorKind::{ConnectionRefused, NotFound};
     let Message::Request { id, method, .. } = m else {
         unreachable!("only requests are sent")
@@ -272,7 +294,11 @@ fn send_within(dir: &Path, m: &Message, limit: Option<Duration>) -> Sent {
         let Ok(Message::Response { id: rid, ok, body }) = Message::parse(line.trim()) else {
             continue;
         };
-        if rid == "c0" && !ok || rid == *id {
+        if rid == "c0" && ok {
+            *connected = body;
+            continue;
+        }
+        if rid == "c0" || rid == *id {
             return Sent::Answer { ok, body };
         }
     }
@@ -353,6 +379,29 @@ pub fn to_unpair(
         ),
     }
 }
+
+/// This Mac's node's public key, as the node gives it on connecting: which of the person's Macs
+/// is this one, whatever pairing it saved. The node is started with `start` first and given a
+/// moment to read its key; a node with no key to give is an error, never a guess.
+pub fn this_key(dir: &Path, start: impl FnOnce() -> Result<(), String>) -> Result<String, String> {
+    start()?;
+    let mut tries = 0;
+    loop {
+        let mut connected = Map::new();
+        let status = ask_hearing(dir, "node.status", json!({}), None, &mut connected)?;
+        if let Some(key) = connected.get("key").and_then(Value::as_str) {
+            return Ok(key.to_string());
+        }
+        if status.get("key").and_then(Value::as_str) != Some("waiting") || tries >= 20 {
+            return Err(NO_KEY.into());
+        }
+        tries += 1;
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Why Yoke can't tell which of the person's Macs this one is.
+const NO_KEY: &str = "Yoke couldn't tell which Mac this is, because its Yoke node has no key yet. Nothing was removed. Try again in a moment.";
 
 /// Make sure this Mac's node runs, and is the app's own version unless agents run on an older
 /// one. It needs no pairing.
@@ -770,40 +819,56 @@ fn answered(dir: &Path, wait: Duration) -> Result<(), String> {
     Err(DIDNT_START.into())
 }
 
-/// Start a Claude Code agent `name` in `folder` through this Mac's node: its agent id. It is asked
-/// for, and asked for again ([`resend`]), only while `go_on` says so.
+/// Start an agent `name` on `runtime` in `folder` through this Mac's node: its agent id. It is
+/// asked for, and asked for again ([`resend`]), only while `go_on` says so.
 #[allow(clippy::too_many_arguments)]
 pub fn start_agent(
     home: &Path,
     project: &str,
     name: &str,
     folder: &str,
+    runtime: &str,
     prompt: &str,
     model: Option<&str>,
     effort: Option<&str>,
     autonomy: crate::risk::Autonomy,
     go_on: &dyn Fn() -> bool,
 ) -> Result<String, String> {
-    let mut params = json!({
+    let agent = json!({
         "name": name,
         "project": project,
         "folder": folder,
-        "runtime": "claude",
         "prompt": prompt,
         "autonomy": autonomy,
     });
-    if let Some(m) = model {
-        params["model"] = m.into();
-    }
-    if let Some(e) = effort {
-        params["effort"] = e.into();
-    }
+    let params = start_params(agent, runtime, model, effort)?;
     let launchctl = Path::new("/bin/launchctl");
     let body = start_from(home, &bundled()?, launchctl, START_TIMEOUT, params, go_on)?;
     body.get("result")
         .and_then(Value::as_str)
         .map(str::to_string)
         .ok_or_else(|| "This Mac's Yoke node didn't say which agent it started.".into())
+}
+
+/// What `agent.start` is sent for `agent` on `runtime`, one the node has an adapter for. No login
+/// is named, so it runs on the one this Mac's own command line is signed in to.
+fn start_params(
+    mut agent: Value,
+    runtime: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<Value, String> {
+    if crate::adapters::adapter(runtime).is_none() {
+        return Err("This Mac's Yoke node runs Claude or Codex agents.".into());
+    }
+    agent["runtime"] = runtime.into();
+    if let Some(m) = model {
+        agent["model"] = m.into();
+    }
+    if let Some(e) = effort {
+        agent["effort"] = e.into();
+    }
+    Ok(agent)
 }
 
 /// Send `agent.start` with `params` once the node runs, beside any other start it is still
@@ -929,8 +994,14 @@ const ENDED_SHOWN: usize = 5;
 /// the latest that ended, newest first, or why the node didn't say. A Mac with no node runs none,
 /// and none is started to say so, but agents can outlive a node that died.
 pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
+    list_agents_in(home, &[project.into()])
+}
+
+/// One node read for a project and the room ids it had before moving. Ended agents share the
+/// same display limit across all those ids.
+pub fn list_agents_in(home: &Path, projects: &[String]) -> Result<Vec<Value>, String> {
     match ask(&contract::dir(home), "agent.list", json!({})) {
-        Ok(body) => Ok(shown(&body["agents"], project)),
+        Ok(body) => Ok(shown(&body["agents"], projects)),
         Err(e) if e == NOT_RUNNING && !died(home) => Ok(Vec::new()),
         Err(e) => Err(e),
     }
@@ -939,7 +1010,12 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
 /// Refuses `agent` unless it is one of this Mac's node agents in `project`, by its id now or one it
 /// had before a message woke it.
 pub fn must_be_in(home: &Path, project: &str, agent: &str) -> Result<(), String> {
-    match list_agents(home, project)?
+    must_be_in_projects(home, &[project.into()], agent)
+}
+
+/// The same ownership check across a joined project's former room ids.
+pub fn must_be_in_projects(home: &Path, projects: &[String], agent: &str) -> Result<(), String> {
+    match list_agents_in(home, projects)?
         .iter()
         .any(|a| goes_by(a, agent))
     {
@@ -951,10 +1027,18 @@ pub fn must_be_in(home: &Path, project: &str, agent: &str) -> Result<(), String>
 /// The ids and names of this Mac's node agents in `project` that may still run, or why the node
 /// didn't say, as [`live_agents`] tells it.
 pub fn running_in(home: &Path, project: &str) -> Result<Vec<(String, String)>, String> {
+    running_in_projects(home, &[project.into()])
+}
+
+/// Running agents across the room ids of one joined project, from one node read.
+pub fn running_in_projects(
+    home: &Path,
+    projects: &[String],
+) -> Result<Vec<(String, String)>, String> {
     let text = |a: &Value, key: &str| a[key].as_str().unwrap_or_default().to_string();
     Ok(live_agents(home)?
         .iter()
-        .filter(|a| a["project"] == project)
+        .filter(|a| in_projects(a, projects))
         .map(|a| (text(a, "id"), text(a, "name")))
         .collect())
 }
@@ -1154,7 +1238,13 @@ fn taken(sent: Sent) -> Taken {
             // The node keeps a Stop until it hears of the Resume, and an older one stays until no
             // agent runs on it.
             let older = why == contract::not_taken("agent.message");
-            if on("busy") || on("retry") || older || why == crate::yoked::server::STOPPED {
+            // Yoke's app, once its copy on disk was replaced, is taken again after it is reopened.
+            let reopen = why == crate::yoked::caller::REFUSED;
+            if reopen {
+                eprintln!("yoke: a message for an agent waits: {why}");
+            }
+            if on("busy") || on("retry") || older || reopen || why == crate::yoked::server::STOPPED
+            {
                 Taken::Later
             } else if unsure(&body) {
                 Taken::No("its Mac's node ended before it could say whether it started.".into())
@@ -1226,12 +1316,16 @@ fn own_of(agents: &Value) -> Vec<(String, String)> {
     out
 }
 
-fn shown(agents: &Value, project: &str) -> Vec<Value> {
+fn in_projects(agent: &Value, projects: &[String]) -> bool {
+    projects.iter().any(|p| agent["project"] == p.as_str())
+}
+
+fn shown(agents: &Value, projects: &[String]) -> Vec<Value> {
     let mut mine: Vec<Value> = agents
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|a| a["project"] == project)
+        .filter(|a| in_projects(a, projects))
         .cloned()
         .collect();
     mine.sort_by_key(|a| std::cmp::Reverse(a["at"].as_u64().unwrap_or(0)));
@@ -1559,6 +1653,15 @@ mod tests {
 
     /// A stand-in node that answers `connect`, then answers each other request with `answer`.
     pub(super) fn stand_in(dir: &Path, answer: impl Fn(&str) -> Message + Send + 'static) {
+        stand_in_keyed(dir, None, answer)
+    }
+
+    /// [`stand_in`], giving `key` as its public key on connecting.
+    fn stand_in_keyed(
+        dir: &Path,
+        key: Option<&'static str>,
+        answer: impl Fn(&str) -> Message + Send + 'static,
+    ) {
         let l = UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
         // one-shot: a test's stand-in node, for one connection.
         std::thread::spawn(move || {
@@ -1570,7 +1673,7 @@ mod tests {
                 };
                 writeln!(out, "{}", Message::Ping.to_line()).unwrap();
                 let m = if method == "connect" {
-                    Message::ok(&id, json!({"version": 1}))
+                    Message::ok(&id, json!({"version": 1, "key": key}))
                 } else {
                     answer(&id)
                 };
@@ -1730,6 +1833,37 @@ mod tests {
         // No node, no pairing to act on: nothing is revoked on the file's word.
         let d3 = tempfile::tempdir().unwrap();
         assert_eq!(paired(d3.path()).unwrap_err(), NOT_RUNNING);
+    }
+
+    #[test]
+    fn this_macs_key_is_the_one_its_node_gives_and_none_is_an_error_not_a_guess() {
+        let d = tempfile::tempdir().unwrap();
+        // The node's pairing names nothing: the key alone says which Mac this is.
+        stand_in_keyed(d.path(), Some("key-of-this-mac"), |id| {
+            Message::ok(id, json!({"key": "ready", "paired": null}))
+        });
+        let started = std::cell::Cell::new(false);
+        let key = this_key(d.path(), || {
+            started.set(true);
+            Ok(())
+        });
+        assert_eq!(key.unwrap(), "key-of-this-mac");
+        assert!(started.get(), "the node is started first");
+
+        let d = tempfile::tempdir().unwrap();
+        stand_in(d.path(), |id| {
+            Message::ok(id, json!({"key": "failed", "paired": null}))
+        });
+        assert_eq!(
+            this_key(d.path(), || Ok(())).unwrap_err(),
+            "Yoke couldn't tell which Mac this is, because its Yoke node has no key yet. Nothing was removed. Try again in a moment."
+        );
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(this_key(d.path(), || Ok(())).unwrap_err(), NOT_RUNNING);
+        assert_eq!(
+            this_key(d.path(), || Err("couldn't start".into())).unwrap_err(),
+            "couldn't start"
+        );
     }
 
     #[test]
@@ -2186,6 +2320,29 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_starts_on_the_runtime_picked_for_it_and_on_no_other_login() {
+        let start = |runtime| start_params(json!({"name": "scout"}), runtime, None, None);
+        assert_eq!(
+            start("claude"),
+            Ok(json!({"name": "scout", "runtime": "claude"}))
+        );
+        assert_eq!(
+            start("codex"),
+            Ok(json!({"name": "scout", "runtime": "codex"}))
+        );
+        assert_eq!(
+            start_params(json!({}), "codex", Some("sol"), Some("high")),
+            Ok(json!({"runtime": "codex", "model": "sol", "effort": "high"}))
+        );
+        for other in ["", "gemini", "Codex"] {
+            assert_eq!(
+                start(other).unwrap_err(),
+                "This Mac's Yoke node runs Claude or Codex agents."
+            );
+        }
+    }
+
+    #[test]
     fn a_message_finds_the_agent_its_person_added_and_never_another_of_its_name() {
         let agents = json!([
             {"id": "b", "was": ["a", "a2"], "name": "scout", "runtime": "claude", "life": "exited", "project": "one"},
@@ -2292,6 +2449,7 @@ mod tests {
         let older = "This Mac's Yoke node doesn't take \"agent.message\".";
         assert_eq!(taken(no(json!({"error": older}))), Taken::Later);
         let why = |error: &str| taken(no(json!({"error": error})));
+        assert_eq!(why(crate::yoked::caller::REFUSED), Taken::Later);
         assert_eq!(
             why("/Users/sam/secret-plan isn't a folder on this Mac."),
             Taken::No("it ran into a problem on its owner's Mac.".into())
@@ -3750,7 +3908,7 @@ mod tests {
             agent("unsure", "p1", "unconfirmed", 2),
         ];
         all.extend((0..7).map(|i| agent(&format!("e{i}"), "p1", "exited", 10 + i)));
-        let ids: Vec<String> = shown(&Value::Array(all), "p1")
+        let ids: Vec<String> = shown(&Value::Array(all), &["p1".into()])
             .iter()
             .map(|a| a["id"].as_str().unwrap().to_string())
             .collect();

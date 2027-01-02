@@ -166,6 +166,12 @@ it("lists every pull request a merge approval names, once, only when it asks abo
   expect(mergePrs(card("Approve the merger announcement, see #12."))).toBeNull();
 });
 
+it.each(["s-01MAMSQCNJYYXRXE45Z0TJJ6WP", "s-3f2b9c1a-7d4e-4b8a-9c2f-1a2b3c4d5e6f"])("reads a cited message from the project's server (%s)", async (id) => {
+  const { citedMessages, stepPlace } = await import("./inboxCardLogic");
+  expect(citedMessages(`Asked in msg-${id}.`)).toEqual([id]);
+  expect(stepPlace(`Answer msg-${id} about PR #12.`, (m) => m === id)).toEqual({ kind: "message", id });
+});
+
 it("finds the place a step names first, a message only when the chat holds it", async () => {
   const { stepPlace } = await import("./inboxCardLogic");
   const id = "01MAMSQCNJYYXRXE45Z0TJJ6WP";
@@ -176,4 +182,20 @@ it("finds the place a step names first, a message only when the chat holds it", 
   expect(stepPlace("Review yoke-is/yoke-site#7.", () => true)).toEqual({ kind: "pr", repo: "yoke-is/yoke-site", number: 7 });
   // A bare number that nothing calls a pull request may be anything.
   expect(stepPlace("Pick option #2.", () => true)).toBeNull();
+});
+
+it("hides every hidden marker, and says what is needed when nothing else is left", () => {
+  const resolved = "<!-- yoke:resolved msg-01MA7K4A30SQ542A3WYBX82W3A -->";
+  const card = askCard(`${NEEDS_ANSWER_MARKER}\n${resolved}\nThe key expired.\nWhich account should own it?`);
+  expect([card.needs, card.why]).toEqual(["Which account should own it?", "The key expired."]);
+  expect(askCard(`${NEEDS_ANSWER_MARKER}\n${resolved}`).needs).toBe("An answer from you.");
+});
+
+it("never shows a picture's code, says the picture is on the card, and offers no Approve", () => {
+  for (const picture of ["![plan](data:image/png;base64,iVBORw0KGgo=)", "![plan](yoke-image:p.3.0.900.40.20)", "data:image/png;base64,iVBORw0KGgo="]) {
+    const card = askCard(`${NEEDS_ANSWER_MARKER}\n${picture}\nShall I ship it?`);
+    expect(card).toMatchObject({ needs: "Shall I ship it? It has a picture, shown below.", why: "The agent can't go on without your answer.", approve: false });
+  }
+  expect(askCard("Which?\n![a](data:image/png;base64,iVBORw0KGgo=)\n![b](data:image/png;base64,iVBORw0KGgo=)").needs).toBe("Which? It has pictures, shown below.");
+  expect(askCard("![plan](data:image/png;base64,cut\nShall I ship it?").needs).toBe("Shall I ship it? It has a picture, which the chat shows.");
 });
