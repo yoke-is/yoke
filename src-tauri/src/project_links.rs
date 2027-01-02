@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, Read as _, Seek as _, Write as _};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -257,16 +257,27 @@ pub struct ProjectLinks<'a> {
     bridge: &'a KitchenBridge,
     /// Whether projects can be linked at all.
     on: bool,
+    /// The bridge again, to delete answers off the thread of a room that asks; without it that
+    /// runs in place.
+    shared: Option<&'a Arc<KitchenBridge>>,
 }
 
 impl<'a> ProjectLinks<'a> {
     pub fn new(bridge: &'a KitchenBridge) -> Self {
-        ProjectLinks { bridge, on: on() }
+        Self::switched(bridge, on())
     }
 
-    #[cfg(test)]
+    /// These links for a room, whose asks don't wait for the Mac that runs the project's agents.
+    pub fn off_thread(self, shared: Option<&'a Arc<KitchenBridge>>) -> Self {
+        ProjectLinks { shared, ..self }
+    }
+
     pub(crate) fn switched(bridge: &'a KitchenBridge, on: bool) -> Self {
-        ProjectLinks { bridge, on }
+        ProjectLinks {
+            bridge,
+            on,
+            shared: None,
+        }
     }
 
     fn dir(&self) -> &'a Path {
@@ -328,7 +339,20 @@ impl<'a> ProjectLinks<'a> {
                 self.add(project, source, by, name)?;
             }
             OwnerAsk::LinkProject { .. } => return Err(Refused::Off),
-            OwnerAsk::UnlinkProject { id } => self.change(|l| l.remove(project, id, name))?,
+            OwnerAsk::UnlinkProject { id } => {
+                let before = self.holding();
+                self.remove(project, id, name)?;
+                // The room is locked while it asks, and that Mac can take long to answer.
+                match self.shared.cloned() {
+                    None => self.clear_ended(before),
+                    Some(bridge) => {
+                        let on = self.on;
+                        crate::stop::spawn("unlinked-answers", move || {
+                            ProjectLinks::switched(&bridge, on).clear_ended(before)
+                        });
+                    }
+                }
+            }
             _ => {}
         }
         self.view(project, by, false)
@@ -412,13 +436,18 @@ impl<'a> ProjectLinks<'a> {
     pub fn change<T, E>(&self, change: impl FnOnce(&Self) -> Result<T, E>) -> Result<T, E> {
         let before = self.holding();
         let done = change(self)?;
+        self.clear_ended(before);
+        Ok(done)
+    }
+
+    /// Delete the answers given under each of the links in `before` that doesn't hold now.
+    fn clear_ended(&self, before: Vec<(Project, Project)>) {
         for (reader, source) in before {
             let now = self.sources(&reader.id);
             if !now.iter().any(|s| s.id == source.id) {
                 (self.bridge).clear_linked(&reader.id, &reader.kitchen.host, &now);
             }
         }
-        Ok(done)
     }
 
     /// The projects that aren't among `all` any more whose answers are still to be deleted, each

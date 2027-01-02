@@ -9138,6 +9138,7 @@ impl Sous for AppSous<'_> {
             crate::relay::Api::new(&room.ok_or("it isn't shared")?).list()
         };
         crate::project_links::ProjectLinks::new(self.bridge)
+            .off_thread(self.shared.as_ref())
             .asked(&self.project, ask, (member, name), roster)
             .map_err(|e| e.to_string())
     }
