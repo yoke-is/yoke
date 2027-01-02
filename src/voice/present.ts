@@ -49,26 +49,30 @@ export function barState(v: VoiceView, replyMuted = false): BarState {
     return { visible: true, caption: `${STAGE_LABEL[v.model.stage]}${pct}`, tone: "busy", levels: false };
   }
   if (v.muted) return { visible: true, caption: "Mic off", tone: "muted", levels: false };
-  if (v.mode === "speak" && v.background) return { visible: true, caption: BACKGROUND, tone: "muted", levels: false };
+  if (v.background && (v.mode === "speak" || v.countdown)) return { visible: true, caption: BACKGROUND, tone: "muted", levels: false };
   if (v.outputPlaying) return { visible: true, caption: replyMuted ? "Muted" : "Responding", tone: "responding", levels: false };
   if (v.starting) return { visible: true, caption: "Starting mic", tone: "busy", levels: false };
   if (v.listening) {
     if (v.problem?.kind === "silent-mic") return { visible: true, caption: "Mic is silent", tone: "warn", levels: true };
-    if (v.countdown) {
-      const progress = 1 - v.countdown.fraction;
-      if (v.countdown.paused) return { visible: true, caption: "Paused while you type", tone: "counting", levels: true, hint: "restarts when you stop", progress };
-      return { visible: true, caption: countdownLabel(v.countdown.remainingMs), tone: "counting", levels: true, progress, sendNow: true };
-    }
+    if (v.countdown) return countdownBar(v.countdown, true);
     // Quiet, with words not yet committed: the pause is being transcribed.
     if (!v.speaking && v.interim) return { visible: true, caption: "Transcribing", tone: "busy", levels: true, hint: speakHint(v) };
     return { visible: true, caption: v.speaking ? "Hearing you" : "Listening", tone: v.speaking ? "hearing" : "live", levels: true, hint: speakHint(v) };
   }
   if (v.mode === "ptt") {
+    // Its mic is closed by the time it counts down.
+    if (v.countdown) return countdownBar(v.countdown, false);
     if (v.notice) return { visible: true, caption: v.notice, tone: "idle", levels: false };
     const key = talkKeyShort();
     return { visible: true, caption: `${key} to talk`, captionKey: key, tone: "idle", levels: false };
   }
   return { visible: true, caption: "Mic off", tone: "muted", levels: false };
+}
+
+function countdownBar(c: NonNullable<VoiceView["countdown"]>, levels: boolean): BarState {
+  const progress = 1 - c.fraction;
+  if (c.paused) return { visible: true, caption: "Paused while you type", tone: "counting", levels, hint: "restarts when you stop", progress };
+  return { visible: true, caption: countdownLabel(c.remainingMs), tone: "counting", levels, progress, sendNow: true };
 }
 
 /** Bar heights in 0..1 for the last `n` level readings, oldest first, left-padded with zeros.

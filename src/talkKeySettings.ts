@@ -37,7 +37,7 @@ export function talkKeySection(call: Call): HTMLElement {
   field.append("Key to hold", select);
   el.append(
     title,
-    settingsHelp("In Push to talk, hold this key anywhere in Yoke to talk and let go to send. Pressing another key or clicking while you hold it sends nothing, and in the terminal the key is never Push to talk. While Fn is the key and Push to talk is on, Fn in Yoke doesn't open the emoji picker or dictation; in Send and Speak, and in other apps, Fn works as before."),
+    settingsHelp("In Push to talk, hold this key anywhere in Yoke to talk, then let go: it sends after a short countdown. Press the key again to stop it, or click in the message box to hold it while you edit. Pressing another key or clicking while you hold it sends nothing, and in the terminal the key is never Push to talk. While Fn is the key and Push to talk is on, Fn in Yoke doesn't open the emoji picker or dictation; in Send and Speak, and in other apps, Fn works as before."),
     field,
   );
 

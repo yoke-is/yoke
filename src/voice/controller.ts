@@ -3,8 +3,10 @@
 //
 // Modes:
 // - send:  mic closed; Enter or the Send button sends.
-// - ptt:   mic closed at rest; held ⌘ opens it; release sends once the last words are in,
-//          unless the hold heard only filler or a single word (see `finishPtt`).
+// - ptt:   mic closed at rest; the held talk key opens it; once the last words are in, a release
+//          starts the same countdown Speak runs, unless the hold heard only filler or a single
+//          word (see `finishPtt`). Pressing the key again stops it; typing or a click in the box
+//          holds it as in Speak.
 // - speak: mic open; after you go quiet a countdown runs (scaled by how finished the sentence
 //          sounds) and then sends. Talking cancels it; typing or moving the caret pauses it, and
 //          it restarts from a full wait a second after the last keystroke. Saying "send it" at
@@ -34,7 +36,7 @@ export const ROOM_WINDOW_MS = 10 * 60_000;
 export const ROOM_NOTICE = "Switched to Push to talk: I was hearing room conversation. Click Speak to turn it back on.";
 export const MODES: Mode[] = ["send", "ptt", "speak"];
 export const LEVEL_HISTORY = 48;
-/** How long a push-to-talk release waits for the last words before sending what it has. */
+/** How long a push-to-talk release waits for the last words before counting down with what it has. */
 export const FINAL_WAIT_MS = 8_000;
 
 export interface LevelSample {
@@ -119,7 +121,7 @@ export interface ControllerOptions {
   /** Whether Yoke's window is in front, checked when the Mac wakes or unlocks. */
   inFront?: () => boolean;
   /** The id of the thread a send goes to now, which the voice log names on the line of a
-   *  countdown or push-to-talk release that sends, so the message can be found after. */
+   *  countdown that sends and of a push-to-talk release, so the message can be found after. */
   thread?: () => string | undefined;
   /** The draft as it is sent, when that isn't quite as it stands (spaces beside a format's marker), or as it is kept for later when the person leaves it unsent. */
   asSent?: (draft: string, to: "send" | "keep") => string;
@@ -261,8 +263,8 @@ export class VoiceController {
   private resync = false;
   private pttSendPending = false;
   /** The hold in progress, or released and waiting for its last words: what it heard, and when
-   *  it began and ended. Null whenever no hold is live. */
-  private hold: { heard: string; downAt: number; upAt: number | null } | null = null;
+   *  it began and ended, and whether its press stopped a send. Null whenever no hold is live. */
+  private hold: { heard: string; downAt: number; upAt: number | null; stopped: boolean } | null = null;
   /** The words of each segment held as not the owner's voice, oldest first. */
   private heldTexts: { text: string; unchecked?: Unchecked; places: string[] }[] = [];
   /** A send is in flight. A later Send with new words or attachments waits for it to
@@ -450,6 +452,8 @@ export class VoiceController {
     this.hold = null;
     this.s.muted = false;
     this.s.micFailed = false;
+    // A countdown begun in the mode left doesn't send in this one.
+    this.timer = setArmed(this.timer, false);
     this.o.prefs?.set(MODE_KEY, mode);
     this.enterMode();
     this.changed();
@@ -530,11 +534,15 @@ export class VoiceController {
   }
   releaseAutomaticReply(): void {
     this.preparingReply = false;
-    if (!this.s.outputPlaying && this.resumeAfterPlayback) {
-      this.resumeAfterPlayback = false;
-      if (this.s.mode === "speak" && this.s.draft.trim()) this.timer = noteSpeechEnd(this.timer, this.o.now());
-    }
+    if (!this.s.outputPlaying) this.resumeCounting();
     void this.syncMic();
+  }
+
+  /** The countdown that reply audio interrupted starts again, from a full wait. */
+  private resumeCounting(): void {
+    if (!this.resumeAfterPlayback) return;
+    this.resumeAfterPlayback = false;
+    if (this.s.mode !== "send" && this.s.draft.trim()) this.timer = noteSpeechEnd(this.timer, this.o.now());
   }
 
   private suppressPlayback = false;
@@ -552,10 +560,7 @@ export class VoiceController {
       this.s.interim = "";
       this.s.speaking = false;
       this.s.levels = [];
-    } else if (this.resumeAfterPlayback) {
-      this.resumeAfterPlayback = false;
-      if (this.s.mode === "speak" && this.s.draft.trim()) this.timer = noteSpeechEnd(this.timer, this.o.now());
-    }
+    } else this.resumeCounting();
     void this.syncMic();
     this.updateCountdown();
     this.changed();
@@ -675,8 +680,13 @@ export class VoiceController {
     this.s.micFailed = false;
     this.asked = true;
     this.s.pttHeld = true;
+    // A send on its way is stopped: its words stay in the box, and more can be added to them.
+    const stopped = this.pttSendPending || this.resumeAfterPlayback || this.timer.phase === "counting";
     this.pttSendPending = false;
-    this.hold = { heard: "", downAt: this.o.now(), upAt: null };
+    this.resumeAfterPlayback = false;
+    this.timer = noteSpeechResumed(this.timer);
+    this.updateCountdown();
+    this.hold = { heard: "", downAt: this.o.now(), upAt: null, stopped };
     void this.syncMic();
     this.changed();
   }
@@ -823,6 +833,11 @@ export class VoiceController {
         // Silero closes a segment at 8 s even mid-sentence; that is not the user going quiet.
         if (this.s.speaking) {
           this.log("arm-skipped-speaking");
+          break;
+        }
+        // In Push to talk only the release starts the countdown, never a pause while it is held.
+        if (this.s.mode === "ptt") {
+          this.utteranceFrom = null;
           break;
         }
         // A segment that brought no words: the held command waits again from here.
@@ -1000,7 +1015,8 @@ export class VoiceController {
     return new Promise((r) => this.idleWaiters.push(r));
   }
 
-  /** After a push-to-talk release: the mic is closed; send once the last words are in. */
+  /** After a push-to-talk release: the mic is closed; once the last words are in, count down to
+   *  the send as Speak does after a pause. */
   private async finishPtt(): Promise<void> {
     if (!this.pttSendPending || this.s.pttHeld) return;
     if (this.pendingFinal) {
@@ -1016,7 +1032,7 @@ export class VoiceController {
     if (this.s.micFailed) return;
     // Releasing ⌘ is also a shortcut's last keystroke, so a hold can catch a stray "mm-hmm" or
     // "yeah" said to someone else. Words that thin stay in the box for Send; a hold that heard
-    // nothing still sends a typed draft.
+    // nothing still counts down to send a typed draft.
     const heard = hold?.heard ?? "";
     if (hold) this.log("ptt-release", { words: wordCount(heard), ms: (hold.upAt ?? this.o.now()) - hold.downAt }, this.o.thread?.());
     if (heard.trim() && tooShortToAutoSend(heard)) {
@@ -1029,7 +1045,12 @@ export class VoiceController {
       this.log("ptt-skipped-handed-back");
       return;
     }
-    await this.doSend();
+    // A press that only stopped a send: the words wait in the box.
+    if (!heard.trim() && hold?.stopped) return;
+    const now = this.o.now();
+    this.timer = noteSpeechEnd(noteTranscript(this.timer, this.s.draft, now), now);
+    this.updateCountdown();
+    this.changed();
   }
 
   /** Resolves on the next `final` event, or after FINAL_WAIT_MS if it never comes. */
@@ -1115,7 +1136,8 @@ export class VoiceController {
   }
 
   private armTimer(): void {
-    const on = this.s.mode === "speak" && this.s.autoSend && !this.s.muted;
+    // Auto-send is Speak's own switch; letting go of the talk key always asks for the send.
+    const on = this.s.mode === "ptt" || (this.s.mode === "speak" && this.s.autoSend && !this.s.muted);
     this.timer = setArmed(this.timer, on);
     this.updateCountdown();
   }
@@ -1130,7 +1152,8 @@ export class VoiceController {
     const now = this.o.now();
     const left = remainingMs(this.timer, now);
     const since = this.command ? now - (this.command.at ?? now) : 0;
-    const next = this.s.background
+    // Away from Yoke the wait is held. Push to talk still shows it, since its bar says nothing else of it.
+    const next = this.s.background && this.s.mode !== "ptt"
       ? null
       : this.command
       ? { remainingMs: Math.max(0, SEND_COMMAND_WAIT_MS - since), fraction: Math.max(0, 1 - since / SEND_COMMAND_WAIT_MS), paused: false }

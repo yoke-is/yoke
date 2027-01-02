@@ -985,7 +985,7 @@ describe("only the owner's voice (speaker check)", () => {
   });
 
   it("Push to talk takes every voice: holding the key says who is talking", async () => {
-    const { c, fb, sent } = await setup("ptt");
+    const { c, fb, sent, advance } = await setup("ptt");
     c.pttDown();
     await flush();
     fb.emit({ type: "partial", text: "Is the build green on main?", voice: other });
@@ -994,14 +994,15 @@ describe("only the owner's voice (speaker check)", () => {
     fb.emit({ type: "final", text: "Is the build green on main?" });
     await flush();
     await flush();
+    advance(3_000);
     expect(sent).toEqual(["Is the build green on main?"]);
     expect(c.view().held).toBeNull();
   });
 });
 
 describe("Push to talk", () => {
-  it("keeps the mic closed at rest, opens it while held, and sends on release", async () => {
-    const { c, fb, sent } = await setup("ptt");
+  it("keeps the mic closed at rest, opens it while held, and sends a countdown after the release", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
     expect(fb.calls).not.toContain("start");
     expect(barState(c.view())).toMatchObject({ caption: "Fn to talk", captionKey: "Fn" });
     c.pttDown();
@@ -1017,7 +1018,188 @@ describe("Push to talk", () => {
     fb.emit({ type: "final", text: "Hello AD. Is the build green?" });
     await flush();
     await flush();
+    expect(sent).toEqual([]);
+    expect(c.view().listening).toBe(false);
+    expect(barState(c.view())).toMatchObject({ caption: "Sending in 3s", tone: "counting", levels: false, sendNow: true });
+    advance(2_900);
+    expect(sent).toEqual([]);
+    expect(barState(c.view()).caption).toBe("Sending in 1s");
+    advance(100);
     expect(sent).toEqual(["Hello AD. Is the build green?"]);
+    expect(barState(c.view()).caption).toBe("Fn to talk");
+  });
+
+  it("let go mid-sentence, it waits longer", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    await holdSaying(c, fb, "Please send the memo to", advance);
+    expect(barState(c.view()).caption).toBe("Sending in 10s");
+    advance(9_900);
+    expect(sent).toEqual([]);
+    advance(100);
+    expect(sent).toEqual(["Please send the memo to"]);
+  });
+
+  it("pressing the key again stops the send, and the words wait in the box", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    await holdSaying(c, fb, "Ship the memo to Bob.", advance);
+    advance(1_000);
+    c.pttDown();
+    expect(c.view().countdown).toBeNull();
+    advance(60_000);
+    c.pttUp();
+    await flush();
+    fb.emit({ type: "final", text: "" });
+    await flush();
+    await flush();
+    advance(60_000);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("Ship the memo to Bob.");
+    expect(barState(c.view()).caption).toBe("Fn to talk");
+    c.sendNow();
+    await flush();
+    expect(sent).toEqual(["Ship the memo to Bob."]);
+  });
+
+  it("words said on the second press join the first, and the wait starts over", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    await holdSaying(c, fb, "Ship the memo to Bob.", advance);
+    advance(2_000);
+    await holdSaying(c, fb, "Then tell Ana.", advance);
+    expect(barState(c.view()).caption).toBe("Sending in 3s");
+    advance(3_000);
+    expect(sent).toEqual(["Ship the memo to Bob. Then tell Ana."]);
+  });
+
+  it("a second press before the last words of the first are in stops that send too", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    c.pttDown();
+    await flush();
+    fb.emit({ type: "partial", text: "Ship the memo to Bob." });
+    c.pttUp();
+    c.pttDown();
+    await flush();
+    c.pttUp();
+    await flush();
+    fb.emit({ type: "final", text: "" });
+    await flush();
+    await flush();
+    advance(60_000);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("Ship the memo to Bob.");
+  });
+
+  it("the key pressed as part of a shortcut stops the send too", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    await holdSaying(c, fb, "Ship the memo to Bob.", advance);
+    c.pttDown();
+    c.pttAbandon();
+    await flush();
+    advance(60_000);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("Ship the memo to Bob.");
+  });
+
+  it("a click in the box holds the send as in Speak, and typing starts the wait over", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    await holdSaying(c, fb, "Ship the memo to Bob.", advance);
+    advance(2_500);
+    c.gesture();
+    expect(barState(c.view()).caption).toBe("Paused while you type");
+    advance(900);
+    c.typed("Ship the memo to Ana.");
+    advance(900);
+    expect(barState(c.view()).caption).toBe("Paused while you type");
+    advance(100);
+    expect(barState(c.view()).caption).toBe("Sending in 3s");
+    expect(sent).toEqual([]);
+    advance(3_000);
+    expect(sent).toEqual(["Ship the memo to Ana."]);
+  });
+
+  it("emptying the box stops the send", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    await holdSaying(c, fb, "Ship the memo to Bob.", advance);
+    c.typed("");
+    expect(c.view().countdown).toBeNull();
+    advance(60_000);
+    expect(sent).toEqual([]);
+  });
+
+  it("a pause while the key is held starts no countdown", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    c.pttDown();
+    await flush();
+    fb.emit({ type: "speaking", speaking: true });
+    fb.emit({ type: "partial", text: "Ship the memo to Bob." });
+    fb.emit({ type: "speaking", speaking: false });
+    fb.emit({ type: "speech-end" });
+    advance(20_000);
+    expect(c.view().countdown).toBeNull();
+    expect(sent).toEqual([]);
+  });
+
+  it("counts down with Speak's Auto-send off: letting go asks for the send", async () => {
+    const { c, fb, sent, advance } = await setup("ptt", { autoSend: false });
+    await holdSaying(c, fb, "Ship the memo to Bob.", advance);
+    advance(3_000);
+    expect(sent).toEqual(["Ship the memo to Bob."]);
+  });
+
+  it.each(["send", "speak"] as const)("switching to %s stops the send", async (mode) => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    await holdSaying(c, fb, "Ship the memo to Bob.", advance);
+    c.setMode(mode);
+    await flush();
+    expect(c.view().countdown).toBeNull();
+    advance(60_000);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("Ship the memo to Bob.");
+  });
+
+  it("a countdown begun in Speak doesn't send after switching to Push to talk", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Ship the memo to Bob." });
+    fb.emit({ type: "speech-end" });
+    expect(c.view().countdown).not.toBeNull();
+    c.setMode("ptt");
+    advance(60_000);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("Ship the memo to Bob.");
+  });
+
+  it("away from Yoke the send waits and says so; back soon it starts over, back late it's left for Send", async () => {
+    const { c, fb, sent, advance, jump } = await setup("ptt");
+    await holdSaying(c, fb, "Ship the memo to Bob.", advance);
+    c.setBackground(true);
+    advance(5_000);
+    expect(sent).toEqual([]);
+    expect(barState(c.view()).caption).toBe(BACKGROUND);
+    c.setBackground(false);
+    expect(barState(c.view()).caption).toBe("Sending in 3s");
+    c.setBackground(true);
+    jump(60_000);
+    c.setBackground(false);
+    advance(60_000);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("Ship the memo to Bob.");
+  });
+
+  it("reply audio holds the send, which waits in full once it ends; the key pressed meanwhile stops it", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    await holdSaying(c, fb, "Ship the memo to Bob.", advance);
+    c.setPlayback(true);
+    advance(20_000);
+    expect(sent).toEqual([]);
+    c.setPlayback(false);
+    expect(barState(c.view()).caption).toBe("Sending in 3s");
+    c.setPlayback(true);
+    c.pttDown();
+    c.pttUp();
+    await flush();
+    await flush();
+    c.setPlayback(false);
+    advance(60_000);
+    expect(sent).toEqual([]);
   });
 
   it("a hold whose stream dies keeps the words heard so far in the box, unsent", async () => {
@@ -1066,8 +1248,8 @@ describe("Push to talk", () => {
     expect(c.view().listening).toBe(false);
   });
 
-  it("releasing with a typed draft and no speech sends the draft", async () => {
-    const { c, fb, sent } = await setup("ptt");
+  it("releasing with a typed draft and no speech counts down to send the draft", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
     c.typed("typed by hand");
     c.pttDown();
     await flush();
@@ -1076,6 +1258,10 @@ describe("Push to talk", () => {
     fb.emit({ type: "final", text: "" });
     await flush();
     await flush();
+    // Typed just before the press: the wait starts once the typing has settled, a second on.
+    advance(10_900);
+    expect(sent).toEqual([]);
+    advance(100);
     expect(sent).toEqual(["typed by hand"]);
   });
 
@@ -1160,6 +1346,7 @@ describe("Push to talk", () => {
     const { c, fb, sent, advance } = await setup("ptt");
     c.typed("The memo is ready.");
     await holdSaying(c, fb, "Ship it.", advance);
+    advance(3_000);
     expect(sent).toEqual(["The memo is ready. Ship it."]);
   });
 
@@ -1168,6 +1355,7 @@ describe("Push to talk", () => {
     await holdSaying(c, fb, "Mm-hmm.", advance);
     expect(sent).toEqual([]);
     await holdSaying(c, fb, "Ship the memo to Bob.", advance);
+    advance(3_000);
     expect(sent).toEqual(["Mm-hmm. Ship the memo to Bob."]);
   });
 
@@ -1201,16 +1389,16 @@ describe("Push to talk", () => {
     expect(fb.logged).toContain('ptt-release {"words":1,"ms":1500}');
   });
 
-  it("names the thread on a push-to-talk release", async () => {
+  it("names the thread on a push-to-talk release and on its send", async () => {
     const { c, fb, sent, advance } = await setup("ptt", { thread: () => "01PROJECTA" });
     await holdSaying(c, fb, "Ship the memo to Bob.", advance);
+    advance(3_000);
     expect(sent).toEqual(["Ship the memo to Bob."]);
-    expect(fb.logged).toContain('ptt-release {"words":5,"ms":1500} @01PROJECTA');
-    expect(fb.logged.filter((l) => l.includes("@"))).toHaveLength(1);
+    expect(fb.logged.filter((l) => l.includes("@"))).toEqual(['ptt-release {"words":5,"ms":1500} @01PROJECTA', "countdown-fire @01PROJECTA"]);
   });
 
   it("words that arrive after the release, before the last of them, are judged with the hold", async () => {
-    const { c, fb, sent } = await setup("ptt");
+    const { c, fb, sent, advance } = await setup("ptt");
     c.pttDown();
     await flush();
     fb.emit({ type: "partial", text: "Ship" });
@@ -1220,6 +1408,7 @@ describe("Push to talk", () => {
     fb.emit({ type: "final", text: "Ship the memo." });
     await flush();
     await flush();
+    advance(3_000);
     expect(sent).toEqual(["Ship the memo."]);
   });
 
