@@ -10,6 +10,7 @@ import { call, loadProjects, render, select, setMode, state, type GuestView, typ
 import { tellGuest } from "./arciTell";
 import { forgetList } from "./beadLists";
 import { tellOfAgentAsks } from "./components/agentAsks";
+import { tellOfWaiting } from "./attention";
 import { cancelMessage, chat, forgetThread, isCancelling, readJoined, replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, focusKeyed, h, img } from "./dom";
@@ -43,7 +44,7 @@ import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
 import { confirmDialog } from "./components/confirmDialog";
 import { firstRun } from "./components/firstRun";
 import { followDms } from "./components/dmPanel";
-import { waitingRoom } from "./components/waitingRoom";
+import { askedName, waitingRoom } from "./components/waitingRoom";
 import { TOAST_MS } from "./components/toast";
 import { icon } from "./components/icons";
 import { LogOut } from "lucide";
@@ -864,6 +865,7 @@ async function refreshGuest(room: string): Promise<GuestView | undefined> {
   await readJoined(room);
   if (!joinedIn(room) || (browserGuest && state.selected !== room)) return;
   tellOfAgentAsks(joinedIn(room)!);
+  if (v.server?.mine) tellOfWaiting(room, v.server.people);
   if (thread.status === "fulfilled" && showsRead(room, "thread", read)) replaceThread(room, thread.value);
   if (status.status === "fulfilled" && showsRead(room, "status", read)) {
     state.status.set(room, status.value);
@@ -904,7 +906,7 @@ export function guestBanner(p: Project): HTMLElement | null {
         : // Until Admit the relay passes nothing from the host, its presence included.
           !v.admitted
           // An empty chat says so itself, in full.
-          ? waitingRoom(p, "chat") ? null : `Waiting for the owner to let you in.${v.access === "viewer" ? "" : " Your messages wait until they do."}`
+          ? waitingRoom(p, "chat") ? null : `Waiting for ${askedName(v) ?? "the owner"} to let you in.${v.asked?.here === false ? " They aren't online in this project now." : ""}${v.access === "viewer" ? "" : " Your messages wait until they do."}`
           : !v.host_online
             ? "Owner offline. Messages you send wait and go when they're back."
             : null;

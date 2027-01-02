@@ -98,3 +98,16 @@ it("keeps the invite box focused, with what was typed, when the panel is drawn a
   expect(document.activeElement).toBe(document.body);
   document.body.replaceChildren();
 });
+
+for (const works of [true, false]) it(`a Remove here that ${works ? "works means they are asked about if they wait again" : "fails leaves them put away"}`, async () => {
+  const { askKey, forgetAnswered, putAway } = await import("../waitingAsks");
+  const room = `r${n++}`, key = askKey(room, "u2");
+  putAway.add(key);
+  draw(room); await settle();
+  refuse = works ? null : "Can't reach Yoke's server.";
+  [...draw(room).querySelectorAll<HTMLButtonElement>(".server-remove")].find((b) => b.textContent === "Remove Vera")!.click();
+  [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button, [role=alertdialog] button, dialog button")].find((b) => b.textContent === "Remove")!.click(); await settle();
+  expect(call).toHaveBeenCalledWith("server_remove", { id: room, member: "u2" });
+  forgetAnswered(room, [hana]);
+  expect(putAway.has(key)).toBe(!works);
+});

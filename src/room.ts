@@ -3,7 +3,8 @@
 
 import type { SharedOwnerAgent } from "./ownerAgentsLogic";
 import { listen } from "@tauri-apps/api/event";
-import { tellAboutRequest } from "./attention";
+import { tellAboutRequest, tellOfWaiting } from "./attention";
+import { removing } from "./waitingAsks";
 import { approveLabel, approveTip, denyLabel, denyTip, heldNews, heldTo, heldSince, hireNote, hireStep, needsHost } from "./heldLogic";
 import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
@@ -171,6 +172,7 @@ function setRoom(id: string, view: RoomView | null) {
   // Any change to the room may be someone joining, leaving or being removed, or an Owner making
   // or revoking a link: the invites are read again the next time Share draws (only it reads them).
   staleInvites.add(id);
+  tellOfWaiting(id, view?.members ?? []);
   if (view) return tellOfRequests(id, view);
   edited(id);
   for (const m of [links, history, inviteErrors]) m.delete(id);
@@ -361,13 +363,35 @@ export function watchRooms() {
   });
 }
 
+/** `room_act`: a removal is noted, so they are asked about if they wait again. */
+function actOn(p: Project, act: string, args: Record<string, unknown> = {}) {
+  const go = () => call<RoomView | null>("room_act", { id: p.id, act, ...args });
+  return act === "revoke" ? removing(p.id, String(args.member), go) : go();
+}
+
 const act = (p: Project, act: string, args: Record<string, unknown> = {}) =>
   run(p, async () => {
-    const v = await call<RoomView | null>("room_act", { id: p.id, act, ...args });
+    const v = await actOn(p, act, args);
     // Its canvases stop being shared; a room opened later starts again from the files.
     if (act === "close") void import("./canvas/live").then((m) => m.hostClosed(p.id));
     return v;
   });
+
+/** Admits or removes `member`; why it failed, or null. */
+async function admitOrRevoke(p: Project, act: "admit" | "revoke", member: string): Promise<string | null> {
+  let problem: string | null = null;
+  await run(p, async () => {
+    try {
+      return await actOn(p, act, { member });
+    } catch (e) {
+      problem = (e as UiError).message;
+      throw e;
+    }
+  });
+  return problem;
+}
+export const admitPerson = (p: Project, member: string) => admitOrRevoke(p, "admit", member);
+export const takeOut = (p: Project, member: string) => admitOrRevoke(p, "revoke", member);
 
 /** Requests the host just dismissed, by project, for the note's Undo until the next answer. */
 const dismissed = new Map<string, JoinRequest>();
@@ -1130,6 +1154,18 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
   const r = waiting ? NOT_YET : known;
   const note = waiting ? undefined : notes.get(p.id);
   const tag = (el: HTMLElement, purpose: string) => withContext(el, controlContext(purpose, p));
+  const personRow = (m: Member) =>
+    h(
+      "div",
+      { class: "share-person" },
+      memberAvatar(initials(m.name), m.name, photoAt(m.photo), null),
+      h("span", { class: "share-person-name" }, spelled(m.name)),
+      h("span", { class: "share-person-role" }, roleLabel(m.role)),
+      r?.came?.[m.id] ? h("span", { class: "share-person-came" }, joinedLine(r.came[m.id])) : null,
+      !m.admitted && m.asked_again ? h("span", { class: "share-person-role", title: ASKED_AGAIN_CHECK }, ASKED_AGAIN) : null,
+      m.admitted ? null : tag(button(`Admit ${spelled(m.name)}`, () => act(p, "admit", { member: m.id }), "link"), `Admit ${spelled(m.name)} as ${roleLabel(m.role)}`),
+      button("Remove", () => act(p, "revoke", { member: m.id }), "link"),
+    );
   const retry = retries.get(p.id);
   const retryButton: HTMLButtonElement | null = retry ? button("Retry", () => signedIn("share this project", () => {
     if (!retry || retries.get(p.id) !== retry) return;
@@ -1206,21 +1242,10 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
       ? section(
           Users,
           "People",
+          ...r.members.filter((m) => !m.admitted).map(personRow),
           ...requestRows(p, r),
           dismissedNote(p),
-          ...r.members.map((m) =>
-            h(
-              "div",
-              { class: "share-person" },
-              memberAvatar(initials(m.name), m.name, photoAt(m.photo), null),
-              h("span", { class: "share-person-name" }, spelled(m.name)),
-              h("span", { class: "share-person-role" }, roleLabel(m.role)),
-              r.came?.[m.id] ? h("span", { class: "share-person-came" }, joinedLine(r.came[m.id])) : null,
-              !m.admitted && m.asked_again ? h("span", { class: "share-person-role", title: ASKED_AGAIN_CHECK }, ASKED_AGAIN) : null,
-              m.admitted ? null : tag(button(`Admit ${spelled(m.name)}`, () => act(p, "admit", { member: m.id }), "link"), `Admit ${spelled(m.name)} as ${roleLabel(m.role)}`),
-              button("Remove", () => act(p, "revoke", { member: m.id }), "link"),
-            ),
-          ),
+          ...r.members.filter((m) => m.admitted).map(personRow),
           ...leftDomain.map((x) =>
             h(
               "div",

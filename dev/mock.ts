@@ -26,6 +26,8 @@
 //   apps=missing        Add agents: neither the Codex nor the Grok desktop app is installed
 //   arci                a reply addressing people with all four ARCI letters
 //   asked               task-7k2.6 was filed from a chat message: Accountable defaults to the host
+//   askedin=here|away   a guest not let in yet, whose host is online or not (mode=guest);
+//                       window.__hostHere(bool) and window.__letIn() change it as the relay would
 //   asks                a Concierge question needing an answer (the Orchard project's with shared)
 //   attach              the next message has a file and a screenshot attached
 //   attach=fail-once    the first drawing's attach fails, to show the retry
@@ -557,6 +559,13 @@ if (params.has("members") && params.has("requests"))
     { member: "user_lena", name: "Lena Fischer", email: "lena@example.com", photo: params.has("photos") ? "https://img.clerk.com/mock-4" : null, status: "open", item: { kind: "task", id: "yoke-7k2.4" } },
     { member: "user_omar", name: "Omar Haddad", email: "omar@example.com", photo: null, status: "invited", item: { kind: "epic", id: "yoke-7k2" } },
   ];
+// `__guestCame("mz", "Zoe Lind", project?)`: someone opened an invite and waits to be let in.
+(window as unknown as { __guestCame: (member: string, name: string, project?: string) => void }).__guestCame = (member, name, project = "01SEEDLOCAL") => {
+  const room = (rooms.get(project) ?? { online: true, held: [], members: [] }) as { members: object[] };
+  room.members = [...room.members, { id: member, name, admitted: false, role: "collaborator" }];
+  rooms.set(project, room);
+  void emit("room-changed", project);
+};
 // `__adminBrings("finch")`: an Admin let in to the selected project adds an agent from their own Mac.
 (window as unknown as { __adminBrings: (project: string, name: string) => void }).__adminBrings = (project, name) => {
   const p = load().find((x) => x.name === project)!;
@@ -1250,9 +1259,15 @@ let guestAgentAsks: { id: string; agent: string; text: string; name: string; at:
 /** The last Stop, message to an Owner's agent and answer, for a check to read. */
 const ownerAgentCalls: unknown[] = [];
 (window as unknown as { mockOwnerAgentCalls: unknown[] }).mockOwnerAgentCalls = ownerAgentCalls;
+/** Whether the host is here while this guest waits to be let in (`askedin`); null once they are in. */
+let askedIn: boolean | null = params.has("askedin") ? params.get("askedin") === "here" : null;
+Object.assign(window, {
+  __hostHere: (here: boolean) => { askedIn = here; void emit("guest-changed", null); },
+  __letIn: () => { askedIn = null; void emit("guest-changed", null); },
+});
 /** By joined project, the folder this person's own agents last worked in. */
 const ownFolders = new Map<string, string>();
-const guestView = (room = roomsIn()[0]) => ({ folder: ownFolders.get(room) ?? null, hires: [...guestHires], offers: guestOffers.map((o) => ({ ...o })), agent_asks: room === roomsIn()[0] ? guestAgentAsks.map((x) => ({ ...x })) : [], registry: mockRegistry("01MOCKHOSTPROJECT"), room, member: "user_sam", name: "Sam", connected: !cutOff && !params.has("norelay"), host_online: !params.has("hostaway"), admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "Marlow", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(room) });
+const guestView = (room = roomsIn()[0]) => ({ folder: ownFolders.get(room) ?? null, hires: [...guestHires], offers: guestOffers.map((o) => ({ ...o })), agent_asks: room === roomsIn()[0] ? guestAgentAsks.map((x) => ({ ...x })) : [], registry: mockRegistry("01MOCKHOSTPROJECT"), room, member: "user_sam", name: "Sam", connected: !cutOff && !params.has("norelay"), host_online: askedIn ?? !params.has("hostaway"), admitted: askedIn === null, asked: askedIn === null ? null : { name: "Marlow", here: askedIn }, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "Marlow", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(room) });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `lines` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.filter((e) => !(mockChannels(id).placed[e.id] && !params.has("oldhost") && !channelsForGuest(id).placed[e.id])).map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));

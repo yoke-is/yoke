@@ -1,5 +1,6 @@
 // Who is in a project on the server, and for the person who made it: inviting by email address,
 // letting in, and removing. The server checks each of these; this only draws and asks.
+import { removing } from "../waitingAsks";
 import { call, render } from "../app";
 import { button, h } from "../dom";
 import { initials } from "../memberAvatarsLogic";
@@ -72,12 +73,12 @@ export function serverPeople(room: string, me: string, mine: boolean, people: re
   function remove(p: ServerPerson) {
     const b = off(button(`Remove ${spelled(p.name)}`, () => confirmDialog({
       title: `Remove ${spelled(p.name)}?`, detail: "They're out at once, and any invite waiting for them ends. To bring them back, invite them again and let them in.",
-      yes: "Remove", from: b, act: () => void act(room, async () => (await call("server_remove", { id: room, member: p.id }), `Removed ${spelled(p.name)}.`)),
+      yes: "Remove", from: b, act: () => void act(room, async () => (await removing(room, p.id, () => call("server_remove", { id: room, member: p.id })), `Removed ${spelled(p.name)}.`)),
     }), "link server-remove"));
     return b;
   }
   return h("div", { class: "server-people" },
-    h("ul", {}, ...people.map(row)),
+    h("ul", {}, ...[...people].sort((a, b) => Number(a.admitted) - Number(b.admitted)).map(row)),
     mine ? form(room, s) : null,
     mine && s.invites?.length ? h("ul", { class: "server-invites", "aria-label": "Invites waiting" }, ...s.invites.map((i) => h("li", {},
       h("span", {}, `${i.email} · ${roleName(i.role)} · invited`),

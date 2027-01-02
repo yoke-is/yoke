@@ -545,6 +545,18 @@ describe("a project waiting to let this person in", () => {
     platform.browser = true;
     expect(await said({ access: "collaborator" })).toBe(words);
   });
+  it("names who was asked and says whether they are online", async () => {
+    const asked = (here: boolean, name = "Lena Ortiz") => ({ asked: { name, here } });
+    const start = "Waiting to be let inYou've joined Rocket. ", end = " Its chat and Board show here once they let you in. There's nothing more for you to do.";
+    expect(await said(asked(true))).toBe(`${start}Lena Ortiz has been asked to let you in and is online now.${end}`);
+    expect(await said(asked(false))).toBe(`${start}Lena Ortiz has been asked to let you in but isn't online in this project now. They'll see it when they open it in Yoke.${end}`);
+    expect(await said(asked(false, ""))).toBe(`${start}The person who shared it has been asked to let you in but isn't online in this project now. They'll see it when they open it in Yoke.${end}`);
+    const { chat } = await import("./chat");
+    chat.threads.set("r", [{ type: "sent", id: "a", at: 1, text: "Hi", to: "r", label: "" }] as never);
+    await said(asked(false));
+    expect(guestBanner(rocket)?.querySelector("span")?.textContent).toBe("Waiting for Lena Ortiz to let you in. They aren't online in this project now.");
+    chat.threads.delete("r");
+  });
   it("leaves what they already have, with the notice above it", async () => {
     const { chat } = await import("./chat");
     chat.threads.set("r", [{ type: "sent", id: "a", at: 1, text: "Hi", to: "r", label: "" }] as never);

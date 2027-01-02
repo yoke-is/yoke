@@ -318,6 +318,68 @@ async function creator(name, type, viewport, host, visitor) {
   } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size} creator: ${e.message}\n${problems.join('\n')}` }); } finally { await close(); }
 }
 
+/** Two windows: someone who opened a one-time invite waits, and the project's creator lets them in from another view. PART=waiting runs only this. */
+async function waiting(name, type, viewport, host, visitor) {
+  const size = `${viewport.width}x${viewport.height}`, phone = viewport.width < 600, title = `Greenhouse ${size} ${name}`;
+  const p = await project(host, 'viewer', 'nobody@example.com');
+  await api(host, 'PATCH', `${p.at}/name`, { name: title });
+  const come = async () => {
+    const { secret } = await api(host, 'POST', `rooms/${p.room}/invites`, { role: 'collaborator' });
+    assert.equal((await api(visitor, 'POST', `rooms/${p.room}/redeem`, { invite: secret })).admitted, false);
+  };
+  const them = await browserFor(type, viewport, visitor), owner = await browserFor(type, viewport, host);
+  const shot = (who, what) => who.page.screenshot({ path: `${out}/${name}-${size}-${what}.png` });
+  const signIn = async ({ page }) => {
+    await page.goto(app);
+    await page.getByRole('button', { name: 'Sign up or log in', exact: true }).click();
+    await page.getByRole('button', { name: 'Log in', exact: true }).click();
+    await choose(page);
+  };
+  const choose = async page => {
+    await page.locator('.app-bar').waitFor({ timeout: 20_000 });
+    if (phone) await page.getByRole('button', { name: 'Projects', exact: true }).click();
+    await page.locator('nav.side .project-switch').click();
+    await page.locator('.project-menu').getByText(title).click();
+  };
+  try {
+    await come();
+    await signIn(them);
+    const main = them.page.locator('main').first();
+    await main.getByText("Hana Host has been asked to let you in but isn't online in this project now.").waitFor({ timeout: 20_000 });
+    await shot(them, '13-waiting-away');
+    await signIn(owner);
+    await main.getByText('Hana Host has been asked to let you in and is online now.').waitFor({ timeout: 20_000 });
+    const bar = owner.page.locator('.waiting-bar');
+    await bar.getByText(`Vera Visitor is waiting to join ${title}`).waitFor({ timeout: 20_000 });
+    // They go and come back while the creator is on the Board.
+    await owner.page.locator('.view-toggle button[aria-label^="Build"]').click();
+    await api(host, 'DELETE', `${p.at}/members/user_visitor`);
+    await bar.waitFor({ state: 'detached', timeout: 5000 });
+    await them.page.getByText(`You're no longer in ${title}.`).waitFor({ timeout: 20_000 });
+    await come();
+    await bar.getByText(`Vera Visitor is waiting to join ${title}`).waitFor({ timeout: 5000 });
+    assert.ok(await owner.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing is wider than the window');
+    await shot(owner, '14-waiting-owner');
+    await them.page.reload();
+    await choose(them.page);
+    await main.getByText('Hana Host has been asked to let you in and is online now.').waitFor({ timeout: 20_000 });
+    await them.page.evaluate(() => { window.notReloaded = true; });
+    await shot(them, '15-waiting-here');
+    await bar.getByRole('button', { name: 'Let Vera Visitor in' }).click();
+    await bar.waitFor({ state: 'detached', timeout: 5000 });
+    await main.getByText('Welcome. The beds go in on Monday.').waitFor({ timeout: 5000 });
+    assert.equal(await them.page.evaluate(() => window.notReloaded), true, 'let in without a reload');
+    await shot(them, '16-let-in');
+    assert.deepEqual([...them.problems, ...owner.problems], []);
+    console.log(`${name} ${size}: someone waiting shown to the creator on the Board, let in, and in without a reload, passed.`);
+  } catch (e) {
+    await shot(them, 'failed-waiting').catch(() => {}); await shot(owner, 'failed-owner').catch(() => {});
+    throw Object.assign(e, { message: `${name} ${size} waiting: ${e.message}\n${[...them.problems, ...owner.problems].join('\n')}` });
+  } finally {
+    await them.close(); await owner.close();
+    await api(host, 'DELETE', `${p.at}/members/user_visitor`).catch(() => {});
+  }
+}
 
 /** A leave already on its way keeps the join made by the same person elsewhere. */
 async function leaveAgain(name, type, viewport, host, visitor) {
@@ -425,7 +487,6 @@ async function waitingLeave(name, type, viewport, host, visitor) {
   } catch (e) { await shot('failed').catch(() => {}); throw e; }
   finally { release?.(); await close(); }
 }
-
 
 /** Someone signing in with no project, then with one on the server and one still on their Mac: always the app's own layout. */
 async function landing(name, type, viewport, host, gus) {
@@ -540,6 +601,7 @@ try {
         // One person asks for their projects in every round, and the relay takes 10 asks a minute.
         if (!first) await new Promise(r => setTimeout(r, 61_000));
         first = false;
+        if (process.env.PART === 'waiting') { await waiting(name, type, viewport, { ...host, name: 'Hana Host' }, { ...visitor, name: 'Vera Visitor' }); continue; }
         if (process.env.PART === 'waiting-leave') {
           await waitingLeave(name, type, viewport, host, { ...visitor, name: 'Vera Visitor' });
           continue;
@@ -552,6 +614,7 @@ try {
         if (process.env.PART === 'landing') continue;
         await check(name, type, viewport, { ...host, name: 'Hana Host' }, { ...visitor, name: 'Vera Visitor' });
         await creator(name, type, viewport, { ...host, name: 'Hana Host' }, visitor);
+        await waiting(name, type, viewport, { ...host, name: 'Hana Host' }, { ...visitor, name: 'Vera Visitor' });
       }
 } catch (e) { console.error(e.stack); console.error(log.slice(-1500)); process.exitCode = 1; } finally {
   for (const c of children) { try { process.kill(-c.pid, 'SIGTERM'); } catch { /* already gone */ } }
