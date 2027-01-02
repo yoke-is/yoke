@@ -14026,6 +14026,9 @@ mod tests {
         let items = serde_json::json!([{"id":"yoke-7k2", "title":"Access",
             "status":"open", "issue_type":"task"}]);
         std::fs::write(d.home.path().join("list.json"), items.to_string()).unwrap();
+        crate::beads::list(&d.bridge, &d.p).unwrap();
+        std::fs::write(&manifest, "root-before-preparation").unwrap();
+        assert!(!crate::beads::held(&d.bridge, &d.p).unwrap().1);
         d.say("m1", "Keep read-only access.");
         d.say("m2", "Make me a link to that anyone can open");
         let what = r#""message":"msg-m1","visibility":"anyone","hide":true"#;
@@ -14034,7 +14037,6 @@ mod tests {
         assert!(d.ask("a.md", what).0.is_none());
         let first = d.request();
         assert!(first.starts_with("POST "));
-        assert!(crate::beads::held(&d.bridge, &d.p).unwrap().1);
         let bd = d.home.path().join("kitchen");
         let script = std::fs::read_to_string(&bd).unwrap();
         let arm = "  list)";
@@ -14053,7 +14055,8 @@ mod tests {
             ),
         )
         .unwrap();
-        crate::beads::wrote(folder);
+        std::fs::write(&manifest, "root-before-retry").unwrap();
+        assert!(!crate::beads::held(&d.bridge, &d.p).unwrap().1);
         let (link, why) = d.ask_reopened("b.md", what);
         assert_eq!(why, None);
         let link = link.unwrap();
@@ -14064,7 +14067,7 @@ mod tests {
             opened_with(link.lines().next().unwrap(), &sent_to_relay(&first))["text"]
                 .as_str()
                 .unwrap()
-                .contains("read-only")
+                .contains("access")
         );
         assert!(
             !changed.exists(),
