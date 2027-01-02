@@ -337,7 +337,12 @@ async function checkChannels(browser, name, dir, viewport) {
       assert.ok(before.width > 600, `the chat has the window's middle column, not ${before.width}px`);
       assert.deepEqual(alone, before, 'the chat stays in its place while the panes around it are replaced');
     }
-    if (phone) for (const row of await list.locator('.channel-row').all()) assert.ok((await row.boundingBox()).height >= 44, 'a channel is a 44px tap target');
+    if (phone) {
+      // Found and measured in one step: a redraw replaces the rows, and one replaced in between has no box.
+      const heights = await page.evaluate(() => [...document.querySelectorAll('.channels .channel-row')].map(row => row.getBoundingClientRect().height));
+      assert.equal(heights.length, 3);
+      assert.ok(heights.every(height => height >= 44), `a channel is a 44px tap target, not ${heights}`);
+    }
     await list.locator('[data-channel="c-plans"]').click();
     await thread.getByText('Let us settle the icon.').waitFor();
     assert.equal(await thread.getByText('Launch is Thursday.').count(), 0);
