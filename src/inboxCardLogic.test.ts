@@ -154,12 +154,15 @@ it("takes only a request for nothing but a merge as one", () => {
     "Approve merging PR #12.", "Approve: merge #12.", "Approve the merge of pull request #12", "Approve PR #12.",
     "Approve merging yoke-is/yoke#12, #13 and PR #14.", "Approve merging PR #12. It keeps drafts, and nothing else changes.",
     "Approve merging #30 once #12 lands.", "Approve: merge PR #12 once CI is green; a revert undoes it.",
+    "Approve getting PR #12 merged.", "Approve merging PR #12. It changes yoke.is pages. A revert undoes it.",
   ]) expect([asked, only(asked)]).toEqual([asked, true]);
   expect(only("Approve.", "Merge PR #12.") && only("Approve the proposed fix.", "Merge PR #12.") && only("Approve merging PR #12.", "Merge it; a revert undoes it.")).toBe(true);
   for (const asked of [
     "Approve the post-merge deploy of PR #12.", "Approve merging PR #12. Then deploy it.", "Approve merging #12 and deploying it.", "Approve merging #12 once CI is green and deploying it.",
     "After you approve I merge #12.", "Approve the deploy since CI is green merge #12.", "Approve the release so #12 merges.",
     "Approve the merge-day deploy of #12.", "Approve not merging #12.", "Approve hacer merge de #12.", "Approve #12 を merge する。",
+    "Approve getting PR #12 merged and the site deployed.", "Approve merging PR #12; a revert undoes it. Then deploy the site.",
+    "Approve merging PR #12; a revert undoes it, then deploy.", "Approve merging PR #12. It adds the menu. Buy the seats too.",
   ]) expect([asked, only(asked)]).toEqual([asked, false]);
   expect(only("Approve merging PR #12.", "Merge PR #12, then deploy.") || only("Approve.", "Buy the seats, as #12 can't merge.")).toBe(false);
 });
@@ -172,6 +175,14 @@ it("lists every pull request a merge approval names, once, only when it asks abo
   expect(mergePrs(card("Approve merging PR #49.", "Merge PR #49 once CI is green."))).toEqual([{ repo: null, number: 49 }]);
   expect(mergePrs(card("Merge o/r#12 and O/R#12."))).toEqual([{ repo: "o/r", number: 12 }]);
   expect(mergePrs(card("Approve: Hazel merges #12."))).toEqual([{ repo: null, number: 12 }]);
+  for (const asked of [
+    "Approve getting yoke-is/yoke#12 merged and the site deployed.", "Approve getting the new menu (yoke-is/yoke#12) merged.", "Approve having https://github.com/yoke-is/yoke/pull/12 merged.",
+    "yoke-is/yoke#12 is ready. Approve getting it merged.", "Approve yoke-is/yoke#12 to be merged.", "Approve the release so yoke-is/yoke#12 gets merged.",
+  ]) expect([asked, mergePrs(card(asked))]).toEqual([asked, [{ repo: "yoke-is/yoke", number: 12 }]]);
+  for (const done of [
+    "Approve the deploy now that PR #12 is merged.", "Approve getting the banner live once #12 is merged.", "Approve getting the site live. PR #12 merged today.",
+    "Approve getting the merged PR #12 deployed.", "Approve getting the changes from merged PR #12 live.", "Approve getting the seats, as #12 has merged.", "Approve getting main merged into PR #12.", "Approve getting a phone to test PR #12 (merged on Friday).",
+  ]) expect([done, mergePrs(card(done))]).toEqual([done, null]);
   expect(mergePrs(card("Approve merging the release PR."))).toBeNull();
   expect(mergePrs(card("Approve asking for microphone access, see #12."))).toBeNull();
   expect(mergePrs(card("PR #5 was merged earlier; approve the release."))).toBeNull();

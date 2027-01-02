@@ -933,6 +933,8 @@ it("a request for more than a merge is checked first, then can be approved, and 
     "\nThe blocker: The site waits.\nProposed fix: Merge PR #901, then deploy.\nWhat you can do: Approve merging PR #901.",
     "Approve the post-merge deploy of PR #901.",
     "Approve merging PR #901. Then deploy it.",
+    "Approve merging PR #901; a revert undoes it. Then deploy the site.",
+    "Approve getting PR #901 merged and the site deployed.",
     "Approve merging PR #901 and deploying it.",
     "Approve the deploy now that tests pass and merge PR #901.",
     "Approve the release without waiting and merge PR #901.",
@@ -973,6 +975,7 @@ it("a request for nothing but a merge can't be approved once none is open", asyn
     "Approve PR #901. It merges the new menu.",
     "\nThe blocker: The release waits.\nProposed fix: Merge PR #901.\nWhat you can do: Approve.",
     "approve merging PR #901 and PR #902.",
+    "Approve getting PR #901 merged.",
   ]) for (const state of ["merged", "closed"]) {
     await openWithPrs(note, inState(state));
     await vi.waitFor(async () => expect((await shown()).textContent).toContain(`${state}, so there's nothing to merge`));
