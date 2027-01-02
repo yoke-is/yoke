@@ -236,6 +236,10 @@ try {
   const opens = [[false, "01PLAINVIEWS", "Marmot", "Dingo", "Okapi", "Civet"], [true, "01OWNVIEWS", "Jackal", "Weasel", "Wombat", "Yak"]].flatMap(([own, id, picture, title, paste, doc]) => [
     ["the larger picture", fromRow(id, PICTURE), ".image-scrim", picture, !own, ".viewer-close"],
     ["the larger picture, by the arrow", enlarge(own ? step : () => {}), ".image-scrim", picture, !own, ".viewer-close"],
+    ["the larger picture's own note after Download", async (page) => {
+      await fromRow(id, PICTURE)(page);
+      await page.locator('.image-scrim [aria-label="Download"]').evaluate((el) => el.click());
+    }, ".viewer-note", picture, !own],
     ["a live page", load(id), ".page-live-layer", title, !own],
     ["a live page, expanded", load(id, expand), ".page-live-layer", title, !own, ".page-live-tools > :last-child"],
     ["a pasted text", fromRow(id, ".paste-open"), ".paste-dialog", paste, !own, ".paste-close"],
@@ -339,6 +343,14 @@ try {
     if (open) await line.click();
     await page.waitForTimeout(600);
   };
+  // A message its agent hasn't started on, and Yoke's note that says so. They come last, as an answer after them ends the note.
+  const unstarted = (then) => async (page) => {
+    // In the saved chat, which the Inbox reads; the window takes it up by itself.
+    await inYoke(page, 'const key = "yoke-mock-thread-01SEEDLOCAL"; localStorage.setItem(key, JSON.stringify([...JSON.parse(localStorage.getItem(key)), ...arg]))', [sentBy("01UNSTARTED", "Pelican dulcimer", true), { type: "agent_chat", id: "not-picked-up-01UNSTARTED", at: Date.now(), from: { name: "Yoke", project: "01SEEDLOCAL" }, to: { name: "you", project: "01SEEDLOCAL" }, reply_to: "01UNSTARTED", is_final: false,
+      text: "<!-- yoke:needs-answer -->\nNot picked up: Concierge is busy and hasn't started on your message “Pelican dulcimer”. Check Concierge's live screen." }]);
+    await page.waitForFunction(() => window.yoke.savedThread("01SEEDLOCAL")?.some((e) => e.id === "not-picked-up-01UNSTARTED"), null, { timeout: 15_000 });
+    await then(page);
+  };
   const places = [
     ...opens, ...sketches,
     ["a message in the chat", () => {}, ".thread .msg.me", "Zebra"],
@@ -347,6 +359,9 @@ try {
     ["a progress note", (page) => inYoke(page, 'y.showInChat(p.id, "01WAITING#0")'), ".side-panel", "Panda"],
     ["an answer being written", (page) => inYoke(page, 'y.tookFrontText({ thread: p.id, id: "01WAITING", text: "Koala lute" }); y.render()'), ".being-written", "Koala"],
     ["a message on its way", (page) => inYoke(page, 'y.chat.sending.set(p.id, [{ id: "01SENDING", at: Date.now(), text: "Magpie trombone", context: arg, channel: "general" }]); y.showInChat(p.id, `${y.chat.threads.get(p.id).at(-1).id}#0`)', quoting(SHORT)), ".msg.pending", "Magpie"],
+    ["Yoke's note that an agent hasn't started", unstarted((page) => page.locator(".thread .agent-needs-you", { hasText: "Not started yet" }).evaluate((el) => el.scrollIntoView({ block: "center" }))), ".thread .agent-needs-you", "Pelican"],
+    ["that note in the Inbox", unstarted(inbox), ".inbox-items", "Pelican"],
+    ["that note's Inbox card", unstarted(async (page) => { await inbox(page); await press(page, ".inbox-item", "Pelican"); }), ".inbox-card", "Pelican"],
     ["the line beside the chat", async (page) => {
       const card = page.locator(".rail-card:not([hidden])", { hasText: "Zebra" });
       const rail = await page.locator(".rail:has(> .rail-card)").first().boundingBox();
