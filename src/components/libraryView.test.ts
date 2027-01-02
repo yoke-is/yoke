@@ -197,6 +197,25 @@ describe("adding while a save is in flight", () => {
       hold.restore();
     }
   });
+
+  it.each([
+    ["a web address", "Add a URL", ".lib-url", "https://例え.jp", {}],
+    ["pasted text", "Paste content", ".lib-paste", "東京", { metaKey: true }],
+  ])("adds %s on Return, not on the one that takes an input method's word", async (_, way, field, words, keys) => {
+    // A test before may have left it open.
+    if (!show().querySelector(field)) open(way);
+    const box = show().querySelector<HTMLInputElement>(field)!;
+    const press = (keyCode: number) => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode, bubbles: true, ...keys }));
+    box.value = words;
+    press(229);
+    await flush();
+    expect(calls("library_add")).toEqual([]);
+    press(13);
+    await flush();
+    expect(calls("library_add")).toHaveLength(1);
+    // Words left in a closed form would change its button's name for the next tests.
+    box.value = "";
+  });
 });
 
 describe("a list read that predates an add", () => {

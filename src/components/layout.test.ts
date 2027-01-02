@@ -1641,6 +1641,22 @@ describe("toolbar", () => {
     expect(call).toHaveBeenCalledWith("rename_bot_alias", { from: "codex-bot", to: "codex" });
   });
 
+  it("renames an agent on Return, not on the one that takes an input method's word", async () => {
+    bots = { a: "cht_a" };
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "@a")!.click();
+    const field = byLabel(d, "New name for @a") as HTMLInputElement;
+    const press = (key: string, keyCode = 0) => field.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode, bubbles: true }));
+    field.value = "東京";
+    press("Enter", 229);
+    press("Escape", 229);
+    expect(field.isConnected).toBe(true);
+    press("Enter");
+    await vi.waitFor(() => expect(call.mock.calls.filter(([c]) => c === "rename_bot_alias")).toEqual([["rename_bot_alias", { from: "a", to: "東京" }]]));
+    d.remove();
+  });
+
   it("shows why a rename failed, and Escape in the field cancels the rename but keeps the dialog", async () => {
     bots = { a: "cht_a", b: "cht_b" };
     const { d, dialogOverlay } = await openAddAgent();

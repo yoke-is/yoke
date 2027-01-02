@@ -353,6 +353,19 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(field()).not.toBe(title));
   });
 
+  it("saves the title on Return, not on the one that takes an input method's word", async () => {
+    const { writes, field } = await halfTyped();
+    const press = (key: string, keyCode = 0) => field().dispatchEvent(new KeyboardEvent("keydown", { key, keyCode, bubbles: true }));
+    field().value = "東京";
+    press("Enter", 229);
+    press("Escape", 229);
+    expect(document.activeElement).toBe(field());
+    await new Promise((r) => setTimeout(r));
+    expect([document.activeElement === field(), field().value, writes]).toEqual([true, "東京", []]);
+    press("Enter");
+    await vi.waitFor(() => expect(writes).toEqual([{ kind: "title", title: "東京" }]));
+  });
+
   it.each([["Chromium", true], ["WebKit", false]])("saves a half-typed title to its own task when another opens over it, in %s", async (_, leaves) => {
     const { writes, call } = await halfTyped(leaves);
     openBead("yoke-5si.7");

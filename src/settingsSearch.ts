@@ -2,6 +2,7 @@ import { appModals } from "./components/modal";
 import { Search, X } from "lucide";
 import { icon } from "./components/icons";
 import { button, h } from "./dom";
+import { composing } from "./sendKey";
 import { findSettings, isSettingsStatus, type Result } from "./settingsSearchLogic";
 
 /** Settings search uses the live labels, including settings loaded by integrations. `selected` hears the
@@ -96,7 +97,7 @@ export function settingsSearch(nav: HTMLElement, sections: () => HTMLElement[], 
     .some((el) => !el.contains(input) && !el.closest("[hidden], details:not([open])") && !el.matches(".update-prompt"));
   input.addEventListener("input", refresh);
   input.addEventListener("keydown", (event) => {
-    if (event.isComposing) return;
+    if (composing(event)) return;
     if (event.key === "Escape" && input.value && !overlaid()) {
       // Clears the box first; with it empty, or with a dialog or menu over Settings, Escape goes
       // on to close what it would anywhere in Settings.

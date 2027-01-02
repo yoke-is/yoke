@@ -3,6 +3,7 @@
 // Undo takes back, and never send it.
 import { Smile } from "lucide";
 import { h } from "../dom";
+import { composing } from "../sendKey";
 import { EMOJI_GROUPS, emojiAt, emojiCalled, findEmoji, stepGrid, type Emoji } from "../emojiLogic";
 import { stepRow } from "../mentionMenuLogic";
 import type { TextBox } from "../voice/textBox";
@@ -186,7 +187,7 @@ export function emojiMenu(project: () => string | undefined) {
     if (shown[n]) name.textContent = `:${shown[n].code}:`;
   });
   picker.addEventListener("keydown", (e) => {
-    if (e.isComposing) return;
+    if (composing(e)) return;
     if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown") point(stepGrid(sizes, COLUMNS, at, e.key));
     else if (e.key === "Enter") choose(at);
     else if (e.key === "Escape") {

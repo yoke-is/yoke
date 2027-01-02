@@ -430,6 +430,23 @@ describe("accountsSection", () => {
     el.remove();
   });
 
+  it("saves a new name on Return, not on the one that takes an input method's word", async () => {
+    const call = vi.fn(async (cmd: string, _args?: unknown) => (cmd === "accounts_list" ? [{ ...base }] : undefined));
+    const el = accountsSection(call as never, () => 1_000_000);
+    document.body.append(el);
+    await vi.waitFor(() => expect(el.querySelector(".account")).not.toBeNull());
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Rename")!.click();
+    const input = el.querySelector<HTMLInputElement>("input.rename")!;
+    const press = (key: string, keyCode = 0) => input.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode, bubbles: true }));
+    input.value = "仕事";
+    press("Enter", 229);
+    press("Escape", 229);
+    expect(input.isConnected).toBe(true);
+    press("Enter");
+    await vi.waitFor(() => expect(call.mock.calls.filter(([c]) => c === "account_rename")).toEqual([["account_rename", { id: "claude-default", label: "仕事" }]]));
+    el.remove();
+  });
+
   it("holds a refresh back while a press is down, and shows it after the click", async () => {
     const list: AccountView[] = [{ ...base, id: "w", label: "Work", dir: "/a/w", tap: false }];
     const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
