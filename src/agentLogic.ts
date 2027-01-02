@@ -244,7 +244,7 @@ export function leadingBead(text: string | undefined, known: ReadonlySet<string>
 
 /**
  * The bead an agent is on: the one its active ticket starts with, else the
- * in-progress bead assigned to it by name (`claims`: assignee → bead id).
+ * in-progress or blocked bead assigned to it by name (`claims`: `claimsOf`'s, assignee → bead id).
  */
 export function taskBead(
   a: Pick<AgentState, "name" | "active" | "task">,
@@ -301,21 +301,23 @@ function othersSign(name: string, agent: string, others: OtherAgents): boolean {
   return others.some((o) => (o.agents ?? [agent]).some((x) => x.toLowerCase() === name || (!!o.mac && claimNames(x, o.mac).includes(name))));
 }
 
-/** The task another Mac's agent claimed on the panel's board, under a name only it can have signed, the
- *  first in `claims` (`claimsOf`'s, so the one touched last) when it signed under several;
- *  `unsure` when its only claims are under names another agent may have signed too, its bare name
- *  among them. `others` includes the agents beside it on its own Mac. */
+/** The task another Mac's agent claimed on the panel's board, under a name only it can have signed. When it
+ *  signed under several, the first in `claims` (`claimsOf`'s, so the one touched last) that isn't
+ *  `blocked`, else the first. `unsure` when its only claims are under names another agent may have
+ *  signed too, its bare name among them. `others` includes the agents beside it on its own Mac. */
 export function macClaim(
   agent: string,
   mac: MacNames,
   claims: ReadonlyMap<string, string> | undefined,
   others: OtherAgents,
+  blocked: (bead: string) => boolean = () => false,
 ): { bead: string | null; unsure: boolean } {
   const names = claimNames(agent, mac);
   const own = agent.toLowerCase();
   const signed = [...(claims ?? [])].map(([who, bead]) => ({ name: who.toLowerCase(), bead })).filter((c) => c.name === own || names.includes(c.name));
-  const sure = signed.find((c) => names.includes(c.name) && !othersSign(c.name, agent, others));
-  return { bead: sure?.bead ?? null, unsure: !sure && signed.length > 0 };
+  const sure = signed.filter((c) => names.includes(c.name) && !othersSign(c.name, agent, others));
+  const claim = sure.find((c) => !blocked(c.bead)) ?? sure[0];
+  return { bead: claim?.bead ?? null, unsure: !claim && signed.length > 0 };
 }
 
 /** Why another Mac's agent's row lacks its task, or its task's priority and size; null when it lacks
@@ -335,17 +337,20 @@ export function guestWorkingLine(a: Pick<AgentState, "state">, title: string | u
   return title?.trim() || "Working";
 }
 
-/** Assignee → the in-progress bead they touched last, the assignee whose bead was touched last first. */
+/** Assignee → the bead they have: the in-progress one they touched last, else the blocked one, since
+ *  a task that gets blocked stays its assignee's. The assignee whose bead was touched last first. */
 export function claimsOf(beads: Pick<Bead, "id" | "status" | "assignee" | "updated_at">[]): Map<string, string> {
-  const last = new Map<string, { id: string; at: number }>();
+  const last = new Map<string, { id: string; at: number; blocked: boolean }>();
   for (const b of beads) {
-    if (b.status !== "in_progress" || !b.assignee) continue;
+    const blocked = b.status === "blocked";
+    if ((b.status !== "in_progress" && !blocked) || !b.assignee) continue;
     const parsed = Date.parse(b.updated_at ?? "");
     const at = Number.isNaN(parsed) ? -Infinity : parsed;
     const seen = last.get(b.assignee);
     // Ties go to the id that sorts first as text, so the pill doesn't depend on list order;
     // a missing or unreadable time counts as oldest.
-    if (!seen || at > seen.at || (at === seen.at && b.id < seen.id)) last.set(b.assignee, { id: b.id, at });
+    const newer = !seen || (blocked !== seen.blocked ? seen.blocked : at > seen.at || (at === seen.at && b.id < seen.id));
+    if (newer) last.set(b.assignee, { id: b.id, at, blocked });
   }
   const newestFirst = [...last].sort(([, a], [, b]) => (a.at === b.at ? (a.id < b.id ? -1 : 1) : a.at > b.at ? -1 : 1));
   return new Map(newestFirst.map(([who, b]) => [who, b.id]));

@@ -15,7 +15,8 @@
 #
 # Waiters go in the order they came: each keeps a file in slots.waiting, renewed at every try, and
 # leaves a free slot to those ahead of it that could take it. One that is gone, or hasn't tried for
-# a minute, holds nobody back.
+# a minute, holds nobody back. Urgent work goes ahead of ordinary work, but when two urgent jobs in a
+# row have gone ahead of waiting ordinary ones, the next slot goes to whoever came first.
 #
 # While less than YOKE_SLOT_MIN_IDLE percent of the machine's processor time is idle, only slot 0 is
 # given out: work already running goes on, and new work starts one at a time until there is room. It
@@ -35,6 +36,7 @@
 #   YOKE_SLOT_TIMEOUT seconds to wait before running anyway (default 3600)
 #   YOKE_SLOT_RETRY   seconds between tries for a slot (default 5: each try starts a few
 #                     processes per slot, which adds up when many wait)
+#   YOKE_SLOT_URGENT  when set, this is work for a P0 or P1 task: go ahead of ordinary waiters
 #   YOKE_SLOT_FIRST   when set, go ahead of everyone waiting (cargo-prune.py, which needs every slot
 #                     for a moment)
 #   CI                when set, and YOKE_SLOT_DIR isn't, slots are skipped: a CI runner has the
@@ -141,8 +143,31 @@ leave_to_earlier() {
   done
 }
 
+# Sets `at` to this waiter's place in the queue: a file name, which waiters are sorted by. Urgent work's
+# starts with a 0, except when it is ordinary work's turn.
+jumped="$slots_dir.jumped" # how many urgent jobs in a row went ahead of ordinary ones
+stand() {
+  local front="" row=0
+  read -r row 2>/dev/null < "$jumped"
+  [[ $row =~ ^[0-9]+$ ]] || row=0
+  if [ -n "${YOKE_SLOT_FIRST:-}" ]; then front=00
+  elif [ -n "${YOKE_SLOT_URGENT:-}" ] && [ "$row" -lt 2 ]; then front=0; fi
+  at="$slots_dir.waiting/$front$1.$$"
+}
+
+# Counts a slot just taken from that place.
+count_turn() {
+  local row=0
+  case "${at##*/}" in
+    00*) return ;;
+    0*) if ls "$slots_dir.waiting" 2>/dev/null | grep -q '^[1-9]'; then read -r row 2>/dev/null < "$jumped"; row=$(( ${row:-0} + 1 )); fi ;;
+  esac
+  echo "$row" 2>/dev/null > "$jumped"
+}
+
 held=""
 place=""
+at=""
 acquire() {
   local all n i d deadline began free open
   all=$(cap)
@@ -150,13 +175,16 @@ acquire() {
   began=$(date +%s)
   deadline=$(( began + timeout ))
   # Without a place in the queue (its folder can't be made), it just tries for any free slot.
-  mkdir -p "$slots_dir.waiting" 2>/dev/null && place="$slots_dir.waiting/${YOKE_SLOT_FIRST:+0}$began.$$"
+  stand "$began"
+  mkdir -p "$slots_dir.waiting" 2>/dev/null && place="$at"
   # Queued before the first measurement, which takes two seconds: a newcomer may not pass meanwhile.
   [ -z "$place" ] || echo 1 2>/dev/null > "$place" || place=""
   local said="" quick=yes
   while :; do
     [ -n "$quick" ] && at_once || quick=""
     n=$all; if [ -n "$quick" ] || busy_machine; then n=1; fi
+    stand "$began"
+    if [ -n "$place" ] && [ "$place" != "$at" ]; then rm -f "$place"; place="$at"; fi
     [ -z "$place" ] || echo "$n" 2>/dev/null > "$place" || place=""
     free=""
     for (( i = 0; i < n; i++ )); do
@@ -181,6 +209,7 @@ acquire() {
         fi
         held="$d"
         leave_queue
+        count_turn
         # Said only after a wait, so a log can tell time spent queueing from the work's own time.
         [ -z "$said" ] || echo "slot.sh: got a slot after $(( $(date +%s) - began ))s; starting" >&2
         return 0

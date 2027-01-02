@@ -1972,6 +1972,112 @@ printf '%s\n' "$s" | {real} "$@"
         assert!(sent[0].contains("Fix the login page"));
     }
 
+    /// The whole words of `m1`, as a ticket from the waiting list.
+    const WHOLE: &str = "ticket --kitchen k -- sous Fix the login page";
+
+    /// `WHOLE`, called a possible second copy.
+    fn whole_again() -> String {
+        WHOLE.replace("Fix", &format!("{MAYBE_SENT}\n\nFix"))
+    }
+
+    /// `m1` with the waiting list, the ticket it joined over without an answer to it.
+    fn about_to_go_from_the_list(host: &str) -> Swarm {
+        let s = Swarm::on(host);
+        s.message("m1", "t0");
+        joined(&s);
+        s.says(&[("sous", idle())], &[("t0", "sous", "completed")]);
+        settle_list(&s, &s.threads, 1);
+        s
+    }
+
+    fn settle_list(s: &Swarm, threads: &Threads, minute: u64) {
+        let at = s.sent + minute * MINUTE;
+        threads.settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), at);
+    }
+
+    /// The tickets of the polls after Resume, up to the first that sends one, in a Yoke that
+    /// restarted: only what is on disk is left.
+    fn sent_after_resume(s: &Swarm) -> Vec<String> {
+        assert!(stop_file(s).exists(), "Stop was pressed");
+        fs::remove_file(stop_file(s)).unwrap();
+        let before = tickets(s).len();
+        let threads = Threads::new(s.rig.bridge.store().dir());
+        threads.ask_again_on_its_own();
+        for minute in 10..20 {
+            settle_list(s, &threads, minute);
+            let at = s.sent + minute * MINUTE;
+            threads.retry_unanswered(&s.rig.bridge, &s.project.id, &HashSet::new(), at);
+            if tickets(s).len() > before {
+                break;
+            }
+        }
+        tickets(s).split_off(before)
+    }
+
+    #[test]
+    fn a_stop_pressed_just_before_the_waiting_list_sends_a_message_here_holds_it_back() {
+        let s = about_to_go_from_the_list(LOCAL);
+        let kitchen = s.rig.dir.path().join("kitchen");
+        let away = s.rig.dir.path().join("kitchen-away");
+        // The swarm's program goes missing after the look at the ticket, so the send, past its own
+        // look for Stop, waits to find it.
+        let hook = format!("mv '{}' '{}'", kitchen.display(), away.display());
+        fs::write(s.rig.dir.path().join("on-status"), hook).unwrap();
+        std::thread::scope(|scope| {
+            let lookup = s.rig.hold_tool_lookup();
+            let sending = scope.spawn(|| settle_list(&s, &s.threads, 3));
+            let from = std::time::Instant::now();
+            while !away.exists() {
+                assert!(from.elapsed().as_secs() < 20, "the ticket wasn't looked at");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            assert!(!sending.is_finished(), "the send waits");
+            fs::write(stop_file(&s), "").unwrap();
+            fs::remove_file(s.rig.dir.path().join("on-status")).unwrap();
+            fs::rename(&away, &kitchen).unwrap();
+            drop(lookup);
+        });
+        assert_eq!(tickets(&s), Vec::<String>::new());
+        // It never went, so it isn't called a possible second copy.
+        assert_eq!(sent_after_resume(&s), [WHOLE]);
+    }
+
+    #[test]
+    fn a_stop_pressed_while_the_waiting_list_connects_to_another_mac_holds_the_message_back() {
+        // Cut off once, then again on its way after Resume: it says so once.
+        for cut_off in [1, 2] {
+            let s = about_to_go_from_the_list("box");
+            stop_while_connecting(&s, "Fix the login page");
+            for time in 0..cut_off {
+                if time > 0 {
+                    fs::remove_file(stop_file(&s)).unwrap();
+                    fs::remove_file(s.rig.dir.path().join("connecting")).unwrap();
+                }
+                settle_list(&s, &s.threads, 3 + 2 * time);
+                assert!(stop_file(&s).exists(), "Stop was pressed");
+                assert_eq!(tickets(&s), Vec::<String>::new());
+            }
+            assert_eq!(sent_after_resume(&s), [whole_again()]);
+        }
+    }
+
+    #[test]
+    fn a_waiting_message_cut_off_once_its_ticket_command_ran_goes_again_as_a_possible_second_copy()
+    {
+        let s = about_to_go_from_the_list("box");
+        // The swarm takes the ticket, and Stop comes before its answer is back.
+        s.rig.kitchen_cases(&format!(
+            "  ticket) : > '{}'; sleep 5 ;;",
+            stop_file(&s).display()
+        ));
+        settle_list(&s, &s.threads, 3);
+        assert_eq!(tickets(&s), [WHOLE]);
+        s.rig
+            .kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#);
+        assert_eq!(sent_after_resume(&s), [whole_again()]);
+    }
+
     #[test]
     fn a_stop_pressed_as_a_retry_joins_a_waiting_message_keeps_it_out_of_the_folder() {
         for host in [LOCAL, "box"] {

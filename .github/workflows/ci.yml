@@ -72,6 +72,7 @@ jobs:
           bash scripts/tests/app-bar-fit-gate.test.sh
           bash scripts/tests/voice-tests.test.sh
           bash scripts/tests/own-mac-leg.test.sh
+          bash scripts/tests/server-download.test.sh
       # A pushed branch is public, and old commits can come back through one (an old main merged
       # in), so every commit the pull request brings is checked, not only its final files.
       - name: No forbidden name in this pull request's commits
@@ -596,6 +597,7 @@ jobs:
           bash scripts/tests/forbidden-names.test.sh
           bash scripts/tests/voice-tests.test.sh
           bash scripts/tests/own-mac-leg.test.sh
+          bash scripts/tests/server-download.test.sh
           npx vitest run scripts/
       - name: Restore bundled tmux
         if: matrix.rest

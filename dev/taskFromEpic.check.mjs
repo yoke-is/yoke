@@ -44,7 +44,7 @@ try {
   assert.equal(await from.locator("h3").textContent(), "From its epic");
   assert.match(await from.textContent(), /epic-7k2/);
   assert.match(await from.locator(".epic-discussion-open").textContent(), /^Its Discussion/);
-  assert.equal(await from.locator(".from-epic-canvases").textContent(), "Its canvases (1)");
+  assert.equal(await from.locator(".from-epic-canvases").textContent(), "Its sketches (1)");
   assert.equal(await from.locator(".from-epic-files").textContent(), "Its files (1)");
   assert.deepEqual(await from.locator(".lib-tile .lib-tile-name").allTextContents(), ["epic-plan.png"]);
   // The task's own Files stay its own.
@@ -60,7 +60,7 @@ try {
   await panel.waitFor();
   assert.equal(await panel.locator(".task-title").textContent(), "Voice composer");
   await page.screenshot({ path: `${out}/task-from-epic-canvas${tag}.png` });
-  await panel.locator('button[aria-label="Canvas"][aria-pressed="true"]').click();
+  await panel.locator('button[aria-label="Sketch"][aria-pressed="true"]').click();
   await panel.waitFor({ state: "detached" });
 
   // Its Discussion opens the epic's own card, which has the Discussion and nothing from an epic.

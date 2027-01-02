@@ -17,6 +17,7 @@ pub mod agent_transport;
 pub mod agents;
 pub mod agents_start;
 pub mod ai;
+mod app_release;
 pub mod applog;
 pub mod arci_lists;
 pub mod asks;
@@ -217,6 +218,8 @@ pub mod worker_keys;
 pub mod yoke_account;
 pub mod yoked;
 
+mod merge_queue;
+
 use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
 use serde::Serialize;
@@ -288,8 +291,10 @@ const HOST_ONLY: &[&str] = &[
     "presence_retry",
     "presence_set",
     "presence_state",
+    "product_link_close",
     "product_link_email",
     "product_link_make",
+    "product_link_person_remove",
     "product_link_remove",
     "product_links",
     "product_thumbnail",
@@ -327,6 +332,7 @@ const HOST_ONLY: &[&str] = &[
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
+    "thread_move",
     "thread_rename",
     "worker_authorize",
     "worker_contact",
@@ -464,7 +470,6 @@ const HOST_ONLY: &[&str] = &[
     "phone_unpair",
     "point_claude_md",
     "progress_pictures",
-    "project_link_remove",
     "project_links_set",
     "reading_answer",
     "reading_retry",
@@ -651,6 +656,10 @@ const GUEST_SAFE: &[&str] = &[
     "jobs_status",
     "room_accountable",
     "room_memory",
+    // For a project someone else shares, these ask its own Mac, which checks the role.
+    "merge_queue",
+    "merge_queue_jump",
+    "merge_queue_undo",
     "room_pictures",
     "room_task_changes",
     // The global stop: a guest's Mac stops its own connection too.
@@ -787,6 +796,7 @@ const GUEST_SAFE: &[&str] = &[
     "support_tickets_mine",
     // Each checks that this Mac hosts the project: a joined one shows no links, and can't be linked.
     "project_link_add",
+    "project_link_remove",
     "project_links",
     // Silencing speech is always allowed; a guest can't start it.
     "tts_stop",
@@ -2385,6 +2395,71 @@ async fn deploy_inspect(b: State<'_, Bridge>, id: String) -> R<deploy::Discovery
     .await
 }
 
+/// Read or change project `id`'s merge queue: here for this Mac's own project, else over the room.
+async fn queue_command(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    act: merge_queue::Act,
+) -> R<merge_queue::View> {
+    let theirs = g.mode_in(&id) != guest::Mode::Host;
+    let g = Arc::clone(g.inner());
+    let bridge = Arc::clone(b.inner());
+    blocking(&b, move |b| {
+        if !theirs {
+            let p = b.store().get_project(&id)?;
+            let by = merge_queue::Asker {
+                name: b.host_author().name,
+                member: None,
+            };
+            return from_room(deploy::merge_queue(&bridge, &p, act, &by));
+        }
+        use library_room::{Ask, Reply};
+        let ask = match act {
+            merge_queue::Act::Look => Ask::Queue {},
+            merge_queue::Act::Jump(number) => Ask::QueueJump { number },
+            merge_queue::Act::Undo(number) => Ask::QueueUndo { number },
+        };
+        from_room(match g.library(&id, &ask, &[]) {
+            Ok((Reply::Queue { view }, _)) => Ok(view),
+            Ok(_) => Err(library_room::OTHER_REPLY.into()),
+            Err(e) => Err(merge_queue::refusal(e)),
+        })
+    })
+    .await
+}
+
+/// The project's GitHub merge queue as last read; a look at an old read starts another.
+#[tauri::command]
+async fn merge_queue(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<merge_queue::View> {
+    queue_command(b, g, id, merge_queue::Act::Look).await
+}
+
+/// Move queued pull request `pr` to the front, after a wait in which `merge_queue_undo` stops it.
+#[tauri::command]
+async fn merge_queue_jump(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    pr: u64,
+) -> R<merge_queue::View> {
+    if let Some(err) = stopped_refusal(s.is_stopped(), "merge_queue_jump") {
+        return Err(err);
+    }
+    queue_command(b, g, id, merge_queue::Act::Jump(pr)).await
+}
+
+#[tauri::command]
+async fn merge_queue_undo(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    pr: u64,
+) -> R<merge_queue::View> {
+    queue_command(b, g, id, merge_queue::Act::Undo(pr)).await
+}
+
 #[tauri::command]
 async fn deploy_merged_count(
     b: State<'_, Bridge>,
@@ -3145,14 +3220,50 @@ async fn product_links(b: State<'_, Bridge>, id: String) -> R<Vec<product_links:
     .await
 }
 
-/// Make a link that lets one person outside the project open its private product. `name` is who
-/// it's for; the answer is the link, for the window to copy.
+/// Make a link that lets one person outside the project open its private product, or several when
+/// `shared`. `name` is who it's for; the answer is the link, for the window to copy.
 #[tauri::command]
-async fn product_link_make(b: State<'_, Bridge>, id: String, name: String) -> R<String> {
+async fn product_link_make(
+    b: State<'_, Bridge>,
+    id: String,
+    name: String,
+    shared: bool,
+) -> R<String> {
     blocking(&b, move |b| {
         let (base, token) = (relay::base(), relay::clerk_token());
         on_its_mac(b.store(), &id)?;
-        product_links::make(b.store(), &base, &token, &id, &name, deployer()).map_err(failed)
+        product_links::make(b.store(), &base, &token, &id, &name, shared, deployer())
+            .map_err(failed)
+    })
+    .await
+}
+
+/// Let nobody new in by a link for several people; those in by it stay.
+#[tauri::command]
+async fn product_link_close(b: State<'_, Bridge>, id: String, link: String) -> R<()> {
+    blocking(&b, move |b| {
+        let (base, token) = (relay::base(), relay::clerk_token());
+        on_its_mac(b.store(), &id)?;
+        product_links::change(b.store(), &base, &token, &id, &link, None, deployer())
+            .map_err(failed)
+    })
+    .await
+}
+
+/// Take one person off a link for several people. `person` is the link's own id for them.
+#[tauri::command]
+async fn product_link_person_remove(
+    b: State<'_, Bridge>,
+    id: String,
+    link: String,
+    person: String,
+) -> R<()> {
+    blocking(&b, move |b| {
+        let (base, token) = (relay::base(), relay::clerk_token());
+        on_its_mac(b.store(), &id)?;
+        let person = Some(person.as_str());
+        product_links::change(b.store(), &base, &token, &id, &link, person, deployer())
+            .map_err(failed)
     })
     .await
 }
@@ -4093,8 +4204,9 @@ async fn channels_list(b: State<'_, Bridge>, id: String) -> R<channels::View> {
     .await
 }
 
-/// Runs `change` on a channel of project `id` with the project's server, when it moved to one, and
-/// the host's name. The window reads the channels again when a change that failed left them changed.
+/// Runs `change` on a channel of project `id`, or a read of them that may settle one, with the
+/// project's server, when it moved to one, and the host's name. The window reads the channels again
+/// when a change that failed left them changed.
 async fn change_channel<T: Send + 'static>(
     app: tauri::AppHandle,
     b: &State<'_, Bridge>,
@@ -4128,7 +4240,8 @@ struct Back {
 }
 
 /// Add a channel named `name` to project `id`, holding `agents` by name (every agent when
-/// absent). Logged; `channel_remove` is its undo, and `back` makes it the undo of that.
+/// absent). Logged; `channel_remove` is its undo, and `back` makes it the undo of that: `left` then
+/// names those it was for who have left the project, whom it comes back without.
 #[tauri::command]
 async fn channel_add(
     app: tauri::AppHandle,
@@ -4140,8 +4253,12 @@ async fn channel_add(
     back: Option<Back>,
 ) -> R<serde_json::Value> {
     change_channel(app, &b, id, move |dir, id, server, by| {
-        let (channel, view) = match back {
-            None => project_channels::add(dir, id, server, &name, agents, people, by)?,
+        let (channel, view, left) = match back {
+            None => {
+                let (channel, view) =
+                    project_channels::add(dir, id, server, &name, agents, people, by)?;
+                (channel, view, Vec::new())
+            }
             Some(Back { joined }) => {
                 let was = channels::Channel {
                     id: String::new(),
@@ -4154,7 +4271,7 @@ async fn channel_add(
                 project_channels::put_back(dir, id, server, was, by)?
             }
         };
-        Ok(serde_json::json!({ "channel": channel, "view": view }))
+        Ok(serde_json::json!({ "channel": channel, "view": view, "left": left }))
     })
     .await
 }
@@ -4213,6 +4330,36 @@ async fn thread_rename(
     .await
 }
 
+/// Move the thread under message `message` of project `id` to channel `channel`. Logged; its Undo is
+/// this again with the `before` it answers.
+#[tauri::command]
+async fn thread_move(
+    app: tauri::AppHandle,
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    r: State<'_, Arc<rooms::Rooms>>,
+    id: String,
+    message: String,
+    channel: String,
+) -> R<serde_json::Value> {
+    let (t, r) = (Arc::clone(t.inner()), Arc::clone(r.inner()));
+    change_channel(app, &b, id, move |_, id, server, by| {
+        if server.is_some() {
+            return Err(BridgeError::Invalid(channels::MOVES_NOT_ON_SERVER.into()));
+        }
+        let go = |asked: &[String]| t.move_thread(id, &message, &channel, by, asked);
+        // With the room held, so no message to an Owner's agent starts meanwhile.
+        let mut done = None;
+        let _ = r.with(id, |h, _, _| {
+            done = Some(go(&h.asked_ids()));
+            (Ok(()), Vec::new())
+        });
+        let (view, before) = done.unwrap_or_else(|| go(&[]))?;
+        Ok(serde_json::json!({ "view": view, "before": before }))
+    })
+    .await
+}
+
 /// Undo of `channel_add`: remove channel `channel` from project `id` while nothing was sent in it.
 /// The channels after it, with the one `removed` as it was.
 #[tauri::command]
@@ -4236,16 +4383,14 @@ async fn channel_remove(
 /// `channels_list`, asking the project's server first when it moved to one: the window reads a
 /// `channel` this way before removing it, so Undo adds back what was removed.
 #[tauri::command]
-async fn channels_latest(b: State<'_, Bridge>, id: String, channel: String) -> R<channels::View> {
-    blocking(&b, move |b| {
-        let dir = b.store().dir();
-        let server = project_channels::server_of(dir, &b.store().get_project(&id)?)?;
-        Ok(project_channels::latest(
-            dir,
-            &id,
-            server.as_deref(),
-            &channel,
-        )?)
+async fn channels_latest(
+    app: tauri::AppHandle,
+    b: State<'_, Bridge>,
+    id: String,
+    channel: String,
+) -> R<channels::View> {
+    change_channel(app, &b, id, move |dir, id, server, _| {
+        project_channels::latest(dir, id, server, &channel)
     })
     .await
 }
@@ -6736,19 +6881,10 @@ async fn library_add(
     if g.mode_in(&id) != guest::Mode::Host {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
-            from_room((|| {
-                let (ask, payload) = library_room::add_ask(item)?;
-                let answer = g.library(&id, &ask, &payload).map_err(|e| match &ask {
-                    library_room::Ask::Add {
-                        follows: Some(_), ..
-                    } => library_room::follows_refusal(e),
-                    _ => e,
-                });
-                match answer? {
-                    (library_room::Reply::Added { item }, _) => Ok(item.shown(false)),
-                    _ => Err(library_room::OTHER_REPLY.into()),
-                }
-            })())
+            from_room(
+                library_room::add(item, |ask, payload| g.library(&id, ask, payload))
+                    .map(|item| item.shown(false)),
+            )
         })
         .await;
     }
@@ -10302,8 +10438,9 @@ async fn guest_own_agents(
 ) -> R<Vec<serde_json::Value>> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| {
-        from_room(g.with(&id, |_| ()))?;
-        node_local::list_agents(&store::home(), &id).map_err(|e| BridgeError::Failed(e).into())
+        let projects = from_room(g.own_agent_projects(&id))?;
+        node_local::list_agents_in(&store::home(), &projects)
+            .map_err(|e| BridgeError::Failed(e).into())
     })
     .await
 }
@@ -10320,7 +10457,9 @@ async fn guest_own_agent_stop(
     let g = Arc::clone(g.inner());
     blocking(&b, move |b| {
         let me = from_room(g.with(&id, own_actor))?;
-        node_local::must_be_in(&store::home(), &id, &agent).map_err(BridgeError::Invalid)?;
+        let projects = from_room(g.own_agent_projects(&id))?;
+        node_local::must_be_in_projects(&store::home(), &projects, &agent)
+            .map_err(BridgeError::Invalid)?;
         stop_on_node(b, &id, &agent, me)
     })
     .await
@@ -10597,21 +10736,39 @@ async fn change_links(
     blocking(&b, move |b| {
         let links = project_links::ProjectLinks::new(b);
         change(&links, &project, &b.host_author().name)
-            .and_then(|_| links.view(&project, joined))
+            .and_then(|_| links.view(&project, "", joined))
             .map_err(|r| BridgeError::from(r).into())
     })
     .await
 }
 
-/// `project`'s links to this Mac's other projects, and who may share its data that way.
+/// `change_links` in a project this Mac joined: its Owner's app answers `ask`.
+async fn ask_links(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    project: String,
+    ask: room::OwnerAsk,
+) -> R<serde_json::Value> {
+    if !project_links::on() {
+        return Err(BridgeError::from(project_links::Refused::Off).into());
+    }
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        let own = b.store().load_projects().ok().flatten();
+        from_room(g.project_links(&project, ask, own.is_some_and(|p| !p.is_empty())))
+    })
+    .await
+}
+
+/// `project`'s links to its Owner's other projects, and who may share its data that way.
 #[tauri::command]
 async fn project_links(
     b: State<'_, Bridge>,
     g: GuestState<'_>,
     project: String,
 ) -> R<serde_json::Value> {
-    if !g.hosts(&project) {
-        return Ok(serde_json::json!({ "on": false }));
+    if !g.hosts(&project) && project_links::on() {
+        return ask_links(b, g, project, room::OwnerAsk::ProjectLinks).await;
     }
     change_links(b, g, project, |_, _, _| Ok(())).await
 }
@@ -10627,7 +10784,7 @@ async fn project_links_set(
     change_links(b, g, project, move |l, p, by| l.set(p, &share_data, by)).await
 }
 
-/// Let `project`'s agents read `source`.
+/// Let `project`'s agents read `source`, which the same Mac runs.
 #[tauri::command]
 async fn project_link_add(
     b: State<'_, Bridge>,
@@ -10635,8 +10792,8 @@ async fn project_link_add(
     project: String,
     source: String,
 ) -> R<serde_json::Value> {
-    if !g.hosts(&project) || !g.hosts(&source) {
-        return Err(BridgeError::from(project_links::Refused::No).into());
+    if !g.hosts(&project) {
+        return ask_links(b, g, project, room::OwnerAsk::LinkProject { source }).await;
     }
     change_links(b, g, project, move |l, p, by| l.add(p, &source, "", by)).await
 }
@@ -10649,6 +10806,9 @@ async fn project_link_remove(
     project: String,
     id: String,
 ) -> R<serde_json::Value> {
+    if !g.hosts(&project) {
+        return ask_links(b, g, project, room::OwnerAsk::UnlinkProject { id }).await;
+    }
     change_links(b, g, project, move |l, p, by| l.remove(p, &id, by)).await
 }
 
@@ -11450,6 +11610,7 @@ pub fn run() {
     ));
     let started = Arc::clone(&rooms);
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
+    bridge.merge_queues.stopped_by(Arc::clone(&stop));
     storage::watch_stop(&stop);
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
     threads.make_links_with(Arc::new(AgentLinks {
@@ -12041,9 +12202,12 @@ pub fn run() {
             }
             let accounts_bridge = Arc::clone(app.state::<Bridge>().inner());
             let tokens = Arc::clone(&accounts_bridge);
-            // one-shot: kitchen's accounts from an older Yoke don't say whose token they hold
+            // one-shot: deletes tokens no account has, then says whose the others are
             std::thread::spawn(move || {
-                accounts::identify_tokens(tokens.store(), &account_launch::kitchen_root())
+                let root = account_launch::kitchen_root();
+                let delete = account_launch::delete_token;
+                account_signin::drop_leftover_tokens(tokens.store(), &root, delete);
+                accounts::identify_tokens(tokens.store(), &root)
             });
             if !stop.is_stopped() {
                 // one-shot: saved accounts trust the projects added since Yoke last looked
@@ -12200,6 +12364,9 @@ pub fn run() {
             self_dm_delete,
             self_dm_undelete,
             deploy_inspect,
+            merge_queue,
+            merge_queue_jump,
+            merge_queue_undo,
             deploy_note_read,
             deploy_note_save,
             deploy_merged_count,
@@ -12220,8 +12387,10 @@ pub fn run() {
             products,
             product_thumbnail,
             product_links,
+            product_link_close,
             product_link_email,
             product_link_make,
+            product_link_person_remove,
             product_link_remove,
             starter_ci_state,
             starter_ci_open,
@@ -12358,6 +12527,7 @@ pub fn run() {
             channel_agents,
             channel_people,
             channel_remove,
+            thread_move,
             thread_rename,
             jobs_start_over,
             jobs_status,
@@ -16872,6 +17042,17 @@ mod tests {
     }
 
     #[test]
+    fn an_admin_may_ask_about_a_joined_projects_links_but_never_set_who_shares_it() {
+        use crate::guest::Mode::{Guest, Host};
+        for mode in [Guest, Host] {
+            for cmd in ["project_links", "project_link_add", "project_link_remove"] {
+                assert!(super::mode_refusal(mode, cmd, || true).is_none(), "{cmd}");
+            }
+            assert!(super::mode_refusal(mode, "project_links_set", || true).is_some());
+        }
+    }
+
+    #[test]
     fn no_command_that_runs_the_hosts_tools_or_sends_its_data_is_guest_safe() {
         // Terminals, workers, deploys, CI, 1Password, reviews, screenshots, Memory, Here/Away,
         // staffing, sign-ins to agent accounts and the host's rooms.
@@ -16882,6 +17063,7 @@ mod tests {
             "deploy_",
             "site_",
             "starter_ci",
+            "thread_",
             "env_",
             "op_",
             "knightwatch_",

@@ -686,7 +686,7 @@ describe('projects on the server', () => {
       const sent = f.net.calls.map(c => c.replace(/"id":"[^"]+",?/, ''));
       expect(sent.slice(0, 7)).toEqual([
         'POST /api/orgs/own {}',
-        'POST /api/rooms {"org":"org_a","kind":"project"}',
+        'POST /api/rooms {"org":"org_a","kind":"project","guest_scope":"project"}',
         `POST /api/projects/${made}/import {"first":true}`,
         `POST /api/projects/${made}/import/finish {"import":"run-1","tasks":0,"comments":0,"memories":0}`,
         // The second try makes no second room: it finishes the first.
