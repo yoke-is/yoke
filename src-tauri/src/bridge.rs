@@ -2304,7 +2304,29 @@ impl KitchenBridge {
             threads,
             hand_off,
             card_discussion,
+            true,
             false,
+        )
+    }
+
+    /// Yoke's reminder `text` of the message `id`, in `author`'s name. It never joins the messages
+    /// waiting for the agent's turn: kept there under the message's own id, it would be answered,
+    /// or sent again later, in place of the message. `stoppable`: as [`Self::send_retry`]'s.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_reminder_in_thread(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+        author: &Author,
+        id: &str,
+        thread: &str,
+        threads: &crate::chat::Threads,
+        stoppable: bool,
+    ) -> Result<Sent> {
+        crate::agents::check_cook(agent)?;
+        self.send_ticket_id_with(
+            project, agent, id, text, None, author, thread, threads, false, false, false, stoppable,
         )
     }
 
@@ -2335,6 +2357,7 @@ impl KitchenBridge {
             threads,
             false,
             card_discussion,
+            true,
             true,
         )
     }
@@ -2377,6 +2400,7 @@ impl KitchenBridge {
             threads,
             false,
             false,
+            true,
             false,
         )
     }
@@ -2586,7 +2610,8 @@ impl KitchenBridge {
         })
     }
 
-    /// With `stoppable`, a global Stop is looked for until the ticket command runs.
+    /// With `joins`, a person's message may wait with the others for the agent's turn. With
+    /// `stoppable`, a global Stop is looked for until the ticket command runs.
     #[allow(clippy::too_many_arguments)]
     fn send_ticket_id_with(
         &self,
@@ -2600,6 +2625,7 @@ impl KitchenBridge {
         threads: &crate::chat::Threads,
         hand_off: bool,
         card_discussion: bool,
+        joins: bool,
         stoppable: bool,
     ) -> Result<Sent> {
         check_id(id)?;
@@ -2645,7 +2671,8 @@ impl KitchenBridge {
             hand_off,
             card_discussion,
         )?;
-        let person = matches!(author.role, Role::Host | Role::Guest);
+        // A person's own message, which alone joins the waiting ones or is kept to go again.
+        let person = joins && matches!(author.role, Role::Host | Role::Guest);
         // Looked at before the last check of the global stop. What is kept to go again stays whole.
         let dressed = self.dress(&k, agent, &body);
         crate::remote_recovery::running(self).map_err(|e| {

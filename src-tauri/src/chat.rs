@@ -18,6 +18,7 @@ mod ask_again;
 mod live_line;
 mod saved_handoff;
 pub(crate) use activity::OBSERVED_NOTE;
+pub use ask_again::MayAsk;
 pub(crate) use front_desk::{pick_researcher, HANDOFF, RESEARCHER};
 pub use instant_replies::{HostMessage, InstantReplies, FRONT_LINE_OFF};
 pub use live_line::{FrontText, HandoffLine};
@@ -522,6 +523,12 @@ pub enum Event {
         ticket: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry: Option<u8>,
+        /// The agent it went to; none on a line from before this was kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cook: Option<String>,
+        /// The swarm didn't confirm it took this, so it may not have.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unconfirmed: bool,
         #[serde(default)]
         author: Author,
     },
@@ -3966,7 +3973,8 @@ impl OpenIndex {
                     if *at > m.interrupted_at {
                         m.interrupted = false;
                     }
-                    if *resent {
+                    // One that wasn't confirmed names no ticket: the last known one is still watched.
+                    if *resent && ticket.is_some() {
                         m.ticket.clone_from(ticket);
                     }
                 }

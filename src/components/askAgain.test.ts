@@ -383,15 +383,65 @@ describe("Ask again", () => {
     vi.useRealTimers();
   });
 
-  it("isn't offered to an invited person, whose Yoke can't have the agent reminded instead of sent a second copy", async () => {
+  /** Sam, let into the project as `access`, with their own message and Kim's both unanswered. */
+  const asSam = async (room: object) => {
     app.state.role = "guest";
-    Object.assign(app.state, { joined: [{ member: "g", room: "p", name: "Sam", outbox: [], admitted: true, access: "collaborator" }] });
+    Object.assign(app.state, { joined: [{ member: "g", room: "p", name: "Sam", outbox: [], admitted: true, removed: false, access: "collaborator", ...room }] });
     const m = await load();
     m.chat.viewer = { id: "g", name: "Sam", role: "guest" } as never;
-    m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 12 * MINUTE, text: "Ship the fix", to: "p", label: "Dragon", author: { id: "g", name: "Sam", role: "guest" } }] as never);
+    const sent = (id: string, by: string, name: string) => ({ type: "sent", id, at: Date.now() - 12 * MINUTE, text: `Ship the fix ![shot](/tmp/${id}.png)`, to: "p", label: "Dragon", author: { id: by, name, role: "guest" } });
+    m.chat.threads.set("p", [sent("m1", "g", "Sam"), sent("m2", "k", "Kim")] as never);
+    return m;
+  };
+  const buttons = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>("button")].filter((b) => b.textContent === "Ask again");
+
+  it.each(["owner", "lead", "collaborator"])("is an invited %s's to press on their own message, and only its id goes", async (access) => {
+    const m = await asSam({ access });
     const el = m.draw();
-    expect(lines(el, "m1")).toEqual(["No answer from Dragon after 10 minutes."]);
-    expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Ask again")).toBe(false);
+    expect(lines(el, "m1")).toEqual(["No answer from Dragon after 10 minutes.Ask again"]);
+    expect(lines(el, "m2")).toEqual(["No answer from Dragon after 10 minutes."]);
+    expect(buttons(el)).toHaveLength(1);
+    buttons(el)[0].click();
+    await vi.waitFor(() => expect(answer).not.toBeNull());
+    expect(lines(m.draw(), "m1")[0]).toBe("Asking again…");
+    // The host's app has the words: none are read here, or sent.
+    expect(call.mock.calls.filter(([cmd]) => cmd === "chat_ask_again")).toEqual([["chat_ask_again", { id: "p", message: "m1", text: "" }]]);
+    expect(JSON.stringify(call.mock.calls)).not.toContain("m1.png");
+    answer!.resolve({ type: "asked_again", id: "m1", at: Date.now(), resent: false, author: { id: "g", name: "Sam", role: "guest" } });
+    await vi.waitFor(() => expect(lines(m.draw(), "m1")[0]).toMatch(/^Asked again at /));
+  });
+
+  it.each([["the host", null, "Ask again"], ["an invited person", { access: "collaborator" }, "To ask again, send it as a new message."], ["a Viewer", { access: "viewer" }, ""]])("offers %s after an interrupt only what the host's app would take", async (_, room, offered) => {
+    const m = room ? await asSam(room) : await load();
+    const author = room ? { id: "g", name: "Sam", role: "guest" } : undefined;
+    m.chat.threads.set("p", [
+      { type: "sent", id: "m1", at: Date.now() - 12 * MINUTE, text: "Ship the fix", to: "p", label: "App", cook: "app", author },
+      { type: "interrupted", id: "i1", at: Date.now() - MINUTE, to: "p", label: "App", cook: "app", author: { id: "h", name: "Dana", role: "host" } },
+    ] as never);
+    const wait = m.draw().querySelector<HTMLElement>(".interrupted-wait")!;
+    expect(wait.textContent!.split("told to go on. ")[1].replace("Tell it to go on", "").trim()).toBe(offered);
+    expect(buttons(wait)).toHaveLength(room ? 0 : 1);
+
+    // Told to go on since, it is waited on as before, but the interrupt still counts.
+    m.chat.threads.set("p", [...m.chat.threads.get("p")!, { type: "steered", id: "s1", at: Date.now() - 1000, text: "Go on", to: "p", label: "App", cook: "app", entered: true, author: { id: "h", name: "Dana", role: "host" } }] as never);
+    const el = m.draw();
+    expect(el.querySelector(".interrupted-wait")).toBeNull();
+    expect(lines(el, "m1")).toEqual([`No answer from App after 10 minutes.${offered}`]);
+  });
+
+  it("says when nobody could confirm that the agent was asked, and doesn't offer another press yet", async () => {
+    const m = await asSam({});
+    const askedAt = Date.now() - 2 * MINUTE;
+    m.chat.threads.set("p", [...m.chat.threads.get("p")!, { type: "asked_again", id: "m1", at: askedAt, resent: true, unconfirmed: true, author: { id: "g", name: "Sam", role: "guest" } }] as never);
+    const el = m.draw();
+    expect(lines(el, "m1")[0]).toMatch(/^Asked again at .+, but Yoke couldn't confirm that Dragon got it$/);
+    expect(el.querySelector(".asked-again")!.hasAttribute("title")).toBe(false);
+    expect(buttons(el)).toHaveLength(0);
+  });
+
+  it.each([["a Viewer", { access: "viewer" }], ["someone not let in yet", { admitted: false }], ["someone removed", { removed: true }]])("isn't offered to %s", async (_, room) => {
+    const el = (await asSam(room)).draw();
+    expect(buttons(el)).toHaveLength(0);
   });
 
   it("puts its failure where sends fail, and offers the press again", async () => {

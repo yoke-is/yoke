@@ -501,6 +501,15 @@ pub(super) fn never_read(b: &KitchenBridge, id: &str, reply: &Reply) -> bool {
             .is_ok_and(|decided| decided.is_some_and(|dispatch| dispatch.file != reply.file))
 }
 
+/// The helper message `id` was handed on to, or may have been: any handoff that wasn't refused.
+pub(super) fn handed_to(b: &KitchenBridge, id: &str) -> Result<Option<String>> {
+    let Ok(path) = record_path(b, id, "handoff") else {
+        return Ok(None);
+    };
+    Ok(read_json::<Dispatch>(&path)?
+        .and_then(|d| (!matches!(d.outcome, Outcome::Refused)).then_some(d.helper)))
+}
+
 pub(super) fn queued_helper(b: &KitchenBridge, id: &str) -> Result<Option<String>> {
     Ok(given_on(b.store().dir(), id)?.map(|(helper, _, _)| helper))
 }

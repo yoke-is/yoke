@@ -589,6 +589,8 @@ impl Threads {
             resent,
             ticket,
             retry: None,
+            unconfirmed: false,
+            cook: None,
             author: Author {
                 name: display_name(&me.name),
                 ..me

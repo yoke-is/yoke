@@ -124,6 +124,8 @@ export type ChatEvent =
   /** How far sending message `id` has got, which was saved before anything was sent; the latest one
    *  holds. `lead`: the agent it was for had left, so the project's lead, so labelled, has it. */
   | { type: "delivery"; id: string; at: number; attempt: number; state: "saved" | "sending" | "queued" | "unconfirmed" | "refused"; ticket?: string; lead?: string }
+  /** An `asked_again` by an invited person that the swarm didn't say it took, so it may not have. */
+  | { type: "asked_again"; id: string; at: number; resent: boolean; unconfirmed: true; ticket?: string; retry?: number; author?: Author }
   /** The Concierge's reply `file` to message `id` was written by `model`, as its session log names it. */
   | { type: "model"; id: string; at: number; file: string; model: string };
 
@@ -211,8 +213,9 @@ export interface Turn {
   /** The host pressed Escape on the cook mid-turn; the turn has no words of its own. */
   interrupted?: boolean;
   /** The latest time someone asked again for an answer, and whether the words went again.
-   *  `retry`: Yoke asked on its own, and this was its retry number, from 1. */
-  askedAgain?: { at: number; resent: boolean; retry?: number };
+   *  `retry`: Yoke asked on its own, and this was its retry number, from 1. `unconfirmed`: the
+   *  swarm didn't say it took it, so it may not have. */
+  askedAgain?: { at: number; resent: boolean; retry?: number; unconfirmed?: boolean };
   /** When a person last asked again for its answer. */
   askedByHand?: number;
   /** The id of Yoke's note that this send may not have arrived. */
@@ -339,7 +342,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       if (e.retry === FROM_LIST) continue;
       const asked = byId.get(e.id);
       if (asked && !e.retry) asked.askedByHand = Math.max(e.at, asked.askedByHand ?? 0);
-      if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent, ...(e.retry ? { retry: e.retry } : {}) };
+      if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent, ...(e.retry ? { retry: e.retry } : {}), ...("unconfirmed" in e ? { unconfirmed: true } : {}) };
       continue;
     }
     if (e.type === "delivery") {

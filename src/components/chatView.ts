@@ -2423,7 +2423,7 @@ function waitNodes(p: Project, t: Turn, name: string, grouped: boolean): Documen
         "div",
         { class: "working slow" },
         `No answer from ${name} after 10 minutes.`,
-        // Only on the viewer's own message, and only for the host (askAgainButton checks that).
+        // Only on the viewer's own message, and only for who may (askAgainButton checks that).
         mine ? askAgainButton(p, t, name, grouped) : null,
       ),
     );
@@ -2464,10 +2464,14 @@ function triesLine(p: Project, t: Turn, none: NonNullable<ReturnType<typeof noAn
 }
 
 /** The press that asks `name` again for an answer to `t`; held while that is under way. The host's
- *  alone: their app reads the agent's queue to remind it instead of sending a second copy, which an
- *  invited person's Yoke can't ask the host's app to do. */
+ *  app does it either way: it reads the agent's queue to remind it instead of sending a second
+ *  copy. So an invited person has it where they have Cancel, which the host's app does too. */
 function askAgainButton(p: Project, t: Turn, name: string, grouped: boolean): HTMLElement | null {
-  if (roleIn(p.id) !== "host") return null;
+  if (!mayCancel(roleIn(p.id), isGuestIn(p.id) ? joinedIn(p.id) ?? null : null, browserGuest)) return null;
+  // Interrupting its agent took back what let an invited person's message through, told to go on
+  // since or not.
+  const interrupted = (e: ChatEvent) => e.type === "interrupted" && e.at >= t.at && e.cook === t.cook && e.to === t.to;
+  if (isGuestIn(p.id) && read(() => (chat.threads.get(p.id) ?? []).some(interrupted))) return h("span", {}, "To ask again, send it as a new message.");
   const b = withContext(button(grouped ? `Ask ${name} again` : "Ask again", () => void askAgain(p, t), "link ask-again"), controlContext(`Ask ${name} again for an answer to this message`, p));
   (b as HTMLButtonElement).disabled = isAskingAgain(t.id);
   return b;
@@ -2479,6 +2483,7 @@ function askedAgainNote(t: Turn, name: string, grouped: boolean, trying: boolean
   const who = grouped ? `${name}: ` : "";
   if (isAskingAgain(t.id)) return [h("div", { class: "working note asked-again" }, `${who}Asking again…`)];
   if (!t.askedAgain) return [];
+  if (t.askedAgain.unconfirmed) return [h("div", { class: "working note asked-again" }, `${who}Asked again at ${time(t.askedAgain.at)}, but Yoke couldn't confirm that ${name} got it`)];
   const { at, resent, retry } = t.askedAgain;
   const how = resent ? `${name} may not have had it, so it was sent again` : `${name} still had it, so it was reminded of it`;
   if (retry) return [h("div", { class: "working note asked-again", title: `Yoke asked again on its own: ${how}` }, `${who}${trying ? "Still trying: retry" : "Retry"} ${retry} of ${AUTO_RETRIES} at ${time(at)}`)];
@@ -2621,7 +2626,7 @@ function interruptedWait(p: Project, t: Turn, name: string, slow: boolean, group
   // lets that person's requests through and otherwise refuses with its reason. No steer goes from a browser.
   const steers = roleIn(p.id) === "host" || (!!admittedOwner(p.id) && !browserGuest);
   const back = steers && !later && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
-  // Past 10 minutes, the host can still ask again about their own message, as for any left unanswered.
+  // Past 10 minutes, its sender can still ask again about it, as for any left unanswered.
   const again = slow ? askAgainButton(p, t, name, grouped) : null;
   return h("div", { class: "working note interrupted-wait" }, `${name} was interrupted, so no answer will come until it's told to go on. `, back, back && again ? " " : null, again);
 }

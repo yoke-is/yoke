@@ -316,6 +316,27 @@ pub(super) fn holding(bridge: &KitchenBridge, project: &Project, ticket: &str) -
     }
 }
 
+/// Whether `project`'s swarm says that `agent` has `ticket` and is neither blocked nor paused. One
+/// stopped mid-turn is blocked until someone types at it; the Concierge never reads as blocked.
+pub(super) fn still_with(
+    bridge: &KitchenBridge,
+    project: &Project,
+    ticket: &str,
+    agent: &str,
+) -> bool {
+    let record = match record(bridge, project, vec![ticket.to_string()]) {
+        Ok(record) => record,
+        Err(e) => {
+            eprintln!("yoke: reading ticket {ticket} in {}: {e}", project.id);
+            return false;
+        }
+    };
+    let its = (record.tickets.iter()).any(|t| t.id == ticket && t.cook == agent);
+    let free = (record.agents.iter())
+        .any(|v| v.agent.name == agent && v.agent.blocked.is_none() && v.agent.paused.is_none());
+    its && free && held(&record.pickup(ticket))
+}
+
 /// An agent's turn on a ticket it took up.
 pub(super) struct Turn {
     /// Which of the tickets asked about, by place.
@@ -831,7 +852,7 @@ impl Threads {
                     // confirmed, so any later one has to say so.
                     self.may_have_arrived(thread, &e.id);
                     if may_have_gone {
-                        if let Err(err) = self.sent_from_list(thread, &e.id, ticket.clone(), now) {
+                        if let Err(err) = self.sent_from_list(thread, e, ticket.clone(), now) {
                             note(e, &format!("the thread doesn't say it went again: {err}"));
                         }
                     }
@@ -928,15 +949,15 @@ impl Threads {
         })
     }
 
-    /// Records that message `id` went again from the waiting list as `ticket`, which its delivery
-    /// line says too. With none, nothing confirmed that it went, and the ticket it had still counts.
-    /// This line also starts the wait for Yoke's next retry over, tells a later copy, after a
-    /// restart, to say the message may have reached its agent before, and is what the audit log
-    /// calls sent again.
+    /// Records that `e` went again from the waiting list as `ticket`, which its delivery line says
+    /// too. With none, nothing confirmed that it went, and the ticket it had still counts. This
+    /// line also starts the wait for Yoke's next retry over, tells a later copy, after a restart,
+    /// to say the message may have reached its agent before, and is what the audit log calls sent
+    /// again.
     fn sent_from_list(
         &self,
         thread: &str,
-        id: &str,
+        e: &crate::waiting::Entry,
         ticket: Option<String>,
         now: u64,
     ) -> Result<()> {
@@ -944,11 +965,13 @@ impl Threads {
         self.append(
             thread,
             &[Event::AskedAgain {
-                id: id.into(),
+                id: e.id.clone(),
                 at: now,
                 resent: true,
                 ticket,
                 retry: Some(FROM_LIST),
+                unconfirmed: false,
+                cook: Some(e.agent.clone()),
                 author: ask_again::yoke(),
             }],
         )?;
@@ -2549,11 +2572,21 @@ pub(crate) mod tests {
         let asked = threads.load(&s.project.id).unwrap();
         let retries: Vec<_> = (asked.iter())
             .filter_map(|e| match e {
-                Event::AskedAgain { ticket, retry, .. } => Some((ticket.as_deref(), *retry)),
+                Event::AskedAgain {
+                    ticket,
+                    retry,
+                    cook,
+                    ..
+                } => Some((ticket.as_deref(), *retry, cook.as_deref())),
                 _ => None,
             })
             .collect();
-        assert_eq!(retries, [(Some("t2"), Some(0)), (Some("t3"), Some(1))]);
+        // Each names the agent it went to, which is the one asked again next.
+        let sous = Some("sous");
+        assert_eq!(
+            retries,
+            [(Some("t2"), Some(0), sous), (Some("t3"), Some(1), sous)]
+        );
     }
 
     /// The copy of m2 that Yoke sends by itself after a restart, and the one a person's Ask again
@@ -2643,6 +2676,8 @@ pub(crate) mod tests {
                 resent: true,
                 ticket,
                 retry: Some(0),
+                unconfirmed: false,
+                cook: None,
                 author: Author::default(),
             });
             assert_eq!(due(&s), 0);

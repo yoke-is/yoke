@@ -585,6 +585,10 @@ pub struct Joined {
     /// that read it, any other's as the event says.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     in_channel: BTreeMap<u64, String>,
+    /// The latest time this person asked again about each of their messages, as the host answered.
+    /// The host's app sends the room no such lines, so only this Yoke has them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    asked_again: Vec<AskedAgain>,
     /// The channels the host's app says this person can read; none from an older one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shared: Option<crate::dm::SharedChannels>,
@@ -1110,6 +1114,14 @@ pub(crate) const LIBRARY_HOST_UPDATE: &str =
 
 /// What the guest says when the host answers an ask with the wrong kind of answer.
 const OTHER_ANSWER: &str = "The owner answered with something else; try again.";
+/// That this person asked again about a message, and the last of the room's events then: the line
+/// keeps that place, since what comes after the last line in a thread is what they haven't read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct AskedAgain {
+    after: u64,
+    line: Event,
+}
+
 /// What a guest does when its Accountable change is refused with `error`: a host from before
 /// the "still what this window showed" check refuses the field it doesn't know.
 #[derive(Debug, PartialEq)]
@@ -1135,6 +1147,14 @@ const ACCOUNTABLE_UNDO_OLD_HOST: &str =
     "The owner's Yoke needs an update before this can be undone. Pick the person again instead.";
 /// Why a guest's change of who is Accountable isn't sent while everything is stopped.
 const ACCOUNTABLE_STOPPED: &str = "Everything is stopped. Resume to change who is Accountable.";
+/// The most messages whose last Ask again a guest's Yoke keeps: only unanswered ones show it, and
+/// a message is answered or a day old long before this many more are asked again.
+const ASKED_AGAIN_MAX: usize = 100;
+const ASK_AGAIN_STOPPED: &str = "Everything is stopped. Resume to ask an agent again.";
+/// Asking again of a host whose Yoke predates it: a Collaborator's to ask too, so not
+/// [`HOST_TOO_OLD`], which is about Owners.
+const ASK_AGAIN_TOO_OLD: &str =
+    "The owner's Yoke needs an update before you can ask an agent again. Send a new message instead.";
 const CANCEL_STOPPED: &str = "Everything is stopped. Resume to cancel it.";
 const JOBS_STOPPED: &str = "Everything is stopped. Resume to change the project's jobs.";
 
@@ -1238,6 +1258,7 @@ impl GuestRoom {
             moving: None,
             channel_keys: BTreeMap::new(),
             in_channel: BTreeMap::new(),
+            asked_again: Vec::new(),
             shared: None,
             sealed: Vec::new(),
             reads_said: 0,
@@ -1512,7 +1533,7 @@ impl GuestRoom {
         }
         use crate::room::RoomRole::{Collaborator, Lead, Owner};
         let may = match ask {
-            OwnerAsk::Accountable { .. } | OwnerAsk::Cancel { .. } => {
+            OwnerAsk::Accountable { .. } | OwnerAsk::Cancel { .. } | OwnerAsk::AskAgain { .. } => {
                 matches!(self.j.access, Owner | Lead | Collaborator)
             }
             // The host's app checks what a Team lead may invite, remove or revoke.
@@ -1538,6 +1559,9 @@ impl GuestRoom {
                     "Only an Admin or Collaborator can change who is Accountable."
                 }
                 OwnerAsk::Cancel { .. } => "Only an Admin or Collaborator can cancel a message.",
+                OwnerAsk::AskAgain { .. } => {
+                    "Only an Admin or Collaborator can ask an agent again."
+                }
                 OwnerAsk::Jobs { .. } => "Only an Admin can change the project's jobs.",
                 OwnerAsk::ProjectLinks
                 | OwnerAsk::LinkProject { .. }
@@ -2255,6 +2279,42 @@ impl GuestRoom {
         self.asks
             .retain(|a| a.id != id || !a.held || a.answer.is_none());
         self.persist();
+    }
+
+    /// The thread line the host answered an Ask again with, kept in place of any earlier one for
+    /// that message.
+    fn take_asked_again(&mut self, answer: Answer) -> Result<Event, String> {
+        let Answer::AskedAgain(line) = answer else {
+            return Err(OTHER_ANSWER.into());
+        };
+        let of = |e: &Event| crate::channels::message_of(e).map(str::to_string);
+        let message = of(&line);
+        self.j.asked_again.retain(|a| of(&a.line) != message);
+        self.j.asked_again.push(AskedAgain {
+            after: self.j.events.keys().next_back().copied().unwrap_or(0),
+            line: (*line).clone(),
+        });
+        let over = self.j.asked_again.len().saturating_sub(ASKED_AGAIN_MAX);
+        self.j.asked_again.drain(..over);
+        self.persist();
+        Ok(*line)
+    }
+
+    /// The room's events in the order they came, each kept [`AskedAgain`] line where it was made,
+    /// with the number the host gave them: 0 for a kept line, which has none and no images.
+    fn in_order(&self) -> Vec<crate::chat::Line> {
+        let mut kept: Vec<&AskedAgain> = self.j.asked_again.iter().collect();
+        kept.sort_by_key(|a| a.after);
+        let mut kept = kept.into_iter().peekable();
+        let mut out = Vec::with_capacity(self.j.events.len() + kept.len());
+        for (n, e) in &self.j.events {
+            while let Some(a) = kept.next_if(|a| a.after < *n) {
+                out.push((0, a.line.clone()));
+            }
+            out.push((*n, e.clone()));
+        }
+        out.extend(kept.map(|a| (0, a.line.clone())));
+        out
     }
 
     /// Drop a message of ours the host's app just cancelled before its Approve. False when it
@@ -3472,7 +3532,7 @@ impl GuestRoom {
     /// go by the name they share now, not the one each was sent under. What was said in a channel
     /// this person can't read any more is left out, rather than shown as said in General.
     /// Each event comes with the number the host gave it, which names its images. A cancel the host
-    /// hasn't sent back yet has none, and no images either.
+    /// hasn't sent back yet, and that this person asked again, have none, and no images either.
     fn lines(&self) -> Vec<crate::chat::Line> {
         let host = self.shared_host();
         let closed = self.closed();
@@ -3488,9 +3548,8 @@ impl GuestRoom {
             at: *at,
             deleted: false,
         });
-        (self.j.events.iter())
+        (self.in_order().into_iter())
             .filter(|(_, e)| !closed(e))
-            .map(|(n, e)| (*n, e.clone()))
             .chain(cancelled.filter(|e| !closed(e)).map(|e| (0, e)))
             .map(|(n, mut e)| {
                 if let Event::Sent { to, .. }
@@ -4889,6 +4948,23 @@ impl Guest {
         match answer {
             Answer::Steered(e) => Ok(*e),
             _ => Err(OTHER_ANSWER.into()),
+        }
+    }
+
+    /// Ask again for an answer to `message`, which this Owner or Collaborator sent and no agent has
+    /// answered. Done by the host's app, which takes one ask per message in ten minutes, so an
+    /// unanswered ask can be sent again. The thread line that says how it went.
+    pub fn ask_again(&self, room: &str, message: &str) -> Result<crate::chat::Event, String> {
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(ASK_AGAIN_STOPPED.into());
+        }
+        let ask = OwnerAsk::AskAgain {
+            message: message.into(),
+        };
+        match self.ask_host(room, ask, ASK_WAIT) {
+            Ok(answer) => self.with(room, |r| r.take_asked_again(answer))?,
+            Err(e) if e == HOST_TOO_OLD => Err(ASK_AGAIN_TOO_OLD.into()),
+            Err(e) => Err(e),
         }
     }
 
@@ -13290,6 +13366,94 @@ pub(crate) mod tests {
         assert_eq!(cancels(&g), 1);
     }
 
+    #[test]
+    fn an_owner_or_collaborator_asks_again_through_the_hosts_app_and_a_viewer_cannot() {
+        use crate::room::RoomRole::{Collaborator, Lead, Owner, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        *sous.may_ask.borrow_mut() = Some(crate::room::tests::may_ask("sous", true));
+        let mut seq = 0;
+        let again = || OwnerAsk::AskAgain {
+            message: "01MSG".into(),
+        };
+        for role in [Owner, Lead, Collaborator] {
+            let relay = people(role, Collaborator);
+            h.refresh(&relay).unwrap();
+            h.admit("m1", &sous, &relay).1.unwrap();
+            h.room.auto_approve = true;
+            g.hello(true, None, Some(role));
+            let (id, _) = ask_with(&mut h, &mut g, &relay, again(), &mut seq, &sous);
+            let Some(Ok(Answer::AskedAgain(e))) = g.answer(&id) else {
+                panic!("{role:?} is answered with the thread's line");
+            };
+            assert!(matches!(*e, Event::AskedAgain { ref id, .. } if id == "01MSG"));
+        }
+        // The host's app is told who asked from its own member list.
+        assert_eq!(
+            *sous.asked_again.borrow(),
+            vec![("01MSG".to_string(), "m1".to_string()); 3]
+        );
+        // A Viewer's window doesn't ask, and the host refuses one whatever their window thinks.
+        g.hello(true, None, Some(Viewer));
+        assert_eq!(
+            g.ask(again()),
+            Err("Only an Admin or Collaborator can ask an agent again.".into())
+        );
+        g.hello(true, None, Some(Collaborator));
+        let relay = people(Viewer, Collaborator);
+        h.refresh(&relay).unwrap();
+        let (id, _) = ask_with(&mut h, &mut g, &relay, again(), &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::ASK_AGAIN_ROLE)))
+        );
+        assert_eq!(sous.asked_again.borrow().len(), 3);
+    }
+
+    #[test]
+    fn a_guests_window_keeps_that_they_asked_again_through_a_refresh_and_a_restart() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut g) = pair(d.path());
+        let asked = |at: u64| Event::AskedAgain {
+            id: "01MSG".into(),
+            at,
+            resent: false,
+            ticket: None,
+            retry: None,
+            unconfirmed: false,
+            cook: None,
+            author: crate::chat::Author::guest("m1", "Sam"),
+        };
+        // The host's app never sends these lines, so this Yoke keeps its own, the latest per message.
+        let answer = |at| Answer::AskedAgain(Box::new(asked(at)));
+        let said = |id: &str| Event::Posted {
+            id: id.into(),
+            at: 1,
+            file: format!("{id}.md"),
+            text: id.into(),
+            by_concierge: false,
+            answers: None,
+        };
+        g.j.events.insert(3, said("before"));
+        assert_eq!(g.take_asked_again(answer(5)), Ok(asked(5)));
+        assert_eq!(g.take_asked_again(answer(9)), Ok(asked(9)));
+        assert!(g.take_asked_again(Answer::Cancelled).is_err());
+        // What comes after it is unread: the line never becomes the last one again, whatever the
+        // clocks say.
+        g.j.events.insert(4, said("after"));
+        g.persist();
+        assert_eq!(g.thread(), [said("before"), asked(9), said("after")]);
+        let lines = |g: &GuestRoom| -> Vec<Event> {
+            (g.thread().into_iter())
+                .filter(|e| matches!(e, Event::AskedAgain { .. }))
+                .collect()
+        };
+        assert_eq!(lines(&g), [asked(9)]);
+        let again = GuestRoom::load(&g.dir, &g.path).unwrap().unwrap();
+        assert_eq!(lines(&again), [asked(9)]);
+    }
+
     /// A host whose room has Sam (a Collaborator) and Kim (a Viewer), and Sam's Yoke. Sam is
     /// Accountable for the task demo-1, and Kim is on its Informed list.
     struct Told {
@@ -19178,6 +19342,8 @@ pub(crate) mod tests {
             resent: false,
             ticket: None,
             retry: None,
+            unconfirmed: false,
+            cook: None,
             author: crate::chat::Author::default(),
         };
         let unsure = |id: &str| Event::Posted {

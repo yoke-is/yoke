@@ -1903,6 +1903,8 @@ mod tests {
                 resent: false,
                 ticket: None,
                 retry: None,
+                unconfirmed: false,
+                cook: None,
                 author: host.clone(),
             }],
         );
