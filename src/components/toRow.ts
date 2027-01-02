@@ -1,10 +1,12 @@
 // The To at the head of a conversation Help's Send DM opened: Yoke's team, the people let in to the
-// person's projects, and themselves. Picking one opens that conversation in its place.
+// person's projects, and themselves; for someone invited to a project, only the people in it. Picking one
+// opens that conversation in its place.
 import { render, select, setMode, state } from "../app";
 import { closeDm, openDm } from "../dm";
 import { h } from "../dom";
 import type { Project } from "../logic";
-import { choosesTo, FINDING, founderWords, sendDmAt, TO_SELF, toPerson, toTeam } from "../sendDm";
+import { isGuestIn } from "../role";
+import { choosesTo, FINDING, founderWords, onlyProject, sendDmAt, startSendDm, TO_SELF, toPerson, toTeam } from "../sendDm";
 import { founderOf } from "../supportDmLogic";
 import { openSupportTo, supportAccount, supportTeammates, writeToSelf } from "../supportDm";
 import { spelled } from "../spelledName";
@@ -27,14 +29,29 @@ function openPerson(p: Project, member: string): void {
   openDm(p.id, member);
 }
 
+/** Send DM for someone invited to `p`: whoever runs it to start with, or the first person there they may
+ *  write to. Null when there is no one, or they weren't invited to it. */
+export function guestDm(p: Project): (() => void) | null {
+  const first = isGuestIn(p.id) ? dmPeople(p)[0]?.id : undefined;
+  return first === undefined ? null : () => {
+    startSendDm("", p.id);
+    openPerson(p, first);
+    sendDmAt(toPerson(p.id, first));
+    render();
+    document.querySelector<HTMLTextAreaElement>(".dm-panel textarea")?.focus();
+  };
+}
+
 function groups(): Group[] {
+  const only = onlyProject();
   const team = supportTeammates();
   const founder = founderOf(team);
-  const people = state.projects.flatMap((p) => dmPeople(p).map(({ id, name }) => ({
+  const people = state.projects.filter((p) => !only || p.id === only).flatMap((p) => dmPeople(p).map(({ id, name }) => ({
     key: toPerson(p.id, id),
     label: `${name} · ${p.name}`,
     open: () => openPerson(p, id),
   }))).sort((a, b) => a.label.localeCompare(b.label));
+  if (only) return people.length ? [{ label: "People in this project", choices: people }] : [];
   return [
     { label: "Yoke team", choices: team.map((m) => ({ key: toTeam(m.handle), label: spelled(m.name), open: () => { closeDm(); openSupportTo(m, m === founder ? founderWords() : ""); } })) },
     { label: "People in your projects", choices: people },

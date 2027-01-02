@@ -2,6 +2,7 @@
 // sent (version, OS and the recent log, with all but what is known to be safe hidden), and unticking it sends none of it.
 import { call, render } from "../app";
 import { button, focusAgain, h } from "../dom";
+import { GUEST_DM } from "../help";
 import { closeX } from "./closeX";
 import { controlInUse } from "./controlInUse";
 import { browserGuest } from "../platform";
@@ -45,10 +46,11 @@ export function openRepairReport(project: string) {
 // The web app can't collect diagnostics or send a report, so there it opens the support form on
 // yoke.is in a new tab. It opens straight from the click (not through the bridge's open_url, which
 // awaits first) so the browser counts it as the person's own and doesn't block it.
-export function openReport() {
+// `sendDm` opens a direct message instead, offered to someone invited to a project from its Help.
+export function openReport(sendDm: (() => void) | null = null) {
   if (browserGuest) return void window.open(SUPPORT_URL, "_blank", "noopener,noreferrer");
   if (state) return;
-  const s: State = { el: build(), preview: null, sending: false, sent: null, error: "" };
+  const s: State = { el: build(sendDm), preview: null, sending: false, sent: null, error: "" };
   state = s;
   opener = controlInUse();
   render();
@@ -82,7 +84,7 @@ function fill(el: HTMLElement, text: string) {
 
 const field = (label: string, input: HTMLElement) => h("label", { class: "field" }, label, input);
 
-function build(): HTMLElement {
+function build(sendDm: (() => void) | null): HTMLElement {
   const email = h("input", { name: "email", type: "email", autocomplete: "email", maxlength: "254" });
   email.value = localStorage.getItem(EMAIL_KEY) ?? "";
   const subject = h("input", { name: "subject", maxlength: "200" });
@@ -90,6 +92,7 @@ function build(): HTMLElement {
   const include = h("input", { type: "checkbox", name: "include" });
   include.checked = true;
   include.addEventListener("change", () => draw());
+  const dm = sendDm ? h("p", { class: "report-dm" }, GUEST_DM, " ", button("Send DM", () => (close(), sendDm()), "btn")) : null;
   const scrim = h(
     "div",
     { class: "whats-new-scrim" },
@@ -99,6 +102,7 @@ function build(): HTMLElement {
       closeX(close),
       h("h2", {}, "Report a problem"),
       h("p", { class: "help" }, "A person at Yoke reads every report and replies by email."),
+      dm,
       field("Your email", email),
       field("Subject", subject),
       field("What happened?", message),
@@ -118,6 +122,8 @@ function build(): HTMLElement {
   // A click outside closes only a form with nothing typed yet, or one that was sent.
   scrim.addEventListener("click", (e) => e.target === scrim && (state?.sent || (!subject.value.trim() && !message.value.trim())) && close());
   const form = scrim.querySelector("form")!;
+  // Leaving for a message would drop what is typed here.
+  form.addEventListener("input", () => dm && (dm.hidden = !!(subject.value.trim() || message.value.trim())));
   // Enter in a field would send a repair report: only its Send button does.
   if (repair) form.addEventListener("keydown", (e) => e.key === "Enter" && e.target instanceof HTMLInputElement && e.preventDefault());
   form.addEventListener("submit", (e) => (e.preventDefault(), void send(email.value.trim(), subject.value, message.value, include.checked)));

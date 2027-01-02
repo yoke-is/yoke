@@ -1288,6 +1288,18 @@ describe("remote agents", () => {
     }
   });
 
+  it("opens a report without Send DM from the note that agents aren't running", async () => {
+    const { observeStop } = await import("../stopSignal");
+    const { agentsPanel } = await import("./agentsPanel");
+    const { escapeReport, reportModal } = await import("./reportProblem");
+    observeStop(false);
+    app.state.status.set("p", { kind: "not_running", message: "ERR_KITCHEN" });
+    [...agentsPanel(p as never).querySelectorAll<HTMLButtonElement>(".restart-off button")].find((b) => b.textContent === "File a ticket")!.click();
+    expect(reportModal()!.querySelector("h2")!.textContent).toBe("Report a problem");
+    expect(reportModal()!.querySelector(".report-dm")).toBeNull();
+    escapeReport();
+  });
+
   it.each([
     { id: "p", kind: "not_running", at: ".restart-off", says: "My project's agents aren't running," },
     { id: "p", kind: "restart_failed", at: ".restart-failed", says: "Yoke couldn't start my project's agents again," },

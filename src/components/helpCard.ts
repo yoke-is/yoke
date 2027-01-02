@@ -6,8 +6,9 @@ import { LifeBuoy } from "lucide";
 import { call, render, selectedProject, setMode, setView } from "../app";
 import { helpLine, record, startHelp } from "../chat";
 import { button, h } from "../dom";
-import { ASK_ANYTHING, GREETING, HELP, readyHelpOffers, ticketIn, type Ticket } from "../help";
+import { ASK_ANYTHING, GREETING, GUEST_DM, guestDmIn, HELP, readyHelpOffers, ticketIn, type Ticket } from "../help";
 import type { Project } from "../logic";
+import { isGuestIn } from "../role";
 import type { Turn } from "../thread";
 import { icon } from "./icons";
 import { link } from "./markdownView";
@@ -37,9 +38,11 @@ const withPills = (line: string): (string | Node)[] =>
 
 /** Under Help's greeting: what to try, with a button for each offer whose piece works. */
 export function helpOffers(p: Project): HTMLElement {
-  const offers = readyHelpOffers().map((o) =>
-    h("li", { "data-offer": o.key }, ...withPills(o.line), " ", button(o.button, () => o.open(p, o.prefill), "btn help-offer")),
-  );
+  const offers = readyHelpOffers().flatMap((o) => {
+    const guest = o.key === "dm" && isGuestIn(p.id);
+    const open = guest ? guestDmIn(p) : () => o.open(p, o.prefill);
+    return open ? [h("li", { "data-offer": o.key }, ...withPills(guest ? GUEST_DM : o.line), " ", button(o.button, open, "btn help-offer"))] : [];
+  });
   return h("div", { class: "help-offers" }, h("p", {}, "Try:"), h("ul", {}, h("li", {}, ASK_ANYTHING), ...offers));
 }
 

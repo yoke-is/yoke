@@ -57,7 +57,7 @@ export function kitchenDetails(key: string, text: string): HTMLElement {
 
 /** `version`: Yoke and their Kitchen don't match. `tried`: Yoke couldn't start them, so the report says how that went. */
 const ticketButton = (p: Project, place: string, main: boolean, { version = false, tried = false } = {}) =>
-  withContext(focusKeyed(button("File a ticket", tried ? () => openRepairReport(p.id) : openReport, main ? "btn primary" : "btn"), `restart-report:${place}:${p.id}`), controlContext(`Report that ${version ? `Yoke can't work with ${p.name}'s agents yet` : `${p.name}'s agents aren't running`}`, p));
+  withContext(focusKeyed(button("File a ticket", tried ? () => openRepairReport(p.id) : () => openReport(), main ? "btn primary" : "btn"), `restart-report:${place}:${p.id}`), controlContext(`Report that ${version ? `Yoke can't work with ${p.name}'s agents yet` : `${p.name}'s agents aren't running`}`, p));
 
 /** What the agents panel and the chat (`place`) say while Yoke starts a project's agents again, after
  *  it couldn't, or when they aren't running: plain words, with kitchen's own only under Details. `says`

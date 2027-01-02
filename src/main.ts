@@ -49,6 +49,8 @@ import { arrivalBar } from "./components/inboxArrival";
 import { dmPanel } from "./components/dmPanel";
 import { clearForSupport, supportDmPanel } from "./components/supportDmPanel";
 import { offerSupportDm, startSupportPolling } from "./supportDm";
+import { provideGuestDm } from "./help";
+import { guestDm } from "./components/toRow";
 import { ticketPanel } from "./components/ticketPanel";
 import { roomForTicket } from "./components/ticketRoom";
 import { provideSelectionTicket, provideTicket, ticketAskedHere } from "./supportTicket";
@@ -463,6 +465,7 @@ function start() {
   if (!browserGuest) {
     void startUsage();
     offerSupportDm(clearForSupport);
+    provideGuestDm(guestDm);
     offerCopyLogs();
     startSupportPolling(() => signedInPerson()?.user_id ?? null);
     startTicketPolling(() => signedInPerson()?.user_id ?? null);
