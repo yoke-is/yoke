@@ -31,7 +31,7 @@ export interface ClerkEnv {
   /** The issuers, separated by spaces or commas, whose verified addresses count for an email domain
    *  a project is open to. Unset, or naming neither instance, none do. */
   CLERK_DOMAIN_ISSUERS?: string;
-  /** Where each accepted token is counted by the instance it came from ("primary" or "alt"), and
+  /** Where each accepted app token (`verifyToken`, not a browser session) is counted by the instance it came from ("primary" or "alt"), and
    *  nothing else about it: `npm run sign-ins:*` reads the counts per day. Unbound, nothing is counted. */
   SIGN_INS?: AnalyticsEngineDataset;
 }

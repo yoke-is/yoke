@@ -257,7 +257,8 @@ an org admin who didn't create the room is an ordinary member of it.
 If Clerk can't be reached, new joins get 503 or socket close 4013, and sockets
 that are already authenticated stay open.
 
-Each token the relay accepts is counted, by the instance it came from (`primary`, or `alt` for
+Each app sign-in token the relay accepts (not a browser session token, which only the
+primary instance gives) is counted, by the instance it came from (`primary`, or `alt` for
 `CLERK_ALT_*`), in the Workers Analytics Engine dataset bound as `SIGN_INS`
 (`yoke_relay_staging_sign_ins` on relay-staging, `yoke_relay_sign_ins` on yoke.is). A count holds
 nothing else: no user id, token, email or app. It counts accepted tokens (each authenticated
