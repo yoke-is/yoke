@@ -113,6 +113,15 @@ function destinations(): PaletteEntry[] {
 /** What the app does before a result opens, however the palette was opened. */
 let beforeAny: (() => void) | undefined;
 
+/** Where the pointer last was, and whether its latest move went nowhere: WebKit also sends one when the
+ *  page changes or scrolls under a still pointer, which chooses nothing. */
+let pointerAt = "", still = false;
+document.addEventListener("pointermove", ({ clientX, clientY }) => {
+  const at = `${clientX},${clientY}`;
+  still = at === pointerAt;
+  pointerAt = at;
+}, { capture: true, passive: true });
+
 /** Stable element outside the app's redraw root, so polling cannot replace the search field. */
 export function openCommandPalette(beforeActivate = beforeAny, messagesOnly = false) {
   if (state.role === "fresh" || state.setup) return;
@@ -266,7 +275,7 @@ function draw(current: Palette, keepSelection = true) {
     // A name cut short on its one line is read in full on hover.
     row.title = entry.detail ? `${entry.label}\n${entry.detail}` : entry.label;
     row.id = `command-result-${index}`; row.setAttribute("role", "option"); row.setAttribute("tabindex", "-1"); row.setAttribute("aria-selected", String(index === current.selected));
-    row.addEventListener("pointermove", () => { current.selected = index; current.explicitSelection = true; highlight(current); });
+    row.addEventListener("pointermove", () => { if (still) return; current.selected = index; current.explicitSelection = true; highlight(current); });
     container.append(row);
   }
   highlight(current);
