@@ -11674,6 +11674,27 @@ pub(crate) mod tests {
         assert!(g.work_in(&home, picked).is_err());
     }
 
+    /// Only the host's Mac keeps the project's channels. None of this agent's output is sent to the
+    /// server today either: this Mac's node follows only the projects this Mac hosts
+    /// (`node_server::hosted_rooms`).
+    #[test]
+    fn an_owners_own_agent_starts_with_no_channel_named_as_this_mac_cant_know_it() {
+        use crate::room::RoomRole::Owner;
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        room.j.admitted = true;
+        room.hello(true, None, Some(Owner));
+        let g = Guest::new(d.path().join("guest"));
+        g.put(room);
+        let mut asked = None;
+        let started = crate::own_start(&g, d.path(), ROOM, "", |folder, channel, _| {
+            asked = Some((folder.to_string(), channel.map(str::to_string)));
+            Ok("a1".into())
+        });
+        let started = started.map_err(|e| e.message).unwrap();
+        assert_eq!(asked, Some((started.folder, None)));
+    }
+
     #[test]
     fn an_owner_adds_their_own_agents_and_withdraw_holds_until_offered_again() {
         use crate::room::RoomRole::{Collaborator, Owner};

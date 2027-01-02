@@ -82,7 +82,7 @@ async function refusable<T>(run: () => T | Promise<T>): Promise<Refusable<T>> {
 
 const B64URL = /^[A-Za-z0-9_-]+$/;
 const MACHINE = /^[A-Za-z0-9_-]{16,64}$/;
-const PROJECT = /^[0-9a-f]{32}$/;
+export const PROJECT = /^[0-9a-f]{32}$/;
 const NONCE = /^[A-Za-z0-9_-]{43}$/;
 /** A Clerk user id, bounded so a Durable Object name made from it stays short. */
 const USER = /^user_\w{1,64}$/;

@@ -654,6 +654,7 @@ fn a_part_read_as_its_project_stops_going_there_isnt_sent() {
         agent: "b".into(),
         tag: listed().0.tag,
         project: a.clone(),
+        channel: None,
         offset: 0,
         bytes: b"text".to_vec(),
     };

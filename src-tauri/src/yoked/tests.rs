@@ -2262,7 +2262,7 @@ fn concierge_asks_on(level: &str, per_mac: usize) -> (Vec<Value>, Value) {
         "con",
         "agent.start",
         json!({"name": "concierge", "project": "p1", "folder": work, "prompt": "lead",
-               "role": "concierge", "autonomy": level}),
+               "role": "concierge", "autonomy": level, "channel": "c-0123456789"}),
     );
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     let answers = file_when_written(&work.join("start-answer.txt"));
@@ -2296,6 +2296,8 @@ fn a_concierge_starts_agents_only_within_its_persons_autonomy() {
     assert_eq!(helper["role"], "agent");
     assert_eq!(helper["folder"], con["folder"]);
     assert_eq!(helper["project"], con["project"]);
+    // Its output is for the readers of the Concierge's channel.
+    assert_eq!(helper["channel"], "c-0123456789");
     // It runs at the Concierge's own level, and as a plain agent can start none itself.
     assert_eq!(helper["autonomy"], con["autonomy"]);
 }
@@ -4822,6 +4824,34 @@ fn an_agent_with_an_earlier_ones_id_sends_only_its_own_output() {
 }
 
 #[test]
+fn a_part_names_the_channel_its_agent_works_in_or_none_when_it_isnt_known() {
+    let home = tempfile::tempdir().unwrap();
+    let d = DataNode::new(home.path(), "0123456789");
+    let mut ws = d.sign_in("nonce-1");
+    let (h, _, ack) = part(&mut ws);
+    assert_eq!(h["channel"], Value::Null, "{h}");
+    post(&mut ws, ack);
+    d.saved(10);
+    let start = json!({"name": "a1", "project": d.project, "folder": "/", "prompt": "work",
+        "autonomy": "teammate", "channel": "c-0123456789"});
+    let start: super::agents::Start = serde_json::from_value(start).unwrap();
+    start.check().unwrap();
+    d.n.shared
+        .lock()
+        .agents
+        .begin("a1", &start)
+        .map(drop)
+        .unwrap();
+    fs::write(&d.out, "in the channel").unwrap();
+    let (h, ..) = part(&mut ws);
+    assert_eq!(h["channel"], "c-0123456789", "{h}");
+    // Saved with the agent, so a node that starts again still says it.
+    let again = agents::Agents::open_listing(&d.n.dir, || None).unwrap();
+    let kept = again.get("a1").unwrap().channel.clone();
+    assert_eq!(kept.as_deref(), Some("c-0123456789"));
+}
+
+#[test]
 fn a_data_connection_that_answers_no_ping_is_opened_again() {
     let home = tempfile::tempdir().unwrap();
     let quiet = Duration::from_secs(2);
@@ -6458,6 +6488,7 @@ fn an_agent(id: &str) -> Agent {
         account: None,
         session: None,
         was: Vec::new(),
+        channel: None,
         at: 0,
     }
 }

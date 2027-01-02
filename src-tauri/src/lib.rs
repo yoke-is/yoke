@@ -10160,20 +10160,25 @@ type NodeChoice<'a> = (
 );
 
 /// What this Mac's node is asked, to start `name` for project `id` in `folder` with the default
-/// instructions, on `backend` (Claude Code when none is named).
+/// instructions, on `backend` (Claude Code when none is named). `channel` is the one it works in, by
+/// its id on the project's server, when that is known.
 fn node_start(
     b: &KitchenBridge,
     id: &str,
     name: &str,
     folder: &str,
     (backend, model, effort, account): NodeChoice,
+    channel: Option<&str>,
 ) -> R<serde_json::Value> {
     let prompt = instructions::default_text(b.store())?;
     // What the agent may do without asking follows its level here, never its runtime's
     // own settings; risk levels that can't be read start nothing.
     let defs = risk::for_ticket(b.store().dir()).map_err(BridgeError::Failed)?;
     let level = agent_autonomy::node_level(b.store().dir(), &defs, id, name)?;
-    let agent = serde_json::json!({"name": name, "project": id, "folder": folder, "prompt": prompt, "autonomy": level});
+    let mut agent = serde_json::json!({"name": name, "project": id, "folder": folder, "prompt": prompt, "autonomy": level});
+    if let Some(c) = channel {
+        agent["channel"] = c.into();
+    }
     let (runtime, account) = (backend.unwrap_or("claude"), accounts::saved_id(account));
     Ok(
         node_local::start_params(agent, runtime, model, effort, account)
@@ -10182,16 +10187,18 @@ fn node_start(
 }
 
 /// Start `name` through this Mac's node, as [`node_start`] asks, and log it: the agent's id.
+#[allow(clippy::too_many_arguments)]
 fn start_on_node(
     b: &KitchenBridge,
     id: &str,
     name: &str,
     folder: &str,
     on: NodeChoice,
+    channel: Option<&str>,
     by: audit::Actor,
     unstopped: &dyn Fn() -> bool,
 ) -> R<String> {
-    let params = node_start(b, id, name, folder, on)?;
+    let params = node_start(b, id, name, folder, on, channel)?;
     let started =
         node_local::start_agent(&store::home(), params, unstopped).map_err(BridgeError::Failed)?;
     let mut fact = audit::Fact::now(
@@ -10248,6 +10255,9 @@ async fn node_agent_start(
         ) {
             return invalid("Choose the project's folder or a folder inside it.");
         }
+        // Unknown when the channels can't be read: then only its owner and the project's creator
+        // can read its output on the server.
+        let channel = channels::of_agent(b.store().dir(), &id, &name).unwrap_or(None);
         start_on_node(
             b,
             &id,
@@ -10259,6 +10269,7 @@ async fn node_agent_start(
                 effort.as_deref(),
                 account.as_deref(),
             ),
+            channel.as_deref(),
             host_actor(b),
             &unstopped,
         )
@@ -10508,15 +10519,30 @@ async fn guest_own_agent_start(
     let unstopped = s.unstopped_since();
     let g = Arc::clone(g.inner());
     blocking(&b, move |b| {
-        let me = from_room(g.with(&id, own_actor))?;
-        let _held = g.own_agents();
-        let folder = from_room(g.work_in(&id, &store::home(), &folder))?;
-        let on = (backend.as_deref(), None, None, account.as_deref());
-        let agent = start_on_node(b, &id, &name, &folder, on, me, &unstopped)?;
-        from_room(g.with(&id, |r| r.worked_in()))?;
-        Ok(OwnStarted { agent, folder })
+        own_start(&g, &store::home(), &id, &folder, |folder, channel, me| {
+            let on = (backend.as_deref(), None, None, account.as_deref());
+            start_on_node(b, &id, &name, folder, on, channel, me, &unstopped)
+        })
     })
     .await
+}
+
+/// [`guest_own_agent_start`], with `start` starting the agent: given the folder, the channel it
+/// works in and who asked, it answers the agent's id.
+fn own_start(
+    g: &guest::Guest,
+    home: &std::path::Path,
+    id: &str,
+    folder: &str,
+    start: impl FnOnce(&str, Option<&str>, audit::Actor) -> R<String>,
+) -> R<OwnStarted> {
+    let me = from_room(g.with(id, own_actor))?;
+    let _held = g.own_agents();
+    let folder = from_room(g.work_in(id, home, folder))?;
+    // Its channel isn't known: the project's channels are kept on its host's Mac.
+    let agent = start(&folder, None, me)?;
+    from_room(g.with(id, |r| r.worked_in()))?;
+    Ok(OwnStarted { agent, folder })
 }
 
 /// This person's own agents on this Mac's node for joined project `id`, as [`node_agents`] lists a
@@ -12990,7 +13016,7 @@ mod tests {
         let rig = crate::bridge::tests::Rig::new();
         let sent = |account| {
             let on = (Some("codex"), None, Some("high"), account);
-            super::node_start(&rig.bridge, "p1", "scout", "/garden", on).unwrap()
+            super::node_start(&rig.bridge, "p1", "scout", "/garden", on, None).unwrap()
         };
         let params = sent(Some("acc-9"));
         let got = ["account", "runtime", "effort", "project"].map(|k| params[k].as_str().unwrap());
@@ -12999,6 +13025,17 @@ mod tests {
         for own in [None, Some("codex-default")] {
             assert!(sent(own).get("account").is_none(), "{own:?}");
         }
+    }
+
+    #[test]
+    fn a_start_on_this_macs_node_names_the_agents_channel_only_when_it_is_known() {
+        let rig = crate::bridge::tests::Rig::new();
+        let sent = |channel| {
+            let on = (None, None, None, None);
+            super::node_start(&rig.bridge, "p1", "scout", "/garden", on, channel).unwrap()
+        };
+        assert_eq!(sent(Some("c-0123456789"))["channel"], "c-0123456789");
+        assert!(sent(None).get("channel").is_none());
     }
 
     #[test]

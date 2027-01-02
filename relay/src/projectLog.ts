@@ -2,6 +2,7 @@
 // numbered event, stored in the same transaction as what it changed, so a client that says the last
 // number it saw is sent exactly what it missed.
 
+import { AgentOutputs, type OutputOf } from "./agentOutput";
 import { Leases, type LeaseEnv, type LeaseKind, type Lease, type Node, type Outcome } from "./leases";
 
 /** A refusal a client is told: its code and HTTP status. */
@@ -177,6 +178,9 @@ export const LOG_SCHEMA = `
     CREATE TABLE IF NOT EXISTS leases (task TEXT PRIMARY KEY, state TEXT NOT NULL, user TEXT NOT NULL, node TEXT NOT NULL, agent TEXT NOT NULL, requester TEXT NOT NULL, fence INTEGER NOT NULL, expires INTEGER NOT NULL, outcome TEXT);
     CREATE INDEX IF NOT EXISTS leases_by_expiry ON leases (state, expires);
     CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, value BLOB NOT NULL);
+    CREATE TABLE IF NOT EXISTS outputs (id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL, node TEXT NOT NULL, agent TEXT NOT NULL, channel TEXT, bytes INTEGER NOT NULL, at INTEGER NOT NULL, UNIQUE (user, node, agent));
+    CREATE TABLE IF NOT EXISTS output_parts (id INTEGER PRIMARY KEY AUTOINCREMENT, output INTEGER NOT NULL, user TEXT NOT NULL, start INTEGER NOT NULL, size INTEGER NOT NULL, at INTEGER NOT NULL, data BLOB NOT NULL, UNIQUE (output, start));
+    CREATE INDEX IF NOT EXISTS output_parts_by_user ON output_parts (user, id);
 `;
 
 /** The tables `LOG_SCHEMA` makes. */
@@ -192,11 +196,13 @@ export class ProjectLog {
   /** Events of the write under way, told to clients once it is stored. */
   private fresh: Event[] = [];
   private work: Leases;
+  private output: AgentOutputs;
 
   /** `host` is the project's creator, who reads every channel. */
   constructor(private storage: DurableObjectStorage, private env: LogEnv, private host: string, private publish: (event: Event) => void) {
     this.sql = storage.sql;
     this.sql.exec(LOG_SCHEMA);
+    this.output = new AgentOutputs(this.sql);
     this.work = new Leases(storage, env, (by, kind, task, data) => this.leased(by, kind, task, data));
     // When it was taken. A project log made before the column gets it, and what it holds taken has
     // the whole wait from now, since when it was taken wasn't kept.
@@ -404,20 +410,21 @@ export class ProjectLog {
 
   /** Expires what has waited too long, and ends as unconfirmed what was taken as long ago and
    *  never done: its Mac may have stopped before saying so. Neither is ever sent again. Tasks whose
-   *  lease ran out go back to the board. */
+   *  lease ran out go back to the board, and agents' output kept its time is deleted. */
   expire(now: number) {
     const since = now - limits(this.env).wait;
     const late = this.each("(state = 'waiting' AND at <= ?1) OR (state = 'taken' AND coalesce(taken, at) <= ?1)", since);
     if (late.length) this.commit(() => late.forEach((r) => this.settle(SERVER, r, r.state === "taken" ? "unconfirmed" : "expired", "time")));
     if ((this.work.next() ?? Infinity) <= now) this.commit(() => this.work.sweep());
+    if (this.output.due() <= now) this.commit(() => this.output.expire(now));
   }
 
-  /** When the oldest waiting or taken request, or a task's lease, runs out of time, or Infinity. */
+  /** When the oldest waiting or taken request, a task's lease, or a part of an agent's output runs out of time, or Infinity. */
   due(): number {
     const { at } = this.sql
       .exec<{ at: number | null }>("SELECT min(CASE state WHEN 'taken' THEN coalesce(taken, at) ELSE at END) AS at FROM requests WHERE state IN ('waiting', 'taken')")
       .one();
-    return Math.min(at === null ? Infinity : at + limits(this.env).wait, this.work.next() ?? Infinity);
+    return Math.min(at === null ? Infinity : at + limits(this.env).wait, this.work.next() ?? Infinity, this.output.due());
   }
 
   /** Adds a channel, or changes one its author can read and answers what it `was`, for an Undo. `members` is everyone in the project, those
@@ -512,7 +519,8 @@ export class ProjectLog {
 
   /** Takes someone who is out of the project out of its channels, so coming back doesn't put them in
    *  again, and settles their requests: nothing they asked for starts, and nothing waits for them.
-   *  What their Macs had taken goes back to the board. */
+   *  What their Macs had taken goes back to the board, and what is kept of their agents' output is
+   *  deleted, as they could no longer delete it. */
   forget(member: string) {
     this.commit(() => {
       for (const c of this.channels(this.host)) {
@@ -522,6 +530,7 @@ export class ProjectLog {
         this.settle(SERVER, r, r.state === "taken" ? "unconfirmed" : r.by === member ? "cancelled" : "expired", "removed");
       }
       this.work.removed({ user: member });
+      this.output.forget(member);
     });
   }
 
@@ -651,6 +660,43 @@ export class ProjectLog {
     this.read(id);
     this.work.allow(author.user, id, this.host, canWrite);
     return { status: 200, body: { task: id } };
+  }
+
+  /** Keeps a part of an agent's output, which begins at `start` in it, for those who can read `channel`.
+   *  Refused when the agent's owner can't read that channel themself. */
+  keepOutput(of: OutputOf, channel: string | null, start: number, data: Uint8Array) {
+    if (channel !== null) this.channel(of.user, channel);
+    this.commit(() => this.output.keep(of, channel, start, data, Date.now()));
+  }
+
+  /** Whether `user` may read output of `owner`'s agent in `channel`, by the channels as they are now.
+   *  When its Mac didn't say which channel, only its owner and the project's creator may. */
+  private outputReader(user: string): (owner: string, channel: string | null) => boolean {
+    const mine = new Set(this.channels(user).map((c) => c.id));
+    return (owner, channel) => user === this.host || (channel === null ? user === owner : mine.has(channel));
+  }
+
+  /** The agents whose output `user` may read. */
+  outputs(user: string) {
+    const reads = this.outputReader(user);
+    return this.output.list().filter((o) => reads(o.user, o.channel));
+  }
+
+  readOutput(user: string, of: OutputOf, since: number): Answer {
+    const channel = this.output.channel(of);
+    // The same answer for output that isn't kept and output in a channel they aren't in.
+    if (channel === undefined || !this.outputReader(user)(of.user, channel)) throw new Refused("no_output", 404);
+    const read = this.output.read(of, since);
+    if (!read) throw new Refused("no_output", 404);
+    return { status: 200, body: { ...of, ...read } };
+  }
+
+  /** Deletes what is kept of an agent's output, for whoever the agent is or the project's creator. */
+  deleteOutput(author: Author, of: OutputOf, body: Fields): Answer {
+    checked(body, {});
+    if (author.user !== of.user && author.user !== this.host) throw new Refused("not_yours", 403);
+    if (!this.output.delete(of)) throw new Refused("no_output", 404);
+    return { status: 200, body: { ...of } };
   }
 
   /** What a node says of a task: that one of its agents takes it, has finished it, or how its Stop

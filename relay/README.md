@@ -749,6 +749,9 @@ deleted room (404 `no_room`).
 | `PATCH /tasks/<id>` | `{id, seq}`. The same fields. With `if_seq`, 409 `changed` unless that is the task's newest change, so two agents can't both claim it |
 | `POST /tasks/<id>/comments` | 201. Takes `text` |
 | `GET /leases` | `{leases, seq}`: each task a Mac took and hasn't finished ([below](#leases-takeover-and-stop)), `{task, state, user, node, agent, requester, expires, outcome}`, and `takeover` `{at, from: {user, node, agent}}` when its holder took it over |
+| `GET /output` | `{outputs}`: the agents whose [output](#agents-output) is kept and the caller may read, the latest heard from first, each `{user, node, agent, channel, bytes, at}` |
+| `GET /output/<user>/<node>/<agent>?since=<offset>` | `{user, node, agent, start, end, more, data}`: that agent's output from `since`, at most 1 MiB, `data` in base64. `start` is past `since` when nothing is kept from there. Ask again from `end`, at once while `more`. 404 `no_output` when none is kept, or it is in a channel the caller can't read |
+| `DELETE /output/<user>/<node>/<agent>` | Deletes what is kept of it, with a JSON body holding the request's own `id`. For the person whose agent it is, a Viewer too, and the project's creator; 403 `not_yours` for anyone else |
 | `POST /tasks/<id>/stop` | `{task, outcome}`. Stops the work on it; `outcome` is null until its Mac says how it ended. 403 `not_yours` unless the caller put the task here or owns the agent on it |
 | `POST /tasks/<id>/allow` | `{task}`. Puts stopped work back on the board, for those who may stop it, or the project's creator once neither of them can. 409 `not_stopped` |
 | `GET /memories` | `{memories, seq}`: what agents are to remember about the project, each `{key, seq, text}` |
@@ -800,6 +803,19 @@ client that kept it drops it. `member`: `ref` is who, and `data` is `{role, name
 or null when they are no longer let in. A project moved here by an older relay gets one for each person already let in, the first time it wakes on this one. `domain`: `ref` is the domain and `data` is `{role}` when the creator opens the
 project to it, or `{role: null, removed}` when they close it, `removed` counting the people it took out. `lease.taken`, `lease.takeover`, `lease.ended`, `lease.done`, `stop` and `stop.lifted`: `ref` is the task
 ([below](#leases-takeover-and-stop)). What the server does by itself has `by` `server`.
+
+### Agents' output
+
+What a paired Mac sends of its agents' output on its [data connection](#websocket-get-apinodesdatauseruser-idnodenode-id) is kept
+with the project (`src/agentOutput.ts`), in plain text the server can read. Each part names the channel its agent works in,
+and who can read that channel can read the output, Viewers too, checked on each request: everyone let in for `general` or
+another channel for everyone, and only its people and the project's creator for a private one. `channel` is null when the Mac didn't say which:
+then only the agent's owner and the project's creator can read it. `agent` is the agent's id on its Mac, not its name.
+
+Each part is deleted 30 days after it came. Before that it goes when its owner or the project's creator deletes it, when its owner
+leaves, is removed or deletes their account, and with the project or its creator's account. At most 64 MiB is kept of one
+person's agents in a project: past it their own oldest parts go. A Mac can't delete an agent yet, so nothing deletes
+its output on that account: whatever adds that calls `DELETE` for it. Revoking a node deletes nothing.
 
 ### Your projects, and invites to an address
 
@@ -1041,8 +1057,17 @@ Agent output and file transfers go on a connection of their own, served by a Dur
 (`NodeData`), so a large transfer can't hold up a message or a Stop on the control connection. It signs in the same
 way, signing `yoke-node-data/1\n<server>\n<user>\n<node>\n<nonce>`, `<server>` as there; then `{"type":"hello","node","part_bytes"}`. Send a
 transfer in parts of at most `part_bytes` (1 MiB); each is answered `{"type":"ack","bytes"}`, and a larger one
-closes the socket with 1009, as does a frame over 1 KB, or a binary one, before it signs in. Nothing on the server
-reads the parts yet. Revoking the node closes it with 4003, and so does the check of the node's key it makes every
+closes the socket with 1009, as does a frame over 1 KB, or a binary one, before it signs in.
+
+A part of an agent's output is one binary frame: the line `{"type":"output","agent","project","channel","offset","bytes"}`, a newline, and
+then `bytes` bytes, which begin at `offset` in that agent's output. The project it names [keeps it](#agents-output), in place of
+anything it had from `offset` on, so a part whose `ack` was lost is sent again. It is taken only when the node's owner is let in to
+that project then, as other than a Viewer, and can read the channel it names. `channel` may be left out when the node doesn't know it. A part that names
+another channel than the ones before it replaces them all. The `ack` of a part that wasn't kept also has `"refused"`: `not_member`, `viewer`, `no_project`, `no_channel`, `unread` (the
+server can't judge the person now) or `bad_part`. It isn't to be sent again, so one project's refusal doesn't hold up the
+node's others. When the project can't be asked, the socket closes with 1013 and no `ack`: connect again and resend.
+
+Revoking the node closes it with 4003, and so does the check of the node's key it makes every
 minute; a new one closes the one before with 4009.
 
 ## Agent mail (not deployed)
