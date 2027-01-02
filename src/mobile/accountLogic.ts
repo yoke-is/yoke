@@ -35,7 +35,13 @@ export function accountView(account: Account | null, pending: Pending): AccountV
     case "not_configured":
       return { lines: ["Sign-in isn't set up in this build of Yoke."], action: null };
     case "signed_out":
-      return { lines: ["Log in with the same Yoke account as your Mac."], action: signIn };
+      return {
+        lines: [
+          "Log in with the same Yoke account as your Mac, so this phone can connect to it.",
+          "Your Mac shows that account's email address in its Settings, under Your phone.",
+        ],
+        action: signIn,
+      };
     case "signed_in": {
       const { name, email } = account.person;
       const lines = [`Signed in as ${name || email || "you"}`];

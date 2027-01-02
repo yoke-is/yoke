@@ -199,6 +199,34 @@ pub fn login(store: &Store, id: &AccountId) -> Result<Login, NoLogin> {
     login_of(store, &acc, ready)
 }
 
+/// The login of saved account `id` for an agent on `runtime`: [`login`], or a Codex account's own
+/// folder. An account of another vendor is no account for it.
+pub fn agent_login(
+    store: &Store,
+    id: &AccountId,
+    runtime: &str,
+) -> Result<adapters::Login, NoLogin> {
+    let acc = accounts::find(store, id.as_str()).map_err(|_| NoLogin::Unknown)?;
+    if acc.provider != runtime {
+        return Err(NoLogin::Unknown);
+    }
+    if runtime != "codex" {
+        return login(store, id).map(|l| l.as_wanted());
+    }
+    if acc.dir.is_empty() || !accounts::signed_in(&acc) {
+        return Err(NoLogin::SignedOut);
+    }
+    let chooses = |k: &String| k.starts_with("OPENAI_") || k.starts_with("CODEX_");
+    Ok(adapters::Login {
+        command: Vec::new(),
+        set: [("CODEX_HOME".to_string(), acc.dir)].into(),
+        clear: std::env::vars_os()
+            .filter_map(|(k, _)| k.into_string().ok())
+            .filter(chooses)
+            .collect(),
+    })
+}
+
 fn login_of(store: &Store, acc: &Account, ready: bool) -> Result<Login, NoLogin> {
     if acc.provider != "claude" {
         return Err(NoLogin::Vendor);

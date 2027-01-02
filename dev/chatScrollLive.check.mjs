@@ -117,15 +117,23 @@ function report(engine, name, frames, errors) {
   assert.deepEqual(errors, []);
 }
 
-/** The person sends a message, then scrolls up over the 6 s the agent takes to answer it. */
+/** Further up, the person sends a tall message while another is on its way: the chat goes to the end
+ *  and follows it. Then they scroll up over the 6 s the agent takes to answer. */
 async function answered(engine) {
   const { browser, page, errors } = await open(engine, 'update=none', []);
   try {
+    // Small enough that the empty message box's hint wraps, so the box changes size twice as it empties.
+    await page.setViewportSize({ width: 640, height: 600 });
     await watchFrames(page);
-    await page.locator('.composer-wrap .vc-text').fill('What changed today?');
+    await page.evaluate(() => { const t = window.__TAURI_INTERNALS__, was = t.invoke; t.invoke = async (cmd, ...a) => { if (cmd === 'chat_send') await new Promise((r) => setTimeout(r, 700)); return was(cmd, ...a); }; });
+    await page.locator('.composer-wrap .vc-text').fill('First');
+    await page.keyboard.press('Enter');
+    await page.locator('.composer-wrap .vc-text').fill(`What changed today?${'\n\nAnd before?'.repeat(12)}`);
+    await page.evaluate(() => { document.querySelector('.thread').scrollTop -= 2000; });
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => [...document.querySelectorAll('.thread [data-msg]')].some((m) => m.textContent.includes('What changed today?')));
     await page.waitForTimeout(300);
+    await page.waitForFunction(() => { const t = document.querySelector('.thread'); return t.scrollHeight - t.clientHeight - t.scrollTop <= 1; }, null, { timeout: 2000 }).catch(() => assert.fail(`${engine.name()}: Send goes to the end`));
     report(engine, 'an agent answering', await scrollUp(page, 60), errors);
   } finally {
     await browser.close();
@@ -139,7 +147,7 @@ async function readAloud(engine) {
   const { browser, page, errors } = await open(engine, 'silent&voice', ['wait1'], new Promise((r) => { readTasks = r; }));
   try {
     await page.locator('[data-mode="speak"]').click();
-    await page.locator('.vc-mute').waitFor();
+    await page.locator('[data-mode="speak"][aria-pressed="true"]').waitFor();
     await page.evaluate(() => { const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight; });
     await watchFrames(page);
     const spoken = () => page.evaluate(() => window.__tts.filter((x) => x[0] === 'tts_speak').length);

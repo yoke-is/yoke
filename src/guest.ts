@@ -28,7 +28,7 @@ import { forgetProjectDrafts } from "./settingsDrafts";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
 import { spelled } from "./spelledName";
-import { accountFailure, personEdited, recordedName, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
+import { accountFailure, canLogIn, personEdited, recordedName, shownName, signedIn, signInAgain, signedInPerson, startLogIn, startSignIn, type Person } from "./signin";
 import { typingNow } from "./typing";
 import { needsName, seenByOthers } from "./joinNameLogic";
 import { ALREADY_IN, askJoinName, askingName } from "./components/joinName";
@@ -41,6 +41,7 @@ import { invitationWords, uncountedWords, type Invitation } from "./serverProjec
 import { parseInviteLink } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
 import { confirmDialog } from "./components/confirmDialog";
+import { firstRun } from "./components/firstRun";
 import { followDms } from "./components/dmPanel";
 import { waitingRoom } from "./components/waitingRoom";
 import { TOAST_MS } from "./components/toast";
@@ -98,12 +99,13 @@ let fields: { link: HTMLTextAreaElement } | null = null;
 
 function linkField(): HTMLTextAreaElement {
   fields ??= {
-    link: h("textarea", { name: "link", rows: "3", placeholder: "https://…/join/…#…" }),
+    link: h("textarea", { id: "invite-link", name: "link", rows: "3", placeholder: "https://…/join/…#…" }),
   };
   return fields.link;
 }
 
-/** An invite link Yoke was opened with goes in the Join form. Joining stays the person's click. */
+/** An invite link Yoke was opened with goes in the Join form, where joining stays the person's click.
+ *  In the web app that is one from a sign-in they left, that failed, or that they began without Join. */
 export async function takeJoinLink() {
   const link = await call<string | null>("take_join_link").catch(() => null);
   if (!link) return;
@@ -159,7 +161,7 @@ const nameOf = (room: string) => state.projects.find((p) => p.id === room)?.name
 /** Pick up the invite Yoke was opened with, and any that arrives while it runs. */
 export async function watchJoinLinks() {
   // Listening first, so a link that lands between the two isn't missed.
-  if (browserGuest) await listen<{ room: string }>("guest-forgotten", ({ payload }) => forgetBrowserRoom(payload.room));
+  if (browserGuest) await listen<{ room: string; why?: string | null }>("guest-forgotten", ({ payload }) => forgetBrowserRoom(payload.room, payload.why));
   await listen("join-link", () => void takeJoinLink());
   await takeJoinLink();
 }
@@ -279,7 +281,10 @@ export function showLater(id: string) {
 
 export const laterView = (p: Project) => h("main", { class: "empty web-later" },
   h("p", {}, `This project is still on ${p.kitchen.host}. It opens fully here once it moves to Yoke's server.`),
-  h("p", { class: "note" }, "Until then, use it in Yoke for Mac."));
+  h("p", { class: "note" }, "Until then, use it in Yoke for Mac."),
+  // Its key stays in the browser that joined it, and an app on an iPhone's home screen keeps its own.
+  h("p", { class: "note" }, "Joined it with an invite link in another browser? That link opens it here too. If it was for one use, ask for a new one."),
+  button("Open with an invite link", () => { webStep = "join"; setMode({ kind: "add" }); }, "btn"));
 
 let browserOpen = 0;
 let openingRoom: string | null = null;
@@ -355,20 +360,21 @@ async function saveName(name: string): Promise<string | null> {
   }
 }
 
-async function joinRoom(invite: string, joined: (room: string) => void, failed: (error: UiError) => void) {
+/** `unnamed` runs when the person closes the question for their name, so they haven't joined. */
+async function joinRoom(invite: string, joined: (room: string) => void, failed: (error: UiError) => void, unnamed?: () => void) {
   if (busy) return;
   // The host learns who joined from the account's name, so one without a name adds it first.
   if (needsName(signedInPerson())) {
     busy = true;
     const named = await askJoinName(saveName).finally(() => (busy = false));
-    if (!named) return;
+    if (!named) return unnamed?.();
   }
   busy = true;
   joinError = null;
   render();
   try {
     const room = await redeemNamed(invite);
-    if (!room) return;
+    if (!room) return unnamed?.();
     becomeGuest(room);
     if (browserGuest) {
       // An earlier project open can finish late. This successful join owns the selection.
@@ -395,11 +401,20 @@ async function joinRoom(invite: string, joined: (room: string) => void, failed: 
   }
 }
 
-/** The sign-in callback hands this tab the invitation it was opening. Keep it through a retry. */
+/** Join with the invite this tab was opened with, or was opening when it went to sign in. One that
+ *  fails goes in the Join form with its reason, or over an open project stays here for a retry. */
 export function resumeBrowserJoin(root: HTMLElement, invite: string, joined: () => void) {
   const status = h("p", { role: "status" }, "Opening your project…");
   const fallback = button("Open Yoke", () => void open(), "btn primary");
   const notice = h("aside", { class: "web-join-return" }, status, fallback);
+  const stopped = (why: string) => {
+    if (state.role !== "fresh") return void (status.textContent = why);
+    notice.remove();
+    linkField().value = invite;
+    joinError = why;
+    webStep = "join";
+    render();
+  };
   async function open() {
     if (busy || fallback.disabled) return;
     fallback.disabled = true;
@@ -407,22 +422,35 @@ export function resumeBrowserJoin(root: HTMLElement, invite: string, joined: () 
     await joinRoom(invite, () => {
       notice.remove();
       joined();
-    }, (error) => {
-      status.textContent = error.message;
-    });
+    }, (error) => stopped(error.message), () => stopped("Add your name to join this project."));
     fallback.disabled = false;
   }
   root.before(notice);
   void open();
 }
 
-/** Join someone's room with their link; `joined` runs once the window is in it. */
-function joinForm(joined: (room: string) => void): HTMLElement {
+/** Join someone's room with their link; `joined` runs once the window is in it. `first`: on the
+ *  first screen, where it is one line under the main button. */
+function joinForm(joined: (room: string) => void, first = false): HTMLElement {
   const link = linkField();
+  link.placeholder = first ? "Paste your invite link" : "https://…/join/…#…";
   const join = focusKeyed(h("button", { type: "submit", class: "btn primary" }, busy ? "Joining…" : "Join"), "join-project");
   // Not disabled, which would drop its focus to the page; the submit handler ignores a press meanwhile.
   if (busy) join.setAttribute("aria-disabled", "true");
-  const form = h(
+  const waiting = state.relayUp ? null : h("p", { class: "note", role: "status" }, "Yoke hasn't reached its server yet. It keeps checking, and you can try Join now.");
+  const failed = joinError ? h("p", { class: "error", id: "invite-link-error" }, joinError) : null;
+  // Read out with the field when it gets focus.
+  if (failed) link.setAttribute("aria-describedby", failed.id);
+  else link.removeAttribute("aria-describedby");
+  const form = first ? h(
+    "form",
+    { class: "first-run-join" },
+    h("label", { for: link.id }, "Have an invite link?"),
+    h("div", { class: "row" }, link, join),
+    failed,
+    h("p", { class: "note" }, "Your messages go to that project's agents, which run on their Mac; nothing runs on yours."),
+    waiting,
+  ) : h(
     "form",
     { class: "add-form" },
     h("h2", {}, "Join with a link"),
@@ -430,10 +458,16 @@ function joinForm(joined: (room: string) => void): HTMLElement {
       ? "Someone invited you to their project. It shows next to your own. What you write there goes to their agents, which run on their Mac."
       : "Someone invited you to their project. Your messages go to their agents, which run on their Mac; nothing runs on yours."),
     h("label", {}, "Invite link", link),
-    state.relayUp ? null : h("p", { class: "note", role: "status" }, "Yoke hasn't reached its server yet. It keeps checking, and you can try Join now."),
-    joinError ? h("p", { class: "error" }, joinError) : null,
+    waiting,
+    failed,
     h("div", { class: "actions" }, join),
   );
+  // One line to look at, so Return joins, as in any one-line field.
+  if (first) form.addEventListener("keydown", (ev) => {
+    if (ev.target !== link || ev.key !== "Enter" || ev.isComposing) return;
+    ev.preventDefault();
+    form.requestSubmit(join);
+  });
   // The host sees the name from the guest's Clerk account; the guest types one only when it has none.
   // `retried`: this is the attempt after signing in again, so a second refusal shows its error.
   const submit = (invite: string, retried = false): Promise<void> => joinRoom(invite, joined, (error) => {
@@ -444,13 +478,30 @@ function joinForm(joined: (room: string) => void): HTMLElement {
     if (busy) return;
     // The invite on screen at the click: one that opens Yoke during sign-in waits for its own click.
     const invite = link.value;
+    if (!invite.trim()) {
+      joinError = "Paste the invite link you were sent.";
+      render();
+      link.focus();
+      link.form?.querySelector(".error")?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    joinError = null;
     if (browserGuest) {
-      try { await call("web_prepare_invite", { link: invite }); joinError = null; }
+      try { await call("web_prepare_invite", { link: invite }); }
       catch (error) { joinError = (error as UiError).message; render(); return; }
     }
     signedIn("join this project", () => void submit(invite));
   });
   return form;
+}
+
+/** On the first screen: Log in for someone who already has an account, or who is signed in. */
+function firstLogIn(): HTMLElement | null {
+  const person = signedInPerson();
+  if (person) return h("p", { class: "first-run-account" }, `You're signed in as ${shownName(person)}.`);
+  if (!canLogIn()) return null;
+  return h("p", { class: "first-run-account" }, "Have an account? ",
+    focusKeyed(button("Log in", startLogIn, "link"), "first-log-in", "setup-make"));
 }
 
 /** First launch: host projects on this Mac, or join someone's room. */
@@ -476,8 +527,17 @@ export function welcome(start: () => void): HTMLElement {
       person ? null : button("Forget this browser's projects", () => void call("web_forget"), "link"),
     );
   }
-  return h("main", { class: "form-view welcome" }, img(logoUrl, "lockup", "Yoke"),
-    hostSetup(start), state.relayUp || invited ? joinForm(start) : null);
+  const joins = state.relayUp || invited;
+  return firstRun("welcome", [
+    img(logoUrl, "lockup", "Yoke"),
+    h("h1", {}, "Good to have you here."),
+    h("p", { class: "first-run-say" }, `${joins ? "Make a project and invite people to it, or join one you were invited to" : "Make a project on this Mac"}. You don't need agents to make one.`),
+    hostError ? h("p", { class: "error" }, hostError) : null,
+    h("div", { class: "actions" }, hostButton(start, false, "btn first-run-main"),
+      // Sign-in goes through Yoke's server, as joining does.
+      joins ? firstLogIn() : null),
+    joins ? joinForm(start, true) : null,
+  ], "How people and agents swarm together", ["handbook", "docs"]);
 }
 
 /** Where the web app's start page is: its two choices, then each step down from them. The words are
@@ -629,13 +689,14 @@ async function makeProject(name: string, start: () => void) {
 /** A guest's Add project screen on a Mac that hosts no projects yet: join another project, or set up
  *  this Mac for its own. An invite that opened the screen comes first. */
 export function guestAddProject(start: () => void): HTMLElement[] {
-  const own = hostSetup(start, true);
+  const own = hostSetup(start);
   if (!state.relayUp && !invited) return [own];
   const join = joinForm((room) => void showJoined(room));
   return invited ? [join, own] : [own, join];
 }
 
-function hostSetup(start: () => void, joined = false): HTMLElement {
+/** Start a project: makes this Mac one that has its own, and opens setup. */
+function hostButton(start: () => void, joined: boolean, cls: string): HTMLButtonElement {
   const host = async () => {
     if (hosting) return;
     hosting = true;
@@ -661,11 +722,18 @@ function hostSetup(start: () => void, joined = false): HTMLElement {
     void startSetup();
     start();
   };
+  const b = focusKeyed(button(hosting ? "Starting…" : "Start a project", () => void host(), cls), "setup-make", "setup-next");
+  b.disabled = hosting;
+  return b;
+}
+
+/** Setting up a Mac that joined a project to run its own as well. */
+function hostSetup(start: () => void): HTMLElement {
   return h("div", { class: "add-form" },
     h("h2", {}, "Start your own project"),
-    h("p", { class: "note" }, `Make a project on this Mac${state.relayUp ? " and invite people to it" : ""}. You don't need agents to make one.${joined ? " The project you joined stays in Projects." : ""}`),
+    h("p", { class: "note" }, `Make a project on this Mac${state.relayUp ? " and invite people to it" : ""}. You don't need agents to make one. The project you joined stays in Projects.`),
     hostError ? h("p", { class: "error" }, hostError) : null,
-    h("div", { class: "actions" }, Object.assign(button(hosting ? "Starting…" : "Start a project", () => void host(), "btn"), { disabled: hosting })));
+    h("div", { class: "actions" }, hostButton(start, true, "btn")));
 }
 
 /** A hosting Mac's Add project screen: its own form, and the one to join someone else's project,
@@ -775,10 +843,26 @@ async function rereadRooms() {
   await Promise.all(came.map((v) => refreshGuest(v.room)));
 }
 
-async function refreshGuest(room: string) {
+async function refreshGuest(room: string): Promise<GuestView | undefined> {
   if (leavePending === room) return;
   const v = await call<GuestView | null>("guest_view", { id: room }).catch(() => undefined);
-  if (v === undefined || leavePending === room || (browserGuest && state.selected !== room)) return;
+  if (v === undefined || leavePending === room) return;
+  const was = joinedIn(room);
+  if (browserGuest && was && v?.room === room) {
+    if (!v.member) {
+      // Still joining: the window says how that goes, whatever project is on screen.
+      keepView(v);
+      return void render();
+    }
+    if (!was.member) {
+      // A join cut short has just finished: the list had no such project until now.
+      becomeGuest(v);
+      await loadProjects();
+      // More may have come while the list was read.
+      return refreshGuest(room);
+    }
+  }
+  if (browserGuest && state.selected !== room) return;
   if (!browserGuest && (v?.room !== room || !joinedIn(room))) return void rereadRooms();
   if (v?.room !== room || !joinedIn(room)) return;
   keepView(v);
@@ -1082,13 +1166,20 @@ function forgetGuestRoom(room: string) {
   state.projects = state.projects.filter(p => p.id !== room);
 }
 
-/** Another tab already removed the saved room. Forget this tab's view of that room. */
-function forgetBrowserRoom(room: string) {
+/** The saved room is gone: another tab removed it, or the join it was finishing by itself was
+ *  refused, and `why` then shows in the Join form. Forget this tab's view of it. */
+function forgetBrowserRoom(room: string, why?: string | null) {
   if (openingRoom === room) {
     ++browserOpen;
     openingRoom = null;
   }
   const active = !!joinedIn(room);
+  if (why && (active || !state.joined.length)) {
+    joinError = why;
+    webStep = "join";
+    // Add project closes here, but not to start over: the Join form is next.
+    inAdd = false;
+  }
   void import("./components/libraryView").then((m) => m.forgetLibrary(room));
   forgetCardDrafts(room);
   forgetGuestRoom(room);

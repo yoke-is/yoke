@@ -21,3 +21,4 @@
 .settings .project-links li { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .settings .project-links li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .settings .project-links .help { margin: 0; }
+.settings .links-again { margin-bottom: 8px; }

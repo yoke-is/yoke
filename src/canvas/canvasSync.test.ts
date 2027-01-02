@@ -195,6 +195,19 @@ describe("live canvas", () => {
     expect(() => host.applyKeeping(sneaky, "remote")).toThrow(/refused/);
   });
 
+  it("keeps the newer of two edits to one element made apart, whichever Yjs would, for every role", () => {
+    for (const take of ["apply", "applyKeeping"] as const)
+      for (const [mine, theirs] of [[1, 2], [2, 1]])
+        for (const [held, came] of [[1, 5], [5, 1]]) {
+          const host = new Shared(), guest = new Shared();
+          [host.doc.clientID, guest.doc.clientID] = [mine, theirs];
+          host.edit([el("box", held, { x: held })], {});
+          guest.edit([el("box", came, { x: came })], {});
+          host[take](Y.encodeStateAsUpdate(guest.doc), "remote");
+          expect([take, mine, held, host.elements.get("box")]).toMatchObject([take, mine, held, { version: 5, x: 5 }]);
+        }
+  });
+
   it("puts back an image's data a Collaborator deletes", () => {
     const host = new Shared();
     host.edit([el("img", 1)], { f1: { id: "f1", dataURL: "data:image/png;base64,AA", mimeType: "image/png" } } as never);
@@ -204,6 +217,17 @@ describe("live canvas", () => {
     guest.getMap("files").delete("f1");
     host.applyKeeping(Y.encodeStateAsUpdate(guest, sv), "remote");
     expect(host.files.get("f1")).toMatchObject({ id: "f1" });
+  });
+
+  it("an answer names no request whose id is too long to fit in its own, so the room still takes it", async () => {
+    const r = room();
+    const sent: Part[] = [];
+    r.onHostSend((parts) => sent.push(...parts));
+    const ask = (id: string): Incoming => ({ doc: "yoke-1", op: "sync1", id, part: 0, parts: 1, data: "AA==", from: "m1" });
+    await r.host.receive([ask("a".repeat(16)), ask("b".repeat(40))]);
+    const ids = sent.filter((p) => p.op === "sync2").map((p) => p.id);
+    expect(ids[0]).toMatch(/^re-aaaaaaaaaaaaaaaa-[a-zA-Z0-9]{8}-1-1$/);
+    expect(ids[1]).toMatch(/^[a-zA-Z0-9]{16}$/);
   });
 
   it("brings a late joiner up to date through sync1 and sync2", async () => {
@@ -264,6 +288,45 @@ describe("live canvas", () => {
     g.setHostOnline(true);
     await settle();
     expect((await r.host.open("yoke-1")).elements.get("offline")).toMatchObject({ version: 1 });
+  });
+
+  it("writes only the last of a batch's steps, and sends it within the batch", async () => {
+    const r = room();
+    const [g, h] = [await r.join("m1").open("yoke-1"), await r.host.open("yoke-1")];
+    await settle();
+    const shape = el("a", 1);
+    for (let n = 2; n <= 16; n++) g.edit([Object.assign(shape, { x: n, version: n })], {});
+    await vi.advanceTimersByTimeAsync(BATCH_MS);
+    expect(h.elements.get("a")).toMatchObject({ x: 16, version: 16 });
+    expect(Y.getState(g.doc.store, g.doc.clientID)).toBe(1);
+  });
+
+  it("drops a step that waits when someone else's newer change or delete comes first", async () => {
+    const r = room();
+    const [g, h] = [await r.join("m1").open("yoke-1"), await r.host.open("yoke-1")];
+    await settle();
+    h.edit([el("a", 5, { x: 9 }), el("b", 5, { isDeleted: true })], {});
+    await vi.advanceTimersByTimeAsync(BATCH_MS - 50);
+    g.edit([el("a", 3), el("b", 3)], {});
+    await settle();
+    for (const c of [g, h]) {
+      expect(c.elements.get("a")).toMatchObject({ x: 9, version: 5 });
+      expect(c.elements.get("b")).toMatchObject({ isDeleted: true, version: 5 });
+    }
+  });
+
+  it("keeps what waits when the canvas is read or its tab closes, which has saved it", async () => {
+    const r = room();
+    const [g, h] = [await r.join("m1").open("yoke-1"), await r.host.open("yoke-1")];
+    r.host.show("yoke-1", true);
+    await settle();
+    h.edit([el("a", 1)], {});
+    expect(h.scene().elements).toHaveLength(1);
+    h.edit([el("b", 1)], {});
+    r.host.show("yoke-1", false);
+    await settle();
+    expect(g.elements.has("b")).toBe(true);
+    expect(r.saves).toEqual([]);
   });
 
   it("a canvas opened while the host is away fills in once the host is back", async () => {
@@ -348,6 +411,22 @@ describe("live canvas", () => {
     expect(c.elements.get("z")).toMatchObject({ index: "a0", groupIds: [] });
   });
 
+  it("sends what the editor changes in place, as it does a drag, from either side", async () => {
+    const r = room();
+    const [guest, host] = [await r.join("m1").open("yoke-1"), await r.host.open("yoke-1")];
+    await settle();
+    for (const [id, from, to] of [["g", guest, host], ["h", host, guest]] as const) {
+      const shape = el(id, 1);
+      from.edit([shape], {});
+      await settle();
+      expect(to.elements.get(id)).toMatchObject({ x: 0, version: 1 });
+      Object.assign(shape, { x: 50, version: 2 });
+      from.edit([shape], {});
+      await settle();
+      expect(to.elements.get(id)).toMatchObject({ x: 50, version: 2 });
+    }
+  });
+
   it("sends a late joiner a canvas over 1 MB in pieces, each under the cap", async () => {
     const r = room();
     const sizes: number[] = [];
@@ -405,6 +484,43 @@ describe("live canvas", () => {
     await settle();
     expect(r.problems).toEqual([TOO_BIG]);
     expect((await r.host.open("yoke-1")).files.has("big")).toBe(false);
+  });
+
+  it("keeps an image that an Owner's copy holds only as deleted", () => {
+    const image = { f: { id: "f", dataURL: "data:f" } };
+    for (let i = 0; i < 12; i++) {
+      const [host, owner] = [new Shared(), new Shared()];
+      host.edit([], image);
+      owner.edit([], image);
+      // As an update leaves it whose newer entry waits for an edit that never came.
+      owner.doc.transact(() => owner.files.delete("f"));
+      host.apply(owner.answer(Y.encodeStateVector(host.doc)), "remote");
+      expect(host.files.get("f")).toEqual(image.f);
+    }
+  });
+
+  it.each(["apply", "applyKeeping"] as const)("keeps a shape marked deleted that a peer's copy holds only an older entry of, gone: %s", (take) => {
+    for (let i = 0; i < 12; i++) {
+      const [host, peer] = [new Shared(), new Shared()];
+      host.edit([el("x", 3, { isDeleted: true })], {});
+      peer.edit([el("x", 1)], {});
+      peer.doc.transact(() => peer.elements.delete("x"));
+      host[take](peer.answer(Y.encodeStateVector(host.doc)), "remote");
+      expect(host.elements.get("x")).toMatchObject({ version: 3, isDeleted: true });
+    }
+  });
+
+  it("keeps the newer of an Owner's and the host's edits to one element, as the room takes it", async () => {
+    // Yjs picks by random client ids: over twelve goes, the older one would win at least once.
+    for (let i = 0; i < 12; i++) {
+      const r = room();
+      const g = r.join("m1", true, "owner");
+      const [mine, theirs] = [await r.host.open("yoke-1"), await g.open("yoke-1")];
+      mine.edit([el("box", 5, { x: 5 })], {});
+      theirs.edit([el("box", 1, { x: 1 })], {});
+      await settle();
+      expect(mine.elements.get("box")).toMatchObject({ version: 5, x: 5 });
+    }
   });
 });
 
@@ -679,7 +795,7 @@ describe("flushing a canvas now", () => {
     await flushed;
     g.setHostOnline(false);
     c.edit([el("b", 1)], {});
-    await expect(g.flushNow("b-1/c1")).rejects.toThrow("the owner is away");
+    await expect(g.flushNow("b-1/c1")).rejects.toThrow("Yoke can't reach the owner");
   });
 
   it("waits for a batch the timer already sent, and a failed one doesn't fail the next flush", async () => {

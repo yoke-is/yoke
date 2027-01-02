@@ -105,13 +105,19 @@ pub const PULL_LINE: &str = "sh \"$HOME/.yoke/keep-busy/pull-next.sh\"";
 /// What each script starts with: the worker's tools first on PATH (folders a Mac without them
 /// simply lacks) and Homebrew's last, for a swarm started with a short PATH; `kitchen` as
 /// the one named in `DIR/kitchen` when `install` wrote one and it is still there (the kitchen the
-/// app runs on that Mac);
+/// app runs on that Mac), or the build that serves this swarm where that one is Yoke's own
+/// (`kitchen_builds`);
 /// and `kc`, the swarm CLI for the swarm id given as argument `$at`, or the folder's own.
 fn prelude(at: u8) -> String {
     format!(
-        "export PATH=\"$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin\"\n\
+        "{build}export PATH=\"$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin\"\n\
 yk=$(cat \"{DIR}/kitchen\" 2>/dev/null); {{ [ ! -f \"$yk\" ] || [ ! -x \"$yk\" ]; }} || kitchen() {{ \"$yk\" \"$@\"; }}\n\
-id=${{{at}:-}}\nkc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$@\"; else kitchen \"$@\"; fi; }}\n"
+id=${{{at}:-}}\n\
+case \"$yk\" in */.yoke/kitchen/*|*/.local/share/yoke-worker/*) here=$id; \
+[ -n \"$here\" ] || here=$(kitchen ls | jq -r --arg d \"$(pwd -P)\" '[.kitchens[] | select(.cwd == $d and .running) | .id] | if length == 1 then .[0] else empty end'); \
+[ -z \"$here\" ] || yk=$(yoke_build \"$here\" \"$yk\") ;; esac\n\
+kc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$@\"; else kitchen \"$@\"; fi; }}\n",
+        build = crate::kitchen_builds::SHELL,
     )
 }
 
@@ -122,10 +128,12 @@ pub(crate) fn write_due(current: bool, last: Option<(bool, Duration)>) -> bool {
     !current && !last.is_some_and(|(worked, ago)| !worked && ago < AGENT_RETRY)
 }
 
-/// The script that writes the progress picture script, `pull-next.sh`, the two checks and `keep.sh` to `DIR`, each through a
-/// temporary file, so a schedule running meanwhile reads the old file or the new one whole.
-/// `pull-next.sh` goes first, since the idle check names it, and has no prelude: it runs in the
-/// agent's own environment, with the `kitchen` on that agent's PATH. `keep.sh FOLDER LEAD
+/// The script that writes the progress picture script, `budget.sh`, `pull-next.sh`, the two checks
+/// and `keep.sh` to `DIR`, each through a temporary file, so a schedule running meanwhile reads the
+/// old file or the new one whole. The picture script and `budget.sh` (`crate::task_budget`) go
+/// before `pull-next.sh`, whose tickets name them, and that one before the idle check, which names
+/// it. `budget.sh` and `pull-next.sh` have no prelude: they run in the agent's own environment,
+/// with the `kitchen` on that agent's PATH. `keep.sh FOLDER LEAD
 /// [SWARM ID]` then keeps both schedules, each running `sh` on its file: the run stays a short
 /// line a re-run compares exactly, and a newer check reaches a schedule with the file. With
 /// `YOKE_KITCHEN` set, its path goes to `DIR/kitchen`, which every script calls `kitchen` through.
@@ -141,6 +149,7 @@ idle=\"sh \\\"{DIR}/idle-check.sh\\\"${{id:+ $id}}\"; drain=\"sh \\\"{DIR}/backl
     // First, since the next-task script's tickets name it.
     out.push_str(&crate::progress_pictures::install());
     for (file, body) in [
+        ("budget.sh", crate::task_budget::script()),
         ("pull-next.sh", format!("{}\n", pull_next())),
         (
             "idle-check.sh",
@@ -342,6 +351,9 @@ kitchen() {{ if [ \"$1\" = status ]; then printf '%s' '{status}'; else printf '<
             out,
             [
                 vec!["ticket", "nova", "x-1: First (claimed from the work order)"],
+                vec!["This task has a budget of tries and money. Before each try, the first one too, run:"],
+                vec!["sh \"$HOME/.yoke/keep-busy/budget.sh\" x-1 \"WHAT THIS TRY DOES\""],
+                vec!["A new try is a new approach after one failed. In a long try, run it with --check about once an hour instead. When it says the budget is out, stop and follow what it prints."],
                 vec![crate::progress_pictures::STEP],
                 vec!["Claimed x-1"]
             ]

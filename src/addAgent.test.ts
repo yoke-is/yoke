@@ -197,6 +197,12 @@ describe("Add agent's account picker", () => {
       { id: "work", text: "Work · 50% used", disabled: null },
     ]);
     expect(preselect(choices, linked, now)).toBe("claude-default");
+    // For an agent on this Mac's node it is the saved account itself, which the agent keeps.
+    const node = (list: PickableAccount[]) => accountChoices(list, "claude", now, undefined, true)[0];
+    expect(node(linked)).toEqual({ id: "personal", text: "Personal (p@x.com) · 30% used", disabled: null });
+    // One on no saved account says whose it is there.
+    const alone = [acc("claude-default", "claude", { label: "This Mac's Claude login", email: "p@x.com" })];
+    expect(node(alone)).toEqual({ id: "claude-default", text: "This Mac's Claude login (p@x.com)", disabled: null });
     // While the saved account reads signed out, Settings shows both cards, and so does the picker.
     const lapsed = linked.map((a) => (a.id === "personal" ? { ...a, sign_in: "out" as const } : a));
     expect(accountChoices(lapsed, "claude", now).map((c) => [c.id, c.text])).toEqual([
@@ -294,12 +300,14 @@ describe("an Owner guest's new agent", () => {
   it("says whether it started or waits for the host's approval", () => {
     expect(guestHireText({ state: "added", name: "eng2" })).toBe("Added eng2 on the owner's Mac. It shows under Agents when it's ready.");
     expect(guestHireText({ state: "waiting", name: "eng2" })).toContain("Nothing starts until they approve it");
+    expect(guestHireText({ state: "starting", name: "eng2" })).toBe("eng2 starts by itself on the owner's Mac. How it went shows here.");
+    expect(heldHireText({ id: "a", name: "eng2", state: "starting" })).toBe("eng2 starts on the owner's Mac when it's its turn.");
   });
 
   it("says how the host answered one they kept for approval", () => {
     expect(heldHireText({ id: "a", name: "eng2", state: "waiting" })).toBe("eng2 waits for the owner's approval.");
-    expect(heldHireText({ id: "a", name: "eng2", state: "room" })).toBe("The owner approved eng2. It waits for room on their Mac and starts by itself.");
-    expect(heldHireText({ id: "a", name: "eng2", state: "added" })).toContain("The owner approved eng2");
+    expect(heldHireText({ id: "a", name: "eng2", state: "room" })).toBe("eng2 waits for room on the owner's Mac and starts by itself.");
+    expect(heldHireText({ id: "a", name: "eng2", state: "added" })).toBe("Added eng2 on the owner's Mac. It shows under Agents when it's ready.");
     expect(heldHireText({ id: "a", name: "eng2", state: "refused", error: "the owner declined it." })).toBe("eng2 wasn't added: the owner declined it.");
   });
 });
