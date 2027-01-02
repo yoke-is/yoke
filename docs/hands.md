@@ -8,7 +8,8 @@ the existing prompt controls, including their fresh-screen and authority checks.
 
 In the Inbox, an item that stands for a task also shows the task's blocker, the proposed fix
 and what the person can do, from its latest Unblock note, and opens the card a Needs you row
-opens. When the note asks for an approval, Approve on the item reads the task again, then posts
+opens. A request for an approval is shown to the end of its comment, blank lines included; other
+instructions stop at the first blank line. When the note asks for an approval, Approve on the item reads the task again, then posts
 "Approved. Go ahead." there and tells the Concierge. It approves nothing if the note changed, was
 answered or the task closed meanwhile. A request that mentions a merge gets Review instead, which
 opens the card. Undo posts "Approval withdrawn. Don't go ahead." and tells the Concierge; what

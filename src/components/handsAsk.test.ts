@@ -90,6 +90,13 @@ it("shows the blocker, the fix and what you can do, and approves them once from 
   expect([status(), named("Approve"), !!named("Undo"), !!named("Mark handled")]).toEqual(["Approved on the task.", undefined, true, true]);
 });
 
+it("shows all of a request with blank lines in it beside Approve", async () => {
+  world.comments["p t-1"] = [said("Unblock: approve the clean-up.\n\nIt deletes the old builds.\n\nIt can't be undone.")];
+  await inbox();
+  expect(parts().at(-1)).toEqual(["What you can do", "approve the clean-up.It deletes the old builds.It can't be undone."]);
+  expect(named("Approve")).toBeTruthy();
+});
+
 it("takes an approval back with Undo, on the task and with the Concierge, and can approve again", async () => {
   const draw = await inbox();
   named("Approve")!.click();

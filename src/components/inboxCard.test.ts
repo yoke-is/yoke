@@ -1218,3 +1218,14 @@ it("draws a question's pictures on its card, but not on one whose conversation d
   expect((await shown()).querySelector(".inbox-card-body img")).toBeNull();
   closeInboxCard();
 });
+
+it("shows all of a task's request with blank lines in it once, beside Approve", async () => {
+  const { openInboxCard, closeInboxCard } = await import("./inboxCard");
+  app.call.mockResolvedValue({ ...detail, comments: [{ author: "vale", text: "Unblock: approve the clean-up.\n\nIt deletes the old builds.\n\nIt can't be undone.", created_at: "2026-12-17T10:00:00Z" }] });
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Clean up" }, discuss: vi.fn() });
+  const el = await shown();
+  await vi.waitFor(() => expect(buttonNamed(el, "Approve")).toBeTruthy());
+  const said = [...el.querySelectorAll(".inbox-card-part p")].map((p) => p.textContent);
+  expect([said[0], said.at(-1)]).toEqual(["approve the clean-up.\n\nIt deletes the old builds.\n\nIt can't be undone.", "approve the clean-up."]);
+  closeInboxCard();
+});
