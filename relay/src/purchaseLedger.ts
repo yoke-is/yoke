@@ -265,7 +265,7 @@ export class PurchaseLedger {
 
   resolution(id: string) {
     if (!matches(id, ULID)) return null;
-    const row = this.sql.exec<{ facts: string; receipt: string }>("SELECT facts, receipt FROM purchase_resolutions WHERE resolution = ?", id).toArray()[0];
-    return row ? { facts: JSON.parse(row.facts) as PurchaseResolution, receipt: JSON.parse(row.receipt) as ResolutionReceipt } : null;
+    const row = this.sql.exec<{ order_id: string; facts: string; receipt: string }>("SELECT order_id, facts, receipt FROM purchase_resolutions WHERE resolution = ?", id).toArray()[0];
+    return row ? { order: row.order_id, facts: JSON.parse(row.facts) as PurchaseResolution, receipt: JSON.parse(row.receipt) as ResolutionReceipt } : null;
   }
 }

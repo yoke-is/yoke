@@ -131,7 +131,7 @@ A changed balance or order revision returns `stale_resolution`, requiring a new
 preview. Exact retry returns the immutable receipt, independent of later balance;
 changed reuse conflicts. Resolution stores its plan, operator and receipt in the
 same transaction as the journal adjustment and hold clear. `purchaseResolution(id)`
-returns `{facts,receipt}`, or null when absent. Clearing one hold leaves all others.
+returns `{order,facts,receipt}`, or null when absent. `order` is the stored order ID, so operator receipt replays can be checked against the selected order. Clearing one hold leaves all others.
 For an automatic full refund, the preview explicitly names any credited units left
 unreversed after this adjustment; the operator must acknowledge that exact number.
 Resolving it also finalizes the refund receipt so retries cannot debit later funds.

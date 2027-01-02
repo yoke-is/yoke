@@ -288,3 +288,26 @@ it("an unbound order older than 23 hours never creates a second Session", async 
   expect((await call("/api/credits/checkout", "POST", { pack: "credits_1000", attempt })).status).toBe(503);
   expect(requests.filter(r => r.method === "POST")).toHaveLength(count);
 });
+
+it("operator apply binds both a new adjustment and its replay to the selected order", async () => {
+  const { order } = await create(); await event();
+  await event("charge.refunded", { id: "ch_testpayment", object: "charge", payment_intent: pi.id, amount_refunded: 200, currency: "usd", livemode: false });
+  const facts = (await account.purchaseOrder(order))!, hold = facts.holds[0].hold;
+  const input = { buyer, order, operator: "operator_test", acknowledge_event_window: true as const };
+  const operator = new StripeTestOperator({} as ExecutionContext, { ...settings, STRIPE_TEST_OPERATORS: "operator_test" });
+  const preview = await operator.preview({ ...input, hold, delta_units: -200_000_000 });
+  if (!preview.preview.ok) throw new Error("preview refused");
+  const plan = { ...preview.preview.plan, resolution: await billingId("cross-order", order), operator: input.operator };
+  const originalSession = structuredClone(session), originalPi = structuredClone(pi), other = await billingId("other-bound", order);
+  expect(await account.createPurchaseOrder({ order: other, buyer, issuer: facts.issuer, merchant, mode: "test", catalog: facts.catalog, pack: facts.pack, price: facts.price, tax_behavior: "unspecified", amount_minor: 1000, currency: "usd", credit_units: facts.credit_units })).toMatchObject({ ok: true });
+  session = { ...session, id: "cs_test_other", metadata: { ...session.metadata, yoke_order: other }, payment_intent: "pi_other" };
+  pi = { ...pi, id: "pi_other", metadata: session.metadata };
+  expect(await account.recordPurchaseSession({ order: other, session: session.id, payment_intent: pi.id })).toMatchObject({ ok: true });
+  await expect(operator.apply({ ...input, order: other, plan })).rejects.toThrow("operator_unavailable");
+  session = originalSession; pi = originalPi;
+  expect(await operator.apply({ ...input, plan })).toMatchObject({ ok: true });
+  expect(await operator.apply({ ...input, plan })).toMatchObject({ ok: true, duplicate: true });
+  session = { ...session, id: "cs_test_other", metadata: { ...session.metadata, yoke_order: other }, payment_intent: "pi_other" };
+  pi = { ...pi, id: "pi_other", metadata: session.metadata };
+  await expect(operator.apply({ ...input, order: other, plan })).rejects.toThrow("operator_unavailable");
+});

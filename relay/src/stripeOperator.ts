@@ -36,7 +36,9 @@ export class StripeTestOperator extends WorkerEntrypoint<StripeOperatorEnv> {
       known_limit: "Refund/dispute state is learned from signed events; no Charge read. An operator must verify the test Dashboard before deciding an adjustment." };
   }
   async apply(input: Request & { plan: PurchaseResolution }) {
-    const { account } = await this.#account(input);
+    const { account, order } = await this.#account(input);
+    const prior = await account.purchaseResolution(input.plan.resolution);
+    if (prior ? prior.order !== order.order : !order.holds.some(h => h.hold === input.plan.hold)) throw new Error("operator_unavailable");
     if (input.plan.operator !== input.operator) throw new Error("operator_unavailable");
     return account.resolvePurchase(input.plan);
   }
