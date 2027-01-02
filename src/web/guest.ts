@@ -1,5 +1,6 @@
 import { encode as encodeBytes, parseKey, validId, seal, open } from './seal';
 import { parseInvitePath } from '../invitePath';
+import { askedOf } from './askedOf';
 import { BrowserStore, RoomChangedError, takeFallback, type RoomRecord, type Pending } from './store';
 import { askBody, isKeywrap, unwrap } from './keywrap';
 import { HOST_UPDATE, isLibrary, LibraryAsks, LIBRARY_OFFLINE, NO_ANSWER, NOT_AN_ASK, OTHER_REPLY, type LibraryAsk } from './library';
@@ -73,8 +74,6 @@ const STORED = ['event', 'beads', 'agents', 'ack', 'registry', 'dm', 'channel'];
 const TOGETHER_CHARS = 4 << 20;
 /** Whether a frame only changes the stored room. A wrapped room key also starts the connection again. */
 const isStored = (f: Record<string, any> | null) => STORED.includes(f?.type) && !isKeywrap(String(f!.body));
-/** Whom a waiting guest's Admit waits for, from the relay's `waiting` frame. */
-export const askedOf = (f: Record<string, unknown>): NonNullable<GuestView['asked']> => ({ name: typeof f.name === 'string' ? f.name.trim().slice(0, 120) : '', here: f.here === true });
 const ASK_EVERY = 2 * 60 * 60 * 1000;
 export function takeFragment(location: Pick<Location, 'href' | 'hash'>, history: Pick<History, 'replaceState'>) {
   if (!location.hash) return null;

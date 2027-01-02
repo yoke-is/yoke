@@ -1,7 +1,7 @@
 // A project on the server, as the web app works in it. The server holds the one copy of its tasks,
 // chat and channels, so nothing here is sealed or kept in the browser: opening it reads what is there,
 // and its numbered events keep that current (relay/README.md, "Project server").
-import { askedOf } from './guest';
+import { askedOf } from './askedOf';
 import { NEEDS_YOU, type Bead, type BeadDetail, type Comment } from '../boardLogic';
 import { GENERAL, type Channel } from '../channelsLogic';
 import type { ChatEvent } from '../thread';
