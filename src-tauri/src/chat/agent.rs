@@ -2240,6 +2240,58 @@ mod tests {
     }
 
     #[test]
+    fn a_new_post_named_as_one_whose_move_only_seemed_to_fail_gets_its_own_note() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        // The connection drops once the first move to sent/ is done, and before each later one.
+        let ssh = rig.bridge.config().tools.ssh.clone().unwrap();
+        let drops = rig.dir.path().join("ssh-drops");
+        let moved = rig.dir.path().join("moved");
+        fs::write(
+            &drops,
+            format!(
+                "#!/bin/sh\nasked=$(cat)\nrun() {{ printf '%s\\n' \"$asked\" | '{ssh}' \"$@\"; }}\ncase \"$asked\" in\n  *'mv -f \"$d/claimed/$n\" \"$d/sent/$n\"'*)\n    if [ -e '{0}' ]; then echo yoke-bridge-script-started >&2; else : > '{0}'; run \"$@\"; fi; exit 255 ;;\nesac\nrun \"$@\"\n",
+                moved.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&drops, fs::Permissions::from_mode(0o755)).unwrap();
+        rig.bridge.set_tool("ssh", drops.to_str()).unwrap();
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        fs::create_dir_all(&outbox).unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let post = |text: &str| {
+            fs::write(outbox.join("a.md"), text).unwrap();
+            t.poll_outbox(&rig.bridge, &source.id, &source, false, &|| true)
+                .unwrap_err()
+                .to_string()
+        };
+        let first = post("Good morning.");
+        assert!(outbox.join("sent/a.md").exists());
+        assert!(!outbox.join("claimed/a.md.held").exists());
+        assert_eq!(post("Good evening."), first, "the same reason again");
+        let waits = fs::read_to_string(outbox.join("claimed/a.md")).unwrap();
+        assert_eq!(waits, "Good evening.");
+        assert!(held_file(&rig, &source, "a.md.held").exists());
+        // Once its move works it goes, and each was posted once.
+        rig.bridge.set_tool("ssh", Some(&ssh)).unwrap();
+        t.poll_outbox(&rig.bridge, &source.id, &source, false, &|| true)
+            .unwrap();
+        let sent = fs::read_to_string(outbox.join("sent/a.md")).unwrap();
+        assert_eq!(sent, "Good evening.");
+        let events = t.load(&source.id).unwrap();
+        let posted = events.iter().filter_map(|e| match e {
+            Event::Posted { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        assert_eq!(
+            posted.collect::<Vec<_>>(),
+            ["Good morning.", "Good evening."]
+        );
+    }
+
+    #[test]
     fn the_same_request_text_held_again_from_a_new_file_gets_its_own_note() {
         let rig = crate::bridge::tests::Rig::new();
         let source = pair(&rig);

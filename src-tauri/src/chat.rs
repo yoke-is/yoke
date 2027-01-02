@@ -2814,9 +2814,14 @@ impl Threads {
         noted.insert(key.clone(), (why.into(), false));
         drop(noted);
         match bridge.note_outbox(project, file, OutboxNote::Held, why) {
-            Ok(()) => {
+            Ok(true) => {
                 let mut noted = self.holds.lock().unwrap_or_else(|e| e.into_inner());
                 noted.insert(key, (why.into(), true));
+                true
+            }
+            // A move that reported a failure had worked.
+            Ok(false) => {
+                self.forget_held(project, file);
                 true
             }
             Err(error) => {
