@@ -3,7 +3,7 @@ import { answerAppData, APP_DATA_KEEP_MS, eraseAppData, hasAppData, type AppData
 import { UNITS_PER_CREDIT, type CreditEnv } from "./credits";
 import { pause, rollBack, takeDown, type DeployEnv } from "./deploy";
 import { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS } from "./deployPrice";
-import { accessHash, GRANT_MS, LINK_MS, PREVIEW_SESSION_MS, type DeployAccess } from "./deployAccess";
+import { accessHash, GRANT_MS, INSTALLED_SESSION_MS, LINK_MS, PREVIEW_SESSION_MS, type DeployAccess } from "./deployAccess";
 import { randomHex, type Room } from "./room";
 import { pacificDay, pacificDayEnd, type VisitorDay } from "./visitorDay";
 
@@ -17,7 +17,7 @@ export type MeterState = "none" | "live" | "paused" | "down";
 type Meter = { user: string; project: string; name: string; period: number; paid_until: number; state: MeterState };
 /** `state` marks the browser that asked to sign in, by a hash only it can match. `own` is a session that browser
  * then got: a link opened from anywhere else can hold someone else's sign-in. */
-type AccessGrant = { hash: string; user: string; expires: number; kind?: "bootstrap" | "session"; brief?: boolean; state?: string; own?: boolean };
+type AccessGrant = { hash: string; user: string; expires: number; kind?: "bootstrap" | "session"; brief?: boolean; state?: string; own?: boolean; kept?: boolean };
 /** One person's way in from outside the project. Only the link itself holds the secret. */
 type AccessLink = { id: string; hash?: string; made: number; expires: number; used?: { by: string; at: number }; shared?: SharedLink };
 /** What a link for several people adds: its secret's hash, until when it lets people in, how many
@@ -308,7 +308,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
   private async mintGrant(user: string, kind: "bootstrap" | "session", lifetime: number, brief: boolean, browser: Pick<AccessGrant, "state" | "own">): Promise<string> {
     const now = Date.now();
     const grants = (await this.ctx.storage.get<AccessGrant[]>("access_grants") ?? []).filter(g => g.expires > now);
-    const alike = (g: AccessGrant) => (g.kind ?? "session") === kind && !!g.brief === brief;
+    const alike = (g: AccessGrant) => (g.kind ?? "session") === kind && !!g.brief === brief && !g.kept;
     const mine = grants.filter(g => g.user === user && alike(g));
     if (mine.length >= 5) grants.splice(grants.indexOf(mine[0]), 1);
     const family = grants.filter(alike);
@@ -329,6 +329,23 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       if (!grant || grant.kind === "session" || !await this.member(grant.user)) return null;
       await this.ctx.storage.put("access_grants", (await this.ctx.storage.get<AccessGrant[]>("access_grants") ?? []).filter(g => g.hash !== grant.hash));
       return this.mintGrant(grant.user, "session", grant.brief ? GRANT_MS : PREVIEW_SESSION_MS, !!grant.brief, { own: !!grant.state && grant.state === state });
+    });
+  }
+
+  /** An installed page was opened: its session lasts from now, and is counted apart, so visits in a
+   * browser never push it out. A screenshot's session, or one that is over, isn't kept. */
+  async keepSession(token: string): Promise<boolean> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const grant = await this.readGrant(token);
+      if (!grant || grant.kind === "bootstrap" || grant.brief || !await this.member(grant.user)) return false;
+      const now = Date.now();
+      const grants = (await this.ctx.storage.get<AccessGrant[]>("access_grants") ?? []).filter(g => g.expires > now && g.hash !== grant.hash);
+      const kept = grants.filter(g => g.kept), mine = kept.filter(g => g.user === grant.user);
+      const oldest = mine.length >= 5 ? mine[0] : kept.length >= 100 ? kept[0] : undefined;
+      if (oldest) grants.splice(grants.indexOf(oldest), 1);
+      grants.push({ ...grant, kind: "session", expires: now + INSTALLED_SESSION_MS, kept: true });
+      await this.ctx.storage.put("access_grants", grants);
+      return true;
     });
   }
 

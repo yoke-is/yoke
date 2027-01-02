@@ -11,6 +11,9 @@ export const DEPLOY_ACCESS = ["public", "permissioned", "admins"] as const;
 export type DeployAccess = (typeof DEPLOY_ACCESS)[number];
 export const GRANT_MS = 5 * 60 * 1000;
 export const PREVIEW_SESSION_MS = 8 * 60 * 60 * 1000;
+/** How long an installed page stays signed in after it was last opened. Who may open it is still
+ * checked for every file, so someone taken off it is refused at the next one. */
+export const INSTALLED_SESSION_MS = 30 * 24 * 60 * 60 * 1000;
 /** How long a link for one person can wait to be used; once used, it lasts until it is removed. */
 export const LINK_MS = 7 * 24 * 60 * 60 * 1000;
 export const accessHash = async (value: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))), b => b.toString(16).padStart(2, "0")).join("");
@@ -29,6 +32,11 @@ export async function previewAccess(request: Request, env: Env, name: string, gr
       if (asked.searchParams.get("exchange") === "1") {
         const session = await meter.exchangeGrant(token, asked.searchParams.get("state") ?? undefined);
         return session ? reply({ ok: true, session, expires_in: PREVIEW_SESSION_MS / 1000 }, 200) : reply({ error: "sign_in_required" }, 403);
+      }
+      if (asked.searchParams.get("keep") === "1") {
+        const kept = await meter.keepSession(token);
+        const { status, ...target } = await meter.resolveAccess(token);
+        return status === 200 ? reply({ ok: true, ...target, ...(kept ? { kept: INSTALLED_SESSION_MS / 1000 } : {}) }, 200) : reply({ error: status === 402 ? "paused" : "sign_in_required" }, status);
       }
       const counting = asked.hostname !== "relay.internal" && asked.searchParams.get("visitors") === "1";
       const { status, ...target } = await meter.resolveAccess(token, counting).catch(e => {

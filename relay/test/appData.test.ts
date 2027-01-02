@@ -152,6 +152,35 @@ describe("a private hosted app's own data", () => {
     expect(await stored()).toEqual([`app_index:${guest}`, `app_value:${guest}:words`]);
   });
 
+  it("keeps a page opened as an installed app signed in for 30 days, its data included, once this browser signs in", async () => {
+    const jar = new Map<string, string>();
+    const visit = async (path: string, init: RequestInit = {}) => {
+      const headers = { cookie: [...jar].map(([k, v]) => `${k}=${v}`).join("; "), "sec-fetch-site": "same-origin", ...(init.method ? { origin } : {}) };
+      const answer = await handle(new Request(new URL(path, origin), { ...init, headers }), hosting, throughRelay);
+      const [, k, v] = /^([^=]+)=([^;]+)/.exec(answer.headers.get("set-cookie") ?? "") ?? [];
+      if (k) jar.set(k, v);
+      return answer;
+    };
+    const next = (r: Response) => { expect(r.status).toBe(303); return r.headers.get("location")!; };
+    const save = async () => said(await visit("/__yoke/data/words", { method: "PUT", body: "1" }));
+    // Kept, a link someone else made still saves nothing here.
+    await visit(`/__yoke/access?grant=${await meter().issueGrant(owner)}`);
+    expect((await visit("/__yoke/open")).headers.get("set-cookie")).toContain("Max-Age=2592000");
+    expect(await save()).toEqual([403, "sign_in_required"]);
+    jar.clear();
+
+    const asked = new URLSearchParams(new URL(next(await visit(next(await visit("/__yoke/open?to=%2Flist"))))).hash.slice(1));
+    expect(asked.get("return")).toBe("/__yoke/open?signed=1&to=%2Flist");
+    const signedIn = await meter().issueGrant(guest, false, undefined, asked.get("state")!);
+    const opened = await visit(next(await visit(`/__yoke/access?grant=${signedIn}&return=${encodeURIComponent(asked.get("return")!)}`)));
+    expect([next(opened), opened.headers.get("set-cookie")]).toEqual(["/list", expect.stringContaining("Max-Age=2592000")]);
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"], now: start + 29 * DAY });
+    expect((await save())[0]).toBe(200);
+    vi.setSystemTime(start + 31 * DAY);
+    expect(await save()).toEqual([403, "sign_in_required"]);
+  });
+
   it("takes JSON up to the limits, and says which one was reached", async () => {
     const mac = await browser(owner);
     for (const body of ["", "{", "not json"]) expect(await said(await mac("PUT", "a", { body }))).toEqual([400, "invalid_json"]);

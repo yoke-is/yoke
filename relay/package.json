@@ -19,6 +19,7 @@
     "test:preview-access": "node scripts/preview-access-local.mjs",
     "test:shared-item": "../scripts/slot.sh -- node scripts/shared-item-local.mjs",
     "test:hosting": "node scripts/hosting-local.mjs",
+    "test:install": "../scripts/slot.sh -- node scripts/install-local.mjs",
     "posttest": "node --test scripts/worker-keys.node-test.mjs",
     "test:hosting-setup": "node --test ../hosting/scripts/namespace.node-test.mjs",
     "check:hosting": "tsc --project tsconfig.hosting.json && wrangler deploy --dry-run --env=\"\" --config ../hosting/wrangler.toml --outdir ../hosting/dist && wrangler deploy --dry-run --env=\"\" --config ../hosting/outbound.toml --outdir ../hosting/dist-outbound && wrangler deploy --dry-run --env production --config ../hosting/wrangler.toml --outdir ../hosting/dist/production && wrangler deploy --dry-run --env production --config ../hosting/outbound.toml --outdir ../hosting/dist-outbound/production",

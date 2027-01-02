@@ -1,5 +1,6 @@
 import { createHostingCheck } from "../../relay/src/hostingCheck";
 import { asksForData, handleData } from "./data";
+import { ICON, insidePath, installable, letterIcon, MANIFEST, manifestFor, nameFromHost, OPEN } from "./install";
 import { HourCounts, countsHours, tally, type HourEnv } from "../../relay/src/hourCounts";
 import { asksForPage, countView, countsViews, type ViewsEnv } from "./views";
 
@@ -24,12 +25,16 @@ export function previewName(host: string, domain: string, suffix = ""): string |
 
 const positive = (value: string | undefined, fallback: number, max: number) => value && /^\d+$/.test(value) && Number(value) > 0 && Number(value) <= max ? Number(value) : fallback;
 const denied = (status: number, text: string) => new Response(text, { status, headers: { "cache-control": "no-store", "x-robots-tag": "noindex", "referrer-policy": "no-referrer" } });
+/** Where to go after signing in: a path of the page's own, or where an installed page opens. */
 function destination(value: string | null): string {
   try {
     const url = new URL(value ?? "/", "https://preview.invalid");
-    return value?.startsWith("/") && url.origin === "https://preview.invalid" && !url.pathname.startsWith("//") && !url.pathname.startsWith("/__yoke/") ? url.pathname + url.search + url.hash : "/";
+    return value?.startsWith("/") && url.origin === "https://preview.invalid" && !url.pathname.startsWith("//") && (url.pathname === OPEN || !url.pathname.startsWith("/__yoke/")) ? url.pathname + url.search + url.hash : "/";
   } catch { return "/"; }
 }
+
+/** What someone Yoke can't let in sees: on a phone too, where an installed page may open on it. */
+const signInFirst = (login: string) => new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Permissioned preview</title><style>body{margin:0;padding:32px 24px;font:17px/1.5 system-ui,sans-serif}</style><p>Only people this preview is shared with can open it.</p><a href="${login}">Sign up or log in to open</a></html>`, { status: 403, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" } });
 
 const HASH = /^[a-f0-9]{64}$/;
 const cookieNamed = (request: Request, name: string) => (request.headers.get("cookie") ?? "").split(";").map(s => s.trim()).find(s => s.startsWith(name + "="))?.slice(name.length + 1) ?? "";
@@ -74,25 +79,40 @@ export async function handle(request: Request, env: HostingEnv, transport: typeo
     }
     if (!relay) return denied(503, "Preview access is unavailable. Try again shortly.");
     if (url.pathname === "/__yoke/sign-in") return signIn(request, relay, name);
-    const counting = !bootstrap && !!later && countsViews(env) && asksForPage(request);
+    const opening = url.pathname === OPEN;
+    const counting = !bootstrap && !opening && !!later && countsViews(env) && asksForPage(request);
     let access: Response;
     try {
       const mark = bootstrap ? cookieNamed(request, MARK) : "";
-      access = await transport(await createHostingCheck(`${relay}/api/preview-access/${name}${bootstrap ? `?exchange=1${mark ? `&state=${await markHash(mark)}` : ""}` : counting ? "?visitors=1" : ""}`, token, env.ACCESS_CHECK_KEY));
+      access = await transport(await createHostingCheck(`${relay}/api/preview-access/${name}${bootstrap ? `?exchange=1${mark ? `&state=${await markHash(mark)}` : ""}` : opening ? "?keep=1" : counting ? "?visitors=1" : ""}`, token, env.ACCESS_CHECK_KEY));
     }
     catch { return denied(503, "Preview access is unavailable. Try again shortly."); }
     if (access.status === 402) { note?.("paused"); return denied(503, "This preview is paused."); }
     if (access.status === 404) return denied(404, "Preview not found.");
     if (access.status >= 500) return denied(503, "Preview access is unavailable. Try again shortly.");
     if (access.status !== 200 && access.status !== 403) return denied(503, "Preview access is unavailable. Try again shortly.");
-    if (access.status !== 200) return new Response(`<!doctype html><title>Permissioned preview</title><p>Only people this preview is shared with can open it.</p><a href="/__yoke/sign-in?return=${encodeURIComponent(bootstrap ? destination(url.searchParams.get("return")) : url.pathname + url.search)}">Sign up or log in to open</a>`, { status: 403, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+    if (access.status !== 200) {
+      const login = (back: string) => `/__yoke/sign-in?return=${encodeURIComponent(back)}`;
+      if (!opening) return signInFirst(login(bootstrap ? destination(url.searchParams.get("return")) : url.pathname + url.search));
+      // An installed page goes straight to signing in. Back from there and still refused, as when
+      // cookies are off, it stops and says so.
+      const back = `${OPEN}?signed=1&to=${encodeURIComponent(insidePath(url.searchParams.get("to")))}`;
+      if (url.searchParams.has("signed")) return signInFirst(login(back));
+      return new Response(null, { status: 303, headers: { location: login(back), "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+    }
     if (bootstrap) {
       const session = await access.json<{ session?: string }>().catch(() => null);
       if (!session?.session || !/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(session.session)) return denied(503, "Preview access is unavailable.");
       return new Response(null, { status: 303, headers: { location: destination(url.searchParams.get("return")), "cache-control": "no-store", "referrer-policy": "no-referrer", "set-cookie": `${cookieName}=${session.session}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=28800` } });
     }
-    const target = await access.json<{ script?: string; tenant?: string; visitors?: unknown }>().catch(() => null);
+    const target = await access.json<{ script?: string; tenant?: string; visitors?: unknown; kept?: unknown }>().catch(() => null);
     if (!target?.script || !new RegExp(`^${name}-v[a-f0-9]{20}$`).test(target.script) || !/^[a-f0-9]{20}$/.test(target.tenant ?? "")) return denied(503, "Preview is unavailable.");
+    if (opening) {
+      const kept: Record<string, string> = Number.isSafeInteger(target.kept) && token ? { "set-cookie": `${cookieName}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${target.kept}` } : {};
+      return new Response(null, { status: 303, headers: { location: insidePath(url.searchParams.get("to")), "cache-control": "no-store", "referrer-policy": "no-referrer", ...kept } });
+    }
+    const own = (body: string, type: string) => new Response(body, { headers: { "content-type": type, "cache-control": "private, no-store", "x-robots-tag": "noindex", "x-content-type-options": "nosniff" } });
+    if (url.pathname === ICON) return own(letterIcon(url.searchParams.get("letter")), "image/svg+xml");
     const headers = new Headers(request.headers);
     headers.delete("authorization");
     for (const key of [...headers.keys()]) if (key.startsWith("x-yoke-")) headers.delete(key);
@@ -100,13 +120,20 @@ export async function handle(request: Request, env: HostingEnv, transport: typeo
     if (cookies.some(s => s.trim())) headers.set("cookie", cookies.join(";")); else headers.delete("cookie");
     try {
       const worker = env.DISPATCHER.get(target.script, {}, { limits: { cpuMs: positive(env.CPU_MS, 50, 1000), subRequests: positive(env.SUBREQUESTS, 50, 1000) }, outbound: { tenant: { id: target.tenant!, domain: env.CONTENT_DOMAIN } } });
+      if (url.pathname === MANIFEST) {
+        const page = new URL(insidePath(url.searchParams.get("page")), url);
+        // As a browser opens it: some sites answer anything else with an error.
+        const opened = new Headers(headers);
+        for (const [key, value] of [["accept", "text/html"], ["sec-fetch-dest", "document"], ["sec-fetch-mode", "navigate"]]) opened.set(key!, value!);
+        return own(JSON.stringify(await manifestFor(page, at => worker.fetch(new Request(at, { headers: at === page ? opened : headers })), nameFromHost(url.hostname))), "application/manifest+json");
+      }
       const response = await worker.fetch(new Request(request, { headers }));
       note?.("page");
       if (counting) later!(countView(name, target.visitors, request, response, env));
       const result = new Response(response.body, response);
       result.headers.set("cache-control", "private, no-store"); result.headers.set("x-robots-tag", "noindex");
       result.headers.append("link", '<https://yoke.is/support/>; rel="report"');
-      if (response.status !== 206 && response.headers.get("content-type")?.startsWith("text/html")) return new HTMLRewriter().onDocument({ end(end) { end.append('<p>Hosted with Yoke · <a href="https://yoke.is/support/" rel="nofollow">Report abuse</a></p>', { html: true }); } }).transform(result);
+      if (response.status !== 206 && response.headers.get("content-type")?.startsWith("text/html")) return new HTMLRewriter().onDocument({ end(end) { end.append('<p>Hosted with Yoke · <a href="https://yoke.is/support/" rel="nofollow">Report abuse</a></p>', { html: true }); } }).transform(installable(request, result));
       return result;
     } catch { return denied(502, "Preview could not answer. Try again shortly."); }
 }
