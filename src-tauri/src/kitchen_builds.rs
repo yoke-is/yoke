@@ -11,7 +11,8 @@
 //! the app only follows the link while it runs a build of its own: with a Kitchen the person chose,
 //! that one is called, as they asked. On another Mac Yoke only found its program, nobody chose it, so
 //! the link is always followed there, and where it names nothing that runs, the Kitchen that Mac's
-//! own Yoke uses (its Settings) comes next. The node does the same (`yoked/kitchen.rs`). Kitchens
+//! own Yoke uses (its Settings) comes next. The node does the same (`yoked/kitchen.rs`). Only a start
+//! of a stopped kitchen can leave the link, for a newer build (`served`). Kitchens
 //! kept outside `~/.kitchen` aren't found, and are called with the build Yoke runs.
 //!
 //! A newer build that is tried on a stopped kitchen can fail after it has changed that link. So
@@ -147,11 +148,23 @@ printf 'serves='
 if [ -f "$2" ] && [ -x "$2" ]; then real "$2" || echo; else echo; fi
 "#;
 
+/// After `LOOK`, where Yoke runs a Kitchen it only found and another one serves: the version each says
+/// it is, and the real path of the one in that Mac's own Yoke Settings.
+const ASK: &str = r#"is() { printf '%s' "$1"; "$2" --version 2>/dev/null </dev/null | sed -n '1s/^kitchen //p'; echo; }
+if [ -f "$2" ] && [ -x "$2" ] && [ "$(real "$1")" != "$(real "$2")" ]; then
+  is runs_is= "$1"; is serves_is= "$2"
+  c=$(/usr/bin/plutil -extract tools.kitchen raw -o - "$HOME/Library/Application Support/is.yoke.app/config.json" 2>/dev/null) || c=
+  case "$c" in /*) printf 'chosen='; real "$c" || echo ;; esac
+fi
+"#;
+
 /// A kitchen that another build serves than the one Yoke runs on its Mac. Both are real paths.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Served {
     pub by: String,
-    /// The build Yoke runs there, when it and `by` are both Yoke's own and it is the newer one.
+    /// The build Yoke runs there, when it is known to be newer and may take over: both are Yoke's
+    /// own, or, on another Mac, Yoke only found it. Never from the person's own Kitchen that the
+    /// Settings there name: that Mac's Yoke always calls it, and it can't stop a newer one's agents.
     pub newer: Option<String>,
 }
 
@@ -185,11 +198,14 @@ pub(crate) fn served(
         Some(by) => sh_quote(&by),
         None => format!("{home}/.kitchen/kitchens/{id}/bin/kitchen"),
     };
-    let script = format!("set -- {} {from}\n{LOOK}", sh_quote(&runs));
+    let found = !is_yokes(&runs);
+    let ask = if found { ASK } else { "" };
+    let script = format!("set -- {} {from}\n{LOOK}{ask}", sh_quote(&runs));
     let out = b.run_script(host, &script)?;
+    let line = |what: &str| out.stdout.lines().find_map(|l| l.strip_prefix(what));
     let said = |what: &str| {
-        let line = out.stdout.lines().find_map(|l| l.strip_prefix(what));
-        line.filter(|p| p.starts_with('/')).map(str::to_string)
+        let path = line(what).filter(|p| p.starts_with('/'));
+        path.map(str::to_string)
     };
     let (Some(runs), Some(by)) = (said("runs="), said("serves=")) else {
         return Ok(None);
@@ -198,7 +214,15 @@ pub(crate) fn served(
         return Ok(None);
     }
     let last = saved.build.as_deref().map(version);
-    let newer = match (version_at(&by), version_at(&runs)) {
+    let versions = if !found {
+        (version_at(&by), version_at(&runs))
+    } else if !is_yokes(&by) && said("chosen=").as_ref() == Some(&by) {
+        (None, None)
+    } else {
+        let is = |what| line(what).and_then(version);
+        (is("serves_is="), is("runs_is="))
+    };
+    let newer = match versions {
         // The build it was last saved by, where that is known, is the one the link names.
         (Some(old), Some(new)) if old < new && last.is_none_or(|v| v == Some(old)) => Some(runs),
         _ => None,

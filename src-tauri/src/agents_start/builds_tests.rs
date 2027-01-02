@@ -22,6 +22,7 @@ last=$(sed -n 's/.*"build":"\([^"]*\)".*/\1/p' "$k/state.json")
 said=null; [ -z "$last" ] || said="{\"id\":\"s-$last\",\"build\":\"0.1.0 ($last)\"}"
 own() { [ "$up" = "$v" ] || { echo "ERR_KITCHEN UNSUPPORTED: this kitchen's supervisor (pid 7) runs an older build" >&2; exit 1; }; }
 case "$1" in
+  --version) echo "kitchen 0.1.0 ($v)" ;;
   ls) running=false; [ -z "$up" ] || running=true
     [ -e "$home/no-format" ] && format=null
     cwd=$(cat "$home/cwd" 2>/dev/null) || cwd=/work/chef
@@ -326,6 +327,89 @@ fn a_kitchen_the_persons_own_kitchen_runs_is_never_moved() {
             assert_eq!(f.up().as_deref(), Some("own"), "{host} {running}");
             assert_eq!(f.served_by(), theirs, "{host} {running}");
         }
+    }
+}
+
+/// Another Mac, where Yoke found build `found`, not one of its own. Build 39, in Yoke's folder or,
+/// with `theirs`, another of the person's, ran the stopped kitchen last.
+fn found_there(found: &str, theirs: bool) -> Fake {
+    let f = Fake::on("box");
+    f.run(&f.program(&f.home.join("found/kitchen"), &f.script(found, 17, OPS)));
+    if theirs {
+        f.link(&f.program(&f.home.join("older/kitchen"), &f.script("39", 8, OPS)));
+    }
+    f
+}
+
+#[test]
+fn a_start_from_another_mac_uses_the_newer_kitchen_found_there() {
+    for theirs in [false, true] {
+        let f = found_there("41", theirs);
+        assert_eq!(f.press(), up(), "{theirs}");
+        assert_eq!(f.asked("resume-only"), ["41"], "{theirs}");
+        assert!(f.served_by().ends_with("/found/kitchen"), "{theirs}");
+        // So the Kitchen that Mac's own Yoke calls is the one that can stop them.
+        f.b.suspend_kitchen("box", "i1").unwrap();
+        assert_eq!(f.asked("suspend"), ["41"], "{theirs}");
+        assert_eq!(f.up(), None, "{theirs}");
+    }
+}
+
+#[test]
+fn a_newer_kitchen_found_there_that_cant_start_them_leaves_them_to_the_older_one() {
+    for theirs in [false, true] {
+        let f = found_there("41", theirs);
+        let by = f.served_by();
+        f.set("refuse-41", "start_timed_out");
+        f.set("late-41", "");
+        assert_eq!(f.press(), up(), "{theirs}");
+        assert_eq!(f.asked("resume-only"), ["41", "39"], "{theirs}");
+        assert_eq!(f.served_by(), by, "{theirs}");
+        // What it did save can't be read by the older one, which isn't asked then.
+        let f = found_there("41", theirs);
+        f.set("refuse-41", "start_timed_out");
+        f.set("saves-41", "");
+        assert_eq!(code(&f.press()), "start_timed_out", "{theirs}");
+        assert_eq!(f.asked("resume-only"), ["41"], "{theirs}");
+    }
+}
+
+#[test]
+fn agents_running_on_an_older_kitchen_than_the_one_found_there_stay_on_it() {
+    for theirs in [false, true] {
+        let f = found_there("41", theirs);
+        let by = f.served_by();
+        f.set("up", "39");
+        assert_eq!(f.press(), up(), "{theirs}");
+        assert_eq!(f.asked("resume-only"), ["39"], "{theirs}");
+        assert_eq!((f.up().as_deref(), f.served_by()), (Some("39"), by));
+    }
+}
+
+#[test]
+fn a_kitchen_found_there_that_isnt_known_to_be_newer_is_not_tried() {
+    for theirs in [false, true] {
+        for found in ["38", "39", "local"] {
+            let f = found_there(found, theirs);
+            let by = f.served_by();
+            assert_eq!(f.press(), up(), "{found} {theirs}");
+            assert_eq!(f.asked("resume-only"), ["39"], "{found} {theirs}");
+            assert_eq!(f.served_by(), by, "{found} {theirs}");
+        }
+    }
+}
+
+#[test]
+fn a_start_from_another_mac_keeps_the_kitchen_that_macs_own_yoke_always_calls() {
+    for (theirs, used) in [(true, "39"), (false, "41")] {
+        let f = found_there("41", theirs);
+        let settings = crate::store::Store::new(crate::store::installed_dir(&f.home));
+        let mut config = settings.load_config().unwrap();
+        config.tools.kitchen = Some(f.served_by());
+        settings.save_config(&config).unwrap();
+        // With a build of Yoke's own there, that Yoke follows the kitchen's link instead.
+        assert_eq!(f.press(), up(), "{theirs}");
+        assert_eq!(f.asked("resume-only"), [used], "{theirs}");
     }
 }
 
