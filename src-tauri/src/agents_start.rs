@@ -21,8 +21,9 @@
 //! Resume after a Stop, and the reopen after a Mac restart (`kitchen_revive`), come through
 //! `bring_back`: the same start and release, for the kitchen that was suspended or ended.
 //!
-//! A start is also the only time a kitchen changes to a newer build of Kitchen (`moved`), and only
-//! from a build of Yoke's own: one the person's own Kitchen runs stays on that. `resume-only` checks
+//! A start is also the only time a kitchen changes to a newer build of Kitchen (`moved`): from one
+//! build of Yoke's own to another, or, on another Mac, to the one Yoke found there when that Mac's
+//! Settings name it. Any other that the person's own Kitchen runs stays on that. `resume-only` checks
 //! everything before it saves anything, so the newer build is asked to do it. If it refuses, the
 //! saved agents are as they were and the build they had goes on serving them. Once it has saved
 //! them, the older one can't read them, and there is no way back.

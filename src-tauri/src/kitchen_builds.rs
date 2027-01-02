@@ -148,13 +148,13 @@ printf 'serves='
 if [ -f "$2" ] && [ -x "$2" ]; then real "$2" || echo; else echo; fi
 "#;
 
-/// After `LOOK`, where Yoke runs a Kitchen it only found and another one serves: the version each says
-/// it is, and the real path of the one in that Mac's own Yoke Settings.
+/// After `LOOK`, where Yoke runs a Kitchen it only found: the version it and the one that serves say
+/// they are, when the Settings of that Mac's own Yoke name the found one.
 const ASK: &str = r#"is() { printf '%s' "$1"; "$2" --version 2>/dev/null </dev/null | sed -n '1s/^kitchen //p'; echo; }
-if [ -f "$2" ] && [ -x "$2" ] && [ "$(real "$1")" != "$(real "$2")" ]; then
+c=$(/usr/bin/plutil -extract tools.kitchen raw -o - "$HOME/Library/Application Support/is.yoke.app/config.json" 2>/dev/null) || c=
+case "$c" in /*) ;; *) c= ;; esac
+if [ -x "$c" ] && [ -x "$2" ] && [ "$(real "$c")" = "$(real "$1")" ] && [ "$(real "$1")" != "$(real "$2")" ]; then
   is runs_is= "$1"; is serves_is= "$2"
-  c=$(/usr/bin/plutil -extract tools.kitchen raw -o - "$HOME/Library/Application Support/is.yoke.app/config.json" 2>/dev/null) || c=
-  case "$c" in /*) printf 'chosen='; real "$c" || echo ;; esac
 fi
 "#;
 
@@ -163,8 +163,8 @@ fi
 pub(crate) struct Served {
     pub by: String,
     /// The build Yoke runs there, when it is known to be newer and may take over: both are Yoke's
-    /// own, or, on another Mac, Yoke only found it. Never from the person's own Kitchen that the
-    /// Settings there name: that Mac's Yoke always calls it, and it can't stop a newer one's agents.
+    /// own, or, on another Mac, the Settings there name the one Yoke found. That Mac's own Yoke
+    /// calls the one in its Settings, and an older one might not read what a newer one saved.
     pub newer: Option<String>,
 }
 
@@ -214,13 +214,11 @@ pub(crate) fn served(
         return Ok(None);
     }
     let last = saved.build.as_deref().map(version);
-    let versions = if !found {
-        (version_at(&by), version_at(&runs))
-    } else if !is_yokes(&by) && said("chosen=").as_ref() == Some(&by) {
-        (None, None)
-    } else {
+    let versions = if found {
         let is = |what| line(what).and_then(version);
         (is("serves_is="), is("runs_is="))
+    } else {
+        (version_at(&by), version_at(&runs))
     };
     let newer = match versions {
         // The build it was last saved by, where that is known, is the one the link names.

@@ -136,6 +136,13 @@ impl Fake {
             self.b.know_kitchen_on(self.host, path);
         }
     }
+    /// The Kitchen in the Settings of that Mac's own Yoke.
+    fn choose(&self, path: Option<&str>) {
+        let settings = crate::store::Store::new(crate::store::installed_dir(&self.home));
+        let mut config = settings.load_config().unwrap();
+        config.tools.kitchen = path.map(str::to_string);
+        settings.save_config(&config).unwrap();
+    }
     fn kitchen(&self) -> PathBuf {
         self.home.join(".kitchen/kitchens/i1")
     }
@@ -330,11 +337,14 @@ fn a_kitchen_the_persons_own_kitchen_runs_is_never_moved() {
     }
 }
 
-/// Another Mac, where Yoke found build `found`, not one of its own. Build 39, in Yoke's folder or,
-/// with `theirs`, another of the person's, ran the stopped kitchen last.
+/// Another Mac, where Yoke found build `found`, not one of its own, and the Settings there name it.
+/// Build 39, in Yoke's folder or, with `theirs`, another of the person's, ran the stopped kitchen
+/// last.
 fn found_there(found: &str, theirs: bool) -> Fake {
     let f = Fake::on("box");
-    f.run(&f.program(&f.home.join("found/kitchen"), &f.script(found, 17, OPS)));
+    let at = f.program(&f.home.join("found/kitchen"), &f.script(found, 17, OPS));
+    f.run(&at);
+    f.choose(Some(&at));
     if theirs {
         f.link(&f.program(&f.home.join("older/kitchen"), &f.script("39", 8, OPS)));
     }
@@ -400,16 +410,54 @@ fn a_kitchen_found_there_that_isnt_known_to_be_newer_is_not_tried() {
 }
 
 #[test]
-fn a_start_from_another_mac_keeps_the_kitchen_that_macs_own_yoke_always_calls() {
-    for (theirs, used) in [(true, "39"), (false, "41")] {
-        let f = found_there("41", theirs);
-        let settings = crate::store::Store::new(crate::store::installed_dir(&f.home));
-        let mut config = settings.load_config().unwrap();
-        config.tools.kitchen = Some(f.served_by());
-        settings.save_config(&config).unwrap();
-        // With a build of Yoke's own there, that Yoke follows the kitchen's link instead.
-        assert_eq!(f.press(), up(), "{theirs}");
-        assert_eq!(f.asked("resume-only"), [used], "{theirs}");
+fn a_start_from_another_mac_moves_only_to_the_kitchen_that_macs_settings_name() {
+    let (stays, moves) = (["39"], ["41"]);
+    for theirs in [false, true] {
+        for (chosen, used) in [
+            ("the found one", moves),
+            ("a link to it", moves),
+            ("none", stays),
+            ("the older one", stays),
+            ("a link to the older one", stays),
+            ("two links to the older one", stays),
+            ("a copy of the older one", stays),
+            ("a script that runs the older one", stays),
+            ("a third, newer still", stays),
+            ("one that is gone", stays),
+        ] {
+            let f = found_there("41", theirs);
+            let by = f.served_by();
+            let found = f.home.join("found/kitchen");
+            let link = |name: &str, to: &str| {
+                let at = f.home.join(name);
+                symlink(to, &at).unwrap();
+                at.to_str().unwrap().to_string()
+            };
+            let other = |body: &str| f.program(&f.home.join("other/kitchen"), body);
+            let named = match chosen {
+                "the found one" => found.to_str().unwrap().into(),
+                "a link to it" => link("one", found.to_str().unwrap()),
+                "the older one" => by.clone(),
+                "a link to the older one" => link("one", &by),
+                "two links to the older one" => link("two", &link("one", &by)),
+                "a copy of the older one" => other(&f.script("39", 8, OPS)),
+                "a script that runs the older one" => {
+                    other(&format!("#!/bin/sh\nexec '{by}' \"$@\"\n"))
+                }
+                "a third, newer still" => other(&f.script("42", 17, OPS)),
+                "one that is gone" => "/gone/kitchen".into(),
+                _ => String::new(),
+            };
+            f.choose(Some(&named).filter(|n| !n.is_empty()).map(String::as_str));
+            assert_eq!(f.press(), up(), "{chosen} {theirs}");
+            assert_eq!(f.asked("resume-only"), used, "{chosen} {theirs}");
+            // Where nothing can move, no Kitchen is asked for its version either.
+            assert_eq!(
+                f.asked("--version").is_empty(),
+                used == stays,
+                "{chosen} {theirs}"
+            );
+        }
     }
 }
 
