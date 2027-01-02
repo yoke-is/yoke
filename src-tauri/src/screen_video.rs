@@ -742,6 +742,19 @@ mod tests {
         )
     }
 
+    /// Wait until the watcher has ended the video by itself, however slowly this Mac runs it. Gives
+    /// up well before the 60 s cap, which would end a video that nothing else did.
+    fn wait_until_ended(videos: &Videos) {
+        let began = Instant::now();
+        while videos.recording() {
+            assert!(
+                began.elapsed() < Duration::from_secs(30),
+                "the video is still recording"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn files(dir: &Path) -> Vec<PathBuf> {
         std::fs::read_dir(dir)
             .map(|d| d.map(|e| e.unwrap().path()).collect())
@@ -787,7 +800,7 @@ mod tests {
         )
         .unwrap();
         stopped.store(true, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(400));
+        wait_until_ended(&videos);
         assert_eq!(*log.lock().unwrap(), vec!["discard"]);
         assert_eq!(videos.stop().unwrap(), Ended::Stopped);
         assert_eq!(files(dir.path()), Vec::<PathBuf>::new());
@@ -805,7 +818,7 @@ mod tests {
             &log,
         )
         .unwrap();
-        std::thread::sleep(Duration::from_millis(600));
+        wait_until_ended(&videos);
         assert_eq!(*log.lock().unwrap(), vec!["finish"]);
         // The next video can start though Stop never came for this one.
         start(
@@ -960,8 +973,7 @@ mod tests {
         .unwrap();
         assert!(videos.recording());
         stopped.store(true, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(400));
-        assert!(!videos.recording());
+        wait_until_ended(&videos);
         assert_eq!(videos.stop().unwrap(), Ended::Stopped);
     }
 
@@ -983,8 +995,7 @@ mod tests {
         .unwrap();
         assert!(videos.recording());
         broke.store(true, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(400));
-        assert!(!videos.recording());
+        wait_until_ended(&videos);
         assert_eq!(*log.lock().unwrap(), vec!["failed"]);
         let Err(BridgeError::Failed(why)) = videos.stop() else {
             panic!("a failed recording must not say it saved");
@@ -1010,8 +1021,7 @@ mod tests {
         )
         .unwrap();
         broke.store(true, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(400));
-        assert!(!videos.recording());
+        wait_until_ended(&videos);
         let Ended::Saved { path, early: true } = videos.stop().unwrap() else {
             panic!("a video macOS stopped early is saved and says so");
         };
