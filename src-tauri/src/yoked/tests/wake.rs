@@ -491,3 +491,43 @@ fn a_message_doesnt_follow_a_link_put_at_an_ended_agents_folder() {
     assert_eq!(m.list()[0]["id"], "a1");
     assert!(!elsewhere.join("args.txt").exists(), "it was woken there");
 }
+
+#[test]
+fn a_message_says_why_it_cant_wake_an_agent_whose_folder_isnt_its_real_path() {
+    use agents::{FOLDER_MOVED, OLD_FOLDER};
+    // Whether an older node saved it, how it spelled the end of the folder, and why.
+    for (older, end, why) in [
+        (true, "/work", OLD_FOLDER),
+        (true, "/work/", OLD_FOLDER),
+        #[cfg(target_os = "macos")]
+        (true, "/WORK", OLD_FOLDER),
+        (false, "/work", FOLDER_MOVED),
+    ] {
+        let mut m = ended();
+        // A folder saved by its real path is a link now.
+        if end == "/work" {
+            let real = m.work.with_file_name("real");
+            fs::rename(&m.work, &real).unwrap();
+            std::os::unix::fs::symlink(&real, &m.work).unwrap();
+        }
+        // The node may still be saving that it ended.
+        let mut s = m.n.shared.lock();
+        let file = m.n.dir.join("agents/agents.json");
+        let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        if older {
+            // As it saved one: the folder as it was asked for, and nothing about its real path.
+            let row = saved["a1"].as_object_mut().unwrap();
+            assert_eq!(row.remove("real_path"), Some(json!(true)));
+            let parent = row["folder"].as_str().unwrap().strip_suffix("/work");
+            row["folder"] = json!(format!("{}{end}", parent.unwrap()));
+        }
+        fs::write(&file, saved.to_string()).unwrap();
+        s.agents = agents::Agents::open(&m.n.dir).unwrap();
+        drop(s);
+        let said = json!({"agent": "a1", "text": "more", "autonomy": "intern"});
+        let r = body(&m.c.ask("m1", "agent.message", said));
+        assert_eq!(r["error"], why, "{end}: {r}");
+        assert_eq!(m.list()[0]["id"], "a1");
+        assert_eq!(m.lines("args.txt").len(), 1, "{end}: it was woken");
+    }
+}

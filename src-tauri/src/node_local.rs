@@ -1230,6 +1230,7 @@ fn send_message(dir: &Path, run: &str, params: Value) -> Taken {
 }
 
 fn taken(sent: Sent) -> Taken {
+    use crate::yoked::{agents::OLD_FOLDER, ALL_STOPPED, CANCELLED};
     match sent {
         Sent::Answer { ok: true, .. } => Taken::Yes,
         Sent::Answer { body, .. } => {
@@ -1248,7 +1249,7 @@ fn taken(sent: Sent) -> Taken {
                 Taken::Later
             } else if unsure(&body) {
                 Taken::No("its Mac's node ended before it could say whether it started.".into())
-            } else if [crate::yoked::CANCELLED, crate::yoked::ALL_STOPPED].contains(&why) {
+            } else if [CANCELLED, ALL_STOPPED, OLD_FOLDER].contains(&why) {
                 Taken::No(why.into())
             } else {
                 // It can name a folder or a file on this Mac: that stays here.
@@ -2456,6 +2457,8 @@ mod tests {
         );
         let stopped = "It was stopped while it was starting.";
         assert_eq!(why(stopped), Taken::No(stopped.into()));
+        let old = "Its folder was saved by an older version of Yoke, and this one can't confirm it is still the same folder, so a message can't wake it. Its owner can start a new agent in that folder.";
+        assert_eq!(why(old), Taken::No(old.into()));
         assert_eq!(taken(Sent::Unanswered("x".into())), Taken::Waiting);
 
         let said = |v: Value| said_of(v.as_object().unwrap());

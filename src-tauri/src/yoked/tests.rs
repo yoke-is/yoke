@@ -6443,6 +6443,7 @@ fn an_agent(id: &str) -> Agent {
         name: id.into(),
         project: "p1".into(),
         folder: "/".into(),
+        real_path: true,
         runtime: "claude".into(),
         role: Default::default(),
         autonomy: None,
