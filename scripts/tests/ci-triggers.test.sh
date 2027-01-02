@@ -507,6 +507,13 @@ for wf in .github/workflows/ci.yml .github/workflows/screenshots.yml; do
     fail=1
   fi
 done
+if chromium_install .github/workflows/screenshots.yml sketch Linux 0 webkit &&
+    chromium_install .github/workflows/screenshots.yml sketch Linux 42 webkit; then
+  echo "ok   the Sketch checks install Chromium and WebKit during a Microsoft APT outage and propagate install failures"
+else
+  echo "FAIL the Sketch checks must install Chromium and WebKit during a Microsoft APT outage and propagate install failures"
+  fail=1
+fi
 if chromium_install .github/workflows/ci.yml web-project Linux 0 webkit &&
     chromium_install .github/workflows/ci.yml web-project Linux 42 webkit; then
   echo "ok   web-project installs Chromium and WebKit during a Microsoft APT outage and propagates install failures"
