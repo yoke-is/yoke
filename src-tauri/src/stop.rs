@@ -146,10 +146,9 @@ pub trait Kitchens: Send + Sync {
     fn list(&self, host: &str) -> Result<Vec<KitchenInfo>, BridgeError>;
     /// `kitchen suspend` on kitchen `id` of `host`, within `SUSPEND_TIMEOUT`.
     fn suspend(&self, host: &str, id: &str) -> Result<(), BridgeError>;
-    /// A provider without safe recovery refuses here; test providers may model an immediate start.
+    /// Start `k` at once, in the kitchen turn, for a provider whose `brings_back` says no.
     fn reopen(&self, k: &KitchenRef, id: Option<&str>) -> Result<(), BridgeError>;
-    /// Whether the Kitchen on `host` can bring the same agents back or change nothing. Where it
-    /// can, that is `bring_back`'s, and `reopen` is only for a Kitchen that can't.
+    /// Whether `bring_back` is to start the agents on `host`, and not `reopen`.
     fn brings_back(&self, _host: &str) -> Result<bool, BridgeError> {
         Ok(false)
     }
@@ -177,8 +176,14 @@ pub struct StopState {
     pub running: Vec<String>,
     /// Each project kitchen and where the stop left it.
     pub kitchens: Vec<KitchenStop>,
-    /// Local cleanup is complete and every kitchen has answered or timed out. Resume may run.
+    /// `swept`, and nothing is still `finishing`. Resume may run.
     pub settled: bool,
+    /// Local cleanup is complete and every kitchen has answered or timed out.
+    #[serde(skip)]
+    pub swept: bool,
+    /// Work that had begun and can't be called back, which the stop waits for.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub finishing: Vec<String>,
     /// A pass over the project kitchens has finished during this stop.
     pub checked: bool,
     /// Why the project kitchens couldn't be found.
@@ -231,6 +236,24 @@ struct Passing<'a>(&'a AtomicUsize);
 impl Drop for Passing<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Work a stop can't call back once it has begun, named in `StopState::finishing` until dropped: a
+/// stop isn't settled, and Resume waits, while any is held.
+pub struct UnderWay(Arc<Stop>, &'static str);
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        {
+            let mut held = self.0.held();
+            if let Some(i) = held.iter().position(|w| *w == self.1) {
+                held.swap_remove(i);
+            }
+        }
+        if self.0.is_stopped() {
+            self.0.changed();
+        }
     }
 }
 
@@ -303,6 +326,8 @@ pub struct Stop {
     cleanup: OnceLock<Watcher>,
     /// Suspend passes and local cleanup still running. Resume waits for both.
     passing: AtomicUsize,
+    /// What each `UnderWay` still held is for. Resume waits for these too.
+    under_way: Mutex<Vec<&'static str>>,
     /// Kitchens a Resume suspended and hasn't reopened yet, as `REOPEN_FILE` holds them: no
     /// problem while a reopen is under way, the reason once one failed.
     reopening: Mutex<Vec<KitchenStop>>,
@@ -315,6 +340,25 @@ pub struct Stop {
     /// Run by the next Resume once the stop is cleared, before it tells anyone.
     #[cfg(test)]
     before_resume_tells: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+/// The stop as one press sees it (`Stop::pressed`): a Stop after the press ends it for good, so
+/// Resume doesn't let it go on.
+pub struct Pressed<'a> {
+    stop: &'a Stop,
+    before: u64,
+}
+
+impl Pressed<'_> {
+    /// Whether everything is stopped, or was at any time since the press.
+    pub fn is_stopped(&self) -> bool {
+        self.stop.is_stopped() || self.stop.stops.load(Ordering::SeqCst) != self.before
+    }
+
+    /// Whether everything is stopped at this moment.
+    pub fn is_stopped_now(&self) -> bool {
+        self.stop.is_stopped()
+    }
 }
 
 /// The key that stops everything from anywhere, as the global-shortcut plugin reads it: ⌃⌥⌘.
@@ -386,6 +430,7 @@ impl Stop {
             starting: Starting::default(),
             cleanup: OnceLock::new(),
             passing: AtomicUsize::new(0),
+            under_way: Mutex::new(Vec::new()),
             reopening: Mutex::new(reopening),
             dropped: Mutex::new(Vec::new()),
             watchers: Mutex::new(Vec::new()),
@@ -448,8 +493,7 @@ impl Stop {
                 // One that runs may still have its Concierge to start or its work to hand out,
                 // which `bring_back` sees to.
                 _ => match k.brings_back(&e.host) {
-                    // Synchronous providers can confirm their completed start this way. The
-                    // app's provider rejects an unsupported engine rather than returning false.
+                    // Synchronous providers can confirm their completed start this way.
                     Ok(false) if running => Ok(false),
                     Ok(false) => k.reopen(&e.kitchen(), e.id.as_deref()).map(|()| false),
                     safely => {
@@ -507,6 +551,26 @@ impl Stop {
         move || !me.is_stopped() && me.stops.load(Ordering::SeqCst) == before
     }
 
+    fn held(&self) -> std::sync::MutexGuard<'_, Vec<&'static str>> {
+        self.under_way.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Count work as under way; `what` names it for people. Take it before asking whether anything
+    /// is stopped: then either the answer is yes, or a stop that comes later isn't settled until
+    /// this is dropped.
+    pub fn under_way(self: &Arc<Self>, what: &'static str) -> UnderWay {
+        self.held().push(what);
+        UnderWay(Arc::clone(self), what)
+    }
+
+    /// The stop as something pressed now sees it, for as long as that takes.
+    pub fn pressed(&self) -> Pressed<'_> {
+        Pressed {
+            stop: self,
+            before: self.stops.load(Ordering::SeqCst),
+        }
+    }
+
     /// The same Stop fence for an operation that borrows this Stop until it finishes.
     pub fn unstopped_while_borrowed(&self) -> impl Fn() -> bool + '_ {
         let before = self.stops.load(Ordering::SeqCst);
@@ -527,8 +591,11 @@ impl Stop {
             .collect::<Vec<_>>();
         let checked = saved.as_ref().is_some_and(|s| s.checked);
         let kitchens_problem = saved.as_ref().and_then(|s| s.kitchens_problem.clone());
-        let settled = self.passing.load(Ordering::SeqCst) == 0
+        let swept = self.passing.load(Ordering::SeqCst) == 0
             && kitchens.iter().all(|k| k.result != Outcome::Pending);
+        let mut finishing: Vec<String> = self.held().iter().map(|w| w.to_string()).collect();
+        finishing.sort();
+        finishing.dedup();
         let reopening = self.reopening().clone();
         StopState {
             stopped: saved.is_some(),
@@ -536,7 +603,9 @@ impl Stop {
             by: saved.map(|s| s.by),
             running: STILL_RUNNING.iter().map(|s| s.to_string()).collect(),
             kitchens,
-            settled,
+            settled: swept && finishing.is_empty(),
+            swept,
+            finishing,
             checked,
             kitchens_problem,
             not_reopened: reopening
@@ -949,6 +1018,7 @@ impl Stop {
             };
             // Another stop, pressed while this waited its turn, isn't the one to resume.
             if self.passing.load(Ordering::SeqCst) > 0
+                || !self.held().is_empty()
                 || self.stops.load(Ordering::SeqCst) != seen
                 || pending(s)
             {
@@ -1411,11 +1481,15 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("knightwatch_pulls", "read open pull requests"),
     ("knightwatch_review", "review a pull request"),
     ("knightwatch_setup", "check Knightwatch setup"),
+    ("merge_queue_jump", "move a pull request to the front"),
     ("orphan_previews", "check for previews of removed projects"),
     ("orphan_take_down", "take a preview down"),
     ("page_preview_share", "share a preview"),
     ("person_photo", "load people's photos"),
+    ("product_link_close", "close a product's link"),
+    ("product_link_email", "invite people to a product"),
     ("product_link_make", "add people to a product"),
+    ("product_link_person_remove", "take someone off a link"),
     ("product_link_remove", "remove a product's link"),
     ("product_links", "read a product's links"),
     ("room_canvas_send_for", "send a canvas to agents"),
@@ -1448,6 +1522,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("bd_init", "set up beads"),
     ("change_memory_provider", "change memory storage"),
     ("change_task_tracker", "change task trackers"),
+    ("check_in", "tell the project you're here"),
     ("ensure_project_swarms", "prepare project swarms"),
     ("env_backup", "back up to 1Password"),
     ("give_own_team", "prepare a project swarm"),
@@ -1465,6 +1540,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("guest_withdraw_agent", "withdraw an agent"),
     ("hand_out_work", "hand out work"),
     ("item_share_create", "share an item"),
+    ("item_share_update", "bring a thread's link up to date"),
     ("item_share_visibility", "change link visibility"),
     ("library_make_memories", "make memories from a Library item"),
     ("library_preview", "draw Library previews"),
@@ -1474,6 +1550,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("node_agent_start", "start an agent"),
     ("node_macs", "list your Macs"),
     ("node_pair", "pair this Mac"),
+    ("node_revoke", "remove one of your Macs"),
     ("node_unpair", "unpair this Mac"),
     ("open_local_web", "open the local web app"),
     ("owner_agent_ask", "message someone's agent"),
@@ -1557,13 +1634,19 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "forget_builder_index",
     "set_builder_index",
     "set_builder_index_account",
+    // A Worker's keys are read and changed in this Mac's Keychain; only a deploy sends them.
+    "worker_key_remove",
+    "worker_key_set",
+    "worker_keys",
     // Channels are a view of the thread kept on this Mac, so adding one sends nothing. In a project
     // on its server a change goes there, and `project_channels::server_of` refuses it.
     "channel_add",
     "channel_agents",
     "channel_people",
     "channel_remove",
+    "channels_latest",
     "channels_list",
+    "thread_move",
     "thread_rename",
     // How long people's messages waited, read from files on this Mac.
     "message_timing_read",
@@ -1622,6 +1705,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "deploy_inspect",
     "deploy_merged_count",
     "deploy_note_read",
+    "merge_queue",
+    "merge_queue_undo",
     "nearby_macs",
     "node_agent_stop",
     // Ends an agent, as `node_agent_stop` does.
@@ -1709,9 +1794,14 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "chat_record",
     "dismiss_project_action",
     "last_project_action",
+    // Saves pictures the window already shows to the person's own Downloads.
+    "picture_download",
     "point_claude_md",
     "team_shared_choice",
     "undo_project_action",
+    // A session's question is over once everything is stopped, and its change checks Stop itself.
+    "repair_answer",
+    "repair_asks",
     // Cancellation stays available; the resend path checks Stop before dispatch.
     "accountable_history",
     "accountable_list",
@@ -1721,6 +1811,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "audit_download",
     "audit_log",
     "audit_message",
+    "audit_page",
     "bead_activity",
     "bead_blocked_comments",
     "bead_comments",
@@ -1730,10 +1821,12 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "bead_show",
     "bead_write",
     "beads_list",
+    "calendar_open",
     "canvas_load",
     "canvas_picture",
     "canvas_save",
     "chat_agent_action",
+    "check_ins",
     "epic_deploy_target_set",
     "epic_deploy_targets",
     "jobs_accept",
@@ -1774,6 +1867,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "agent_instructions_reset",
     "agent_instructions_set",
     "agent_keep_paused",
+    "agent_owner_assumed",
     "agent_owner_claim",
     "agent_peek",
     "agent_prompts",
@@ -1800,10 +1894,16 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "list_plow_chats",
     "log_copy_text",
     "progress_pictures",
+    // The Owner's own setting and links, in files on this Mac: they read and start nothing.
+    "project_link_add",
+    "project_link_remove",
+    "project_links",
+    "project_links_set",
     // Deleting a link only takes back what was sent; listing reads this Mac's own file.
     "log_link_delete",
     "log_links",
     "log_ui",
+    "memories_last",
     "memories_list",
     "memory_feedback",
     "memory_forget",
@@ -1876,6 +1976,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // The host's own name; it reads config and starts nothing.
     "chat_attach",
     "drawing_save",
+    "dropped_paths",
     "guest_dismiss",
     "guest_leave",
     "guest_view",
@@ -1913,6 +2014,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "item_share_get",
     "item_share_members_apart",
     "item_share_revoke",
+    "item_shares_followed",
     "item_shares_made_before",
     "room_delete",
     // Removing a domain only ends access; listing them reads only.
@@ -4185,7 +4287,14 @@ esac"#).unwrap();
         for cmd in ["idea_create", "idea_reopen", "idea_set_aside", "idea_undo"] {
             assert!(refused(cmd).is_some(), "{cmd}");
         }
-        for cmd in ["product_links", "product_link_make", "product_link_remove"] {
+        for cmd in [
+            "product_links",
+            "product_link_close",
+            "product_link_person_remove",
+            "product_link_email",
+            "product_link_make",
+            "product_link_remove",
+        ] {
             assert!(refused(cmd).is_some(), "{cmd}");
         }
         for cmd in [

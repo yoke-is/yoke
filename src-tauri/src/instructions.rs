@@ -80,21 +80,25 @@ const OLD_KITCHEN: &str = "This agent's swarm can't change an agent's instructio
 
 /// Start cook `name` with `text`: `hire` is the rest of kitchen's hire command (`["hire",
 /// "--cwd", ..., "--", name]`), to which this adds `--instructions`, or on an older kitchen, a
-/// role file of the agent's own and `--role`.
+/// role file of the agent's own and `--role`. `may_hire` is asked just before each command that
+/// can start the agent; its error ends the hire.
 pub fn hire(
     b: &KitchenBridge,
     k: &KitchenRef,
     name: &str,
     hire: &[&str],
     text: &str,
+    may_hire: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
     let mut args = hire.to_vec();
     args.splice(1..1, ["--instructions", "{file}"]);
+    may_hire()?;
     match with_text(b, k, &args, text) {
         Err(e) if older(&e) => {
             let role = role_name(k, name);
             write_role(b, k, &role, name, text)?;
             args.splice(1..3, ["--role", role.as_str()]);
+            may_hire()?;
             b.kitchen_call(&k.host, &k.name, &args).map(drop)
         }
         r => r.map(drop),
@@ -193,7 +197,7 @@ fn older(e: &BridgeError) -> bool {
 /// takes the place of the `{file}` argument.
 fn with_text(b: &KitchenBridge, k: &KitchenRef, args: &[&str], text: &str) -> Result<String> {
     let (sub, rest) = args.split_first().expect("subcommand");
-    let mut command = vec![sh_quote(&b.tool(&k.host, "kitchen")?), sh_quote(sub)];
+    let mut command = vec![sh_quote(&b.kitchen_program(k)?), sh_quote(sub)];
     if !k.name.is_empty() {
         command.extend(["--kitchen".into(), sh_quote(&k.name)]);
     }
@@ -436,6 +440,7 @@ mod tests {
             "mine",
             &["hire", "--cwd", "/work/chef", "--", "mine"],
             "Hired text.\n",
+            &|| Ok(()),
         )
         .unwrap();
         assert_eq!(
@@ -504,7 +509,7 @@ mod tests {
         let p = rig.project("box", "chef", "/work/chef");
         let k = rig.bridge.kitchen_of(&p).unwrap();
         let rest = ["hire", "--cwd", "/w", "--account", "01acc", "--", "mine"];
-        hire(&rig.bridge, &k, "mine", &rest, "x").unwrap();
+        hire(&rig.bridge, &k, "mine", &rest, "x", &|| Ok(())).unwrap();
         let role = role_name(&chef(), "mine");
         assert_eq!(
             rig.calls().last().unwrap(),
@@ -532,7 +537,15 @@ mod tests {
             host: "down".into(),
             name: "chef".into(),
         };
-        let err = hire(&rig.bridge, &k, "mine", &["hire", "--", "mine"], "x").unwrap_err();
+        let err = hire(
+            &rig.bridge,
+            &k,
+            "mine",
+            &["hire", "--", "mine"],
+            "x",
+            &|| Ok(()),
+        )
+        .unwrap_err();
         assert!(matches!(err, BridgeError::Unreachable(_)), "{err:?}");
         assert!(matches!(
             set(&rig.bridge, &p, "mine", "x").unwrap_err(),

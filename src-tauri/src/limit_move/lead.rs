@@ -111,6 +111,7 @@ impl<'a> Known<'a> {
                 let account = crate::accounts::find(b.store(), id)?;
                 let launcher = launch::launcher_for(b.store(), &account)?;
                 Ok(launch::set_kitchen_account(
+                    b.store(),
                     &launch::kitchen_root(),
                     &account,
                     &launcher,
@@ -270,11 +271,16 @@ impl Lead<'_> {
     pub(super) fn run(&self, m: &Move, began: impl FnOnce() -> Result<()>) -> Result<()> {
         self.allowed(m)
             .ok_or_else(|| failed("the lead keeps its account"))?;
+        if !crate::agents_start::can_recover_change(self.b, self.kitchen)? {
+            return Err(failed(
+                "This version cannot safely recover an account change; the lead keeps its account.",
+            ));
+        }
         let before = self
             .look()
             .filter(|l| l.works_on(&m.from) && l.session.is_some())
             .ok_or_else(|| failed("the lead isn't running on that account"))?;
-        let mut args = vec!["move", "--cutover"];
+        let mut args = vec!["move", "--cutover", "--recoverable"];
         if let Some(to) = crate::accounts::saved_id(Some(&m.to)) {
             (self.known.register)(to)?;
             args.extend(["--account", to]);
@@ -391,10 +397,9 @@ impl Lead<'_> {
 
     /// Answer the dialog on the lead `now`, the one Kitchen restarted for this move. What can
     /// change is checked again in Stop's turn, after everything that takes time, with only the key
-    /// after it.
-    ///
-    /// Kitchen's `press` names the lead and a line on its screen, not the session. One started
-    /// between that last look and the key, with the same dialog up already, would get the key.
+    /// after it. Kitchen compares the session and the dialog's mark once more as it presses, so
+    /// a session started since gets no key, nor does another dialog, unless it opened so soon after
+    /// the first that it kept its mark. A Kitchen that can't compare them refuses the command.
     fn answer(&self, m: &Move, before: &Look, now: &Look) -> Answer {
         let ours = |l: &Look| {
             l.phase.as_deref() == Some("awaiting_session")
@@ -419,13 +424,24 @@ impl Lead<'_> {
             return Answer::No;
         }
         let expect = format!("--expect={}", wording.only_here);
+        let execution = format!("--execution={}", now.execution);
+        let dialog = format!("--dialog={}", first.mark);
+        let press = [
+            "press",
+            &expect,
+            &execution,
+            &dialog,
+            "--",
+            "sous",
+            wording.key,
+        ];
         let sent = self.unless_stopped(|| {
             let status = self.call_in_turn(&["status", "--full"]);
             let still = self.look_in(status).is_some_and(|l| ours(&l))
                 && self.mark(&now.execution).as_ref() == Some(&first.mark)
                 && self.theirs(m).as_ref() == Some(&names);
             // A call that failed can still have sent the key.
-            still.then(|| self.call_in_turn(&["press", &expect, "--", "sous", wording.key]))
+            still.then(|| self.call_in_turn(&press))
         });
         sent.flatten().map_or(Answer::No, |_| Answer::Sent)
     }
@@ -531,15 +547,15 @@ impl Lead<'_> {
         }
         // As with the move, what Kitchen then says of the lead is what counts, not this reply.
         if let Some(stop) = self.known.stop {
-            let reopened = crate::agents_start::bring_back_within(
+            let reopened = crate::agents_start::recover_change_within(
                 self.b,
                 stop,
                 self.kitchen,
                 Some(&self.kitchen_id),
                 self.waits.ready,
-                &|| false,
             );
-            if matches!(&reopened, crate::agents_start::Started::Refused { code, .. } if matches!(code.as_str(), "binding_unknown" | "still_exiting"))
+            if matches!(&reopened, crate::agents_start::Started::Unsupported)
+                || matches!(&reopened, crate::agents_start::Started::Refused { code, .. } if matches!(code.as_str(), "binding_unknown" | "still_exiting"))
             {
                 return format!("Its change of account remains unfinished, so the project has no working lead. {START_IT}");
             }

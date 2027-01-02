@@ -4,7 +4,8 @@
 // element that holds text selects text, also beside its words (⌥ draws the box
 // there), and one on something draggable (a board card, a pane edge: the grab
 // hand) drags it. Text selection copies locally and offers
-// an explicit Ask action. Esc or a click outside cancels.
+// an explicit Ask action. Esc or a click outside cancels. A person can turn the box off
+// (capturePreference.ts); selecting text then works as before.
 import "./drag.css";
 import { call, selectedProject, state } from "../app";
 import { openViewer } from "../components/attachmentViewer";
@@ -20,6 +21,7 @@ import type { Project } from "../logic";
 import { chat } from "../chat";
 import { openPopover, type Popover } from "./popover";
 import { setAskAbout } from "./askAbout";
+import { captureNote, dragCaptureOn } from "./capturePreference";
 import { attachQuestionImage } from "./questionImage";
 import { installTextSelection } from "./textSelection";
 import { guestHere, isGuestIn, roleIn } from "../role";
@@ -28,17 +30,27 @@ import { contextBlock, intersects, isDrag, mayStartDrag, pick, pressOnText, rect
 /** Why neither a box nor selected words over something only the host sees can be asked about. */
 const HOST_ONLY_REFUSED = "Only you see some of this, so it can't go in a message";
 
+/** Why a drag draws no box with no project open: its picture's Chat, Help and support are a project's. */
+const noProject = () => `${state.role === "fresh" ? "Start" : "Open"} a project first. Then drag over any part of Yoke to take a picture of it.`;
+
+/** A paste stays open when the window goes to another project: its words are still the first one's. */
+function othersPaste(el: Element | null, project: string | null): boolean {
+  const paste = el?.closest<HTMLElement>(".paste-dialog[data-ask-project]");
+  return !!paste && paste.dataset.askProject !== project;
+}
+
 /** In a mixed window, only panes showing the joined project can supply its context. */
 function inAskScope(el: Element | null, project: string | null): boolean {
-  // A paste stays open when the window goes to another project: its words are still the first one's.
-  const paste = el?.closest<HTMLElement>(".paste-dialog[data-ask-project]");
-  if (paste && paste.dataset.askProject !== project) return false;
+  if (othersPaste(el, project)) return false;
   return state.role !== "host" || !isGuestIn(project) || (state.mode.kind === "view" &&
     el?.closest<HTMLElement>("[data-ask-project]")?.dataset.askProject === project);
 }
 
 /** Whether `text` repeats a message only the host sees: many views draw a thread's words. */
 const hostOnlyWords = (text: string): boolean => [...chat.threads.values()].some((events) => repeatsHostOnly(events, text));
+
+/** What a click presses. Rows and cards that take one show the hand instead. */
+const CLICKED = "button, a, label, summary, [role='button']";
 
 /** A row of a thread, which `HOST_ONLY` marks when only the host sees it. */
 const CHAT_ROW = ".msg[data-msg]";
@@ -68,8 +80,9 @@ export function collect(sel: Rect): YokeContext[] {
 /**
  * Visible text under the box, for a box that covers no described element. A text node
  * counts whole when any of its lines meets the box (the prompt is clipped to MAX_TEXT).
+ * `scoped`: only what a joined project may be told. The picture shows the rest too.
  */
-function visibleText(sel: Rect, max?: number, skip?: string, within: Element = topLayer()): string {
+function visibleText(sel: Rect, max?: number, skip?: string, within: Element = topLayer(), scoped = true): string {
   const runs: { text: string; rects: Rect[] }[] = [];
   const walk = document.createTreeWalker(within, NodeFilter.SHOW_TEXT);
   // Each parent's visible box, or null when it is hidden or nowhere near the selection.
@@ -84,7 +97,7 @@ function visibleText(sel: Rect, max?: number, skip?: string, within: Element = t
   };
   for (let n = walk.nextNode(); n; n = walk.nextNode()) {
     const parent = n.parentElement;
-    if (!parent || !inAskScope(parent, state.selected) || !n.textContent?.trim() || (skip && parent.closest(skip))) continue;
+    if (!parent || (scoped && !inAskScope(parent, state.selected)) || !n.textContent?.trim() || (skip && parent.closest(skip))) continue;
     const c = clipOf(parent);
     if (!c) continue;
     const range = document.createRange();
@@ -104,11 +117,23 @@ function hostOnlyParts(root: ParentNode): Element[] {
   return [...root.querySelectorAll(`[${HOST_ONLY}]`), ...cited];
 }
 
+/** The whole words of each field the box covers, however few of them show. Only for checking a picture: what a person
+ *  types is never described, so `visibleText` leaves it out. A password is drawn as dots, and isn't read. */
+function fieldWords(sel: Rect): string {
+  return [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("input:not([type='password']), textarea, select")]
+    .filter((field) => {
+      const r = visibleRect(field);
+      return r.right > r.left && r.bottom > r.top && intersects(r, sel) && getComputedStyle(field).visibility !== "hidden";
+    })
+    .map((field) => field instanceof HTMLSelectElement ? field.selectedOptions[0]?.text : field.value || field.placeholder)
+    .join("\n");
+}
+
 /** Whether the box covers something only the host sees: its words or its picture would go in a
  *  message without what says they're private. The picture shows what is behind an open dialog too. */
 function coversHostOnly(sel: Rect): boolean {
   const rows = hostOnlyParts(document).map(visibleRect);
-  return rows.some((r) => r.right > r.left && r.bottom > r.top && intersects(r, sel)) || hostOnlyWords(visibleText(sel, Infinity, CHAT_ROW, document.body));
+  return rows.some((r) => r.right > r.left && r.bottom > r.top && intersects(r, sel)) || hostOnlyWords(visibleText(sel, Infinity, CHAT_ROW, document.body, false));
 }
 
 /** Say why nothing came of the box, where the person drew it, then clear it. */
@@ -150,7 +175,9 @@ export const HELP_BOX_MS = 500;
 const HELP_PAD = 6;
 
 export function installDragToChat(): void {
-  let start: (Point & { project: string }) | null = null;
+  /** The press that may become a drag. `still` with drag to capture off, when the drag does nothing: the
+   *  element pressed, and whether the pointer has moved far enough to be a drag. */
+  let start: (Point & { project: string; still?: { pressed: Element; moved: boolean } }) | null = null;
   let box: HTMLElement | null = null;
   let popover: Popover | null = null;
   let capture: Rect | null = null;
@@ -158,6 +185,8 @@ export function installDragToChat(): void {
   let cancelled = false;
   /** The help icon's box while it draws: a press elsewhere or Esc takes it away and asks nothing. */
   let drawing: HTMLElement | null = null;
+  /** A press that would start a box if a project were open, with drag to capture on. */
+  let unopened: Point | null = null;
 
   installTextSelection((text, rect, origin) => {
     const project = selectedProject();
@@ -186,7 +215,7 @@ export function installDragToChat(): void {
     };
   });
 
-  setAskAbout((control) => {
+  setAskAbout((control, what) => {
     const project = selectedProject();
     if (!project || !control.isConnected || !inAskScope(control, project.id)) return false;
     // Pressed again (Enter, Space) while its box draws: the one Ask window is already on its way.
@@ -204,7 +233,10 @@ export function installDragToChat(): void {
     const hidden = coversHostOnly(sel);
     const items = hidden ? [] : collect(sel);
     const picked = selectionFor(items, hidden || items.length ? "" : visibleText(sel));
-    const block = contextBlock(picked.length ? picked : [{ kind: "region", text: (hidden && (control.closest(`[${HOST_ONLY}]`) || hostOnlyWords(control.textContent ?? "")) ? "" : control.textContent?.replace(/\s+/g, " ").trim()) || "A control in the Yoke window" }], where());
+    // What would be sent is checked too: a description can say more than shows. In its place goes the control's
+    // name, never its textContent, which isn't only what shows.
+    const sends = picked.length > 0 && !hostOnlyWords(picked.flatMap((c) => Object.values(c)).join("\n"));
+    const block = contextBlock(sends ? picked : [{ kind: "region", text: what || "A control in the Yoke window" }], where());
     const { view, mode } = state;
     const outline = h("div", { class: "yk-box yk-box-help", "aria-hidden": "true" });
     outline.style.left = `${sel.left}px`;
@@ -239,7 +271,7 @@ export function installDragToChat(): void {
 
   function endDrag() {
     start = null;
-    document.documentElement.classList.remove("yk-dragging");
+    document.documentElement.classList.remove("yk-dragging", "yk-still");
     box?.remove();
     box = null;
   }
@@ -249,9 +281,12 @@ export function installDragToChat(): void {
   }
 
   async function showSelection(p: Project, sel: Rect, outline: HTMLElement) {
-    if (coversHostOnly(sel)) return captureFailed(outline, HOST_ONLY_REFUSED);
+    if (coversHostOnly(sel) || hostOnlyWords(fieldWords(sel))) return captureFailed(outline, HOST_ONLY_REFUSED);
     const items = collect(sel);
-    const picked = selectionFor(items, items.length ? "" : visibleText(sel));
+    // A description can say more than shows. One that repeats what only the host sees is left out, not refused:
+    // the picture has none of it. A chat row is marked when it is theirs alone, as in `selectsHostOnly`.
+    const told = items.filter((c) => c.kind === "chat-message" || !hostOnlyWords(Object.values(c).join("\n")));
+    const picked = selectionFor(told, told.length ? "" : visibleText(sel));
     const location = where();
     const block = picked.length ? contextBlock(picked, location) : null;
     const { view, mode } = state;
@@ -265,7 +300,7 @@ export function installDragToChat(): void {
       right: Math.min(window.innerWidth, Math.ceil(sel.right)),
       bottom: Math.min(window.innerHeight, Math.ceil(sel.bottom)),
     };
-    if (rect.right <= rect.left || rect.bottom <= rect.top) return;
+    if (rect.right <= rect.left || rect.bottom <= rect.top) return captureFailed(outline, "Drag across an area, not along a line");
     capture = rect;
     try {
       const picture = await call<string>("selection_capture", { rect });
@@ -286,7 +321,7 @@ export function installDragToChat(): void {
         popover = pop;
       };
       const report = bugReport();
-      openViewer({ name: "Selection", picture }, opener, {
+      openViewer({ name: "Selection", picture, extra: captureNote }, opener, {
         ...pngViewerActions(name, (shown) => ask(shown, "concierge"), block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))),
         // Help is the Concierge's to answer: with none running, there is no one to ask.
         ...(conciergeUp(p, roleIn(p.id), state.status.get(p.id)) && { help: (shown: string) => ask(shown, "help") }),
@@ -317,17 +352,26 @@ export function installDragToChat(): void {
       const target = e.target instanceof Element ? e.target : null;
       // A new press: a cancelled drag's release, if it never came here, is gone.
       cancelled = false;
+      unopened = null;
       capture = null;
       drawing?.remove();
       drawing = null;
       if (target?.closest(".image-scrim")) return;
       if (popover && !target?.closest(".yk-pop")) dismiss();
+      const on = dragCaptureOn();
+      const alt = e.altKey && on;
       const project = selectedProject();
-      if (!mayStartDrag(e) || !target || !project || !inAskScope(target, project.id)) return;
+      if (!mayStartDrag(e) || !target) return;
+      if (!project) {
+        const known = state.role === "fresh" || state.loaded;
+        if (on && known && startsAsk(target, e.altKey, pressOnText(target, e.clientX, e.clientY, e.altKey))) unopened = { x: e.clientX, y: e.clientY };
+        return;
+      }
+      if (othersPaste(target, project.id)) return;
       // xterm selects on its own surface, including cells with no DOM text node.
-      if (target.closest(".term-host, .yk-copy") || pressOnText(target, e.clientX, e.clientY, e.altKey)) return;
-      if (!startsAsk(target, e.altKey)) return;
-      start = { x: e.clientX, y: e.clientY, project: project.id };
+      if (target.closest(".term-host, .yk-copy") || pressOnText(target, e.clientX, e.clientY, alt)) return;
+      if (!startsAsk(target, alt)) return;
+      start = { x: e.clientX, y: e.clientY, project: project.id, ...(on ? {} : { still: { pressed: target, moved: false } }) };
     },
     true,
   );
@@ -337,6 +381,15 @@ export function installDragToChat(): void {
     (e) => {
       if (!start) return;
       const at = { x: e.clientX, y: e.clientY };
+      if (start.still) {
+        start.still.moved ||= isDrag(start, at);
+        if (start.still.moved) {
+          // WebKit selects after this event, so clearing alone would leave what the last move passed.
+          document.documentElement.classList.add("yk-still");
+          window.getSelection()?.removeAllRanges();
+        }
+        return;
+      }
       if (!box) {
         if (!isDrag(start, at)) return;
         box = h("div", { class: "yk-box", "aria-hidden": "true" });
@@ -357,7 +410,19 @@ export function installDragToChat(): void {
         swallowClick();
         return;
       }
+      if (unopened && isDrag(unopened, { x: e.clientX, y: e.clientY })) toast(noProject());
+      unopened = null;
       if (!start) return;
+      if (start.still) {
+        const { pressed, moved } = start.still;
+        endDrag();
+        // The browser clicks whatever holds both ends of the drag. From a dialog out of it, that is the
+        // backdrop, whose click closes the dialog; on one button or row, it is what the person pressed.
+        let both: Element | null = pressed;
+        while (both && !(e.target instanceof Node && both.contains(e.target))) both = both.parentElement;
+        if (moved && !(both && (both.closest(CLICKED) || getComputedStyle(both).cursor === "pointer"))) swallowClick();
+        return;
+      }
       if (!box) {
         start = null;
         return;
@@ -394,9 +459,12 @@ export function installDragToChat(): void {
     },
     true,
   );
-  // A pressed image or link would start the browser's own drag instead.
+  // A pressed image or link would start the browser's own drag instead. With drag to capture off, what
+  // the app itself makes draggable, such as a Library item, still is.
   window.addEventListener("dragstart", (e) => {
-    if (start) e.preventDefault();
+    if (!start) return;
+    if (start.still && e.target instanceof Element && e.target.closest("[draggable='true']")) endDrag();
+    else e.preventDefault();
   }, true);
   window.addEventListener(
     "keydown",
@@ -409,7 +477,7 @@ export function installDragToChat(): void {
         return;
       }
       // From the press on, before a box shows as well as after: the release then does nothing.
-      if (start) {
+      if (start && !start.still) {
         e.preventDefault();
         endDrag();
         cancelled = true;

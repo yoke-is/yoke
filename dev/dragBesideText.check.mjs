@@ -84,6 +84,38 @@ async function check(name, engine) {
       return [750, p.getBoundingClientRect().top + 8];
     }));
     await drag([from[0] - 60, from[1] + 40], () => boxed('a drag beside text that cannot be selected'));
+    // A first run, with no project open: a drag says why it draws no box.
+    await page.goto(`${process.env.YOKE_MOCK_URL}?mode=fresh&update=none`);
+    await page.locator('main.welcome').waitFor();
+    from.splice(0, 2, 40, 800);
+    await drag([200, 700], async () => assert.equal(await boxes.count(), 0));
+    await page.locator('.toast', { hasText: 'Start a project first.' }).waitFor();
+    await page.screenshot({ path: `${out}/drag-first-run-${name}-${tag}.png` });
+    // With drag to capture turned off, the same drag says nothing.
+    await page.evaluate(() => localStorage.setItem('yoke.drag-capture', '{"off":true}'));
+    await page.reload();
+    await page.locator('main.welcome').waitFor();
+    await drag([200, 700], async () => assert.equal(await boxes.count(), 0));
+    assert.equal(await page.locator('.toast', { hasText: 'a project first.' }).count(), 0);
+    await page.screenshot({ path: `${out}/drag-first-run-off-${name}-${tag}.png` });
+    await page.evaluate(() => localStorage.removeItem('yoke.drag-capture'));
+    // The host's iMessage has the words of a task the Inbox lists.
+    await page.addInitScript((e) => localStorage.setItem('yoke-mock-thread-01SEEDLOCAL', JSON.stringify([e])),
+      { type: 'sent', id: 'im1', at: 1_000, context: null, text: '<!-- yoke:imessage {"chat":"c","message":"m"} -->\nMock data for the board' });
+    // A shared project on a Mac with projects of its own: the sidebar and Settings are outside its panes.
+    await page.goto(`${process.env.YOKE_MOCK_URL}?joined&signedin=1&silent=1&update=none`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    for (const kind of ['view', 'settings']) {
+      await page.evaluate(async (kind) => { const { setMode, state } = await import('/src/app.ts'); state.selected = state.joined[0].room; setMode({ kind }); }, kind);
+      await page.locator(kind === 'view' ? 'main[data-ask-project]' : 'main .settings-layout').waitFor();
+      from.splice(0, 2, 60, 700);
+      await drag([160, 640], () => boxed(`a drag on the sidebar beside a shared project's ${kind}`));
+    }
+    await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
+    const task = await page.locator('main .inbox-item', { hasText: 'Mock data for the board' }).boundingBox();
+    from.splice(0, 2, task.x - 8, task.y + 2);
+    await drag([task.x + task.width - 20, task.y + task.height - 2], async () => assert.equal(await boxes.count(), 1));
+    await page.locator('.yk-box-note', { hasText: 'Only you see some of this' }).waitFor();
     console.log(`${name}: a drag beside a line's end selects it, and one on empty chrome draws the box`);
   } finally {
     await browser.close();

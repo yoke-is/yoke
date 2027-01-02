@@ -62,7 +62,7 @@ pub struct Saved {
 }
 impl Saved {
     fn place(&self) -> Place {
-        place(&self.host, &self.folder)
+        (self.host.clone(), self.folder.clone())
     }
 }
 
@@ -95,7 +95,7 @@ pub struct Cleared {
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Done,
-    /// Stop or a stricter Autonomy ended it with work left.
+    /// Stop, a stricter Autonomy or a quit ended it with work left.
     Stopped,
     Failed,
     /// Not looked at: a project whose tasks aren't in bd has the same folder, under another name.
@@ -126,9 +126,13 @@ pub struct Run {
     /// The other names, each a Mac and a path, that projects have this same folder saved under.
     #[serde(default)]
     pub also: Vec<(String, String)>,
+    /// Those its own names are `alike`, which its Mac said are other folders.
+    #[serde(default)]
+    pub apart: Vec<(String, String)>,
 }
 impl Run {
-    fn new(t: &Target, also: &[(String, String)], now: i64) -> Self {
+    fn new(group: &Group, now: i64) -> Self {
+        let t = &group.target;
         Run {
             at: now,
             project: t.project.clone(),
@@ -141,13 +145,14 @@ impl Run {
             unconfirmed: None,
             problem: None,
             left_alone: false,
-            also: also.to_vec(),
+            also: group.also.clone(),
+            apart: group.apart.clone(),
         }
     }
     fn places(&self) -> impl Iterator<Item = Place> + '_ {
         std::iter::once((&self.host, &self.folder))
             .chain(self.also.iter().map(|(host, folder)| (host, folder)))
-            .map(|(host, folder)| place(host, folder))
+            .map(|(host, folder)| (host.clone(), folder.clone()))
     }
 }
 
@@ -162,6 +167,9 @@ enum Line {
         /// Names the file that ends it.
         #[serde(default)]
         id: String,
+        /// The run it is part of, as it stands if nobody sees this end.
+        #[serde(default)]
+        run: Option<Run>,
     },
     /// The removal with that id is over, or was told to end.
     Ended {
@@ -209,20 +217,38 @@ pub fn shown(busy: &Busy, stopped: bool, dir: &Path, saved: &[Saved]) -> Result<
     let (mut folders, mut runs) = (0, Vec::<Run>::new());
     let last = latest(dir)?;
     let names = names(saved, &last);
+    // A name counts as the folder of one it is like, until a run of it says they are two.
+    let elsewhere = |name: &Place, run: Option<&Run>| {
+        let apart = |other: &Place| run.is_some_and(|r| r.apart.contains(other));
+        saved
+            .iter()
+            .filter(|s| !s.beads)
+            .map(Saved::place)
+            .any(|other| alike(&other, name) && !apart(&other))
+    };
     let mut left_out = Vec::new();
     for s in saved.iter().filter(|s| s.beads) {
-        let run = names.iter().find(|(name, _)| *name == s.place());
-        let looked_at =
-            run.is_some_and(|(_, run)| run.is_none_or(|r| r.outcome != Outcome::LeftOut));
+        let looked_at = names.iter().any(|(name, run)| {
+            *name == s.place()
+                && run.is_none_or(|r| r.outcome != Outcome::LeftOut)
+                && !elsewhere(name, *run)
+        });
         if !looked_at && !left_out.contains(&s.project) {
             left_out.push(s.project.clone());
         }
     }
-    for (_, run) in names {
+    for (n, (name, run)) in names.iter().enumerate() {
+        let told = |(at, (other, run)): (usize, &(Place, Option<&Run>))| {
+            (run.is_some() || at < n) && alike(other, name)
+        };
+        if elsewhere(name, *run) {
+            continue;
+        }
         match run {
             // Told once, whichever of its names it goes by here.
             Some(run) if run.outcome == Outcome::LeftOut || runs.contains(run) => continue,
-            Some(run) => runs.push(run.clone()),
+            Some(run) => runs.push((*run).clone()),
+            None if names.iter().enumerate().any(told) => continue,
             None => {}
         }
         folders += 1;
@@ -315,6 +341,29 @@ pub fn unfinished(dir: &Path, now: i64) -> Result<Vec<Lost>> {
         .into_iter()
         .map(|(id, host)| Lost { host, id, since })
         .collect())
+}
+
+/// Logs the run that Yoke quit during, so Settings names the worktree whose removal nobody saw end.
+/// Call it before `end`, which notes that removal as over.
+pub fn log_quit(dir: &Path) -> Result<()> {
+    let mut left = BTreeMap::new();
+    for line in lines(dir)? {
+        match line {
+            Line::Removing {
+                id, run: Some(run), ..
+            } => {
+                left.insert(id, run);
+            }
+            Line::Ended { id } => {
+                left.remove(&id);
+            }
+            // A later run of the folder says how things are now.
+            Line::Run(run) => left.retain(|_, l| !l.places().any(|p| run.places().any(|q| p == q))),
+            Line::Removing { .. } => {}
+        }
+    }
+    left.into_values()
+        .try_for_each(|run| append(dir, &Line::Run(run)))
 }
 
 /// Tells each of those to end, whatever is stopped, trying again until its Mac answers.
@@ -574,6 +623,7 @@ struct Group {
     target: Target,
     names: Vec<Place>,
     also: Vec<(String, String)>,
+    apart: Vec<(String, String)>,
     beads: bool,
     /// Why it isn't known which projects share it. Nothing goes then.
     doubt: Option<String>,
@@ -615,7 +665,7 @@ fn sort_out(
     let mut groups: Vec<Vec<&Saved>> = Vec::new();
     for s in saved {
         let same = |g: &&mut Vec<&Saved>| match (at(g[0]), at(s)) {
-            (None, None) => g[0].place() == s.place(),
+            (None, None) => alike(&g[0].place(), &s.place()),
             (one, other) => one == other,
         };
         match groups.iter_mut().find(same) {
@@ -671,7 +721,8 @@ fn sort_out(
                 elsewhere.insert(s.folder.clone());
             } else if !asked {
                 unsure.insert(s.folder.clone());
-            } else if at(s) != at(first) {
+            } else if s.folder != first.folder && (at(s).is_none() || at(s) != at(first)) {
+                // Two folders that had no answer may be two places by the time of the look.
                 beside.insert(s.folder.clone());
             }
         }
@@ -691,6 +742,7 @@ fn sort_out(
             },
             names: Vec::new(),
             also: Vec::new(),
+            apart: Vec::new(),
             beads: g.iter().all(|s| s.beads),
             doubt: doubt(&g),
         };
@@ -705,6 +757,12 @@ fn sort_out(
                 one.names.push(s.place());
             }
         }
+        let others = saved
+            .iter()
+            .map(Saved::place)
+            .filter(|p| !one.names.contains(p));
+        let like = others.filter(|p| one.names.iter().any(|name| alike(name, p)));
+        one.apart = like.collect::<BTreeSet<_>>().into_iter().collect();
         one
     };
     Some(groups.into_iter().map(group).collect())
@@ -762,7 +820,7 @@ fn clean(
     lost: &mut Vec<Lost>,
 ) -> Result<Option<Run>> {
     let t = &group.target;
-    let mut run = Run::new(t, &group.also, now);
+    let mut run = Run::new(group, now);
     if !group.beads {
         run.outcome = Outcome::LeftOut;
         return Ok(Some(run));
@@ -831,6 +889,12 @@ fn clean(
                 host: t.host.clone(),
                 folders,
                 id: id.clone(),
+                run: Some(Run {
+                    outcome: Outcome::Stopped,
+                    unconfirmed: Some(worktree.clone()),
+                    problem: Some("Yoke quit during a removal".into()),
+                    ..run.clone()
+                }),
             },
         )?;
         let told = Cell::new(false);
@@ -1010,11 +1074,13 @@ fn clean_due(
 /// A Mac's name and a path on it.
 type Place = (String, String);
 
-/// A folder as its Mac's disk compares names: neither letter case nor how an accent is written
-/// counts. A Mac's name is kept as it is, since ssh may lead another spelling of it to another Mac.
-fn place(host: &str, folder: &str) -> Place {
-    let folded = folder.nfd().flat_map(char::to_lowercase).nfd().collect();
-    (host.into(), folded)
+/// Whether two names are of one folder as most Macs' disks compare them, where neither letter case nor
+/// how an accent is written counts. A case-sensitive disk can hold both, so it is only a guess for when
+/// their Mac hasn't said. A Mac's own name counts as it is, since ssh may lead another spelling of it to
+/// another Mac.
+fn alike(one: &Place, other: &Place) -> bool {
+    let folded = |s: &str| -> String { s.nfd().flat_map(char::to_lowercase).nfd().collect() };
+    one.0 == other.0 && folded(&one.1) == folded(&other.1)
 }
 
 pub struct Live<'a>(pub &'a KitchenBridge);
@@ -1606,6 +1672,64 @@ mod tests {
     }
 
     #[test]
+    fn settings_name_the_worktree_yoke_quit_during_until_a_later_run() {
+        // Its Mac was told at once, or Yoke stayed closed too long for that to matter.
+        for launched in [1060, 1000 + 3 * DAY] {
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join(LOG);
+            let w = fake(&["/a", "/b"]);
+            w.tick(d.path(), 1000).unwrap();
+            // Yoke quits during the second removal: nothing after its first line is written.
+            let log = fs::read_to_string(&path).unwrap();
+            let at = log.rfind(r#"{"event":"removing""#).unwrap();
+            let cut = at + log[at..].find('\n').unwrap() + 1;
+            fs::write(&path, &log[..cut]).unwrap();
+            let runs = || {
+                shown(&Busy::default(), false, d.path(), &saved(&w.targets))
+                    .unwrap()
+                    .runs
+            };
+            assert_eq!(runs(), []);
+
+            log_quit(d.path()).unwrap();
+            end(unfinished(d.path(), launched).unwrap(), &w, d.path());
+            let [run] = runs().try_into().unwrap();
+            assert_eq!(run.unconfirmed.as_deref(), Some("/b"));
+            assert_eq!((run.at, run.outcome), (1000, Outcome::Stopped));
+            // The one that was seen to go still counts.
+            assert_eq!(run.cleared, [cleared("/a", "node_modules")]);
+
+            // Another launch adds nothing, whether or not that Mac was told.
+            let before = fs::read_to_string(&path).unwrap();
+            log_quit(d.path()).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+            w.told.borrow_mut().clear();
+            // The folder is due at once.
+            w.tick(d.path(), launched).unwrap();
+            let [run] = runs().try_into().unwrap();
+            assert_eq!((run.unconfirmed, run.outcome), (None, Outcome::Done));
+            log_quit(d.path()).unwrap();
+            assert_eq!(runs()[0].outcome, Outcome::Done);
+        }
+    }
+
+    #[test]
+    fn a_quit_after_a_removal_was_seen_to_end_names_no_worktree() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join(LOG);
+        fake(&["/a"]).tick(d.path(), 1000).unwrap();
+        let log = fs::read_to_string(&path).unwrap();
+        let run = log.rfind(r#"{"event":"run""#).unwrap();
+        // One line from a Yoke that kept no run in it, too.
+        let old =
+            r#"{"event":"removing","at":9,"project":"App","host":"local","folders":[],"id":"x"}"#;
+        fs::write(&path, format!("{old}\n{}", &log[..run])).unwrap();
+        log_quit(d.path()).unwrap();
+        assert!(latest(d.path()).unwrap().is_empty());
+    }
+
+    #[test]
     fn a_removal_lost_touch_with_is_known_after_a_restart_until_it_is_told() {
         let d = tempfile::tempdir().unwrap();
         let mut w = fake(&["/a"]);
@@ -2054,6 +2178,40 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
         }
     }
 
+    #[test]
+    fn folders_missing_when_the_macs_are_asked_are_each_told_to_the_others() {
+        let mut w = fake(&[]);
+        w.targets = vec![
+            target("local", "/disk/p"),
+            target("local", "/disk/bd"),
+            target("this-mac", "/disk/p"),
+            target("local", "/locked"),
+        ];
+        w.here = Some(|_| {
+            Ok(places(
+                "m1",
+                501,
+                &[("/disk/p", None), ("/disk/bd", None)],
+                &["/locked"],
+            ))
+        });
+        let groups = sort_out(&w, &saved(&w.targets), &|| false).unwrap();
+        let told: Vec<_> = groups
+            .iter()
+            .map(|g| (g.target.folder.as_str(), g.target.beside.join(" ")))
+            .collect();
+        // Never the folder itself, though that Mac goes by two names.
+        assert_eq!(
+            told,
+            [
+                ("/disk/p", "/disk/bd /locked".to_string()),
+                ("/disk/bd", "/disk/p /locked".to_string()),
+                ("/disk/p", "/disk/bd /locked".to_string()),
+                ("/locked", "/disk/bd /disk/p".to_string()),
+            ]
+        );
+    }
+
     /// Two names of one folder on this Mac.
     fn two_names() -> Fake {
         let mut w = fake(&[]);
@@ -2082,6 +2240,103 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
         assert_eq!((settings().folders, settings().runs.len()), (1, 1));
         w.tick(d.path(), 1000 + DAY).unwrap();
         assert_eq!(w.calls().len(), 2);
+    }
+
+    /// `/v/App` and `/v/app` on this Mac, whose disk says what each leads to.
+    fn two_cases(app: Option<&'static str>, lower: Option<&'static str>) -> Fake {
+        let mut w = fake(&[]);
+        w.targets = vec![target("local", "/v/App"), target("local", "/v/app")];
+        w.here = Some(match (app, lower) {
+            (Some("7"), Some("7")) => |_| {
+                Ok(places(
+                    "m1",
+                    501,
+                    &[("/v/App", Some("7")), ("/v/app", Some("7"))],
+                    &[],
+                ))
+            },
+            (Some("7"), Some("8")) => |_| {
+                Ok(places(
+                    "m1",
+                    501,
+                    &[("/v/App", Some("7")), ("/v/app", Some("8"))],
+                    &[],
+                ))
+            },
+            _ => |_| {
+                Ok(places(
+                    "m1",
+                    501,
+                    &[("/v/App", None), ("/v/app", None)],
+                    &[],
+                ))
+            },
+        });
+        w
+    }
+
+    #[test]
+    fn two_folders_that_differ_only_in_letter_case_are_two_lines_in_settings() {
+        let d = tempfile::tempdir().unwrap();
+        let w = two_cases(Some("7"), Some("8"));
+        w.tick(d.path(), 1000).unwrap();
+        w.tick(d.path(), 1000 + DAY - 1).unwrap();
+        assert_eq!(w.calls(), ["local look", "local look"]);
+        let shown = shown(&Busy::default(), false, d.path(), &saved(&w.targets)).unwrap();
+        let folders: Vec<_> = shown.runs.iter().map(|r| r.folder.as_str()).collect();
+        assert_eq!((shown.folders, folders), (2, vec!["/v/App", "/v/app"]));
+    }
+
+    #[test]
+    fn one_folder_saved_in_two_letter_cases_is_one_line_in_settings() {
+        // On the disk, or not there when the Mac was asked.
+        for (n, leads_to) in [Some("7"), None].into_iter().enumerate() {
+            let d = tempfile::tempdir().unwrap();
+            let w = two_cases(leads_to, leads_to);
+            let settings = || shown(&Busy::default(), false, d.path(), &saved(&w.targets)).unwrap();
+            assert_eq!((settings().folders, settings().runs.len()), (1, 0), "{n}");
+            w.tick(d.path(), 1000).unwrap();
+            w.tick(d.path(), 1000 + DAY - 1).unwrap();
+            assert_eq!(w.calls(), ["local look"], "{n}");
+            assert_eq!((settings().folders, settings().runs.len()), (1, 1), "{n}");
+        }
+    }
+
+    #[test]
+    fn a_second_letter_case_added_after_a_run_is_looked_at_and_counts_once_it_has_run() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = two_cases(Some("7"), Some("8"));
+        let lower = w.targets.pop().unwrap();
+        w.tick(d.path(), 1000).unwrap();
+        w.targets.push(lower);
+        let settings = || shown(&Busy::default(), false, d.path(), &saved(&w.targets)).unwrap();
+        assert_eq!((settings().folders, settings().runs.len()), (1, 1));
+        w.tick(d.path(), 1001).unwrap();
+        assert_eq!(w.calls().len(), 2);
+        assert_eq!((settings().folders, settings().runs.len()), (2, 2));
+    }
+
+    #[test]
+    fn tasks_outside_bd_leave_out_the_other_letter_case_only_where_it_is_the_same_folder() {
+        for (lower, folders, left_out) in [("7", 0, vec!["App"]), ("8", 1, vec![])] {
+            let d = tempfile::tempdir().unwrap();
+            let mut w = two_cases(Some("7"), Some(lower));
+            w.targets[1].swarms = vec!["linear".into()];
+            let settings = || shown(&Busy::default(), false, d.path(), &saved(&w.targets)).unwrap();
+            // Nothing has told them apart yet.
+            assert_eq!(
+                (settings().folders, settings().left_out),
+                (0, vec!["App".to_string()])
+            );
+            w.tick(d.path(), 1000).unwrap();
+            assert_eq!(w.calls().len(), folders, "{lower}");
+            assert_eq!(
+                (settings().folders, settings().runs.len()),
+                (folders, folders),
+                "{lower}"
+            );
+            assert_eq!(settings().left_out, left_out, "{lower}");
+        }
     }
 
     #[test]
@@ -2251,6 +2506,17 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
         assert_eq!(w.calls(), ["Mini look", "mini look"]);
         let shown = shown(&Busy::default(), false, d.path(), &saved(&w.targets)).unwrap();
         assert_eq!((shown.folders, shown.runs.len()), (2, 2));
+    }
+
+    /// Why `scripts/worktree-cleanup.py` writes whole characters only.
+    #[test]
+    fn a_report_with_half_a_character_in_it_is_no_report() {
+        let reads = |failed: &str| {
+            let stdout = format!(r#"{{"mode": "dry-run", "items": [], "failed": ["{failed}"]}}"#);
+            serde_json::from_str::<Report>(&stdout).is_ok()
+        };
+        assert!(!reads(r"/gone/\udcff"));
+        assert!(reads("/gone/?"));
     }
 
     #[test]

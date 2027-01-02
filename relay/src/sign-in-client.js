@@ -80,11 +80,13 @@ export async function passProtectCheck(resource, container, load = loadProtect) 
 }
 
 // The hosted email-code page uses Clerk's browser SDK; it never receives backend credentials.
-export async function beginEmail(clerk, email, { container, load } = {}) {
+/** `existing`: only log in, never start an account for an address no account signs in with. */
+export async function beginEmail(clerk, email, { container, load, existing = false } = {}) {
   let created;
   try { created = await clerk.client.signIn.create({ identifier: email }); }
   catch (error) {
     if (!error?.errors?.some((e) => e.code === 'form_identifier_not_found')) throw error;
+    if (existing) throw new Error('no_account');
     const attempt = await passProtectCheck(await clerk.client.signUp.create({ emailAddress: email }), container, load);
     await attempt.prepareEmailAddressVerification({ strategy: 'email_code' });
     return { kind: 'sign_up', attempt };
@@ -123,6 +125,32 @@ export function resumeParam(search) {
   return query.get('resume') ?? query.get('redirect_url');
 }
 
+/** What the address says after its #: `log-in`, `invited=NAME`, or both. */
+const marksIn = (hash) => hash.slice(1).split('&').filter(Boolean);
+
+/** The project an invite is for, as the web app's `#invited=` names it: "" when it has no name to
+ *  show, null when nobody was invited. Only words for this page: they choose nothing here. */
+export function invitedTo(hash) {
+  const mark = 'invited=', said = marksIn(hash).find((part) => part.startsWith(mark));
+  if (said === undefined) return null;
+  let name = '';
+  try { name = decodeURIComponent(said.slice(mark.length)).replace(/[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, '').trim(); } catch { /* unreadable: no name */ }
+  const letters = [...name], seen = /[^\p{C}\p{Z}\p{M}\p{Default_Ignorable_Code_Point}\u2800]/u;
+  if (!seen.test(letters.slice(0, 60).join(''))) return ''; // nothing in it to see
+  return letters.length > 60 ? `${letters.slice(0, 60).join('')}…` : name;
+}
+
+/** Say above the form that the person was invited, and what to do about it. */
+function sayInvited(root, words) {
+  const name = invitedTo(location.hash), line = root.querySelector('.invited');
+  if (name === null || !line) return;
+  // The name is whatever the address says, so it stands apart from the page's own words.
+  const shown = root.createElement(name ? 'b' : 'span');
+  shown.textContent = name || 'a project';
+  line.replaceChildren("You're invited to ", shown, `. ${words}`);
+  line.hidden = false;
+}
+
 /** Clerk's account portal for an issuer: <app>.accounts.dev for a development instance, accounts.<domain> otherwise. */
 function accountPortal(issuer) {
   const host = new URL(issuer).hostname;
@@ -130,6 +158,10 @@ function accountPortal(issuer) {
   if (dev) return `https://${dev[1]}.accounts.dev`;
   return host.startsWith('clerk.') ? `https://accounts.${host.slice('clerk.'.length)}` : null;
 }
+
+/** Where the iPhone app's sign-in ends: its own URL scheme, or the yoke.is address only it can claim
+ *  (iOS 17.4 and newer). */
+const IPHONE_CALLBACKS = ['is.yoke.ios://oauth/callback', 'https://yoke.is/signed-in/iphone'];
 
 /** A hosted login may resume only this client's authorization, back to an approved native or web
  *  callback, at one of the places Clerk sends it from: the issuer's
@@ -150,8 +182,7 @@ export function resumeUrl(value, issuer, client, mac, web) {
   // The desktop app's loopback listener (RFC 8252), on whichever port it was given.
   const loopback = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/callback$/.exec(one('redirect_uri') ?? '');
   const returnsToMac = !!loopback && Number(loopback[1]) <= 65535;
-  // The iPhone app's own URL scheme, or the yoke.is address only it can claim (iOS 17.4 and newer).
-  const returnsToApp = returnsToMac || ['is.yoke.ios://oauth/callback', 'https://yoke.is/signed-in/iphone'].includes(one('redirect_uri'));
+  const returnsToApp = returnsToMac || IPHONE_CALLBACKS.includes(one('redirect_uri'));
   const forMac = !!mac && mac !== client && one('client_id') === mac;
   const forWeb = !!web && web !== client && web !== mac && one('client_id') === web;
   if (!allowed || url.protocol !== 'https:' || url.username || url.password ||
@@ -297,13 +328,25 @@ function goToGithub(verification) {
 /** Show the page itself again after "Signing you in…" (see sign-in.html). */
 export function settle(root = document) { root.documentElement.classList.remove('resuming'); }
 
+/** Under the heading, why someone signing in on the iPhone is asked, and for which account. */
+function sayWhy(next, root) {
+  const back = next && new URL(next).searchParams.get('redirect_uri');
+  if (!IPHONE_CALLBACKS.includes(back) || root.querySelector('.why')) return;
+  const why = root.createElement('p'); why.className = 'why';
+  why.style.cssText = 'font-size:14px;line-height:1.45;margin:-16px 0 20px';
+  why.textContent = 'To connect your iPhone to your Mac, use the same Yoke account here as on the Mac.';
+  root.querySelector('h1').after(why);
+}
+
 export function mountExistingSession(clerk, config, root = document) {
   const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac, config.web);
+  sayWhy(next, root);
   const previous = root.querySelector('form'), form = previous.cloneNode(false);
   previous.replaceWith(form);
   const button = root.createElement('button'); button.type = 'submit'; button.textContent = 'Continue'; form.append(button);
   const who = clerk.user.firstName || clerk.user.fullName || clerk.user.primaryEmailAddress?.emailAddress;
   root.querySelector('h1').textContent = `Continue as ${who || 'your signed-in account'}`;
+  sayInvited(root, 'Continue to join it with this account.');
   const previousToggle = root.querySelector('.switch'), toggle = previousToggle.cloneNode(false);
   toggle.textContent = 'Use a different account'; previousToggle.replaceWith(toggle);
   const error = root.querySelector('[role="alert"]');
@@ -338,6 +381,15 @@ export function mountExistingSession(clerk, config, root = document) {
   if (takeContinue(clerk, next, config)) go(false); else settle(root);
 }
 
+function labelled(root, text, name, attrs = {}) {
+  const label = root.createElement('label'); label.textContent = text;
+  const input = root.createElement('input'); input.name = name; input.required = true;
+  for (const [key, value] of Object.entries(attrs)) input.setAttribute(key, value);
+  label.append(input); return label;
+}
+
+const codeField = (root) => labelled(root, 'Verification code', 'code', { inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: '6' });
+
 export function mountEmailPage(clerk, config, root = document) {
   const returned = takeMark(GITHUB);
   if (!returned) settle(root);
@@ -348,16 +400,17 @@ export function mountEmailPage(clerk, config, root = document) {
   const connecting = config.back !== undefined;
   // A link that says #log-in opens on Log in; the page opens on Sign up otherwise. The mark is read
   // once, so the toggle's reload opens on Sign up, as its label says.
-  let flow = null, result = null, busy = false, signingUp = location.hash !== '#log-in' && !connecting, names = false;
-  if (location.hash === '#log-in') history.replaceState(history.state, '', location.pathname + location.search);
+  const marks = marksIn(location.hash);
+  let flow = null, result = null, busy = false, signingUp = !marks.includes('log-in') && !connecting, names = false;
+  if (!connecting) sayInvited(root, 'Sign up or log in to join: use your email address, whether or not you have an account.');
+  if (marks.includes('log-in')) {
+    const rest = marks.filter((part) => part !== 'log-in').join('&');
+    history.replaceState(history.state, '', location.pathname + location.search + (rest && `#${rest}`));
+  }
   const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac, config.web);
+  sayWhy(next, root);
   const button = () => form.querySelector('button[type="submit"]');
-  const field = (text, name, attrs = {}) => {
-    const label = root.createElement('label'); label.textContent = text;
-    const input = root.createElement('input'); input.name = name; input.required = true;
-    for (const [key, value] of Object.entries(attrs)) input.setAttribute(key, value);
-    label.append(input); return label;
-  };
+  const field = (...given) => labelled(root, ...given);
   const submit = (label) => { const b = root.createElement('button'); b.type = 'submit'; b.textContent = label; return b; };
   /** On from a session that has just begun. */
   const enter = async () => {
@@ -463,7 +516,8 @@ export function mountEmailPage(clerk, config, root = document) {
         const email = String(data.get('email')).trim();
         flow = await (unaddressed ? addEmail(clerk, unaddressed, email, protect) : beginEmail(clerk, email, protect));
         heading.textContent = 'Check your email';
-        form.replaceChildren(field('Verification code', 'code', { inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: '6' }), submit('Continue'));
+        root.querySelector('.invited')?.setAttribute('hidden', '');
+        form.replaceChildren(codeField(root), submit('Continue'));
         toggle.textContent = 'Use another email'; toggle.hidden = false; form.querySelector('input')?.focus();
       }
     } catch (failure) {
@@ -551,4 +605,102 @@ export function mountConnectGithub(clerk, config, root = document) {
     });
   }
   show(tried ? 'GitHub wasn\u2019t connected. If that GitHub account already has a Yoke account of its own, log in with it instead.' : undefined);
+}
+
+const SUPPORT = 'Ask for help at yoke.is/support.';
+
+/** The account an app opened the verify page for, or null when the address names none. */
+export function accountParam(hash) { return /^#(user_[A-Za-z0-9]+)$/.exec(hash)?.[1] ?? null; }
+
+/** Verify an address already on the account, by a code Clerk emails to it. Clerk alone marks it
+ *  verified: the relay is never told. A code typed here, not a link, so that the owner of an address
+ *  someone else put on their account can't verify it for them with one click.
+ *  `account`: who is signed in to the app, which this browser may not be. */
+export function mountVerifyEmail(clerk, account, root = document) {
+  settle(root);
+  const heading = root.querySelector('h1'), error = root.querySelector('[role="alert"]');
+  const protect = { container: root.querySelector('#clerk-protect-check'), existing: true };
+  /** One step: its heading, what it says, its fields and button, and the link under them. */
+  const step = ({ title, text = '', fields = [], label, run, failed, link, follow }) => {
+    heading.textContent = title; error.textContent = text;
+    const previous = root.querySelector('form'), form = previous.cloneNode(false);
+    previous.replaceWith(form);
+    const previousLink = root.querySelector('.switch'), other = previousLink.cloneNode(false);
+    previousLink.replaceWith(other);
+    other.hidden = !link; other.textContent = link ?? '';
+    let busy = false;
+    const doing = async (act, problem) => {
+      if (busy) return;
+      busy = true; error.textContent = '';
+      const button = form.querySelector('button'); if (button) button.disabled = true;
+      try { await act(form); }
+      catch (failure) {
+        const code = errorCode(failure);
+        console.warn('Yoke verify email:', code);
+        error.textContent = code === 'no_account' ? `No Yoke account logs in with that address. ${SUPPORT}` : problem;
+      } finally { busy = false; if (button) button.disabled = false; }
+    };
+    other.addEventListener('click', (event) => { event.preventDefault(); void doing(follow, 'That didn\u2019t work. Try again.'); });
+    form.addEventListener('submit', (event) => { event.preventDefault(); if (form.reportValidity()) void doing(run, failed); });
+    if (!label) return;
+    const button = root.createElement('button'); button.type = 'submit'; button.textContent = label;
+    form.append(...fields, button);
+    form.querySelector('input')?.focus();
+  };
+  const verifiedText = (a) => `${a.emailAddress} is verified. Go back to Yoke and choose Refresh balance in Settings, under Credits.`;
+  const switchAccount = async () => { await clerk.signOut(() => {}); logIn(); };
+
+  function logIn() {
+    step({
+      title: 'Log in to verify your email', fields: [labelled(root, 'Email address', 'email', { type: 'email', autocomplete: 'email' })], label: 'Log in',
+      failed: 'Could not send a code. Check your email address and try again.',
+      run: async (form) => {
+        const flow = await beginEmail(clerk, String(new FormData(form).get('email')).trim(), protect);
+        step({
+          title: 'Check your email', fields: [codeField(root)], label: 'Continue', failed: 'Could not log in. Check the code and try again.',
+          run: async (codes) => {
+            const done = await verifyEmail(flow, String(new FormData(codes).get('code')), protect);
+            if (done.status !== 'complete' || !done.createdSessionId) throw new Error('additional_verification_required');
+            await clerk.setActive({ session: done.createdSessionId });
+            choose();
+          },
+          link: 'Use another email', follow: async () => logIn(),
+        });
+      },
+    });
+  }
+
+  function choose() {
+    const { user } = clerk;
+    if (!user) return logIn();
+    const addresses = user.emailAddresses ?? [];
+    if (account && user.id !== account) {
+      const who = user.primaryEmailAddress?.emailAddress ?? 'another account';
+      return step({ title: 'Use the account you use in Yoke', text: `This browser is logged in as ${who}, which isn\u2019t the account Yoke is using.`, label: 'Use a different account', failed: 'Could not switch accounts. Try again.', run: switchAccount });
+    }
+    // One verified address is what credits need, whichever it is.
+    const verified = addresses.find((a) => a.verification?.status === 'verified');
+    if (verified) return step({ title: 'Your email is verified', text: verifiedText(verified) });
+    const address = addresses.find((a) => a.id === user.primaryEmailAddressId) ?? addresses[0];
+    if (!address) return step({ title: 'No email address to verify', text: `Your Yoke account has no email address. ${SUPPORT}` });
+    const send = async () => {
+      await address.prepareVerification({ strategy: 'email_code' });
+      step({
+        title: 'Check your email', text: `We sent a code to ${address.emailAddress}.`, fields: [codeField(root)], label: 'Verify',
+        failed: 'Could not verify your email. Check the code and try again.',
+        run: async (form) => {
+          const done = await address.attemptVerification({ code: String(new FormData(form).get('code')) });
+          if (done?.verification?.status !== 'verified') throw new Error('not_verified');
+          step({ title: 'Your email is verified', text: verifiedText(address) });
+        },
+        link: 'Send a new code', follow: send,
+      });
+    };
+    step({
+      title: 'Verify your email address', text: `We\u2019ll send a code to ${address.emailAddress}.`, label: 'Send code',
+      failed: 'Could not send a code. Try again in a minute.', run: send, link: 'Use a different account', follow: switchAccount,
+    });
+  }
+
+  choose();
 }

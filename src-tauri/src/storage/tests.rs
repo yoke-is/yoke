@@ -65,6 +65,28 @@ pub(super) fn linear_api() -> String {
     LINEAR.with_borrow(Clone::clone)
 }
 
+/// Puts project `id` on Linear, with Markdown memories, as an earlier version saved it: the plan in
+/// the projects file, the key in the Keychain.
+fn on_linear(store: &Store, id: &str) {
+    let file = store.dir().join("projects.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved["storage"][id] = serde_json::json!({"environment":"local","tasks":"linear","memories":"markdown","chat":"jsonl"});
+    std::fs::write(&file, saved.to_string()).unwrap();
+    keychain::set(SERVICE, id, br#"{"database":"","linear":"key","team":"ENG","team_id":"t","linear_project":"p","endpoint":"","memorystack":"","memorycloud":"","archive":"","username":"","password":""}"#).unwrap();
+}
+
+/// `on_linear`, on a stand-in that has only an issue ENG-2 with this title and description.
+pub(crate) fn with_linear_issue(store: &Store, id: &str, title: &str, description: &str) {
+    on_linear(store, id);
+    let issue = serde_json::json!({"id":"u1","identifier":"ENG-2","title":title,"description":description,"priority":1,"team":{"id":"t"},"project":{"id":"p"},"state":{"type":"started","name":"Doing"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false}}});
+    let page = serde_json::json!({"data":{"team":{"issues":{"nodes":[issue],"pageInfo":{"hasNextPage":false}}}}});
+    let (api, asked) = responses(vec![("200 OK", page.to_string().leak())]);
+    LINEAR.set(api);
+    // The stand-in stops without anyone to tell what it was asked.
+    std::mem::forget(asked);
+}
+
 #[test]
 fn a_project_already_on_linear_loads_edits_syncs_and_switches_back() {
     use crate::{
@@ -98,13 +120,7 @@ fn a_project_already_on_linear_loads_edits_syncs_and_switches_back() {
         name: "example".into(),
     };
     let id = store.add_project("Old", "/example", kitchen).unwrap().id;
-    // As an earlier version saved it: the plan in the projects file, the key in the Keychain.
-    let file = tmp.path().join("projects.json");
-    let mut saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    saved["storage"][&id] = serde_json::json!({"environment":"local","tasks":"linear","memories":"markdown","chat":"jsonl"});
-    std::fs::write(&file, saved.to_string()).unwrap();
-    keychain::set(SERVICE, &id, br#"{"database":"","linear":"key","team":"ENG","team_id":"t","linear_project":"p","endpoint":"","memorystack":"","memorycloud":"","archive":"","username":"","password":""}"#).unwrap();
+    on_linear(&store, &id);
 
     let b = KitchenBridge::open_unresolved(Store::new(tmp.path().into()));
     let p = b.store().get_project(&id).unwrap();
@@ -676,6 +692,28 @@ fn a_copy_saved_just_before_a_crash_is_acknowledged_with_its_link_and_then_clean
     let saved = crate::store::read_json::<usize>(&checkpoint).unwrap();
     assert_eq!(saved, Some(help.len()));
     assert!(!files.lock().unwrap()[&at(0)].contains("yoke.is/support"));
+}
+
+#[test]
+fn an_archive_keeps_up_when_the_links_were_already_moved_out_of_this_macs_log() {
+    let (url, files, _) = folder();
+    let old = bot_line("bot", &format!("Open it: {LINK} {}", "x".repeat(70_000)));
+    let late = bot_line("bot", &format!("And {LINK}"));
+    let log = format!("{old}{late}");
+    let (tmp, store) = archived(url, &log, Some(old.len()));
+    // The second batch was saved just before a crash, so the checkpoint doesn't count it.
+    for (offset, batch) in [(0, &old), (old.len(), &late)] {
+        files.lock().unwrap().insert(at(offset), batch.clone());
+    }
+    crate::help_tickets::clean_threads(tmp.path());
+    archive(&store, "T", &|| false).unwrap();
+    let kept: String = files.lock().unwrap().values().cloned().collect();
+    assert!(!kept.contains("yoke.is/support"));
+    let local = std::fs::read_to_string(tmp.path().join("threads/T.jsonl")).unwrap();
+    assert!(kept == local, "the archive holds what this Mac's log does");
+    let checkpoint = tmp.path().join("chat-archive/T.json");
+    let copied = crate::store::read_json::<usize>(&checkpoint).unwrap();
+    assert_eq!(copied, Some(log.len()));
 }
 
 #[test]
