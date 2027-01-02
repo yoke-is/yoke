@@ -1,327 +1,111 @@
 {
-  "version": "0.1.56",
-  "source": "63cf311e528332e4cb0101fefef3d5e22a22f60b",
+  "version": "0.1.58",
+  "source": "61fa47f889a81b1489adbef8a9dbd5c2cd052ee7",
   "images": [
     {
-      "id": "share-social",
-      "file": "share-social.png",
-      "alt": "A picture ready to share, with a caption and buttons for X, LinkedIn and Facebook",
+      "id": "new-chat",
+      "file": "new-chat.png",
+      "alt": "New chat, with two people in its To field, a name for the conversation and a message written to them",
       "steps": [
         {
-          "text": "Write a caption to go with the picture.",
-          "x": 50,
-          "y": 31.6
+          "text": "Type a name and press Return. Add as many people as you like.",
+          "x": 55.7,
+          "y": 24.7
         },
         {
-          "text": "Pick a site; Yoke copies the picture and opens a new post.",
-          "x": 34,
-          "y": 55.4
+          "text": "Name the conversation, or let Yoke name it after them.",
+          "x": 55.7,
+          "y": 31.9
+        },
+        {
+          "text": "It says where it goes and who can read it, before you send.",
+          "x": 53.8,
+          "y": 72.9
         }
       ]
     },
     {
-      "id": "search-filters",
-      "file": "search-filters.png",
-      "alt": "Chat search with filters for the writer, mentions, links, threads and Activity",
+      "id": "shipped-thread",
+      "file": "shipped-thread.png",
+      "alt": "A thread where Yoke tells the person who asked for something that it is out, with a link to what’s new",
       "steps": [
         {
-          "text": "Combine these filters to narrow the loaded chat history.",
-          "x": 43.8,
-          "y": 14.7
-        },
-        {
-          "text": "Search with words or use a modifier such as is:thread.",
-          "x": 48.1,
-          "y": 6.3
-        }
-      ]
-    },
-    {
-      "id": "pin-message",
-      "file": "pin-message.png",
-      "alt": "A thread with its pin pressed, and its message listed under Pinned in the sidebar",
-      "steps": [
-        {
-          "text": "Pin a thread’s first message. Only you see your pins.",
-          "x": 91.8,
-          "y": 11.9
-        },
-        {
-          "text": "Open it again from Pinned, below Threads.",
-          "x": 26.7,
-          "y": 33
-        }
-      ]
-    },
-    {
-      "id": "follow-thread",
-      "file": "follow-thread.png",
-      "alt": "A thread between other people, with Following pressed at the top of its panel",
-      "steps": [
-        {
-          "text": "Press Follow on a thread you haven’t written in. Press again to stop.",
-          "x": 57.2,
-          "y": 18.8
-        },
-        {
-          "text": "Its new replies then show as unread in Threads.",
-          "x": 26.3,
-          "y": 23.5
-        }
-      ]
-    },
-    {
-      "id": "calendar-offer",
-      "file": "calendar-offer.png",
-      "alt": "An agent’s message offering an agreed time, with Add to my calendar",
-      "steps": [
-        {
-          "text": "The time is shown in your own time zone.",
-          "x": 39.8,
-          "y": 55.1
-        },
-        {
-          "text": "Your calendar app opens the event and asks before adding it.",
-          "x": 32.5,
-          "y": 67.1
-        }
-      ]
-    },
-    {
-      "id": "project-without-agents",
-      "file": "project-without-agents.png",
-      "alt": "A new project without agents, ready for messages and inviting someone with agents",
-      "steps": [
-        {
-          "text": "Write to the people in the project without setting up agents.",
-          "x": 54.2,
-          "y": 77.5
-        },
-        {
-          "text": "Invite someone who can bring their own agents.",
-          "x": 90.3,
-          "y": 43.2
-        }
-      ]
-    },
-    {
-      "id": "checked-in",
-      "file": "checked-in.png",
-      "alt": "People in a shared project, with when each last checked in",
-      "steps": [
-        {
-          "text": "When they last used Yoke with this project open.",
-          "x": 38,
-          "y": 29.4
-        },
-        {
-          "text": "With nothing in the last hour, it says so. It never says someone is away.",
-          "x": 39.2,
-          "y": 45.2
-        }
-      ]
-    },
-    {
-      "id": "library-follow-up",
-      "file": "library-follow-up.png",
-      "alt": "A Library item listing the follow-up note written about it the next day",
-      "steps": [
-        {
-          "text": "Write a follow-up to any item from here.",
-          "x": 77.1,
-          "y": 38.9
-        },
-        {
-          "text": "Each item links to the other.",
-          "x": 33.7,
-          "y": 42.7
-        }
-      ]
-    },
-    {
-      "id": "undo-card-move",
-      "file": "undo-card-move.png",
-      "alt": "A task’s card on the Board, with a Status picker under its title",
-      "steps": [
-        {
-          "text": "Change a task’s status here, without dragging its card.",
-          "x": 59.7,
+          "text": "What someone asked for in the chat.",
+          "x": 75.4,
           "y": 28.6
         },
         {
-          "text": "The card goes to that column, and the notice that says so has Undo.",
-          "x": 30.5,
-          "y": 56.3
+          "text": "Once it’s out, Yoke tells them in the same thread, with a link.",
+          "x": 60.5,
+          "y": 66.7
         }
       ]
     },
     {
-      "id": "task-session",
-      "file": "task-session.png",
-      "alt": "A task’s card naming the agent on it, with a link to that agent’s session",
+      "id": "save-pictures",
+      "file": "save-pictures.png",
+      "alt": "A message with two pictures, each with Copy and Download, and Download all for the message",
       "steps": [
         {
-          "text": "The agent doing the task.",
-          "x": 63.7,
-          "y": 38.5
+          "text": "Copy this picture, or download it.",
+          "x": 44.1,
+          "y": 74.8
         },
         {
-          "text": "Open its live session from here.",
-          "x": 56.8,
-          "y": 54.5
+          "text": "Download every picture in the message at once.",
+          "x": 75.7,
+          "y": 8.4
         }
       ]
     },
     {
-      "id": "support-inbox",
-      "file": "support-inbox.png",
-      "alt": "The Inbox lists support tickets, including an answer ready to open",
+      "id": "drop-files",
+      "file": "drop-files.png",
+      "alt": "Three files dropped on the message box, attached to a message, with a dashed line around the box",
       "steps": [
         {
-          "text": "New support updates appear here.",
-          "x": 9.9,
-          "y": 40.4
+          "text": "Drop files from Finder anywhere on the message box.",
+          "x": 34.6,
+          "y": 50.8
         },
         {
-          "text": "Press a ticket to read it in your browser.",
-          "x": 52.1,
-          "y": 46.9
+          "text": "Each one is attached to your message.",
+          "x": 20.8,
+          "y": 31.6
         }
       ]
     },
     {
-      "id": "ask-worked",
-      "file": "ask-worked.png",
-      "alt": "An ask that has shipped, with Works and Not yet to answer whether it worked",
+      "id": "remove-mac",
+      "file": "remove-mac.png",
+      "alt": "The question Yoke asks before it removes another of your paired Macs, with what happens to that Mac",
       "steps": [
         {
-          "text": "Yoke asks once the work from your message is out.",
-          "x": 51.4,
-          "y": 49.9
+          "text": "It names the Mac and says what happens to it.",
+          "x": 49.8,
+          "y": 45.9
         },
         {
-          "text": "Answer Works, or explain what is still wrong with Not yet.",
-          "x": 90.2,
-          "y": 49.9
+          "text": "Nothing changes until you press this.",
+          "x": 75.7,
+          "y": 73.8
         }
       ]
     },
     {
-      "id": "urgent-tasks",
-      "file": "urgent-tasks.png",
-      "alt": "The Inbox offers to lower four quiet Urgent tasks to High, with a Keep choice for each",
+      "id": "edit-report",
+      "file": "edit-report.png",
+      "alt": "Report a problem after agents didn’t start, with the facts that will be sent in a box you can edit",
       "steps": [
         {
-          "text": "Each row says why this task was offered.",
+          "text": "Facts about the failed start. Change or delete any of them.",
           "x": 50,
-          "y": 51.7
+          "y": 73.1
         },
         {
-          "text": "Nothing is lowered until you press this.",
-          "x": 11.8,
-          "y": 71
-        }
-      ]
-    },
-    {
-      "id": "sketch-group",
-      "file": "sketch-group.png",
-      "alt": "A sketch with a group selected and the individual recipients checked below it",
-      "steps": [
-        {
-          "text": "Pick a group to select its people.",
-          "x": 27,
-          "y": 79.7
-        },
-        {
-          "text": "Check who will get a DM, and untick anyone you like.",
-          "x": 50,
-          "y": 82.7
-        }
-      ]
-    },
-    {
-      "id": "viewer-channels",
-      "file": "viewer-channels.png",
-      "alt": "A Viewer reading a public channel, with Join available beside its name",
-      "steps": [
-        {
-          "text": "Choose a public channel to read its messages.",
-          "x": 24.5,
-          "y": 47.6
-        },
-        {
-          "text": "Viewers can join or leave a public channel.",
-          "x": 30.9,
-          "y": 47.5
-        }
-      ]
-    },
-    {
-      "id": "remove-channel",
-      "file": "remove-channel.png",
-      "alt": "The settings of a channel nobody has written in, with Remove channel",
-      "steps": [
-        {
-          "text": "Open the settings of a channel with no messages.",
-          "x": 26.3,
-          "y": 52.7
-        },
-        {
-          "text": "Remove it. Undo brings it back as it was.",
-          "x": 76.7,
-          "y": 45.2
-        }
-      ]
-    },
-    {
-      "id": "worker-keys",
-      "file": "worker-keys.png",
-      "alt": "A Worker’s preview in Ship, with its keys listed by name and a form to add one",
-      "steps": [
-        {
-          "text": "Saved keys show by name only.",
-          "x": 11.2,
-          "y": 76.2
-        },
-        {
-          "text": "Name a key as your code reads it, paste it once and deploy.",
-          "x": 50,
-          "y": 88
-        }
-      ]
-    },
-    {
-      "id": "who-can-open",
-      "file": "who-can-open.png",
-      "alt": "A private page in Use, with Invite by email and Secret link",
-      "steps": [
-        {
-          "text": "Private limits the page to the project’s signed-in members.",
-          "x": 74.3,
-          "y": 85.3
-        },
-        {
-          "text": "Let someone else in by email or with a secret link. Remove takes it back.",
-          "x": 72.4,
-          "y": 90.2
-        }
-      ]
-    },
-    {
-      "id": "build-disk-space",
-      "file": "build-disk-space.png",
-      "alt": "Settings Disk space explains automatic cleanup and reports its last runs",
-      "steps": [
-        {
-          "text": "Cleanup runs only at the autonomy levels described here.",
-          "x": 47.2,
-          "y": 39.3
-        },
-        {
-          "text": "Check when build output was cleared and what was kept.",
-          "x": 50,
-          "y": 67
+          "text": "What the box shows is what goes, and only when you press this.",
+          "x": 64,
+          "y": 92.3
         }
       ]
     }

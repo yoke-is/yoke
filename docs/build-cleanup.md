@@ -54,13 +54,17 @@ only when all of this holds:
   whatever branch, the next point holds for each of them (Yoke reads the repo's 1,000 newest merged PRs);
 - the commits it adds to that PR's base branch cite at least one task, and every task they cite is
   closed, in the project's tracker or one in a folder beside it (if one of those can't be read, nothing
-  goes; a word that looks like a task they don't have keeps the worktree; a task from any other tracker
+  goes; a word that looks like a task they don't have keeps the worktree, unless it is an everyday one
+  such as `feature-flag` or `bug-free`, from the list `WORDS` in the script; a task from any other tracker
   isn't recognised);
 - it has no uncommitted or untracked files and isn't locked;
 - no process of yours works in it or has a file in it open, no swarm open on that Mac has an agent or a
   scheduled command with its folder in it, and none of their waiting tickets or schedules names it, its branch
   or its tasks (when its name or its branch's has an accent or another letter beyond a-z in it, or no letter
   or digit, they have no waiting ticket or schedule at all: it can't be told which of them name it);
+- no message from a project joined on that Mac is waiting for your Approve there, or still under way, for an
+  agent with its folder in it: one that has ended starts there again once you approve (if the files that say
+  so can't be read, nothing goes);
 - in every other worktree, of any repo that a project in Yoke or a swarm on that Mac has its folder in, or
   that the agents of an open swarm work in: no link leads into this one from the top of that worktree, a
   folder there or right inside its `node_modules`, as `npm link` leaves;

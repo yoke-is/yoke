@@ -43,13 +43,17 @@ file, live in the `release` environment. It never runs on pull requests.
 the Mac that built it, one `~/.yoke-release/symbols/BUILD_ID.zip` per program. They hold that Mac's
 folder paths, so never attach them to a release or a pull request, and back the folder up: another
 build of the same commit may not match. With PostHog's `hog` installed and `HOG_PERSONAL_API_KEY` and
-`HOG_PROJECT_ID` set, the script uploads them to PostHog too. To read an address in a crash log, take
+`HOG_PROJECT_ID` set, the script uploads them to PostHog too, once the release is finished: each gets up
+to ten minutes, and one that is slow or fails only warns. To read an address in a crash log, take
 the program's build id and load address from the log's list of binary images, then:
 
 ```sh
 unzip ~/.yoke-release/symbols/BUILD_ID.zip
 atos -arch arm64 -o yoke.dSYM/Contents/Resources/DWARF/yoke -l LOAD_ADDRESS ADDRESS
 ```
+
+For `yoked`, put `yoked` in both places. For `yoke-session`, put `yoke_session`: Cargo names its symbol
+file with an underscore.
 
 The Release workflow and your own `npx tauri build` leave the names in the app.
 
@@ -211,7 +215,8 @@ It starts its own Vite server on a free localhost port and passes the dev-mock U
 command in `YOKE_MOCK_URL`. On a Mac it first takes one of the heavy-work slots that agents share
 (`scripts/slot.sh`); waiting for one doesn't count toward `--timeout`.
 Its server and timed-out checker are stopped on success, failure,
-timeout or interruption. A port collision fails startup; it never adopts or stops an existing
+timeout or interruption. If source files change while a check runs, Vite reloads its page: a check that
+doesn't pass then ends in `INVALID RUN`, exit status 75, which names the files. Run it again. A port collision fails startup; it never adopts or stops an existing
 listener. Use a headless browser command, with no Yoke app windows.
 The check command must close its own browser and any detached children. The wrapper does not
 signal a process group after reaping its leader, because a reused group could belong to someone

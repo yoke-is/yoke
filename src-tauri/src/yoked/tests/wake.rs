@@ -173,6 +173,17 @@ fn a_message_wakes_an_ended_agent_which_goes_on_with_its_conversation() {
     assert!(m.lines("args.txt")[2].contains("--resume s1"));
     let kept = |id: &str| m.n.dir.join("agents").join(id).exists();
     assert_eq!((kept("a1"), kept("m1"), kept("m2")), (true, false, true));
+    // `messaged` in scripts/worktree-cleanup.py reads the file by these names.
+    let saved = fs::read(m.n.dir.join("agents/agents.json")).unwrap();
+    let a = serde_json::from_slice::<Value>(&saved).unwrap()["m2"].take();
+    assert_eq!(
+        (&a["was"], &a["folder"]),
+        // The node keeps a folder by its real path.
+        (
+            &json!(["a1", "m1"]),
+            &json!(fs::canonicalize(&m.work).unwrap())
+        )
+    );
 }
 
 #[test]
