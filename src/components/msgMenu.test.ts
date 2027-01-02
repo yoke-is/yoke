@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn() }));
-const { msgMenu } = await import("./msgMenu");
+const { msgMenu, openAgain } = await import("./msgMenu");
+const { keepingFocus } = await import("../dom");
 it("starts the overflow menu with a message pill and a full-id copy action", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("navigator", { clipboard: { writeText } });
@@ -80,4 +81,36 @@ it("keeps the channel list when the menu's toggle event comes after Move to chan
   menu.open = false;
   menu.querySelector("summary")!.click();
   expect(channels()).toBe(0);
+});
+
+it("a redraw opens the menu again with the channel list that was showing, and leaves focus where it is", () => {
+  const draw = () => msgMenu(() => "Text", { key: "m1", show: vi.fn() }, null, null, { to: () => [{ id: "c1", name: "design" }], run: vi.fn() }) as HTMLDetailsElement;
+  const channels = (menu: HTMLElement) => menu.querySelectorAll(".choosing .move-channel").length;
+  const [first, chosen] = [draw(), draw()];
+  document.body.replaceChildren(first, chosen);
+  openAgain(first, null);
+  openAgain(chosen, 40);
+  chosen.dispatchEvent(new Event("toggle")); // the browser's own, which comes later
+  expect([channels(first), channels(chosen)]).toEqual([0, 1]);
+  expect(chosen.querySelector(".move-channels")!.scrollTop).toBe(40);
+  expect(document.activeElement).toBe(document.body);
+  document.body.replaceChildren();
+});
+
+it("a channel keeps focus through two redraws, with the browser's toggle event between them", () => {
+  const draw = () => msgMenu(() => "Text", { key: "m1", show: vi.fn() }, null, null, { to: () => [{ id: "c1", name: "design" }, { id: "c2", name: "sales" }], run: vi.fn() }) as HTMLDetailsElement;
+  let menu = draw();
+  document.body.replaceChildren(menu);
+  openAgain(menu, 0);
+  menu.querySelectorAll<HTMLButtonElement>(".move-channel")[1].focus();
+  for (let redraws = 0; redraws < 2; redraws++) {
+    menu.dispatchEvent(new Event("toggle"));
+    keepingFocus(() => {
+      menu = draw();
+      document.body.replaceChildren(menu);
+      openAgain(menu, 0);
+    });
+    expect([document.activeElement?.textContent, menu.contains(document.activeElement)]).toEqual(["#sales", true]);
+  }
+  document.body.replaceChildren();
 });

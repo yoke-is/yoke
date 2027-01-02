@@ -10,7 +10,7 @@ import { repliesLabel } from "../threadLogic";
 import { closeThreadList, dropThread, markThreadRead, openThread, pinnedThreads, pinThread } from "../threadOpen";
 import { channelName, currentChannel, hasChannels } from "./channelsPanel";
 import { ThreadIcon } from "./icons";
-import { SHOWN_MS, threadMessages, threadSecretLink, watchMentions } from "./chatView";
+import { SHOWN_MS, openMenuIn, threadMessages, threadSecretLink, watchMentions } from "./chatView";
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
 import { nextFrameUnlessScrolled } from "../scrollStill";
@@ -134,7 +134,9 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
     d.link = link;
   }
   drawFollow(d.panel, d.list, p, open.root);
+  const reopen = openMenuIn(d.list);
   mount(d.list, [...top, d.line, ...rest]);
+  reopen();
   // A progress note isn't counted as a reply, here or in the thread's own count.
   const now = rows(d.list).filter((m) => !m.classList.contains("progress"));
   if (known) d.unseen.push(...now.filter((m) => !known.has(idOf(m)) && !m.classList.contains("me")).map(idOf));

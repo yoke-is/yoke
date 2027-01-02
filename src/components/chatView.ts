@@ -120,7 +120,7 @@ import { chatHidden, chatShown, readNewReply } from "./readAloudSwitch";
 import { copyButton, copyableReply } from "./copyButton";
 import { withImages } from "../chatImages";
 import { icon, iconButton } from "./icons";
-import { msgMenu } from "./msgMenu";
+import { msgMenu, openAgain } from "./msgMenu";
 import { canShareSecretItem, secretLinkButton } from "./secretLinkButton";
 import { openAudit, openDialog, openJobs, openLinear } from "./dialogs";
 import { ArrowDown, Check, Trash2 } from "lucide";
@@ -577,7 +577,9 @@ export function chatView(p: Project): HTMLElement {
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
   const show = (): string | null => {
     const thread = withPostsFolded(s, messages, place.kept ? null : place.anchor);
+    const reopen = openMenuIn(col);
     mount(col, sameAsBefore(col, [h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), historyLine, ...thread, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), ...agentAskCards(p), activityProblem(p), sendProblem(p)]));
+    reopen();
     placeHelpEmails(col);
     redrawListen(col);
     if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
@@ -1394,6 +1396,22 @@ function sameAsBefore(col: HTMLElement, nodes: Child[]): Child[] {
   });
 }
 
+/** Notes the message whose ⋯ menu is open in `col`. Called after a redraw, the function returned
+ *  opens the menu again if the redraw drew that message anew. */
+export function openMenuIn(col: HTMLElement): () => void {
+  const menu = col.querySelector<HTMLDetailsElement>("details.msg-menu[open]");
+  const message = menu?.closest<HTMLElement>("[data-msg]");
+  if (!menu || !message) return () => {};
+  const id = anchorId(message);
+  // Read now: once the redraw takes the list out of the page it reads 0.
+  const scrolled = menu.querySelector(".move-channels")?.scrollTop ?? null;
+  return () => {
+    if (col.contains(menu)) return;
+    const now = [...col.querySelectorAll<HTMLElement>("[data-msg]")].find((m) => anchorId(m) === id)?.querySelector<HTMLDetailsElement>("details.msg-menu");
+    if (now) openAgain(now, scrolled);
+  };
+}
+
 /** Whether two draws of a turn made the same nodes, but for how far its clocks have moved. */
 function sameNodes(was: Node[], now: Node[]): boolean {
   return was.length === now.length && was.every((n, i) => readsSame(n, now[i]));
@@ -2112,6 +2130,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     choose: (ref) => replyTo(p, ref),
     thread: !isHelpTurn(t),
     show: (key) => showInChat(p.id, key),
+    inPanel: drawing?.panel,
   };
   // A posted message has no asker: it is this project's Concierge speaking.
   const target = t.posted ? p : state.projects.find((x) => x.id === t.to);

@@ -1,7 +1,7 @@
 // A message's "More" menu contains Library, Delete and desktop draft actions.
 import { Ellipsis, FolderInput, Library, Trash2 } from "lucide";
 import { call } from "../app";
-import { button, h, pressKeepsFocus } from "../dom";
+import { button, focusKeyed, h, pressKeepsFocus } from "../dom";
 import { openInApp, type DesktopApp } from "../openInApp";
 import { icon } from "./icons";
 import { agentTypeIcon } from "./agentTypeIcon";
@@ -19,6 +19,8 @@ export const openIn = (app: DesktopApp, text: string | Promise<string> | null) =
 export interface MessageMenuReference {
   key: string;
   show: (key: string) => void;
+  /** Drawn in the open thread, whose first message the channel shows too. */
+  inPanel?: boolean;
 }
 
 /** Delete in the menu: offered each time it opens while `allowed` says so. */
@@ -54,10 +56,13 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     copyId.setAttribute("role", "menuitem");
     return h("div", { class: "message-menu-id", role: "none" }, idPill, copyId);
   };
+  // A redraw that replaces the menu hands focus to the same control in the new one.
+  const focusKey = reference && `msg-menu ${reference.inPanel ? "thread " : ""}${reference.key}`;
   const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
   const items = h("div", { class: "items", role: "menu", "aria-label": "More" }, item("grok"), item("codex"));
   const menu = h("details", { class: "msg-menu" }, summary, items) as HTMLDetailsElement;
   pressKeepsFocus(items);
+  if (focusKey) focusKeyed(summary, focusKey);
   // Each opening starts over, here and not in the late "toggle", which can come after Move to channel was pressed.
   summary.addEventListener("click", () => {
     menu.querySelector(".move-channels")?.remove();
@@ -65,7 +70,7 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
   });
   // A long thread has one menu per message; the rest of its markup is built on opening.
   menu.addEventListener("toggle", () => {
-    if (!menu.open) return;
+    if (!menu.open) return void again.delete(menu);
     if (!items.querySelector(".draft-label")) {
       items.prepend(h("p", { class: "draft-label", role: "none" }, "Draft in…"));
       for (const b of items.querySelectorAll<HTMLButtonElement>("button[data-app]")) b.prepend(agentTypeIcon(b.dataset.app as DesktopApp));
@@ -76,7 +81,7 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
         items.prepend(del);
       }
       if (move) {
-        const to = button([icon(FolderInput, 14), "Move to channel…"], chooseChannel, "item move-message");
+        const to = button([icon(FolderInput, 14), "Move to channel…"], () => chooseChannel(true), "item move-message");
         to.setAttribute("role", "menuitem");
         to.title = "Moves this message and its replies to another channel.";
         items.prepend(to);
@@ -92,20 +97,26 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     if (del && remove) del.hidden = !remove.allowed();
     if (move) items.querySelector<HTMLButtonElement>("button.move-message")!.hidden = !move.to().length;
     if (reference && !items.querySelector(".message-menu-id")) items.prepend(idRow(reference));
-    // From its button, focus goes in with the menu.
-    if (document.activeElement === summary) items.querySelector<HTMLElement>('[role="menuitem"]:not([hidden])')?.focus();
+    if (focusKey) for (const b of items.querySelectorAll<HTMLButtonElement>("button:not(.move-channel)")) focusKeyed(b, `${focusKey} ${b.getAttribute("aria-label") ?? b.textContent}`, focusKey);
+    const scrolled = again.get(menu) ?? null;
+    if (scrolled !== null && move?.to().length && !items.querySelector(".move-channels")) {
+      chooseChannel(false);
+      items.querySelector(".move-channels")!.scrollTop = scrolled;
+    }
+    // From its button, focus goes in with the menu, unless a redraw opened it again.
+    if (!again.has(menu) && document.activeElement === summary) items.querySelector<HTMLElement>('[role="menuitem"]:not([hidden])')?.focus();
   });
   const close = () => (menu.open = false);
   // The channels take the other items' place, which stay in the menu: a click on one that had left it would close it.
-  const chooseChannel = () => {
+  const chooseChannel = (focus: boolean) => {
     const channels = move!.to().map((c) => {
       const b = button(`#${c.name}`, () => { close(); move!.run(c.id); }, "item move-channel");
       b.setAttribute("role", "menuitem");
-      return b;
+      return focusKey ? focusKeyed(b, `${focusKey} to ${c.id}`, focusKey) : b;
     });
     items.classList.add("choosing");
     items.append(h("div", { class: "move-channels", role: "group", "aria-label": "Move to channel" }, h("p", { class: "draft-label", role: "none" }, "Move to…"), ...channels));
-    channels[0]?.focus();
+    if (focus) channels[0]?.focus();
   };
   menu.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && menu.open) {
@@ -120,6 +131,17 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     if (e.relatedTarget instanceof Node && !menu.contains(e.relatedTarget)) close();
   });
   return menu;
+}
+
+/** The menus a redraw opened again, until they close, and how far the channels to move to were scrolled: null when they weren't showing. */
+const again = new WeakMap<HTMLDetailsElement, number | null>();
+
+/** Open the menu that a redraw put in an open one's place, filled in at once: the browser's own
+ *  toggle event comes after the redraw has given focus back, when the item that had it isn't there yet. */
+export function openAgain(menu: HTMLDetailsElement, scrolled: number | null) {
+  again.set(menu, scrolled);
+  menu.open = true;
+  menu.dispatchEvent(new Event("toggle"));
 }
 
 // One menu open at a time; a click anywhere else closes it.

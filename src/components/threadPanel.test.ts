@@ -775,6 +775,47 @@ describe("the thread panel", () => {
     expect(document.querySelector(".thread-panel [data-msg='a#0']")).toBe(picture);
   });
 
+  it("keeps an open menu open, and focus in it, when its message is made again, not in the channel's copy", async () => {
+    const { chat, draw, to } = await start();
+    const { keepingFocus } = await import("../dom");
+    await to("a");
+    // A reaction to the message has it made again.
+    const react = (emoji: string) => {
+      chat.threads.set("p", [...chat.threads.get("p")!, { type: "reaction", id: `r${emoji}`, at: 10, target: "message|a", emoji, on: true }] as never);
+      keepingFocus(draw);
+    };
+    const menu = (at: string) => document.querySelector<HTMLDetailsElement>(`${at} [data-msg='a'] details.msg-menu`)!;
+    const item = (at: string) => [...menu(at).querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Draft in Codex")!;
+    // The channel's copy was opened before, so it has the same items.
+    menu(".thread").open = true;
+    menu(".thread").dispatchEvent(new Event("toggle"));
+    menu(".thread").open = false;
+    const was = menu(".thread-panel");
+    was.open = true;
+    was.dispatchEvent(new Event("toggle"));
+    item(".thread-panel").focus();
+    react("👍");
+    expect(menu(".thread-panel")).not.toBe(was);
+    expect([menu(".thread-panel").open, menu(".thread").open]).toEqual([true, false]);
+    expect(document.activeElement).toBe(item(".thread-panel"));
+    // On its button while it is open, focus stays there when the browser's own toggle event comes.
+    menu(".thread-panel").querySelector("summary")!.focus();
+    const open = menu(".thread-panel");
+    react("🎉");
+    expect(menu(".thread-panel")).not.toBe(open);
+    menu(".thread-panel").dispatchEvent(new Event("toggle"));
+    expect(menu(".thread-panel").open).toBe(true);
+    expect(document.activeElement).toBe(menu(".thread-panel").querySelector("summary"));
+    // Closed, with focus on its button: that stays in the thread too.
+    menu(".thread-panel").open = false;
+    menu(".thread-panel").querySelector("summary")!.focus();
+    const before = menu(".thread-panel");
+    react("👀");
+    expect(menu(".thread-panel")).not.toBe(before);
+    expect(menu(".thread-panel").open).toBe(false);
+    expect(document.activeElement).toBe(menu(".thread-panel").querySelector("summary"));
+  });
+
   it("keeps the keyboard on a pasted text's button in the copy it was pressed in, the thread's or the channel's", async () => {
     const { chat, to } = await start();
     const { keepingFocus } = await import("../dom");
