@@ -533,7 +533,8 @@ impl Threads {
         let body = post.text.strip_prefix(MARKER).unwrap_or_default().trim();
         let request = serde_json::from_str::<Request>(body).ok();
         let from = request.as_ref().map_or("", |r| r.from.trim()).to_string();
-        let key = crate::audit::hash(&format!("{}\n{}\n{}", project.id, post.file, post.text));
+        // Match the delivery audit input; each project has its own log.
+        let key = crate::audit::hash(&format!("{}\n{}", post.file, post.text));
         let answer = match request {
             Some(request) => self.link_for(bridge, project, &request, &from, &key)?,
             None => Err(LinkRefusal::No(UNREADABLE.into())),

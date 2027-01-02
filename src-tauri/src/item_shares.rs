@@ -335,6 +335,28 @@ impl Saved {
         self.prepared_view()
     }
 
+    /// Whether an unissued reservation no longer contains what would be shared now.
+    fn pending_changed(&self, target: &Target, snapshot: &Snapshot) -> Result<bool, String> {
+        let Publication::Pending {
+            preview,
+            given: None,
+            ..
+        } = &self.publication
+        else {
+            return Ok(false);
+        };
+        let asked = redaction(
+            self.visibility,
+            self.hide,
+            &snapshot.host,
+            &snapshot.who,
+            &snapshot.names,
+        );
+        Ok(preview.as_ref() != card_preview(target, snapshot)
+            || self.digest
+                != fingerprint(&snapshot_bytes(target, snapshot, &snapshot.who, &asked)?.0))
+    }
+
     fn prepared_view(&self) -> Option<LinkView> {
         if !matches!(
             self.publication,
@@ -710,6 +732,13 @@ impl Shares {
                 api,
             )?,
         };
+        if address.is_some() && shares[at].pending_changed(target, snapshot)? {
+            // A lost first POST may have landed; never resend its superseded copy.
+            shares[at].publication = Publication::Revoking;
+            self.save(&shares)?;
+            self.finish_revoke(&mut shares, at, api)?;
+            return Err(NO_LINK.into());
+        }
         if matches!(shares[at].publication, Publication::Live) {
             return shares[at].view().ok_or_else(|| NO_LINK.into());
         }
@@ -792,23 +821,11 @@ impl Shares {
                 Publication::Live => return Ok(at),
                 // Finish an earlier explicit revoke before a new link can be made.
                 Publication::Revoking => self.finish_revoke(shares, at, api)?,
-                Publication::Pending { preview, given, .. } => {
+                Publication::Pending { .. } => {
                     // An address given out stays: only another audience takes a new one.
-                    let asked = redaction(
-                        visibility,
-                        hide,
-                        &snapshot.host,
-                        &snapshot.who,
-                        &snapshot.names,
-                    );
                     let superseded = share.visibility != visibility
                         || share.hide != hide
-                        || (given.is_none()
-                            && (preview.as_ref() != card_preview(target, snapshot)
-                                || share.digest
-                                    != fingerprint(
-                                        &snapshot_bytes(target, snapshot, &snapshot.who, &asked)?.0,
-                                    )));
+                        || share.pending_changed(target, snapshot)?;
                     if !superseded {
                         return Ok(at);
                     }
