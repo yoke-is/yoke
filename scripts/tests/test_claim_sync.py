@@ -23,6 +23,9 @@ class ClaimSync(unittest.TestCase):
         source = source[source.index("pub const WORK_ORDER:"):source.index("const GUIDELINES:")]
         source = source.replace('include_str!("claim_sync.sh")', json.dumps((SOURCE / "claim_sync.sh").read_text()) if (SOURCE / "claim_sync.sh").exists() else '""')
         picture = next(line for line in (SOURCE / "progress_pictures.rs").read_text().splitlines() if line.startswith("pub const STEP:"))
+        reserved = (SOURCE / "reserved.rs").read_text()
+        reserved = reserved[reserved.index("pub const LIST:"):].split(";\n", 1)[0] + ";\n"
+        source = reserved.replace("pub const LIST:", "const RESERVED:", 1) + source
         source = "mod progress_pictures { " + picture + " }\n" + source
         (folder / "command.rs").write_text(source + '\nfn main() { print!("{}", pull_next()); }\n')
         subprocess.run(["rustc", "--edition=2021", str(folder / "command.rs"), "-o", str(folder / "command")], check=True, timeout=60)
