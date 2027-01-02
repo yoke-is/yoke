@@ -3520,19 +3520,21 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
-      const now = Date.now();
-      const answer = (id, text, is_final) => ({ type: 'reply', id, at: now - 20_000, file: `front-${id}.md`, seq: null, is_final, text });
+      // Each question is five seconds into a minute, so it and its answer show the same time.
+      const now = Date.now(), minute = now - (now % 60_000) + 5_000;
+      const asked = (ago) => minute - ago * 60_000;
+      const ask = (id, ago, text) => said(id, (now - asked(ago)) / 60_000, text);
+      const answer = (id, ago, text, is_final) => ({ type: 'reply', id, at: asked(ago) + 2_000, file: `front-${id}.md`, seq: null, is_final, text });
       await chatOf(page, [
-        said('instant-hours', 2, 'When does the open day start?'),
-        answer('instant-hours', 'At 10 on Saturday. The gates open at 9:30 for volunteers.', true),
-        said('instant-slow', 1, 'The sign-up page feels slow. Can someone find out why?'),
-        answer('instant-slow', 'I’m passing this to a researcher now.', false),
+        ask('instant-hours', 2, 'When does the open day start?'),
+        answer('instant-hours', 2, 'At 10 on Saturday. The gates open at 9:30 for volunteers.', true),
+        ask('instant-slow', 1, 'The sign-up page feels slow. Can someone find out why?'),
+        answer('instant-slow', 1, 'I’m passing this to a researcher now.', false),
       ], 'instant-slow');
-      await page.evaluate(async () => {
+      await page.evaluate(async (since) => {
         const { state } = await import('/src/app.ts');
-        const since = Date.now() - 40_000;
         window.__frontLine.stands(state.selected, 'instant-slow', { stage: 'picked_up', to: 'researcher-1', at: since, since });
-      });
+      }, asked(1) + 4_000);
       await page.locator('.thread .working.handoff').filter({ hasText: 'picked up' }).waitFor();
       await settled(page, '.thread .working.handoff');
       return { selector: '.window', pad: 0 };
@@ -3638,12 +3640,15 @@ export const SCENES = {
         ]));
         saveCursors({ id: 'user_sam', name: 'Sam', role: 'guest' }, { [room]: { k: 'sent|01SAMASKS', n: 0 } });
         chat.threads.delete(room);
+        new MutationObserver(() => { window.__noticed ||= !!document.querySelector('.toast')?.textContent.includes('mentioned you'); }).observe(document.body, { childList: true });
         await loadThreads(state.projects);
         render();
       });
       await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
       await page.locator('section[aria-label="Mentions"] .inbox-item').filter({ hasText: 'write the headline' }).waitFor();
       await page.locator('section[aria-label="New in your threads"] .inbox-item').filter({ hasText: 'show both plans' }).waitFor();
+      // The mention's own notice covers the search box for a few seconds.
+      await page.waitForFunction(() => window.__noticed && !document.querySelector('.toast'), null, { timeout: 30_000 });
       await settled(page, 'section[aria-label="Mentions"] .inbox-item');
       return { selector: '.window', pad: 0 };
     },
@@ -3667,7 +3672,7 @@ export const SCENES = {
     alt: 'A task’s card in a project you were invited to, with a file you added',
     query: 'mode=guest&access=collaborator&update=none&silent=1&calm',
     steps: [
-      { text: 'Add files, or drop them here.', at: '.drawer .card-files button' },
+      { text: 'Add files, or drop them here.', at: '.drawer .card-files .card-files-add' },
       { text: 'The file shows on the card for everyone.', at: '.drawer .card-files .lib-tile' },
     ],
     run: async ({ page }) => {
