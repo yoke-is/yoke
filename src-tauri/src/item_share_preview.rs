@@ -18,6 +18,9 @@ pub const TEXT_MAX: usize = 140;
 pub const NAME_MAX: usize = 80;
 /// What a hidden span reads as on the card.
 const HIDDEN: &str = "[hidden]";
+/// What stands for a hidden span until the numbers beside it are masked: shaped as the redactor's
+/// own placeholder, whose letter `Ids` needs to find where a repo's hidden owner starts.
+const MARK: [char; 3] = [redact::OPEN, 'n', redact::CLOSE];
 
 /// Exactly what the relay is sent and keeps for the card: nothing else of the item goes with it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,18 +63,23 @@ pub fn people(host: String, who: &[Mention], names: Vec<String>) -> People {
 pub fn build(author: &str, text: &str, people: People, ids: &Ids) -> Option<Preview> {
     let level = Redaction::for_link(&Audience::Anyone, true).level();
     // Only a key, address or the like is hidden in the name, never the name itself.
-    let name = cut(
-        &plain(author, level, &People::default(), |_| vec![]),
-        NAME_MAX,
-    );
+    let name = plain(author, level, &People::default(), |_| vec![]);
+    let name = cut(&unmarked(&name), NAME_MAX);
     // The whole text is redacted before it is cut, so a key that straddles the cut is still caught.
+    // Numbers are masked while a hidden name still has its marks: one beside it is hidden too.
     let shown = plain(text, level, &people, |text| ids.spans(text, true));
-    let text = cut(&ids.masked(&shown), TEXT_MAX);
+    let text = cut(&unmarked(&ids.masked(&shown)), TEXT_MAX);
     (!name.is_empty() && !text.is_empty()).then_some(Preview { name, text })
 }
 
-/// `text` as one line: what the redactor finds as `[hidden]`, each run of whitespace one space, and
-/// no control, format or private-use character, which a card could use to hide words.
+/// `plain` words with each `MARK` as `[hidden]`, each run of whitespace one space.
+fn unmarked(plain: &str) -> String {
+    let shown = plain.replace(&MARK.iter().collect::<String>(), &format!(" {HIDDEN} "));
+    shown.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `text` as one line: a `MARK` for what the redactor finds, each run of whitespace one space, and
+/// no control, format or private-use character of its own, which a card could use to hide words.
 ///
 /// The redactor reads `text` both as written and without those characters, and what either reading
 /// finds is hidden. Dropping one can join a key to the word before it, so the second alone misses
@@ -87,7 +95,7 @@ fn plain(
     let spans = |text: &str| {
         redact::spans(text, level, people)
             .into_iter()
-            .map(|(r, _)| (r, format!(" {HIDDEN} ")))
+            .map(|(r, _)| (r, MARK.iter().collect()))
     };
     let mut hits: Vec<(Range<usize>, String)> = spans(&seen).collect();
     if seen.len() < text.len() {
@@ -388,6 +396,29 @@ mod tests {
         let author = "+1 415 55\u{200b}5 0134\u{fe0f}まで";
         let preview = build(author, "Done.", people(), &no_ids()).unwrap();
         assert_eq!(preview.name, "[hidden] \u{fe0f}まで");
+    }
+
+    #[test]
+    fn a_number_beside_a_hidden_name_is_masked_though_an_unseen_character_is_between() {
+        for unseen in ["", "\u{200b}", "\u{F8FF}", "\u{E001}", "\u{1}"] {
+            let text = format!("See Dana{unseen}/app#1979, ask @Dana{unseen}#4, #1 priority");
+            let preview = build("AP", &text, people(), &no_ids()).unwrap();
+            let shown = "See [hidden] /app#•••, ask @ [hidden] #•••, #1 priority";
+            assert_eq!(preview.text, shown, "{unseen:?}");
+        }
+        // The owner hidden, and part of the repo's name.
+        let preview = build("AP", "See dana/dana-site#1979", people(), &no_ids()).unwrap();
+        assert_eq!(preview.text, "See [hidden] / [hidden] -site#•••");
+    }
+
+    #[test]
+    fn a_pull_request_number_is_masked_however_its_words_are_spaced() {
+        for space in [" ", "\n", "\t", "   ", " \r\n ", "\u{a0}"] {
+            let text = format!("Dana: pull{space}request #4, pull{space}requests{space}1979");
+            let preview = build("AP", &text, people(), &no_ids()).unwrap();
+            let shown = "[hidden] : pull request #•••, pull requests •••";
+            assert_eq!(preview.text, shown, "{space:?}");
+        }
     }
 
     #[test]
