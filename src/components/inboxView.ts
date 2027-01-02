@@ -4,11 +4,11 @@ import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../c
 import { button, focusKeyed, h } from "../dom";
 import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
-import { isRemoteAgent, projectLabel } from "../logic";
+import { isRemoteAgent, projectLabel, type Project } from "../logic";
 import { stripMarkers, turns as turnsOf, type ChatEvent } from "../thread";
 import { firstLine, isPictureLine, NEEDS_ANSWER, REF_LINE } from "../attention";
 import { hostOnlyMark } from "../imessageLogic";
-import { ownHandles, selfHandles, showAnswerInChat, showInChat } from "./chatView";
+import { chatTurns, ownHandles, selfHandles, showAnswerInChat, showInChat } from "./chatView";
 import { browserStore, markOpened, mentionMarks, openedIn, withMentionMarks } from "../mentionMarksLogic";
 import { agentChatLogOpen } from "./agentChatLogPanel";
 import { isGuestIn, ownProjects, viewerIn } from "../role";
@@ -39,6 +39,7 @@ import { leaveInboxFor, onLeavingInbox } from "./inboxArrival";
 import { beadKind, inboxKindIcon } from "./inboxKind";
 import { heldWords, messagePictures } from "./heldWords";
 import { decodeCardChat, type CardChat } from "../cardChatLogic";
+import { isSelectionBlock, parseContextBlock, selectionTag } from "../drag/selection";
 import { agentAskRow, waitingAgentAsks } from "./agentAsks";
 import { addedHires, answerHeld, dismissAdded, heldRequests, type HeldRequest } from "../room";
 import { approveLabel, approveTip, denyLabel, denyTip, heldTo, heldSince, hireNote, hireStep, needsHost } from "../heldLogic";
@@ -668,6 +669,19 @@ function dmSection(all: DmInboxItem[], now: number, f: InboxFilter): HTMLElement
   );
 }
 
+/** Where the host wrote `message`, when the chat leaves it out; null when it is there to mark. */
+function writtenIn(p: Project, message: string): string | null {
+  if (chatTurns(p).some((t) => t.id === message)) return null;
+  const e = savedThread(p.id)?.find((x) => x.type === "sent" && x.id === message);
+  const context = e?.type === "sent" ? e.context : undefined;
+  const card = decodeCardChat(context);
+  if (card) return `You wrote that inside an Inbox card. The card is about: ${firstLine(card.about, 120)}`;
+  if (!isSelectionBlock(context)) return null;
+  // Only a task or epic is named: anything else selected can be text with a secret in it.
+  const picked = parseContextBlock(context).filter((c) => c.kind === "bead" || c.kind === "epic");
+  return `You wrote that in the window for asking about something you selected.${picked.length ? ` You had selected: ${selectionTag(picked, 1)}` : ""}`;
+}
+
 /** The host's asks that are out, each asking whether it worked. Nothing waits on the answer, so the
  *  section has no count and the sidebar's number leaves it out. */
 function shippedSection(f: InboxFilter, now: number): HTMLElement | null {
@@ -682,9 +696,9 @@ function shippedSection(f: InboxFilter, now: number): HTMLElement | null {
         leaveInboxFor(project);
         setMode({ kind: "view" });
         select(project);
-        // The chat leaves out what was said inside an Inbox card, so there is nothing there to mark.
-        const card = cardOf({ project, key: message });
-        showInChat(project, message, card ? () => toast(`You wrote that inside an Inbox card, not in the chat. The card is about: ${firstLine(card.about, 120)}`, { plain: true }) : undefined);
+        showInChat(project, message);
+        const elsewhere = where && writtenIn(where, message);
+        if (elsewhere) toast(elsewhere, { plain: true });
       });
     })));
 }
