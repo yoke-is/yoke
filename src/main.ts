@@ -26,6 +26,8 @@ import { deployView } from "./components/deployView";
 import { mergeQueueSection } from "./components/mergeQueue";
 import { shippedView } from "./components/shippedView";
 import { boardView } from "./components/boardView";
+import { liveTalkView } from "./components/liveTalkView";
+import { keepLive } from "./liveTalk";
 import { leaveMemory, memoryView } from "./components/memoryView";
 import { leaveLibrary, libraryView } from "./components/libraryView";
 import { chatView, dropScrollers, newChatView, threadsView, tickClocks } from "./components/chatView";
@@ -71,7 +73,7 @@ import { closesOnEscape } from "./components/sidePanel";
 import { liveOverlay } from "./components/liveView";
 import { loadAliases, loadFrontDesks, startAutoRetire } from "./agents";
 import { startLights } from "./statusLights";
-import { toolbar, withBuildBar } from "./components/toolbar";
+import { canTalk, toolbar, withBuildBar } from "./components/toolbar";
 import { installDragToChat } from "./drag/gesture";
 import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, upgradeNoticeDue, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
@@ -227,6 +229,8 @@ function renderWindow(came?: ReadonlySet<string>) {
     keepingPlace(root, () => mount(root, [...top, setupView()]));
     return;
   }
+  // A project without Live shows its chat: everything that asks what is on screen must hear so too.
+  if (state.view === "live" && state.selected && !canTalk(state.selected)) state.view = "chat";
   // Building a view can move the focused element (the composer is one element, re-parented
   // each time), which blurs it, so focus is read before anything is built.
   // What is on screen is seen before the sidebar counts it, so the row being read shows no count.
@@ -288,6 +292,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   else if (state.view === "library") main = libraryView(p);
   else if (state.view === "catchup" && catchUpShown(p)) main = catchUpView(p);
   else if (state.view === "memory" && featuresIn(p.id).memory) main = memoryView(p);
+  else if (state.view === "live") main = liveTalkView(p);
   else markNarrowChat(main = threadsListed(p.id) ? threadsView(p) : newChatShown(p.id) ? newChatView(p) : chatView(p));
   if (!stays) withBuildBar(main, p);
   leaveCatchUp();
@@ -340,6 +345,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   dropComposers(ids);
   dropScrollers(ids);
   dropAgentChatLogs(ids);
+  keepLive((id) => ids.has(id) && !guestShutOut(id));
   showPanel(!!panel && !side, !!side);
   const route = compact ? JSON.stringify([state.selected, state.view, state.mode.kind]) : null;
   // History and keyboard navigation also reveal the new destination. Poll redraws keep the pane.

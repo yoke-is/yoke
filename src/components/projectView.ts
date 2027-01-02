@@ -4,10 +4,10 @@ import { admittedOwner, featuresIn, guestHere } from "../role";
 import { catchUpShown } from "./catchUpView";
 import { keepInlineSketch } from "./inlineSketch";
 
-/** Chat or Board when shown; guests fall back to Chat from a project tab they cannot use. */
-export function projectView(): "chat" | "board" | null {
+/** Chat, Live or Board when shown; guests fall back to Chat from a project tab they cannot use. */
+export function projectView(): "chat" | "live" | "board" | null {
   const { view, selected } = state;
-  if (view === "chat" || view === "board") return view;
+  if (view === "chat" || view === "live" || view === "board") return view;
   const p = selectedProject();
   if (view === "library" || (view === "catchup" && p && catchUpShown(p)) || (view === "memory" && featuresIn(selected).memory)) return null;
   if (guestHere() && !(view === "deploy" && featuresIn(selected).deploy) && !(view === "shipped" && admittedOwner(selected))) return "chat";

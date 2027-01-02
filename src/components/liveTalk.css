@@ -1,0 +1,31 @@
+/* Live: who is talking on one line, and under it the boxes agents fill while they talk. */
+.window > main.live { display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+.live-talk { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px 28px; }
+.live-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 16px; }
+.live-head .btn { margin-left: auto; }
+.live-line { margin: 0; color: var(--muted); }
+.live-people { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.live-people[hidden], .live-works[hidden], .live-problem[hidden] { display: none; }
+.live-people li { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); color: var(--muted); }
+.live-people li .icon { opacity: 0.35; }
+.live-people li.speaking { border-color: var(--amber-strong); color: var(--ink); }
+.live-people li.speaking .icon { opacity: 1; }
+.live-problem { margin: 0 0 12px; color: var(--danger); }
+
+.live-works { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); gap: 16px; align-items: start; }
+.live-work { min-width: 0; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); overflow: hidden; }
+.live-work.latest { border-color: var(--amber-strong); box-shadow: 0 0 0 1px var(--amber-strong); }
+.live-work > header { display: flex; align-items: baseline; gap: 8px; padding: 9px 14px; border-bottom: 1px solid var(--rule); }
+.live-work h3 { margin: 0; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+.live-by, .live-now { flex: none; color: var(--muted); font-size: 12px; }
+.live-now { margin-left: auto; }
+.live-picture { display: block; width: 100%; height: auto; }
+.live-page { padding: 4px 16px 12px; overflow-wrap: anywhere; }
+.live-blank { min-height: 180px; margin: 0; padding: 14px; box-sizing: border-box; color: var(--muted); background: var(--side); }
+.live-work.making .live-blank { animation: live-making 1.6s ease-in-out infinite alternate; }
+@keyframes live-making { to { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) { .live-work.making .live-blank { animation: none; } }
+
+/* On the Live tab, and on Discuss from every tab beside it, while this person is in a talk. */
+.live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); }
+.view-toggle button[aria-pressed="true"] .live-dot { background: var(--on-light); }

@@ -352,7 +352,7 @@ describe("sidebar", () => {
   it("opens the project's chat from the Yoke logo and from Chat, wherever you are, and marks Chat only when it shows", async () => {
     const { sidebar } = await import("./sidebar");
     const places: [string, string, boolean][] = [
-      ["view", "chat", true], ["view", "board", false], ["view", "deploy", false], ["view", "shipped", false], ["view", "library", false], ["view", "memory", false], ["view", "catchup", false],
+      ["view", "chat", true], ["view", "live", false], ["view", "board", false], ["view", "deploy", false], ["view", "shipped", false], ["view", "library", false], ["view", "memory", false], ["view", "catchup", false],
       ["inbox", "chat", false], ["settings", "chat", false], ["people", "chat", false], ["add", "chat", false],
     ];
     try {
@@ -685,6 +685,39 @@ describe("toolbar", () => {
         expect(named(withChatSearch(withBuildBar(main, p)), "Search chats")).toBeUndefined();
       }
     } finally { platform.browserGuest = false; }
+  });
+
+  it("offers Live only where people can talk, and marks it while you're in a talk", async () => {
+    const { buildBar, toolbar, withBuildBar } = await import("./toolbar");
+    const { joinLive, setLiveSource } = await import("../liveTalk");
+    const { observeStop } = await import("../stopSignal");
+    const tabs = () => [...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => [b.textContent, b.getAttribute("aria-pressed")]);
+    try {
+      expect(tabs(), "no calls here").toEqual([["Chat", "true"], ["Sketch", "false"]]);
+      setLiveSource({ offered: (id) => id === p.id, join: async () => ({ leave: () => {} }) });
+      app.state.view = "live";
+      expect(tabs()).toEqual([["Chat", "false"], ["Sketch", "false"], ["Live", "true"]]);
+      expect(toolbar().querySelector(".view-toggle button")!.getAttribute("aria-pressed"), "Live is part of Discuss").toBe("true");
+      const main = document.createElement("main");
+      main.className = "live";
+      expect(withBuildBar(main, p).firstElementChild!.className).toBe("sub-bar build-bar");
+      withText(buildBar(p), "Live")!.click();
+      expect(app.setView).toHaveBeenLastCalledWith("live");
+      expect(buildBar(p).querySelector(".live-dot")).toBeNull();
+      observeStop(false);
+      await joinLive(p.id);
+      expect(buildBar(p).querySelector('[aria-label="Live, you\'re in it"] .live-dot')).not.toBeNull();
+      const discuss = () => toolbar().querySelector(".view-toggle button")!;
+      app.state.view = "board";
+      expect([discuss().getAttribute("aria-label"), !!discuss().querySelector(".live-dot")], "Build has no Live tab").toEqual(["Discuss, you're live", true]);
+      app.state.view = "chat";
+      app.state.role = "guest";
+      app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: "collaborator", admitted: true, removed: true, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] }];
+      expect(tabs(), "someone taken out of the project").toEqual([["Chat", "true"]]);
+    } finally {
+      setLiveSource(null);
+      app.state.view = "chat";
+    }
   });
 
   it("opens the sketch from Sketch, and Chat closes it with its drawing kept", async () => {

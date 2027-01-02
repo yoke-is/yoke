@@ -128,6 +128,8 @@
 //   live=real           agent screens come from dev/peek.local.json (a real yoke-live peek)
 //   livemove            the Yoke project is shared on the test server, and a needs-you task asks the host to
 //                       move it to the live server
+//   talk                Discuss has a Live tab; Start talking there plays a 22 s recorded conversation, and
+//                       two agents draw and write what it says as it goes
 //   machines=STATE      Settings → Macs: imac's pairing with Yoke's node is pairing, paired,
 //                       needs_update, key_changed or failed; =unavailable offers no pairing
 //   maclogin            this Mac's Claude login is signed in to a saved account, listed once (with accounts)
@@ -356,6 +358,8 @@ import { streamMock } from "./mockStreams";
 import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { Moment, SavedMemory } from "../src/memoryLogic";
+import { recordedTalk } from "./mockLiveTalk";
+import { setLiveSource } from "../src/liveTalk";
 import { putStreamsElsewhere } from "./mockStreams";
 import type { KitchenStatus, Project } from "../src/logic";
 import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
@@ -4821,6 +4825,7 @@ function saveSignin(label: string) {
   return { state: "saved", account: acc };
 }
 
+if (params.has("talk")) setLiveSource(recordedTalk());
 if (params.get("deploy") === "1") (await import("./deployMock")).mountDeployMock();
 else await import("../src/main");
 // page.goto resolves on load, before mock.html's dynamic import reaches mockIPC above.

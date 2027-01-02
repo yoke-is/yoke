@@ -92,6 +92,16 @@ it("opens the question itself, and coming back finds it read but still waiting",
   expect(document.activeElement).toBe(list("Your turn")[0]);
 });
 
+it("shows no way back on Live, whose bar is drawn before the way back is dropped", async () => {
+  await start();
+  const { buildBar } = await import("./toolbar");
+  list("Your turn")[0].click();
+  await flush();
+  expect(buildBar(p as never).querySelector(".catch-up-back")).not.toBeNull();
+  state.view = "live";
+  expect(buildBar(p as never).querySelector(".catch-up-back")).toBeNull();
+});
+
 it("sends and changes nothing by looking or going to a message", async () => {
   await start();
   for (const name of ["Your turn", "Waiting on others", "Decisions and updates"]) {
