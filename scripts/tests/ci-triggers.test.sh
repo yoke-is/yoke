@@ -216,6 +216,58 @@ else
   echo "FAIL ci-gate must need rust-fmt and require its result to be success"
   fail=1
 fi
+# The UI tests run in two legs, half of the files each. The whole job but its npm steps, word for word:
+# another condition, a lost leg or a wrong share would leave tests out while the job passes.
+ui_job=$(awk '
+  /^ *(#|$)/ { next }
+  /^  web:/ { job = 1; next }
+  job && /^  [^ ]/ { exit }
+  job { print }
+' .github/workflows/ci.yml)
+ui_steps=$(awk '/^      - name: UI build/ { on = 1 } on' <<<"$ui_job")
+if [ "$(awk '/^    steps:/ { exit } 1' <<<"$ui_job")" = "    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]" ] && [ "$ui_steps" = "      - name: UI build (typecheck + bundle)
+        if: matrix.part == 1
+        run: npm run build
+      - name: Browser guest build and security guards
+        if: matrix.part == 1
+        run: npm run build:web
+      - name: UI tests
+        run: npm test -- --shard=\${{ matrix.part }}/2" ] && ! grep -q 'continue-on-error' <<<"$ui_job"; then
+  echo "ok   web runs every UI test, half in each of two legs, and both builds in the first"
+else
+  echo "FAIL web must run npm test as --shard=1/2 and 2/2 in two legs on every run, and both builds in the first"
+  fail=1
+fi
+# ci-gate's own run block, with every other job passed: GitHub gives it one result for the two legs.
+gate_run=$(awk '
+  /^        run: \|/ { body = 1; next }
+  body && /^          / { sub(/^          /, ""); print; next }
+  body { exit }
+' <<<"$gate")
+for web in success failure cancelled skipped; do
+  got=fail
+  if env CHANGES=success WEB="$web" RELAY=success RUST_FMT=success RUST_CLIPPY_LINUX=success MACOS=skipped \
+      WANT_MACOS=false APP_BAR_FIT=skipped WANT_APP_BAR_FIT=false CAPTURE=skipped WANT_CAPTURE=false \
+      WEB_PROJECT=skipped WANT_WEB_PROJECT=false bash -e -c "$gate_run" > /dev/null 2>&1; then got=pass; fi
+  want=fail; [ "$web" != success ] || want=pass
+  if [ "$got" = "$want" ]; then
+    echo "ok   ci-gate $want with the web legs $web"
+  else
+    echo "FAIL ci-gate must $want with the web legs $web, got $got"
+    fail=1
+  fi
+done
+if grep -qE '^    needs: \[(.*[[:space:],])?web[],]' <<<"$gate" && grep -qF 'WEB: ${{ needs.web.result }}' <<<"$gate"; then
+  echo "ok   ci-gate reads the web legs' result"
+else
+  echo "FAIL ci-gate must need web and read its result"
+  fail=1
+fi
 # Main runs seed caches, so they always run the macOS legs.
 classify_case workflow_dispatch src/main.ts true true
 classify_case schedule "" true true
