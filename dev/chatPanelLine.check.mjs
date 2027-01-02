@@ -14,6 +14,7 @@ try {
   // The tall window fits the whole agent list, so the panel's end-of-list cover is in view.
   // With asks, a question waits on you: its red mark is the rail's lowest.
   for (const [width, height, extra = ''] of [[1440, 760], [760, 760], [1440, 1500], [1440, 760, '&asks=1']]) {
+    const at = `${width}x${height}${extra ? ' with a question waiting' : ''}`;
     const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 2 });
     await page.goto(process.env.YOKE_MOCK_URL + '?hooli=1&signedin=1&silent=1&update=none' + extra);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
@@ -34,8 +35,8 @@ try {
         bottom: line.bottom,
         // Where the line is drawn to: the rail sets it at its lowest mark's top.
         end: (() => { const v = getComputedStyle(document.querySelector('.rail-line:not(.rail-answers)')).getPropertyValue('--rail-end').trim(); return v ? line.y + parseFloat(v) : line.bottom; })(),
-        // The marks that show at rest: the current prompt's dot and the answer bars.
-        marks: [...document.querySelectorAll('.rail-line i.cur, .rail-answer')].map((m) => { const b = m.getBoundingClientRect(); const mid = b.y + b.height / 2, half = m.classList.contains('rail-answer') ? 1.5 : b.height / 2; return [mid - half, mid + half]; }),
+        // The marks that show at rest: the current prompt's dot, and each answer's bar with its 8px dot.
+        marks: [...document.querySelectorAll('.rail-line i.cur, .rail-answer')].map((m) => { const b = m.getBoundingClientRect(); const mid = b.y + b.height / 2, half = m.classList.contains('rail-answer') ? parseFloat(getComputedStyle(m, '::after').height) / 2 : b.height / 2; return [mid - half, mid + half]; }),
         composerTop: box('.composer-wrap').y,
         chatEnd: box('.thread').bottom,
         mainBottom: box('main.chat').bottom,
@@ -47,9 +48,9 @@ try {
       };
     });
     if (out) await page.screenshot({ path: `${out}/scrubber-fade-${width}x${height}${extra ? '-asks' : ''}${tag}.png`, clip: { x: g.x - Math.min(560, width / 2), y: Math.max(0, g.composerTop - 380), width: Math.min(900, width - (g.x - Math.min(560, width / 2))), height: Math.min(560, height - Math.max(0, g.composerTop - 380)) } });
-    assert.equal(g.panelBorder, '0px', `${width}x${height}: the Agents panel draws its own divider`);
-    assert.ok(Math.abs(g.gap - 34) <= 1, `${width}x${height}: the rail's line is ${g.gap}px from the panel, not 34px`);
-    assert.ok(g.reach >= 0, `${width}x${height}: the panel starts ${-g.reach}px right of the line, so its shade can't reach under it`);
+    assert.equal(g.panelBorder, '0px', `${at}: the Agents panel draws its own divider`);
+    assert.ok(Math.abs(g.gap - 34) <= 1, `${at}: the rail's line is ${g.gap}px from the panel, not 34px`);
+    assert.ok(g.reach >= 0, `${at}: the panel starts ${-g.reach}px right of the line, so its shade can't reach under it`);
     // How dark the line is at height y: the darkest of the few pixels across it.
     const shade = async (y, x = g.x) => {
       const png = await page.screenshot({ clip: { x: x - 2, y, width: 4, height: 1 }, scale: 'css' });
@@ -72,15 +73,15 @@ try {
     const clear = (y) => (cur && Math.abs(y - (cur.y + cur.height / 2)) < 12 ? y - 24 : y);
     const upper = await shade(clear(g.top + (g.end - g.top) * 0.3));
     const fading = await shade(g.end - 3);
-    assert.ok(g.marks.length > 0, `${width}x${height}: no mark shows on the rail`);
-    assert.ok(upper < 240, `${width}x${height}: the line shows up the thread (${upper})`);
-    assert.ok(fading - upper > 8, `${width}x${height}: the line doesn't fade out at its end (${upper} up the thread, ${fading} at its end)`);
+    assert.ok(g.marks.length > 0, `${at}: no mark shows on the rail`);
+    assert.ok(upper < 240, `${at}: the line shows up the thread (${upper})`);
+    assert.ok(fading - upper > 8, `${at}: the line doesn't fade out at its end (${upper} up the thread, ${fading} at its end)`);
     const lowest = Math.max(...g.marks.map(([t]) => t));
     // A mark far up a chat that ends early doesn't stop the line (dev/railShortChat.check.mjs).
     if (g.chatEnd - lowest <= 72) {
-      assert.ok(g.end <= lowest + 0.5, `${width}x${height}: the line runs ${g.end - lowest}px past the top of the rail's lowest mark`);
-      assert.ok(g.end <= g.composerTop, `${width}x${height}: the line runs beside the message box`);
-    } else assert.ok(g.end >= g.chatEnd, `${width}x${height}: the line stops ${g.chatEnd - g.end}px above the end of the chat`);
+      assert.ok(g.end <= lowest + 0.5, `${at}: the line runs ${g.end - lowest}px past the top of the rail's lowest mark`);
+      assert.ok(g.end <= g.composerTop, `${at}: the line runs beside the message box`);
+    } else assert.ok(g.end >= g.chatEnd, `${at}: the line stops ${g.chatEnd - g.end}px above the end of the chat`);
     // Down the line's column from the line's end to the bottom, past the marks: white space, then the
     // shade darkening steadily to the bottom edge. A step darker than the row below is a drawn line.
     const onMark = (y) => g.marks.some(([t, b]) => y >= t - 3 && y <= b + 3);
@@ -91,23 +92,23 @@ try {
       // Nothing below to point at: no shade in the panel, nor in its reach under the line.
       const darkest = Math.min(...column.map(([, v]) => v));
       const inPanelEnd = await shade(column[column.length - 1][0], g.panelInner);
-      assert.ok(darkest >= 253 && inPanelEnd >= 253, `${width}x${height}: a shade shows though the whole list fits (${darkest} under the line, ${inPanelEnd} in the panel)`);
+      assert.ok(darkest >= 253 && inPanelEnd >= 253, `${at}: a shade shows though the whole list fits (${darkest} under the line, ${inPanelEnd} in the panel)`);
     } else {
       const firstShaded = column.findIndex(([, v]) => v < 253);
-      assert.ok(firstShaded > 0, `${width}x${height}: no shade under the line at the bottom`);
+      assert.ok(firstShaded > 0, `${at}: no shade under the line at the bottom`);
       const gap = column[firstShaded][0] - g.end;
-      assert.ok(gap >= 16, `${width}x${height}: only ${gap}px of white between the line's end and the shade under it`);
+      assert.ok(gap >= 16, `${at}: only ${gap}px of white between the line's end and the shade under it`);
       for (let i = firstShaded + 1; i < column.length; i++) {
-        assert.ok(column[i][1] <= column[i - 1][1] + 2, `${width}x${height}: the shade under the line has an edge at ${column[i - 1][0]}px (${column[i - 1][1]}, then ${column[i][1]})`);
+        assert.ok(column[i][1] <= column[i - 1][1] + 2, `${at}: the shade under the line has an edge at ${column[i - 1][0]}px (${column[i - 1][1]}, then ${column[i][1]})`);
       }
       const bottom = column[column.length - 1][1];
-      assert.ok(bottom < 240, `${width}x${height}: the shade under the line is too faint at the bottom (${bottom})`);
+      assert.ok(bottom < 240, `${at}: the shade under the line is too faint at the bottom (${bottom})`);
       const inPanel = await shade(column[column.length - 1][0], g.panelInner);
-      assert.ok(Math.abs(bottom - inPanel) <= 3, `${width}x${height}: the shade under the line (${bottom}) doesn't match the panel's (${inPanel})`);
+      assert.ok(Math.abs(bottom - inPanel) <= 3, `${at}: the shade under the line (${bottom}) doesn't match the panel's (${inPanel})`);
     }
     // The panel reaches under the line, but the rail still takes the pointer there.
     const hit = await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.rail'), { x: g.x, y: clear(g.top + (g.end - g.top) * 0.5) });
-    assert.ok(hit, `${width}x${height}: the panel's reach covers the rail, so the pointer can't reach it`);
+    assert.ok(hit, `${at}: the panel's reach covers the rail, so the pointer can't reach it`);
     await page.close();
   }
   console.log('ok: the line fades down, then after a white gap the panel shade fades up under it');

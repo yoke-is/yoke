@@ -5,7 +5,7 @@ import type { InboxItem } from "./inboxLogic";
 import { decodeReply } from "./replyLogic";
 import { decodeCardChat, encodeCardChat } from "./cardChatLogic";
 
-const app = vi.hoisted(() => ({ state: { projects: [{ id: "p", name: "Project" }] }, call: vi.fn() }));
+const app = vi.hoisted(() => ({ state: { projects: [{ id: "p", name: "Project" }], status: new Map<string, unknown>() }, call: vi.fn() }));
 vi.mock("./app", () => app);
 const chat = vi.hoisted(() => ({
   savedThread: vi.fn(), sendMessage: vi.fn(async (..._args: unknown[]) => true),

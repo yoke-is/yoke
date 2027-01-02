@@ -14,6 +14,7 @@ function state(over: Partial<ShellState> = {}): ShellState {
     accountError: null,
     stop: { kind: "idle" },
     control: null,
+    opening: null,
     ...over,
   };
 }
@@ -102,7 +103,7 @@ describe("signing in from Settings", () => {
   it("offers Sign up or log in while signed out", () => {
     const act = actions();
     const el = shellView(state({ account: { kind: "signed_out" } }), act);
-    expect(el.querySelector(".account")!.textContent).toBe("Log in with the same Yoke account as your Mac.");
+    expect(el.querySelector(".account")!.textContent).toBe("Log in with the same Yoke account as your Mac, so this phone can connect to it.");
     tap(el, "Sign up or log in");
     expect(act.signIn).toHaveBeenCalled();
   });

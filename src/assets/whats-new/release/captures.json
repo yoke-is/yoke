@@ -1,48 +1,111 @@
 {
-  "version": "0.1.44",
-  "source": "0a3ec3192b9021c93e0ead9fe0b202a5385c959d",
+  "version": "0.1.58",
+  "source": "61fa47f889a81b1489adbef8a9dbd5c2cd052ee7",
   "images": [
     {
-      "id": "task-layers",
-      "file": "task-layers.png",
-      "alt": "A task’s page: a large title, its description under it, a quiet column of properties on the right, and the chat below",
+      "id": "new-chat",
+      "file": "new-chat.png",
+      "alt": "New chat, with two people in its To field, a name for the conversation and a message written to them",
       "steps": [
         {
-          "text": "The title has a line of its own, with what the task says under it.",
-          "x": 70.2,
-          "y": 9.7
+          "text": "Type a name and press Return. Add as many people as you like.",
+          "x": 55.7,
+          "y": 24.7
         },
         {
-          "text": "Status, priority, size and risk sit in a quiet column, one to a line.",
-          "x": 88.7,
-          "y": 19.3
+          "text": "Name the conversation, or let Yoke name it after them.",
+          "x": 55.7,
+          "y": 31.9
         },
         {
-          "text": "Who’s Accountable, Responsible, Consulted and Informed is below them.",
-          "x": 88.7,
-          "y": 51.2
-        },
-        {
-          "text": "The chat runs under both.",
-          "x": 58.4,
-          "y": 73.5
+          "text": "It says where it goes and who can read it, before you send.",
+          "x": 53.8,
+          "y": 72.9
         }
       ]
     },
     {
-      "id": "inbox-card",
-      "file": "inbox-card.png",
-      "alt": "An Inbox question open as a card, with the recommendation and Approve",
+      "id": "shipped-thread",
+      "file": "shipped-thread.png",
+      "alt": "A thread where Yoke tells the person who asked for something that it is out, with a link to what’s new",
       "steps": [
         {
-          "text": "Click an Inbox item: a card says what it needs from you, why, and what’s recommended.",
-          "x": 26.3,
-          "y": 35
+          "text": "What someone asked for in the chat.",
+          "x": 75.4,
+          "y": 28.6
         },
         {
-          "text": "The first button is the step it needs: here, Approve sends the answer. Show in the chat opens the question there.",
-          "x": 20.2,
-          "y": 83.5
+          "text": "Once it’s out, Yoke tells them in the same thread, with a link.",
+          "x": 60.5,
+          "y": 66.7
+        }
+      ]
+    },
+    {
+      "id": "save-pictures",
+      "file": "save-pictures.png",
+      "alt": "A message with two pictures, each with Copy and Download, and Download all for the message",
+      "steps": [
+        {
+          "text": "Copy this picture, or download it.",
+          "x": 44.1,
+          "y": 74.8
+        },
+        {
+          "text": "Download every picture in the message at once.",
+          "x": 75.7,
+          "y": 8.4
+        }
+      ]
+    },
+    {
+      "id": "drop-files",
+      "file": "drop-files.png",
+      "alt": "Three files dropped on the message box, attached to a message, with a dashed line around the box",
+      "steps": [
+        {
+          "text": "Drop files from Finder anywhere on the message box.",
+          "x": 34.6,
+          "y": 50.8
+        },
+        {
+          "text": "Each one is attached to your message.",
+          "x": 20.8,
+          "y": 31.6
+        }
+      ]
+    },
+    {
+      "id": "remove-mac",
+      "file": "remove-mac.png",
+      "alt": "The question Yoke asks before it removes another of your paired Macs, with what happens to that Mac",
+      "steps": [
+        {
+          "text": "It names the Mac and says what happens to it.",
+          "x": 49.8,
+          "y": 45.9
+        },
+        {
+          "text": "Nothing changes until you press this.",
+          "x": 75.7,
+          "y": 73.8
+        }
+      ]
+    },
+    {
+      "id": "edit-report",
+      "file": "edit-report.png",
+      "alt": "Report a problem after agents didn’t start, with the facts that will be sent in a box you can edit",
+      "steps": [
+        {
+          "text": "Facts about the failed start. Change or delete any of them.",
+          "x": 50,
+          "y": 73.1
+        },
+        {
+          "text": "What the box shows is what goes, and only when you press this.",
+          "x": 64,
+          "y": 92.3
         }
       ]
     }

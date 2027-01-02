@@ -127,6 +127,10 @@ pub enum Update {
         id: String,
         state: CommandState,
     },
+    /// The Mac took one of this phone's commands, of kind `op`: said once for each.
+    Taken {
+        op: String,
+    },
 }
 
 /// Where one of this phone's commands is.
@@ -152,8 +156,14 @@ pub enum CommandState {
 /// How many answered commands are remembered for a page that missed the event.
 const SETTLED_MAX: usize = 16;
 
+/// Whether an ack carries messages the page asked to read, which are handed over once.
+fn has_messages(ack: &serde_json::Value) -> bool {
+    ack["status"] == "found"
+}
+
 /// A stop report the page can read: `{settled, checked, stopping, not_stopped}`, each swarm
-/// `{name, host}` with `host` null for one on the Mac itself. A Mac that sends another shape
+/// `{name, host}` with `host` null for one on the Mac itself, and maybe `finishing`, what else the
+/// stop waited for, in words. A Mac that sends another shape
 /// is ignored, and the phone says it hasn't confirmed.
 fn is_report(r: &serde_json::Value) -> bool {
     let swarms = |v: &serde_json::Value| {
@@ -164,10 +174,14 @@ fn is_report(r: &serde_json::Value) -> bool {
             })
         })
     };
+    let finishing = r.get("finishing").is_none_or(|f| {
+        (f.as_array()).is_some_and(|a| a.iter().all(|w| w.as_str().is_some_and(|w| !w.is_empty())))
+    });
     r["settled"].is_boolean()
         && r["checked"].is_boolean()
         && swarms(&r["stopping"])
         && swarms(&r["not_stopped"])
+        && finishing
 }
 
 /// A command the Mac answered: its id, its ack, and the stop report that may follow it.
@@ -458,7 +472,29 @@ impl Link {
             .map(|marker| marker.id.clone())
     }
 
-    /// Where the command `id` is; `None` once it was withdrawn or dropped with its pairing.
+    /// Queue a read of older messages. The page waits for one at a time, so an earlier read is
+    /// dropped, answered or not.
+    pub fn read(&self, room: &str, op: serde_json::Value) -> String {
+        self.drop_reads(|_| true);
+        self.command(room, op)
+    }
+
+    /// The page no longer waits for read `id`: its answer isn't kept, nor taken in if it comes later.
+    pub fn drop_read(&self, id: &str) {
+        self.drop_reads(|r| r == id);
+    }
+
+    fn drop_reads(&self, which: impl Fn(&str) -> bool) {
+        let mut cs = self.commands();
+        cs.retain(|c| c.op["op"] != "message" || !which(&c.id));
+        self.settled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(id, ack, _)| !has_messages(ack) || !which(id));
+    }
+
+    /// Where the command `id` is; `None` once it was withdrawn or dropped with its pairing. The
+    /// messages a read brought are handed over here once, and not kept.
     pub fn command_state(&self, id: &str) -> Option<CommandState> {
         // Both locks, in `settle`'s order, so a command being settled is found in one or the other.
         let cs = self.commands();
@@ -469,8 +505,13 @@ impl Link {
                 (false, false) => CommandState::Queued,
             });
         }
-        let settled = self.settled.lock().unwrap_or_else(|e| e.into_inner());
-        let (_, ack, report) = settled.iter().find(|(s, _, _)| s == id)?;
+        let mut settled = self.settled.lock().unwrap_or_else(|e| e.into_inner());
+        let at = settled.iter().position(|(s, _, _)| s == id)?;
+        if has_messages(&settled[at].1) {
+            let (_, ack, report) = settled.remove(at)?;
+            return Some(CommandState::Acked { ack, report });
+        }
+        let (_, ack, report) = &settled[at];
         Some(CommandState::Acked {
             ack: ack.clone(),
             report: report.clone(),
@@ -548,6 +589,13 @@ impl Link {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+    }
+
+    /// The kind of command `id`, which the Mac hasn't answered yet.
+    fn kind(&self, id: &str) -> Option<String> {
+        let cs = self.commands();
+        let op = &cs.iter().find(|c| c.id == id)?.op["op"];
+        op.as_str().map(String::from)
     }
 
     /// The Mac answered: the command is settled and its ack kept. True when it was one of ours.
@@ -750,10 +798,25 @@ pub fn run(
                 let ack = &f.body["ack"];
                 if let Some(id) = f.body["id"].as_str() {
                     // The report comes in a second ack for an id this phone already settled.
+                    let taken = matches!(ack["status"].as_str(), Some("done" | "already_handled"))
+                        .then(|| link.kind(id))
+                        .flatten();
                     let settled = ack["status"].is_string() && link.settle(id, ack);
+                    if let Some(op) = taken {
+                        emit(Update::Taken { op });
+                    }
                     let reported =
                         is_report(&f.body["stopped"]) && link.report(id, &f.body["stopped"]);
-                    if settled || reported {
+                    if settled && has_messages(ack) {
+                        // Only that they are here: the page takes them with `command_state`.
+                        emit(Update::Command {
+                            id: id.into(),
+                            state: CommandState::Acked {
+                                ack: serde_json::json!({"status": "found"}),
+                                report: None,
+                            },
+                        });
+                    } else if settled || reported {
                         if let Some(state) = link.command_state(id) {
                             emit(Update::Command {
                                 id: id.into(),
@@ -1038,6 +1101,7 @@ mod tests {
         views: mpsc::Receiver<View>,
         mirrors: mpsc::Receiver<Mirror>,
         acks: mpsc::Receiver<(String, CommandState)>,
+        taken: mpsc::Receiver<String>,
         tokens: Arc<FakeTokens>,
         key: RoomKey,
     }
@@ -1057,6 +1121,7 @@ mod tests {
             let (vt, views) = mpsc::channel();
             let (mt, mirrors) = mpsc::channel();
             let (at, acks) = mpsc::channel();
+            let (tt, taken) = mpsc::channel();
             let target = Target {
                 relay: relay.into(),
                 room: ROOM.into(),
@@ -1079,12 +1144,16 @@ mod tests {
                         Update::Command { id, state } => {
                             let _ = at.send((id, state));
                         }
+                        Update::Taken { op } => {
+                            let _ = tt.send(op);
+                        }
                     },
                 )
             });
             Phone {
                 link,
                 acks,
+                taken,
                 views,
                 mirrors,
                 tokens,
@@ -1963,6 +2032,7 @@ mod tests {
             p.acks.recv_timeout(Duration::from_secs(5)).unwrap(),
             (id.clone(), CommandState::Sent)
         );
+        assert!(p.taken.try_recv().is_err(), "sent isn't taken");
         // Out of the phone: the relay will hand it to the Mac, so it can't be taken back.
         assert!(!p.link.withdraw(&id));
         assert_eq!(p.link.command_state(&id), Some(CommandState::Sent));
@@ -2000,6 +2070,7 @@ mod tests {
             "checked": true,
             "stopping": [],
             "not_stopped": [{"name": "b", "host": "box"}],
+            "finishing": ["a pull request's move"],
         });
         let reported = |seq| {
             p.sealed(
@@ -2016,6 +2087,14 @@ mod tests {
                 8,
                 serde_json::json!({"settled": true, "checked": true, "stopping": [], "not_stopped": [{"name": "", "host": null}]}),
             ),
+            (
+                9,
+                serde_json::json!({"settled": true, "checked": true, "stopping": [], "not_stopped": [], "finishing": "a move"}),
+            ),
+            (
+                10,
+                serde_json::json!({"settled": true, "checked": true, "stopping": [], "not_stopped": [], "finishing": [""]}),
+            ),
         ] {
             ws.send(p.sealed(
                 seq,
@@ -2025,7 +2104,7 @@ mod tests {
             ))
             .unwrap();
         }
-        ws.send(reported(9)).unwrap();
+        ws.send(reported(11)).unwrap();
         let with_report = CommandState::Acked {
             ack: serde_json::json!({"status": "done"}),
             report: Some(report.clone()),
@@ -2036,14 +2115,54 @@ mod tests {
         );
         assert_eq!(p.link.command_state(&id), Some(with_report));
         // A replay of the report is not news.
-        ws.send(reported(10)).unwrap();
-        ws.send(ack("someone-elses", 11)).unwrap();
+        ws.send(reported(12)).unwrap();
+        ws.send(ack("someone-elses", 13)).unwrap();
         assert!(p.acks.recv_timeout(Duration::from_millis(300)).is_err());
+        assert_eq!(
+            p.taken.try_iter().collect::<Vec<_>>(),
+            ["stop"],
+            "taken once, reports or not"
+        );
         // Settled: a new connection has nothing to send.
         p.link.wake();
         let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         hello(&mut ws);
         nothing_but_its_asks(&mut ws, 600);
+        p.link.stop();
+    }
+
+    #[test]
+    fn only_what_the_mac_took_is_said_to_be_taken_and_by_its_kind_alone() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        for (seq, op, status, taken) in [
+            (5, "stop", "refused", false),
+            (6, "send", "refused", false),
+            (7, "send", "done", true),
+            (8, "stop", "done", true),
+            (9, "send", "already_handled", true),
+            (10, "stop", "already_handled", true),
+        ] {
+            let id = p.link.command(ROOM, serde_json::json!({"op": op}));
+            assert_eq!(command(&p, &mut ws).0, id);
+            ws.send(p.sealed(
+                seq,
+                "host",
+                "ack",
+                serde_json::json!({"id": id, "ack": {"status": status}}),
+            ))
+            .unwrap();
+            loop {
+                let (acked, state) = p.acks.recv_timeout(Duration::from_secs(5)).unwrap();
+                if acked == id && matches!(state, CommandState::Acked { .. }) {
+                    break;
+                }
+            }
+            let said: Vec<_> = p.taken.try_iter().collect();
+            assert_eq!(said, if taken { vec![op] } else { vec![] }, "{op} {status}");
+        }
         p.link.stop();
     }
 
@@ -2116,6 +2235,70 @@ mod tests {
         assert!(link.withdraw(&id));
         assert_eq!(link.command_state(&id), None);
         assert!(!link.withdraw(&id));
+    }
+
+    /// A read of `message`, and the Mac's answer to one.
+    fn read_op(message: &str) -> serde_json::Value {
+        serde_json::json!({"op": "message", "project": "p1", "message": message})
+    }
+    fn found(text: &str) -> serde_json::Value {
+        serde_json::json!({"status": "found", "events": [{"type": "sent", "id": "m1", "text": text}]})
+    }
+    /// What the phone still holds of answered commands.
+    fn held(link: &Link) -> String {
+        format!("{:?}", link.settled.lock().unwrap())
+    }
+
+    #[test]
+    fn a_fetched_message_is_handed_over_once_and_not_kept() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let id = p.link.read(ROOM, read_op("m1"));
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        assert_eq!(command(&p, &mut ws), (id.clone(), read_op("m1")));
+        let answer = serde_json::json!({"id": id, "ack": found("the seeds")});
+        ws.send(p.sealed(5, "host", "ack", answer)).unwrap();
+        let told = loop {
+            let (_, state) = p.acks.recv_timeout(Duration::from_secs(5)).unwrap();
+            if !matches!(state, CommandState::Leaving | CommandState::Sent) {
+                break state;
+            }
+        };
+        // The event says it came; the words are handed over by the read alone.
+        let acked = |ack| CommandState::Acked { ack, report: None };
+        assert_eq!(told, acked(serde_json::json!({"status": "found"})));
+        assert_eq!(p.link.command_state(&id), Some(acked(found("the seeds"))));
+        assert_eq!(p.link.command_state(&id), None);
+        assert!(!held(&p.link).contains("the seeds"));
+        p.link.stop();
+    }
+
+    #[test]
+    fn a_read_the_page_gave_up_on_is_dropped_answered_or_not() {
+        let link = Link::default();
+        let stop = link.command(ROOM, serde_json::json!({"op": "stop"}));
+        let key = RoomKey::random();
+        // On its way: it isn't sent again, and its answer isn't taken in.
+        let gone = link.read(ROOM, read_op("m1"));
+        link.take_out(&gone, ROOM, &key).unwrap();
+        link.drop_read(&gone);
+        assert_eq!(link.unsent(ROOM, &[]), std::slice::from_ref(&stop));
+        assert!(!link.settle(&gone, &found("one")));
+        // Answered, never read.
+        let gone = link.read(ROOM, read_op("m2"));
+        assert!(link.settle(&gone, &found("two")));
+        link.drop_read(&gone);
+        assert!(!held(&link).contains("two"));
+        // The next read takes the place of one the page forgot to drop.
+        let gone = link.read(ROOM, read_op("m3"));
+        assert!(link.settle(&gone, &found("three")));
+        let next = link.read(ROOM, read_op("m4"));
+        assert!(!held(&link).contains("three"));
+        assert_eq!(link.command_state(&next), Some(CommandState::Queued));
+        // Only reads go this way.
+        link.drop_read(&stop);
+        assert_eq!(link.command_state(&stop), Some(CommandState::Queued));
     }
 
     #[test]

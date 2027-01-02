@@ -67,7 +67,10 @@ describe("the demo", () => {
     expect(document.querySelector(".demo")).toBeNull();
   });
 
-  it("makes no network call and asks the app core for nothing, wherever the person goes in it", async () => {
+  it.each([false, true])("makes no network call and asks the app core for nothing, wherever the person goes in it (usage shared: %s)", async (shared) => {
+    const answer = core.invoke.getMockImplementation()!;
+    core.invoke.mockImplementation(async (cmd: string) =>
+      cmd === "usage_view" ? { available: shared, on: shared, ask: false, sent: false } : answer(cmd));
     const net = vi.fn(() => {
       throw new Error("the demo went to the network");
     });
@@ -95,7 +98,7 @@ describe("the demo", () => {
       expect(net).not.toHaveBeenCalled();
       // Leaving does the wake that was held off: it also retries what an offline unpair left undone.
       tap("Leave demo");
-      expect(core.invoke.mock.calls).toEqual([["link_wake"]]);
+      expect(core.invoke.mock.calls).toEqual([...(shared ? [["usage_opened", { signedIn: false }], ["usage_view"]] : []), ["link_wake"]]);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -110,6 +113,61 @@ describe("the demo", () => {
     core.on.get("link")!({ payload: { kind: "connecting", mac: "imac" } });
     expect(text()).toContain("Connecting to imac");
     expect(text()).not.toContain("Demo.");
+  });
+
+  it("asks the app core for nothing when the sign-in is only found out after it opened", async () => {
+    const answer = core.invoke.getMockImplementation()!;
+    let found = (_: unknown) => {};
+    core.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "usage_view") return { available: true, on: true, ask: false, sent: false };
+      return cmd === "account_state" ? new Promise((r) => (found = r)) : answer(cmd);
+    });
+    await launch();
+    tap("Try a demo");
+    core.invoke.mockClear();
+    found({ kind: "signed_out" });
+    await settle();
+    expect(core.invoke.mock.calls).toEqual([]);
+    tap("Leave demo");
+    expect(core.invoke.mock.calls.map(([cmd]) => cmd)).toContain("usage_opened");
+  });
+
+  it("does not count the sign-in sheet as time the usage note was in sight", async () => {
+    const answer = core.invoke.getMockImplementation()!;
+    core.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "usage_view") return { available: true, on: true, ask: true, sent: false };
+      if (cmd === "usage_noted") return false;
+      return cmd === "sign_in" ? new Promise(() => {}) : answer(cmd);
+    });
+    vi.useFakeTimers();
+    try {
+      await import("./main");
+      await vi.advanceTimersByTimeAsync(20_000);
+      const told = () => core.invoke.mock.calls.filter(([cmd]) => cmd === "usage_noted").length;
+      expect(told()).toBeGreaterThan(1);
+      tap("Settings");
+      tap("Sign up or log in");
+      const before = told();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(told()).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says the app was opened once a paired Mac takes its place, with usage shared", async () => {
+    const answer = core.invoke.getMockImplementation()!;
+    core.invoke.mockImplementation(async (cmd: string) =>
+      cmd === "usage_view" ? { available: true, on: true, ask: false, sent: false } : answer(cmd));
+    await launch();
+    tap("Try a demo");
+    core.invoke.mockClear();
+    const opened = () => core.invoke.mock.calls.filter(([cmd]) => cmd === "usage_opened").length;
+    core.on.get("link")!({ payload: { kind: "unpaired" } });
+    expect(opened()).toBe(0);
+    core.on.get("link")!({ payload: { kind: "connecting", mac: "imac" } });
+    core.on.get("link")!({ payload: { kind: "connected", mac: "imac" } });
+    expect(opened()).toBe(1);
   });
 
   it("opens over a chat the phone lost its Mac in, and pairing again shows the projects, not that chat", async () => {

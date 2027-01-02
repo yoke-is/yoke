@@ -7,12 +7,33 @@ const room = "0".repeat(32);
 const LIMITED: [what: string, method: string, path: string][] = [
   ["creating a room", "POST", "/api/rooms"],
   ["asking to join", "POST", `/api/rooms/${room}/shares/${room}/join`],
+  ["a page comment", "POST", `/api/rooms/${room}/shares/${room}/comments`],
+  ["a page comment read", "GET", `/api/rooms/${room}/shares/${room}/comments`],
+  ["a page comment deletion", "DELETE", `/api/rooms/${room}/shares/${room}/comments/comment_0000000001`],
+  ["a new video link", "POST", `/api/rooms/${room}/videos/${room}`],
   ["a profile change", "POST", `/api/rooms/${room}/profile-changed`],
   ["a node's data connection", "GET", "/api/nodes/data?user=user_ana&node=n-0123456789abcdef"],
   ["a node's connection", "GET", "/api/nodes/connect?user=user_ana"],
 ];
 
 describe("the limits per address", () => {
+  it("keeps reads from consuming the submission or deletion budget", async () => {
+    const counts = new Map<string, number>();
+    const limited = { ...env, ROOMS_RL: { limit: async ({ key }: { key: string }) => {
+      const n = (counts.get(key) ?? 0) + 1;
+      counts.set(key, n);
+      return { success: n <= 10 };
+    } } } as unknown as Parameters<typeof worker.fetch>[1];
+    const request = (method: string) => worker.fetch(new Request(`https://relay.test/api/rooms/${room}/shares/${room}/comments${method === "DELETE" ? "/comment_0000000001" : ""}`, {
+      method, headers: { "cf-connecting-ip": "203.0.113.67" },
+    }), limited);
+    for (let n = 0; n < 10; n++) expect((await request("GET")).status).not.toBe(429);
+    expect((await request("GET")).status).toBe(429);
+    for (let n = 0; n < 10; n++) expect((await request("POST")).status).not.toBe(429);
+    expect((await request("POST")).status).toBe(429);
+    expect((await request("DELETE")).status).not.toBe(429);
+  });
+
   it.each(LIMITED)("count an IPv6 sender by its /64 and an IPv4 one by its address: %s", async (_, method, path) => {
     // One request a key, so a second from the same sender is refused.
     const used = new Set<string>();

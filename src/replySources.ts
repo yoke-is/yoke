@@ -1,23 +1,20 @@
 // Match the folded thread's display anchors back to durable source events.
-import { eventKey, authorName, readPart, stripMarkers, talkIn, turns, type ChatEvent, type ReplyPart, type Turn } from "./thread";
+import { authorName, eventKey, eventOf, goneFrom, readPart, stripMarkers, talkIn, turns, type ChatEvent, type ReplyPart, type Turn } from "./thread";
+import type { AgentChat } from "./agentChatLogic";
+import { AGENT_LINE } from "./epicDiscussionLogic";
 import { parseMarkdown } from "./markdown";
 import { quoteText, compactQuote, MAX_QUOTE, type ReplyReference } from "./replyLogic";
 
 type Row = Omit<ReplyReference, "text"> & { anchor: string; part: Turn | ReplyPart; event?: ChatEvent };
-const same = (event: ChatEvent, part: ReplyPart): boolean => {
-  if (!("text" in event) || event.at !== part.at || event.text !== part.text) return false;
-  if (event.type === "reply") return event.is_final === part.isFinal && !part.from;
-  if (event.type === "posted") return part.isFinal && !part.from;
-  return event.type === "bot" && event.role === "bot" && event.from === part.from;
-};
 
 const fingerprint = (text: string): string => {
   let hash = 2166136261;
   for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
   return `${text.length}:${hash >>> 0}`;
 };
-/** What a thread holds under each message id: its events, and its turns once folded. */
-interface Index { events: Map<string, ChatEvent[]>; turns: Map<string, Turn[]>; rows: Map<string, Row[]> }
+/** What a thread holds under each message id: its events, its turns once folded, and the sources read
+ *  from them so far. */
+interface Index { events: Map<string, ChatEvent[]>; gone: (e: ChatEvent) => boolean; turns: Map<string, Turn[]>; rows: Map<string, Row[]> }
 const cached = new WeakMap<ChatEvent[], Index>();
 /** Thread updates replace the event array; share its index across rendered quotes. */
 function indexOf(events: ChatEvent[]): Index {
@@ -32,7 +29,8 @@ function indexOf(events: ChatEvent[]): Index {
     }
     return map;
   };
-  const index = { events: by(talkIn(events).talk), turns: by(turns(events)), rows: new Map<string, Row[]>() };
+  const { talk } = talkIn(events);
+  const index = { events: by(talk), gone: goneFrom(talk), turns: by(turns(events)), rows: new Map<string, Row[]>() };
   cached.set(events, index);
   return index;
 }
@@ -43,18 +41,14 @@ function rowsOf(events: ChatEvent[], id: string): Row[] {
   const index = indexOf(events);
   const found = index.rows.get(id);
   if (found) return found;
-  const files = new Set<string>();
-  const own = (index.events.get(id) ?? []).filter((event) => event.type !== "reply" || (!files.has(event.file) && files.add(event.file)));
   const result: Row[] = [];
   for (const turn of index.turns.get(id) ?? []) {
-    if (!turn.posted) result.push({ id, source: `message|${id}`, from: authorName(turn.author), part: turn, anchor: id, event: own.find((e) => e.type === "sent" || (e.type === "bot" && e.role === "me")) });
-    const candidates = [...own];
+    if (!turn.posted) result.push({ id, source: `message|${id}`, from: authorName(turn.author), part: turn, anchor: id, event: eventOf(turn) });
     turn.replies.forEach((part, n) => {
       if (part.note) return;
-      const at = candidates.findIndex((event) => same(event, part));
-      if (at < 0) return;
-      const [event] = candidates.splice(at, 1);
-      const source = event.type === "reply" ? `reply|${event.id}|${event.file}` : event.type === "posted" ? `posted|${event.id}` : `bot|${event.id}|${event.at}|${JSON.stringify("from" in event ? event.from : "")}|${fingerprint(part.text)}`;
+      const event = eventOf(part);
+      if (event?.type !== "reply" && event?.type !== "posted" && event?.type !== "bot") return;
+      const source = event.type === "bot" ? `bot|${event.id}|${event.at}|${JSON.stringify(event.from)}|${fingerprint(event.text)}` : eventKey(event);
       result.push({ id, source, from: part.from || turn.label || "Concierge", part, anchor: `${id}#${n}`, event });
     });
   }
@@ -66,9 +60,15 @@ const rowAt = (events: ChatEvent[], anchor: string) =>
   rowsOf(events, anchor.replace(/#\d+$/, "")).find((item) => item.anchor === anchor) ?? rowsOf(events, anchor).find((item) => item.anchor === anchor);
 const rowOf = (events: ChatEvent[], ref: ReplyReference) => rowsOf(events, ref.id).find((item) => item.source === ref.source);
 
+/** The agent's own line `id` names, such as a question in its log: no message holds it. */
+const agentLine = (events: ChatEvent[], id: string) =>
+  events.find((e): e is AgentChat => e.type === "agent_chat" && e.id === id && !e.from.person);
+
 export function sourceAt(events: ChatEvent[], anchor: string): ReplyReference | null {
   const row = rowAt(events, anchor);
-  return row ? { id: row.id, source: row.source, from: row.from, text: readPart(row.part, "quote", (text) => compactQuote(quoteText(text))) } : null;
+  if (row) return { id: row.id, source: row.source, from: row.from, text: readPart(row.part, "quote", (text) => compactQuote(quoteText(text))) };
+  const line = agentLine(events, anchor);
+  return line ? { id: line.id, source: eventKey(line), from: line.from.name, text: compactQuote(quoteText(line.text)) } : null;
 }
 
 /** Resolve an event from this thread through the same rows as a drawn chat quote. */
@@ -97,6 +97,16 @@ export function sourceImage(events: ChatEvent[], ref: ReplyReference): { src: st
   return image?.kind === "image" ? { src: image.src, alt: image.alt } : null;
 }
 
+/** Whether the message `ref` quotes was deleted, by the chat's own rule for what it no longer shows. */
+export function sourceDeleted(events: ChatEvent[], ref: ReplyReference): boolean {
+  const index = indexOf(events);
+  // A deleted message has its delete under its id; an answer's names its file too.
+  return (index.events.get(ref.id) ?? []).some((e) => (e.type === "cancelled" || eventKey(e) === ref.source) && index.gone(e));
+}
+
+/** Where `ref`'s source is shown: a drawn message's anchor, or an agent's own line, by the key
+ *  `showInChat` opens the agents' log for. */
 export function sourceAnchor(events: ChatEvent[], ref: ReplyReference): string | null {
+  if (ref.source.startsWith(AGENT_LINE)) return agentLine(events, ref.id) ? ref.source : null;
   return rowOf(events, ref)?.anchor ?? null;
 }

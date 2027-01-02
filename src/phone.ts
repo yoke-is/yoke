@@ -22,8 +22,6 @@ export interface Phones {
   devices: Device[];
   /** Why the list couldn't be read. */
   error: string | null;
-  /** The pairing is on Yoke's test server; pairing again moves it to the live one. */
-  test_server?: boolean;
 }
 
 const message = (e: unknown) => (e as { message?: string })?.message ?? String(e);
@@ -37,16 +35,27 @@ export function qrImage(svg: string): HTMLImageElement {
 export const WATCH_MS = 3000;
 export const SHOW_MS = 3 * 60_000;
 
-export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
+/** The section, and a redraw for when the app drew: `who` may be another account by then. */
+export function phoneSection(call: Call, who: () => { user_id: string; email: string } | null, now = () => Date.now()): { element: HTMLElement; redraw: () => void } {
   const el = h("section", { class: "phone" });
   let devices: Device[] = [];
   let paired = false;
-  let testServer = false;
   let unpairing = false;
   let pairing: Pairing | null = null;
   let shownAt = 0;
   let pairingNow = false;
   let listError = "";
+  /** The account signed in here when the phones were last listed: null for none, undefined until then. */
+  let listedAs: string | null | undefined;
+  const account = () => who()?.user_id ?? null;
+  /** Which account a phone needs: the one that paired, since a phone's code opens that account's pairing. */
+  const whose = () => {
+    // Pairing takes a sign-in here too, so unpairing would only leave this Mac without one.
+    if (!who()) return "To connect your iPhone to this Mac, sign in on both with the same Yoke account.";
+    if (paired && listError) return "To connect your iPhone to this Mac, log in on the phone with the Yoke account that paired it. If that isn't the account signed in here, unpair all phones, then pair again.";
+    const email = !listError && listedAs === account() ? who()?.email : "";
+    return `To connect your iPhone to this Mac, log in on the phone with the same Yoke account as this Mac${email ? `: ${email}` : ""}.`;
+  };
   let status = "";
   let watch: ReturnType<typeof setInterval> | null = null;
 
@@ -56,7 +65,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
     watch = null;
   };
   /** What the section shows; a read that leaves it as last drawn redraws nothing. */
-  const shown = () => JSON.stringify([devices, paired, testServer, listError, status, !!pairing, pairingNow, unpairing]);
+  const shown = () => JSON.stringify([devices, paired, listError, whose(), status, !!pairing, pairingNow, unpairing]);
   let drawn = "";
   // One read at a time; one asked for meanwhile runs once the current one ends.
   let loading = false;
@@ -68,15 +77,16 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
     }
     loading = true;
     const before = new Set(devices.map((d) => d.id));
+    const asked = account();
     try {
       const p = await call<Phones | null>("phone_devices");
       paired = !!p?.paired;
-      testServer = paired && !!p?.test_server;
       devices = Array.isArray(p?.devices) ? p.devices : [];
       listError = p?.error ? `Can't list your phones: ${p.error}` : "";
     } catch (e) {
       listError = `Can't list your phones: ${message(e)}`;
     }
+    listedAs = asked;
     loading = false;
     const added = pairing ? devices.filter((d) => !before.has(d.id)) : [];
     if (added.length) {
@@ -92,30 +102,29 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
   const pair = async () => {
     if (pairingNow || unpairing) return;
     pairingNow = true;
+    const asked = account();
     draw();
     try {
-      // A phone holds the relay from its code, so moving off the test server is a new pairing:
-      // the old room is forgotten first, and the code is made on the live server.
-      if (testServer) {
-        await call("phone_unpair");
-        testServer = false;
-        devices = [];
-        // Forgotten now, whether or not the new code comes.
-        paired = false;
-      }
-      pairing = await call<Pairing>("phone_pair");
+      const made = await call<Pairing>("phone_pair");
       // The room exists now; knowing it here keeps the next read from redrawing the code.
       paired = true;
-      shownAt = now();
       status = "";
       if (watch) clearInterval(watch);
-      // Until a phone shows up: a code is the room key, so it stays up only briefly.
-      watch = setInterval(() => {
-        if (!el.isConnected || now() - shownAt >= SHOW_MS) {
-          hide();
-          draw();
-        } else void load();
-      }, WATCH_MS);
+      watch = null;
+      if (account() === asked) {
+        pairing = made;
+        shownAt = now();
+        // Until a phone shows up: a code is the room key, so it stays up only briefly.
+        watch = setInterval(() => {
+          if (!el.isConnected || now() - shownAt >= SHOW_MS) {
+            hide();
+            draw();
+          } else void load();
+        }, WATCH_MS);
+      } else {
+        // Made for an account since signed out: whose phones these are is read again.
+        void load();
+      }
     } catch (e) {
       status = message(e);
     }
@@ -140,15 +149,13 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
   };
 
   function draw() {
-    const pairButton = button(pairingNow ? "Making a code…" : testServer ? "Pair again on the live server" : "Pair iPhone", () => void pair(), "primary");
+    const pairButton = button(pairingNow ? "Making a code…" : "Pair iPhone", () => void pair(), "primary");
     pairButton.disabled = pairingNow || unpairing;
     const kids: (HTMLElement | null)[] = [
       h("h2", {}, "Your phone"),
       h("p", { class: "help" }, "Sealed through Yoke's server; phones can act on your projects."),
       settingsHelp("Follow your projects from Yoke on your iPhone: chats, the board, and an alert when an agent is waiting on you. The phone talks to this Mac through Yoke's server, sealed so the server can't read it."),
-      testServer && !pairing
-        ? h("p", { class: "notice" }, "Your phones are paired through Yoke's test server. To move them to the live server, pair again: it cuts off every paired phone until you scan the new code with Yoke on each one.")
-        : null,
+      h("p", { class: "help phone-account" }, whose()),
       status ? h("p", { class: "notice" }, status) : null,
       listError ? h("p", { class: "notice" }, listError) : null,
       pairing
@@ -156,7 +163,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
             "div",
             { class: "phone-pair" },
             qrImage(pairing.svg),
-            h("p", { class: "help" }, "Open Yoke on your iPhone, tap Scan the code and point it here: the Camera app can't pair. Log in as yourself. Keep the code to yourself: it opens your projects. It hides once your phone pairs, or in 3 minutes."),
+            h("p", { class: "help" }, "Open Yoke on your iPhone, tap Scan the code and point it here: the Camera app can't pair. Keep the code to yourself: it opens your projects. It hides once your phone pairs, or in 3 minutes."),
             button("Hide code", () => {
               hide();
               draw();
@@ -190,7 +197,20 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
     return h("div", { class: "row" }, b);
   }
 
+  let drawnFor = account();
+  const redraw = () => {
+    if (account() === drawnFor) {
+      if (shown() !== drawn) draw();
+      return;
+    }
+    // Another account, or none: a code on screen is for the one before.
+    drawnFor = account();
+    hide();
+    status = "";
+    draw();
+    void load();
+  };
   draw();
   void load();
-  return el;
+  return { element: el, redraw };
 }

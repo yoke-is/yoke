@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
-const app = vi.hoisted(() => ({ state: { role: "host", mode: { kind: "inbox" }, projects: [{ id: "p", name: "Project" }] }, call: vi.fn(), render: vi.fn(), select: vi.fn(), setMode: vi.fn(), setView: vi.fn() }));
+const app = vi.hoisted(() => ({ state: { role: "host", mode: { kind: "inbox" }, projects: [{ id: "p", name: "Project" }] }, call: vi.fn(), render: vi.fn(), select: vi.fn(), setMode: vi.fn(), setView: vi.fn(), inboxShown: () => app.state.mode.kind === "inbox" }));
 vi.mock("../app", () => app);
+const tasks = vi.hoisted(() => ({ openInboxTask: vi.fn(), openProjectTask: vi.fn(), opensInboxTask: (el: HTMLElement) => el }));
+vi.mock("./chatTaskPanel", () => tasks);
 const live = vi.hoisted(() => ({ open: new Map(), closed: new Map(), sending: new Map(), note: new Map() }));
 const tellAboutTask = vi.hoisted(() => vi.fn());
 vi.mock("../attention", () => ({ tellAboutTask }));
@@ -15,8 +17,8 @@ vi.mock("./inboxArrival", () => arrival);
 vi.mock("./markdownView", () => ({ markdown: (text: string) => [document.createTextNode(text)] }));
 vi.mock("../stopSignal", () => ({ connectionsRunning: () => true }));
 const item = { id: "one", project: "p", source: "reply", need: { title: "Finish sign-in", steps: ["Open Accounts.", "Finish browser sign-in."] }, done: false, active: true };
-const snap = (items: (typeof item & { settled?: string })[] = [{ ...item }]) => ({ items });
-beforeEach(() => { vi.resetModules(); app.call.mockReset(); app.render.mockReset(); app.select.mockReset(); app.setMode.mockReset(); app.setView.mockReset(); tellAboutTask.mockReset(); app.state.role = "host"; live.open.clear(); live.closed.clear(); live.sending.clear(); live.note.clear(); document.body.replaceChildren(); });
+const snap = (items: (typeof item & { settled?: string; todo?: string })[] = [{ ...item }]) => ({ items });
+beforeEach(() => { vi.resetModules(); tasks.openInboxTask.mockReset(); app.call.mockReset(); app.render.mockReset(); app.select.mockReset(); app.setMode.mockReset(); app.setView.mockReset(); tellAboutTask.mockReset(); app.state.role = "host"; live.open.clear(); live.closed.clear(); live.sending.clear(); live.note.clear(); document.body.replaceChildren(); });
 const draw = (hands: typeof import("./hands")) => {
   const s = hands.handsSection();
   document.body.replaceChildren(...(s ? [s] : []));
@@ -72,6 +74,16 @@ it("says why Yoke marked an item handled, and drops that once Undo puts it back"
   await Promise.resolve(); draw(hands);
   expect(document.querySelector(".hands-settled")).toBeNull();
   expect(hands.handsCount()).toBe(1);
+});
+it("says in one line what is left to do, until the item is handled", async () => {
+  const hands = await import("./hands");
+  let snapshot = snap([{ ...item, todo: "Sign in to the registrar." }]);
+  app.call.mockImplementation(async () => structuredClone(snapshot));
+  await hands.refreshHands(true); draw(hands);
+  expect(document.querySelector(".hands-todo")!.textContent).toBe("What to do: Sign in to the registrar.");
+  snapshot = snap([{ ...item, done: true, todo: "Sign in to the registrar." }]);
+  await hands.refreshHands(true); draw(hands);
+  expect(document.querySelector(".hands-todo")).toBeNull();
 });
 it("does not let an older refresh overwrite a completed choice", async () => {
   const hands = await import("./hands");
@@ -146,20 +158,37 @@ it("leaves the Inbox for the prompt's project chat before its live view", async 
   [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "Approve once")!.click();
   expect([app.setMode.mock.lastCall?.[0], app.select.mock.lastCall?.[0], app.setView.mock.lastCall?.[0]]).toEqual([{ kind: "view" }, "p", "chat"]);
 });
-it("notes the project an item's task or an agent's live choice opens, while the Inbox is still the page", async () => {
-  const { beadChip } = await import("./beadChip");
+it("notes the project an agent's live choice opens, while the Inbox is still the page", async () => {
   const hands = await import("./hands");
   live.open.set("p", [{ id: "cut-off" }]);
-  app.call.mockResolvedValue(snap([{ ...item, source: "task/p/t-1" }]));
+  app.call.mockResolvedValue(snap([]));
   await hands.refreshHands(true); draw(hands);
-  const task = () => vi.mocked(beadChip).mock.lastCall![2]!.beforeOpen!();
   const choice = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "Approve once")!.click();
-  for (const open of [task, choice]) {
-    arrival.leaveInboxFor.mockReset(); app.setMode.mockReset();
-    open();
-    expect(arrival.leaveInboxFor.mock.calls).toEqual([["p"]]);
-    expect(arrival.leaveInboxFor.mock.invocationCallOrder[0]).toBeLessThan(app.setMode.mock.invocationCallOrder[0]);
-  }
+  arrival.leaveInboxFor.mockReset(); app.setMode.mockReset();
+  choice();
+  expect(arrival.leaveInboxFor.mock.calls).toEqual([["p"]]);
+  expect(arrival.leaveInboxFor.mock.invocationCallOrder[0]).toBeLessThan(app.setMode.mock.invocationCallOrder[0]);
+});
+it("an item that stands for a task opens it over the Inbox from its title and its pill; Mark handled keeps the focus", async () => {
+  const { beadChip } = await import("./beadChip");
+  const hands = await import("./hands");
+  const listed = { ...item, project: "q", source: "task/q/t-1" };
+  app.call.mockImplementation(async (cmd, args) => snap([{ ...listed, done: cmd === "hands_set_done" && args.done }]));
+  await hands.refreshHands(true); draw(hands);
+  document.querySelector<HTMLButtonElement>("[data-hands-id] h3 button")!.click();
+  expect(tasks.openInboxTask).toHaveBeenCalledExactlyOnceWith("q", "t-1", expect.any(HTMLButtonElement));
+  expect(vi.mocked(beadChip).mock.lastCall).toEqual(["t-1", "q", { inInbox: true }]);
+  // The Inbox stays the page.
+  expect([app.setMode.mock.calls, app.select.mock.calls, app.setView.mock.calls]).toEqual([[], [], []]);
+  app.render.mockImplementation(() => draw(hands));
+  document.querySelector<HTMLButtonElement>("[data-hands-id] > button")!.click();
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Undo"));
+});
+it("an item from the chat has no task to open: its title is plain words", async () => {
+  const hands = await import("./hands");
+  app.call.mockResolvedValue(snap());
+  await hands.refreshHands(true); draw(hands);
+  expect(document.querySelector("[data-hands-id] h3 button")).toBeNull();
 });
 it("rejects a stale read started while completion is being saved", async () => {
   const hands = await import("./hands");

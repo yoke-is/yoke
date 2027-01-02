@@ -7,6 +7,7 @@ import { askCard, approvalMessage, mergePrs, taskCard } from "./inboxCardLogic";
 import type { InboxItem } from "./inboxLogic";
 import { phoneInboxText, type PhoneInboxEntry } from "./phoneInboxLogic";
 import { approveTaskDetail } from "./components/inboxCard";
+import { peopleOnly } from "./logic";
 import { hostOnlyIds } from "./imessageLogic";
 import { eventKey, stripMarkers } from "./thread";
 import { encodeReply } from "./replyLogic";
@@ -67,8 +68,14 @@ export function restorePhoneInbox(id: string, store: Store | undefined = globalT
   return entry?.id === id ? entry : null;
 }
 
+/** Whether `project` has no agents, so no project lead to tell or ask. */
+const noAgents = (project: string) => {
+  const p = state.projects.find((p) => p.id === project);
+  return !!p && peopleOnly(p, state.status.get(project));
+};
+
 async function namedChecks(project: string, value: BeadDetail): Promise<PrChecks> {
-  const card = taskCard(unblockPlan(value.bead, new Map([[value.bead.id, value.bead]]), value.comments));
+  const card = taskCard(unblockPlan(value.bead, new Map([[value.bead.id, value.bead]]), value.comments, true, undefined, noAgents(project)));
   const prs = card ? mergePrs(card) : null;
   if (!prs) return null;
   if (prs.length > 5) return "many";
@@ -84,7 +91,7 @@ export function phoneTask(project: string, id: string, title: string, section: s
   const key = `${project}:${id}`;
   const read = details.get(key);
   const detail = read?.value;
-  const card = detail ? taskCard(unblockPlan(detail.bead, new Map([[id, detail.bead]]), detail.comments)) : null;
+  const card = detail ? taskCard(unblockPlan(detail.bead, new Map([[id, detail.bead]]), detail.comments, true, undefined, noAgents(project))) : null;
   const actions: Action[] = [{ id: "read", label: "Refresh task", run: async () => {
     if (details.get(key)?.loading) throw new Error("This task is still being read from the Mac.");
     const next = { ...details.get(key), loading: true };
@@ -101,7 +108,7 @@ export function phoneTask(project: string, id: string, title: string, section: s
     const p = state.projects.find((p) => p.id === project);
     if (!p || !detail) throw new Error("The task isn't ready. Open its latest copy.");
     const actor = await call<string>("bead_write", { id: project, bead: id, write: { kind: "comment", text } });
-    const reached = await tellConcierge(p, commentTicket(detail.bead, actor, text)).catch(() => false);
+    const reached = noAgents(project) || await tellConcierge(p, commentTicket(detail.bead, actor, text)).catch(() => false);
     try {
       const value = await call<BeadDetail>("bead_show", { id: project, bead: id });
       const checks = await namedChecks(project, value);

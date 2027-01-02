@@ -10,9 +10,11 @@ import { heldAgo } from "../heldLogic";
 import type { Project, UiError } from "../logic";
 import type { AgentAsk } from "../ownerAgentsLogic";
 import { joinedIn } from "../role";
+import { spelled } from "../spelledName";
+import { heldWords } from "./heldWords";
 
 /** Someone the project has no name for, as the host's held messages call them. */
-export const askedBy = (a: AgentAsk) => a.name.trim() || "Someone who joined";
+export const askedBy = (a: AgentAsk) => spelled(a.name) || "Someone who joined";
 
 /** The messages that wait for this person in joined project `p`, oldest first. */
 export function waitingAgentAsks(p: Project): AgentAsk[] {
@@ -48,7 +50,7 @@ export async function answerAgentAsk(p: Project, a: AgentAsk, yes: boolean): Pro
 function buttons(p: Project, a: AgentAsk): { approve: HTMLButtonElement; deny: HTMLButtonElement; why: string | undefined } {
   const key = keyOf(p, a);
   const approve = button("Approve", () => void answerAgentAsk(p, a, true), "btn primary");
-  approve.title = `Send it to ${a.agent} now. ${a.agent} runs on this Mac, on your login.`;
+  approve.title = `Send it to ${a.agent}. ${a.agent} runs on this Mac, on your login.`;
   const deny = button("Deny", () => void answerAgentAsk(p, a, false), "btn");
   deny.title = `Don't send it; ${askedBy(a)} is told you declined it`;
   approve.disabled = deny.disabled = answering.has(key);
@@ -67,7 +69,7 @@ export function agentAskCards(p: Project): HTMLElement[] {
       "section",
       { class: "agent-prompt agent-ask", "aria-label": `${askedBy(a)} wrote to ${a.agent}, your agent` },
       h("h3", {}, `${askedBy(a)} wrote to ${a.agent}, your agent`),
-      h("p", { class: "question" }, a.text),
+      h("div", { class: "question" }, ...heldWords(a.text, p.id, `chat ${a.id}`)),
       h("p", { class: "source" }, `${a.agent} starts on it only once you approve · `, since(a)),
       h("div", { class: "options" }, approve, deny),
       why ? h("p", { class: "room-note", role: "alert" }, why) : null,
