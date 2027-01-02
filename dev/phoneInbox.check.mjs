@@ -59,6 +59,7 @@ function core() {
     calls: [], mirror, last: '', renewals: 0, keepTick: () => {}, holdWithdrawal: false, releaseWithdrawal: null,
     link(value) { emit('link', value); },
     async hideItem(id) { visible.delete(id); await this.pulse(); },
+    async showItem(id) { visible.add(id); await this.pulse(); },
     async restartMac() { producer = null; await this.pulse(); },
     async pulse(append = false, after = null) {
       mirror.version++;
@@ -175,7 +176,9 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     const mention = page.locator('li[data-inbox-item="item0"]');
     await mention.getByRole('button', { name: "Don't send", exact: true }).tap();
     await mention.getByRole('button', { name: "Don't send", exact: true }).waitFor({ state: 'detached' });
-    await page.evaluate(() => { window.core.holdOpens = false; });
+    await page.evaluate(() => { window.core.holdOpens = false; return window.core.hideItem('item0'); });
+    await mention.waitFor({ state: 'detached' });
+    await page.evaluate(() => window.core.showItem('item0'));
     await row('Mentions item').tap();
     await page.getByRole('button', { name: 'Comment', exact: true }).waitFor();
     assert.equal(await page.getByText('Not sent.', { exact: false }).count(), 0, `${name}: an opened item doesn't say it wasn't sent`);

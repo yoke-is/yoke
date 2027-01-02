@@ -350,8 +350,10 @@ async function withdrawInbox(row?: string) {
   if (withdrawn) {
     s.busy = false; s.command = null; s.phase = null;
     s.notice = s.sentDraft === null ? "Not sent." : "Not sent. Your comment is still here.";
-    // An open taken back is no answer: nothing about it stays once the item does open.
+    // An open taken back is no answer: nothing about it stays once the item does open. A row says nothing
+    // of it, and a notice left unseen there would hold the row after its item is gone.
     if (!s.reading) s.actionNotice = s.notice;
+    else if (row !== undefined) s.notice = s.actionNotice;
   }
   else refreshInbox();
   render();
