@@ -105,7 +105,6 @@ mod tests {
                 agents: agents.map(list),
                 people: people.map(list),
                 joined: None,
-                addressed: None,
             }
         };
         let room = |id: &str| RoomFacts {

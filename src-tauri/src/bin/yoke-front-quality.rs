@@ -191,7 +191,6 @@ fn judge(adapter: &dyn Adapter, case: &Case, model: &str, at: usize) -> Judged {
         agents: None,
         people: None,
         joined: None,
-        addressed: None,
     };
     let named = case.to.as_deref().map(target);
     let lead = target("sous");

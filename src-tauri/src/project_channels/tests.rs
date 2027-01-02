@@ -1328,7 +1328,6 @@ fn a_channel_put_back_keeps_who_joined_it() {
     let old = Channel {
         name: "Old".into(),
         joined: None,
-        addressed: None,
         ..both
     };
     let (old, _, _) = put_back(d, PROJECT, None, old, "Hana").unwrap();

@@ -4867,7 +4867,6 @@ mod tests {
             agents: None,
             people,
             joined: None,
-            addressed: None,
         }
     }
 

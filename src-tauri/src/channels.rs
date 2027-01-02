@@ -810,7 +810,6 @@ fn general() -> Channel {
         agents: None,
         people: None,
         joined: None,
-        addressed: None,
     }
 }
 
@@ -1206,7 +1205,6 @@ fn log_add(dir: &Path, project: &str, channel: &Channel, by: &str) {
             people: Some(channel.people.as_deref()),
             member: None,
             joined: None,
-            addressed: None,
             before: None,
             unsure: None,
             undo: "remove the channel while nothing was sent in it",
@@ -1542,7 +1540,6 @@ fn log_add_again(dir: &Path, project: &str, channel: &Channel) {
             people: Some(channel.people.as_deref()),
             member: None,
             joined: None,
-            addressed: None,
             before: None,
             unsure: None,
             undo:
@@ -1565,7 +1562,6 @@ fn log_removed(dir: &Path, project: &str, channel: &Channel, by: &str) {
             people: Some(channel.people.as_deref()),
             member: None,
             joined: None,
-            addressed: None,
             before: None,
             unsure: None,
             undo: UNDO_REMOVE,
@@ -1636,7 +1632,6 @@ pub(crate) fn log_unsure(dir: &Path, project: &str, channel: &Channel, asked: As
             people,
             member: None,
             joined: None,
-            addressed: None,
             before,
             unsure: Some("the project server's answer was lost, so this may not have been made"),
             undo,
@@ -1705,7 +1700,6 @@ pub fn set_people_from(
             people: Some(channel.people.as_deref()),
             member: None,
             joined: None,
-            addressed: None,
             before: Some(before.as_deref()),
             unsure: None,
             undo: if stays {
@@ -1812,7 +1806,6 @@ pub fn set_agents_from(
             people: None,
             member: None,
             joined: None,
-            addressed: None,
             before: Some(before.as_deref()),
             unsure: None,
             undo: "set the agents the channel holds back to before",
@@ -1902,7 +1895,6 @@ fn membership(
             people: None,
             member: Some(member),
             joined: None,
-            addressed: None,
             before: None,
             unsure: None,
             undo: if join {
@@ -3104,7 +3096,6 @@ mod tests {
             agents: None,
             people: None,
             joined: None,
-            addressed: None,
         });
         save(d.path(), "p1", &saved).unwrap();
         let v = join(d.path(), "p1", "old", "m2", "Bo").unwrap();
@@ -3151,7 +3142,6 @@ mod tests {
             id: "old".into(),
             name: "old".into(),
             joined: None,
-            addressed: None,
             ..new.clone()
         });
         save(d.path(), "p1", &saved).unwrap();

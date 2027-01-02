@@ -435,7 +435,6 @@ mod tests {
             agents: agents.map(|a| a.iter().map(|s| s.to_string()).collect()),
             people: None,
             joined: None,
-            addressed: None,
         }
     }
 
