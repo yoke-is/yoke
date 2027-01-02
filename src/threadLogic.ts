@@ -78,6 +78,37 @@ export const answersInThread = (t: Turn): boolean => !t.posted && !isHelpTurn(t)
  *  message there is one of its replies. */
 export const underRoot = (t: Turn, root: string): boolean => (t.posted ? t.id !== root : answersInThread(t));
 
+/** A message as a thread lists it: its anchors, and whose it is when a person sent it. */
+interface ThreadRow { keys: string[]; at: number; sent?: Turn; progress?: boolean }
+
+/** The messages of a thread, the one it hangs from first, in the order they are listed. */
+export function threadRows(groups: readonly TurnGroup[]): ThreadRow[] {
+  const rows: ThreadRow[] = [];
+  for (const group of groups) for (const t of group) {
+    if (t.interrupted) continue;
+    if (t === group[0] && !t.posted) rows.push({ keys: group.map((x) => x.id), at: group === groups[0] ? 0 : t.at, sent: t });
+    if (!t.steered) t.replies.forEach((r, n) => {
+      // The front line's to the first message shows under that one, and is no progress update.
+      const listed = underRoot(t, groups[0][0].id) && !(r.front && group === groups[0]);
+      if (!r.note && !onlyRoomMarker(r.text)) rows.push({ keys: [`${t.id}#${n}`], at: listed ? r.at : 0, progress: !r.isFinal && !r.front });
+    });
+  }
+  return rows.sort((a, b) => a.at - b.at);
+}
+
+/** Whether the message at `key` is what a reader sees `by` answering without a quote: the one right
+ *  above their message `reply` (or the thread's end, for one not in it yet). Their own messages and
+ *  agents' progress don't count as between, since the message box answers the newest answer. */
+export function answersAbove(rows: readonly ThreadRow[], key: string, by: Author, reply?: Turn): boolean {
+  const end = reply ? rows.findIndex((row) => row.sent?.id === reply.id) : rows.length;
+  for (let i = end - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (row.keys.includes(key)) return true;
+    if (!row.progress && !(row.sent && isMine(row.sent, by))) return false;
+  }
+  return false;
+}
+
 /** Whether reply `r` to `t`, the first message of a thread, shows in the thread. The front line's shows
  *  under the message in the channel. */
 export const replyInThread = (t: Turn, r: { front?: boolean } | undefined): boolean => answersInThread(t) && !r?.front;

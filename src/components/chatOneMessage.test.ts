@@ -185,6 +185,20 @@ it("shows a second answer to a message already answered", () => {
   expect(c.msg("b#0") === other).toBe(true);
 });
 
+it("keeps a reply without its quote until something comes between it and what it answers", async () => {
+  // The check draws every message again, which this counts.
+  loaded[1].keepTurns.check = false;
+  const { encodeReply } = await import("../replyLogic");
+  const context = encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "The blue one." });
+  const c = chatOf(null, asked("a", 1, "Which logo?"), answer("a", 2, "The blue one."), asked("b", 4, "Agreed", { context }), answer("b", 5, "Done"));
+  const { threadMessages } = loaded[1];
+  const quote = () => threadMessages(project as never, "a")!.replies.map((n) => (n as Element).querySelector(".reply-quote")?.textContent ?? "").join("");
+  expect(quote()).toBe("");
+  expect(c.add(posted("n", 6, "Something else"))).toBe(1);
+  c.add({ ...posted("f", 3, "It is live."), answers: "a" });
+  expect(quote()).toContain("The blue one.");
+});
+
 it("lets a quote open its message once that message is loaded", async () => {
   const { encodeReply } = await import("../replyLogic");
   const context = encodeReply({ id: "old", source: "message|old", from: "Sam", text: "The first words" });

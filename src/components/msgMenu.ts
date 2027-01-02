@@ -19,6 +19,8 @@ export const openIn = (app: DesktopApp, text: string | Promise<string> | null) =
 export interface MessageMenuReference {
   key: string;
   show: (key: string) => void;
+  /** The message this one answers, as it is when the menu first opens. */
+  answers?: () => string | null;
 }
 
 /** Delete in the menu: offered each time it opens while `allowed` says so. */
@@ -53,6 +55,13 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     idPill.setAttribute("role", "menuitem");
     copyId.setAttribute("role", "menuitem");
     return h("div", { class: "message-menu-id", role: "none" }, idPill, copyId);
+  };
+  const answersRow = (ref: MessageMenuReference) => {
+    const to = ref.answers?.();
+    if (!to) return null;
+    const pill = messagePill(to, (key) => { close(); ref.show(key); });
+    pill.setAttribute("role", "menuitem");
+    return h("div", { class: "message-menu-answers", role: "none" }, "In reply to ", pill);
   };
   const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
   const items = h("div", { class: "items", role: "menu", "aria-label": "More" }, item("grok"), item("codex"));
@@ -91,7 +100,7 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     const del = items.querySelector<HTMLButtonElement>("button.delete-message");
     if (del && remove) del.hidden = !remove.allowed();
     if (move) items.querySelector<HTMLButtonElement>("button.move-message")!.hidden = !move.to().length;
-    if (reference && !items.querySelector(".message-menu-id")) items.prepend(idRow(reference));
+    if (reference && !items.querySelector(".message-menu-id")) items.prepend(...[idRow(reference), answersRow(reference)].filter((row) => row !== null));
     // From its button, focus goes in with the menu.
     if (document.activeElement === summary) items.querySelector<HTMLElement>('[role="menuitem"]:not([hidden])')?.focus();
   });

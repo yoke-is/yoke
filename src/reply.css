@@ -6,8 +6,9 @@
 /* Quoted headings, lists and tables keep the quote's small size. Its max-height is those three lines: a table or code isn't counted as lines. */
 .reply-quote-text :is(p, ul, ol, table, .md-quote, .md-heading) { margin: 0 0 2px; font-size: inherit; line-height: inherit; max-width: none; }
 .reply-cancel { margin-left: auto; }
-.message-menu-id { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--rule); }
-.message-menu-id .msg-pill { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.message-menu-id, .message-menu-answers { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--rule); }
+.message-menu-id .msg-pill, .message-menu-answers .msg-pill { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.message-menu-answers { white-space: nowrap; font-size: 11px; color: var(--ink-2); }
 .msg .message-menu-id .copy { opacity: 1; }
 
 .reply-quote .msg-pill { display: inline-flex; align-items: center; gap: 4px; color: var(--ink); }

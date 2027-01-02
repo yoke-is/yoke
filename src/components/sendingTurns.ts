@@ -29,15 +29,15 @@ export function sendingBubble(p: Project, m: { id: string; text: string }, role:
 }
 
 /** The host's messages on their way to an agent, placed as the thread's own copy will be, so
- *  nothing moves when it takes over. */
-export function sendingTurns(p: Project, here: (context: string | undefined) => boolean = () => true): HTMLElement[] {
+ *  nothing moves when it takes over. `plain`: whether what one answers shows without its quote. */
+export function sendingTurns(p: Project, here: (context: string | undefined) => boolean = () => true, plain: (context: string | undefined) => boolean = () => false): HTMLElement[] {
   const channel = currentChannel(p.id);
   return stillSending(p).filter((m) => m.channel === channel && here(m.context)).flatMap((m) => [
     h(
       "div",
       { class: "msg spoken me pending", ...sendingHostOnly(chat.threads.get(p.id), m) },
       h("div", { class: "who mine" }, ...ownSpeaker(viewerIn(p.id), p, `own ${m.id}`), h("span", { class: "who-at" }, time(m.at))),
-      m.context
+      m.context && !plain(m.context)
         ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
         : null,
       sendingBubble(p, m, "host"),
