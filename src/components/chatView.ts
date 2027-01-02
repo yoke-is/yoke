@@ -89,7 +89,7 @@ import { sourceAt } from "../replySources";
 import { beingWritten, handoffOf } from "../frontLine";
 import { followed, handoffWords, isLate, isReceived, waitsOn, type HandoffLine } from "../handoffLogic";
 import { replyInThread, rootInThread } from "../threadLogic";
-import { chatFilters, clearChatFilters, filteredWords, filtersKey, filtersOn, fitsFilters, hasLink, hiddenWords, pickChatFrom, toggleChatFlag, wholeThread, type ChatFilters, type ChatFlag, type ThreadFacts } from "../chatFilterLogic";
+import { chatFilters, clearChatFilters, filteredWords, filtersKey, filtersOn, fitsFilters, hasLink, hiddenWords, pickChatFrom, toggleChatFlag, wholeThread, type ChatFlag, type ThreadFacts } from "../chatFilterLogic";
 import { filterControl, type Filter } from "./filterMenu";
 import { folded, imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
@@ -478,9 +478,6 @@ export function threadReply(p: Project, root: string): ReplyReference | null {
   return ref && { ...ref, unchosen: true };
 }
 
-/** What agents ask the person outside any thread fits Needs your answer, and no other filter. */
-const asksShown = (f: ChatFilters) => !filtersKey(f) || (f.from === null && [...f.flags].every((flag) => flag === "needs"));
-
 /** Who started a thread, as its From filter keys and names them. */
 function starter(p: Project, [first]: TurnGroup): { key: string; name: string } {
   if (isMine(first, viewerIn(p.id))) return { key: "you", name: "You" };
@@ -520,7 +517,8 @@ function threadFacts(p: Project, threads: Threads): (top: TurnGroup) => ThreadFa
 let filtered: { key: string; ids: Set<string>; all: number } | null = null;
 const filteredKey = (p: Project) => JSON.stringify([p.id, currentChannel(p.id), filtersKey(chatFilters(p.id, currentChannel(p.id)))]);
 
-/** The threads of `tops` that the channel's filters leave. One open beside the chat stays while it is read,
+/** The threads of `tops` that the channel's filters leave. What waits on the person outside any thread (an agent
+ *  at a prompt, someone asking to join) isn't theirs to hide. One open beside the chat stays while it is read,
  *  since opening it can be what makes it fit no more. */
 function filterThreads(p: Project, tops: TurnGroup[], threads: Threads): TurnGroup[] {
   const f = chatFilters(p.id, currentChannel(p.id));
@@ -551,13 +549,11 @@ function unfilterForJump(p: Project) {
  *  hide what they just wrote. */
 export function sentInChannel(project: string) {
   const channel = currentChannel(project);
-  if (filtersKey(chatFilters(project, channel))) {
-    clearChatFilters(project, channel);
-    // Its end, rather than where they were before the filters.
-    scrollers.get(project)?.places.delete(channel);
-    return render();
-  }
-  chatToEnd(project);
+  if (!filtersOn(chatFilters(project, channel))) return chatToEnd(project);
+  clearChatFilters(project, channel);
+  // Its end, rather than where they were before the filters.
+  scrollers.get(project)?.places.delete(channel);
+  render();
 }
 
 const clearFilters = (p: Project) => {
@@ -713,7 +709,7 @@ export function chatView(p: Project): HTMLElement {
   const seen = { channel: listKey, ids: new Set(groups.flat().flatMap((t) => [t.id, ...t.replies.filter((r) => !replyInThread(t, r)).map((r) => r.key)])) };
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
   const show = (): string | null => {
-    mount(col, sameAsBefore(col, [filtersKey(filters) ? null : h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...(asksShown(filters) ? [...promptCards(p), ...waitingCards(p), ...agentAskCards(p)] : []), hiddenByFilters(p), activityProblem(p), sendProblem(p)]));
+    mount(col, sameAsBefore(col, [filtersKey(filters) ? null : h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), ...agentAskCards(p), hiddenByFilters(p), activityProblem(p), sendProblem(p)]));
     placeHelpEmails(col);
     redrawListen(col);
     if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
@@ -1136,7 +1132,7 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   // Routine agent traffic lives in the agent-to-agent chat log; only lines waiting on this viewer stay here.
   const stored = chat.threads.get(p.id) ?? [];
   const shown = new Map(agentChatLog(projectChatEvents(stored, viewerIn(p.id), writableAgents(p))).map((e) => [e.id, e]));
-  const asks = !asksShown(chatFilters(p.id, currentChannel(p.id))) ? [] : agentChatLog(stored).filter((e) => shown.has(e.id) || answerIds.has(e.id)).map((e) => shown.get(e.id) ?? e);
+  const asks = agentChatLog(stored).filter((e) => shown.has(e.id) || answerIds.has(e.id)).map((e) => shown.get(e.id) ?? e);
   done();
   return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: focusKept(agentMessage(p, e, true), `chat:${e.id}`) }))).map((r) => r.node);
 }

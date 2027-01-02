@@ -86,6 +86,12 @@ async function run(engine, width) {
       await shows(roots, `${label} off again`);
     }
 
+    // What waits on the person outside any thread is there under every filter.
+    await row('Pinned').click();
+    await shows(['photo']);
+    assert.equal(await page.getByRole('button', { name: 'Admit Wren Ito' }).count(), 1, 'someone asking to join still shows');
+    await row('Pinned').click();
+
     // Two at once, as drawn.
     await row('Needs your answer').click();
     await shows(['fresh', 'ten', 'post']);
@@ -155,6 +161,20 @@ async function run(engine, width) {
     await page.waitForTimeout(500);
     const view = await page.locator('.thread').evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
     assert.ok(view < 40, `at its end, ${view}px from it`);
+
+    // And sending one to the channel from New chat.
+    await opener.click();
+    await row('Pinned').click();
+    await shows(['photo']);
+    await page.keyboard.press('Escape');
+    await page.locator('.new-chat').click();
+    await page.locator('.new-chat-find').fill('General');
+    await page.locator('.new-chat-option', { hasText: 'General' }).click();
+    await page.locator('.new-chat-page textarea').fill('Sent from New chat.');
+    await page.locator('.new-chat-actions button').click();
+    await page.locator('.thread .msg', { hasText: 'Sent from New chat.' }).first().waitFor();
+    await shows(roots, 'sending from New chat shows the channel');
+    assert.equal(await count.count(), 0);
     assert.deepEqual(errors, []);
     console.log(`ok ${name}`);
   } finally {
