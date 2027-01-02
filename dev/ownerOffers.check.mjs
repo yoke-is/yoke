@@ -98,6 +98,24 @@ try {
     assert.equal(await focused(), moves ? 'scout BUTTON' : 'ranger BUTTON');
   }
 
+  // Held down, Enter presses Withdraw once: not the Offer again that takes the focus after it. Let go, it does.
+  await page.goto(urlWith('1'));
+  const out = rows().filter({ hasText: 'probe' }).filter({ hasText: 'You withdrew it from this project' });
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await rows().filter({ hasText: 'probe' }).locator('.owner-offer-withdraw').evaluate((el) => el.focus());
+  assert.equal(await focused(), 'probe BUTTON');
+  await page.keyboard.down('Enter');
+  await out.waitFor();
+  for (let i = 0; i < 3; i++) {
+    await page.keyboard.down('Enter');
+    await page.waitForTimeout(150);
+  }
+  assert.equal(await out.count(), 1, 'a held Enter leaves it withdrawn');
+  await page.keyboard.up('Enter');
+  assert.equal(await focused(), 'probe BUTTON');
+  await page.keyboard.press('Enter');
+  await rows().filter({ hasText: 'probe' }).filter({ hasText: 'In this project.' }).waitFor();
+
   // By mouse, no ring would show where the focus is, so Offer again doesn't get it: Space must not undo
   // the Withdraw. The second round starts with the focus that the first one's Offer again left on Withdraw.
   await page.goto(urlWith('1'));

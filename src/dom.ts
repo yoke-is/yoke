@@ -20,6 +20,14 @@ export function button(label: Child | Child[], onClick: (e: MouseEvent) => void,
   return b;
 }
 
+/** A held Enter presses one of the buttons in `el` once, and never the one that focus moves on to. */
+export function pressOnce<T extends HTMLElement>(el: T): T {
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.repeat) e.preventDefault();
+  });
+  return el;
+}
+
 /** A mouse press on `el` moves no focus. For a control in a pop-up that closes when focus leaves it:
  *  WebKit focuses the nearest parent that takes focus (a thread's list, a dialog) instead of the pressed
  *  button, so the pop-up would close before the click lands. */
