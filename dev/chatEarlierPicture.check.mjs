@@ -30,7 +30,7 @@ async function run(engine) {
     await page.locator(`.thread [data-msg="q${TURNS - 1}#0"]`).waitFor({ state: 'attached' });
     await page.waitForTimeout(1500);
     const r = await page.evaluate(async ([ID]) => {
-      const [{ call }, { chat }] = await Promise.all(['/src/app.ts', '/src/chat.ts'].map((m) => import(m)));
+      const [{ call }, { replaceThread }] = await Promise.all(['/src/app.ts', '/src/chat.ts'].map((m) => import(m)));
       const t = document.querySelector('.thread');
       t.scrollTop = 200;
       // Near the top the chat draws some earlier messages by itself: let those come first.
@@ -50,7 +50,9 @@ async function run(engine) {
       const near = history.findIndex((e) => e.id === asked);
       localStorage.setItem(`yoke-mock-thread-${ID}`, JSON.stringify(history.toSpliced(near + 1, 0, { type: 'posted', id: 'late', at: history[near].at, file: 'late.md', text: `Here it is, please look.\n\n![Picture](${c.toDataURL('image/png')})\n\nAnd more.` })));
       // The post is in, not drawn yet, when Show earlier is pressed: one redraw brings both.
-      chat.threads.set(ID, await call('chat_history', { id: ID }));
+      // Replaced whole, as the app reads on from the last line it has: it would take the newest message
+      // for the new one and put the post after it, too far down for its picture to be fetched.
+      replaceThread(ID, await call('chat_history', { id: ID }));
       const at = () => t.querySelector(`[data-msg="${reading}"]`).getBoundingClientRect().top;
       const turns = t.querySelectorAll('[data-msg]').length;
       const from = at();

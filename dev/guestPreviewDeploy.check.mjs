@@ -79,7 +79,7 @@ async function install(page, events, role) {
     chat.threads.delete(p.id); await loadThreads([p]); app.render();
     window.previewAcceptance = { calls, project: p.id };
   }, { events, publication, original, nativePage, role });
-  await page.locator('.page-preview').first().waitFor();
+  await page.locator('.page-preview').filter({ visible: true }).first().waitFor();
 }
 
 for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
@@ -117,8 +117,12 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       assert.equal(await guest.page.locator('.page-deploy').count(), 0);
       await guest.page.reload(); await guest.page.locator('html[data-mock-ready]').waitFor();
       await install(guest.page, wire, role);
-      assert(!(await guest.page.locator('.page-preview .page-load').first().isDisabled()));
-      await guest.page.locator('.page-preview .page-load').first().click();
+      // The agent's own post folds under the published one, which stays in view.
+      const shown = guest.page.locator('.page-preview').filter({ visible: true });
+      assert.equal(await shown.count(), 1);
+      assert((await shown.locator('.page-origin').textContent()).includes('built.example.test'));
+      assert(!(await shown.locator('.page-load').isDisabled()));
+      await shown.locator('.page-load').click();
       const frame = guest.page.frameLocator('.page-live-layer > .page-live-surface > iframe').frameLocator('iframe');
       await frame.getByRole('button', { name: 'Try the demo', exact: true }).click();
       await frame.getByRole('button', { name: 'Saved', exact: true }).waitFor();
@@ -126,7 +130,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
         let blocked = false; try { void parent.document.body; } catch { blocked = true; }
         return { blocked, ipc: typeof window.__TAURI_INTERNALS__ };
       }), { blocked: true, ipc: 'undefined' });
-      await guest.page.locator('.page-preview').first().locator('header').scrollIntoViewIfNeeded();
+      await shown.locator('header').scrollIntoViewIfNeeded();
       await guest.page.screenshot({ path: join(out, `${name}-${role}-published.png`) });
       await guest.page.locator('.page-live-tools').getByRole('button', { name: 'Open externally', exact: true }).click();
       assert(await guest.page.evaluate(url => window.previewAcceptance.calls.some(c => c[0] === 'open_url' && c[1].url === url), nativePage.url));

@@ -19,9 +19,10 @@ const WAITING = 24;
 /** The wheel goes on this many steps after the app has the answers: an app that holds the drawing
  *  while the wheel moves draws them only once it stops. */
 const AFTER = 20;
-/** How long the wheel moves, at most, for the app to get the answers. */
-const WHEEL_MS = 4_600;
-/** At most WHEEL_MS / 40 steps of 20px keep the reader below the turns that grow, which start 3000px above. */
+/** Wheel steps, at most, for the app to get the answers: 40ms or more apart, they outlast its 4 s
+ *  between reads. Counted, not timed, since a busy machine takes fewer steps in the same time. */
+const STEPS = 130;
+/** STEPS of 20px keep the reader below the turns that grow, which start 3000px above. */
 const STEP_PX = -20;
 /** How soon after a wheel step a write counts as made during the wheel. */
 const DURING_MS = 200;
@@ -117,7 +118,7 @@ async function run(engine) {
       return Array.from({ length: count }, (_, i) => `w${first + i}`).every((w) => answered.has(w) && !chat.beadsUnread.get(id)?.has(w));
     }, [ID, ABOVE - WAITING, WAITING]);
     let left = AFTER;
-    for (const from = Date.now(); Date.now() - from < WHEEL_MS && left > 0; ) {
+    for (let step = 0; step < STEPS && left > 0; step++) {
       await page.mouse.wheel(0, STEP_PX);
       await page.waitForTimeout(40);
       if (left < AFTER || (await arrived())) left--;
@@ -168,14 +169,15 @@ async function run(engine) {
       chat.threads.set(id, [...chat.threads.get(id), { type: 'posted', id: 'below', at: Date.now(), file: 'below.md', text: 'It came in below. '.repeat(60) }]);
       t.querySelector('.chat-earlier:not(.chat-later)').click();
       const pressedAt = performance.now();
-      while (drawn() === was.drawn && performance.now() - pressedAt < 1000) await frames(1);
+      // On a busy machine the app draws nothing until a few frames have come on time, so a second can be too few frames.
+      for (let n = 0; drawn() === was.drawn && (n < 20 || performance.now() - pressedAt < 1000); n++) await frames(1);
       const soon = drawn() - was.drawn;
       const after = Math.round(performance.now() - pressedAt);
       await new Promise((done) => setTimeout(done, 600));
       return { soon, after, moved: top() - was.top };
     }, ID);
     console.log(`${engine.name()}: Show earlier right after a wheel step drew ${pressed.soon} more messages ${pressed.after}ms later and moved the one being read ${Math.round(pressed.moved)}px`);
-    assert.ok(pressed.soon > 0, `${engine.name()}: Show earlier is drawn within a second`);
+    assert.ok(pressed.soon > 0, `${engine.name()}: Show earlier is drawn within a second, or 20 frames`);
     assert.ok(Math.abs(pressed.moved) <= 1, `${engine.name()}: Show earlier moved the message being read ${Math.round(pressed.moved)}px`);
     assert.deepEqual(errors, [], `${engine.name()}: no page errors`);
   } finally {

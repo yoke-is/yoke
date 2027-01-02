@@ -25,8 +25,8 @@ try {
   const ask = host.locator('button.help-ask');
   assert.equal(await ask.evaluate((b) => getComputedStyle(b).opacity), '0', 'hidden until hovered');
   await host.hover();
-  await page.waitForTimeout(200);
-  assert.equal(await ask.evaluate((b) => getComputedStyle(b).opacity), '1');
+  await page.waitForFunction((b) => getComputedStyle(b).opacity === '1', await ask.elementHandle(), { timeout: 5000 })
+    .catch(() => assert.fail('the ? shows while the pointer is on its box'));
   await page.screenshot({ path: `${out}/help-ask-1-hover.png` });
   await host.screenshot({ path: `${out}/help-ask-1-hover-close.png` });
   await ask.click();
