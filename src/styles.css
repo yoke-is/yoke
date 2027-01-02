@@ -553,6 +553,15 @@ main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box >
 /* While sketching, or with the terminal open, the list is one row here too, and the thread keeps its 64px. */
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box:has(> .channels) { min-height: auto; grid-template-rows: auto minmax(64px, 1fr); }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box:has(> .channels) > .thread { contain: size; }
+/* A form to add a channel or group is open in the list, and the terminal too: once the terminal is down to its
+   120px the thread gives up its 64px, then the form scrolls, so the message box and Send stay whole.
+   The thread's own padding would outlast the row and lie over the message box, so the same space scrolls with its messages. */
+.window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap:not(.sketching) ~ .term-drawer) > .thread-box:has(> .channels .channel-form) { flex: 1 999 auto; min-height: 92px; grid-template-rows: auto minmax(0, 1fr); }
+.window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap:not(.sketching) ~ .term-drawer) > .thread-box:has(> .channels .channel-form) > .thread { contain-intrinsic-height: 64px; padding-block: 0; }
+.window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap:not(.sketching) ~ .term-drawer) > .thread-box:has(> .channels .channel-form) > .thread::before { content: ""; display: block; height: 28px; }
+.window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap:not(.sketching) ~ .term-drawer) > .thread-box:has(> .channels .channel-form) > .thread::after { content: ""; display: block; height: 8px; }
+.window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap:not(.sketching) ~ .term-drawer) > .thread-box > .channels:has(.channel-form) { align-items: safe center; overflow: auto; }
+.window:not(.compact-guest) > main.chat.narrow > .thread-box:has(> .channels .channel-form) ~ .term-drawer { flex-shrink: 99999999; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels { max-height: none; display: flex; align-items: center; gap: 8px; overflow: auto hidden; padding-block: 0; scrollbar-width: none; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels > * { flex: 0 0 auto; margin: 0; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels > :is(.new-chat, .group-list) { order: 1; }
