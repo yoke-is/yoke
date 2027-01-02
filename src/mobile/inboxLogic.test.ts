@@ -106,6 +106,15 @@ describe("the phone Inbox's list", () => {
     expect(inboxCount(pendingInbox(without, [left]), [left])).toBe(5);
     expect(inboxGroups(pendingInbox(without, [left])!, "needs", [left])[0].items.map((i) => i.id)).toContain("question");
   });
+  it("lets a row go with its item when an open failed, and keeps one that says how an answer went", () => {
+    const failed = (reading: boolean) => {
+      const s: InboxState = { ...newInbox(), selected: items[3], busy: true, reading, command: "c1" };
+      inboxReceipt(s, "c1", { state: "acked", ack: { status: "failed", error: "No longer available." } });
+      return [s.notice, pendingInbox([], [s])!.length];
+    };
+    expect(failed(true)).toEqual(["No longer available.", 0]);
+    expect(failed(false)).toEqual(["No longer available.", 1]);
+  });
   it("takes a swiped row off at the Mac's word alone, and lets a newer copy of it back", () => {
     const s: InboxState = { ...newInbox(), selected: items[6], busy: true, swiped: true, command: "c1" };
     expect(swipeSettled(s, items)).toBe(false);

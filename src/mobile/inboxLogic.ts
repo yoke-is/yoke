@@ -23,11 +23,12 @@ export interface InboxState {
 
 export const newInbox = (): InboxState => ({ selected: null, draft: "", command: null, busy: false, phase: null, sentDraft: null, reading: false, opened: false, confirmed: false, confirmedCommand: null, seen: "", notice: "", actionNotice: "", done: false, swiped: false });
 
-/** A pending receipt and its result stay reachable until their detail is closed. */
+/** A command in flight and an answer's result stay reachable until their detail is closed. How an open
+ * went isn't said on the row, so it holds none. */
 export function pendingInbox(items: readonly PhoneInboxItem[] | null, states: readonly InboxState[]): PhoneInboxItem[] | null {
   if (!items) return null;
   const all = new Map(items.map((i) => [i.id, i]));
-  for (const s of states) if ((s.busy || s.notice) && s.selected) all.set(s.selected.id, { ...(all.get(s.selected.id) ?? s.selected), listed: undefined });
+  for (const s of states) if ((s.busy || s.actionNotice) && s.selected) all.set(s.selected.id, { ...(all.get(s.selected.id) ?? s.selected), listed: undefined });
   return [...all.values()];
 }
 
