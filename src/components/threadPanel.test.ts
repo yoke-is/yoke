@@ -1713,25 +1713,25 @@ describe("the thread panel", () => {
       now.push(...more);
       chat.threads.set("p", [...now] as never);
       draw();
-      await flush();
+      await (vi.isFakeTimers() ? vi.advanceTimersByTimeAsync(0) : flush());
     };
     const offer = () => { const b = document.querySelector<HTMLButtonElement>(".thread-new-replies")!; return b.hidden ? null : b.textContent; };
-    // The panel writes a position only in a frame, so with the frames held a slow machine can't run
-    // it before the test's own scroll. `frame` runs those held so far, `letGo` ends the hold.
+    // The panel waits for a pause and a frame before it writes a position, and waits again when those
+    // came late. On a clock that only the test moves, none do, however slow the machine: `pass` lets
+    // time go by, `letGo` lets the panel finish its wait and ends the hold.
     const hold = () => {
-      const held = new Map<number, FrameRequestCallback>();
-      let id = 0;
-      const ask = vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((then) => (held.set(--id, then), id));
-      const cancel = vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation((id) => void held.delete(id));
-      const restore = () => { ask.mockRestore(); cancel.mockRestore(); };
+      let at = performance.now();
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => at);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
+      const restore = () => { vi.useRealTimers(); clock.mockRestore(); };
       onTestFinished(restore);
-      const frame = () => {
-        const due = [...held.values()];
-        held.clear();
-        for (const then of due) then(performance.now());
-        return due.length;
+      const pass = (ms: number) => {
+        for (const until = at + ms; at < until;) {
+          at += 10;
+          vi.advanceTimersByTime(10);
+        }
       };
-      return { frame, letGo: () => { restore(); frame(); } };
+      return { pass, letGo: () => { pass(1000); restore(); } };
     };
     return { list, scrollTo, arrive, offer, hold, press: () => document.querySelector<HTMLButtonElement>(".thread-new-replies")!.click() };
   }
@@ -1765,20 +1765,16 @@ describe("the thread panel", () => {
     for (const [back, id] of [[false, "f"], [true, "g"]] as const) {
       const end = list.scrollHeight - 100;
       scrollTo(end - 10);
-      // The wheel step stays a recent one until the clock goes on.
-      const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now());
-      onTestFinished(() => clock.mockRestore());
+      const { pass, letGo } = hold();
       list.dispatchEvent(new Event("wheel"));
-      const { frame, letGo } = hold();
       await arrive(post(id, id === "f" ? 6 : 7));
-      expect(frame(), "a frame the panel waited for").toBeGreaterThan(0);
+      // Long enough for a list that is still, but the wheel step is a recent one.
+      pass(200);
       expect(list.scrollTop, "nothing written under the scroll").toBe(end - 10);
-      clock.mockRestore();
       scrollTo(back ? end : end - 100);
       letGo();
       if (back) await vi.waitFor(() => expect(list.scrollTop).toBe(end + 160), 2000);
       else {
-        await new Promise((done) => setTimeout(done, 500));
         expect(list.scrollTop).toBe(end - 100);
       }
       expect(offer()).toBe(back ? null : "1 new reply");
