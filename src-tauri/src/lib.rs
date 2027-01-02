@@ -329,6 +329,7 @@ const HOST_ONLY: &[&str] = &[
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
+    "thread_move",
     "thread_rename",
     "worker_authorize",
     "worker_contact",
@@ -4244,6 +4245,36 @@ async fn thread_rename(
     .await
 }
 
+/// Move the thread under message `message` of project `id` to channel `channel`. Logged; its Undo is
+/// this again with the `before` it answers.
+#[tauri::command]
+async fn thread_move(
+    app: tauri::AppHandle,
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    r: State<'_, Arc<rooms::Rooms>>,
+    id: String,
+    message: String,
+    channel: String,
+) -> R<serde_json::Value> {
+    let (t, r) = (Arc::clone(t.inner()), Arc::clone(r.inner()));
+    change_channel(app, &b, id, move |_, id, server, by| {
+        if server.is_some() {
+            return Err(BridgeError::Invalid(channels::MOVES_NOT_ON_SERVER.into()));
+        }
+        let go = |asked: &[String]| t.move_thread(id, &message, &channel, by, asked);
+        // With the room held, so no message to an Owner's agent starts meanwhile.
+        let mut done = None;
+        let _ = r.with(id, |h, _, _| {
+            done = Some(go(&h.asked_ids()));
+            (Ok(()), Vec::new())
+        });
+        let (view, before) = done.unwrap_or_else(|| go(&[]))?;
+        Ok(serde_json::json!({ "view": view, "before": before }))
+    })
+    .await
+}
+
 /// Undo of `channel_add`: remove channel `channel` from project `id` while nothing was sent in it.
 /// The channels after it, with the one `removed` as it was.
 #[tauri::command]
@@ -6740,19 +6771,10 @@ async fn library_add(
     if g.mode_in(&id) != guest::Mode::Host {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
-            from_room((|| {
-                let (ask, payload) = library_room::add_ask(item)?;
-                let answer = g.library(&id, &ask, &payload).map_err(|e| match &ask {
-                    library_room::Ask::Add {
-                        follows: Some(_), ..
-                    } => library_room::follows_refusal(e),
-                    _ => e,
-                });
-                match answer? {
-                    (library_room::Reply::Added { item }, _) => Ok(item.shown(false)),
-                    _ => Err(library_room::OTHER_REPLY.into()),
-                }
-            })())
+            from_room(
+                library_room::add(item, |ask, payload| g.library(&id, ask, payload))
+                    .map(|item| item.shown(false)),
+            )
         })
         .await;
     }
@@ -12066,9 +12088,12 @@ pub fn run() {
             }
             let accounts_bridge = Arc::clone(app.state::<Bridge>().inner());
             let tokens = Arc::clone(&accounts_bridge);
-            // one-shot: kitchen's accounts from an older Yoke don't say whose token they hold
+            // one-shot: deletes tokens no account has, then says whose the others are
             std::thread::spawn(move || {
-                accounts::identify_tokens(tokens.store(), &account_launch::kitchen_root())
+                let root = account_launch::kitchen_root();
+                let delete = account_launch::delete_token;
+                account_signin::drop_leftover_tokens(tokens.store(), &root, delete);
+                accounts::identify_tokens(tokens.store(), &root)
             });
             if !stop.is_stopped() {
                 // one-shot: saved accounts trust the projects added since Yoke last looked
@@ -12383,6 +12408,7 @@ pub fn run() {
             channel_agents,
             channel_people,
             channel_remove,
+            thread_move,
             thread_rename,
             jobs_start_over,
             jobs_status,
@@ -16917,6 +16943,7 @@ mod tests {
             "deploy_",
             "site_",
             "starter_ci",
+            "thread_",
             "env_",
             "op_",
             "knightwatch_",

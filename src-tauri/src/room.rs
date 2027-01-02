@@ -5045,6 +5045,7 @@ impl HostRoom {
                 title,
                 mime,
                 url,
+                card,
                 follows,
             } => {
                 self.confirm_role(
@@ -5062,6 +5063,7 @@ impl HostRoom {
                     title,
                     mime,
                     url,
+                    card,
                     follows,
                     ..NewItem::default()
                 };
@@ -7841,7 +7843,7 @@ impl HostRoom {
         // Read after `events`: a message sent in a channel is recorded there before it is
         // written to the thread (`chat_send`), so each of `events` is placed by now.
         // Without knowing which messages are private, none is shared; the next round tries again.
-        let view = match crate::channels::view(&self.store_dir, &self.room.project) {
+        let mut view = match crate::channels::view(&self.store_dir, &self.room.project) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!(
@@ -7867,6 +7869,15 @@ impl HostRoom {
             self.room.placed_before = Some(before);
         }
         let since = (*self.room.shared_from.get_or_insert(from)).min(events.len());
+        let private = crate::chat::private_ids(events);
+        let stays =
+            |e: &Event| crate::chat::stays_on_this_mac(e) || crate::chat::host_only(e, &private);
+        // Of the messages moved to another channel, those the room was sent, or is about to be.
+        let sent: BTreeSet<&str> = (events[since..].iter())
+            .filter(|e| !stays(e))
+            .filter_map(crate::channels::shown_by)
+            .collect();
+        view.moves.retain(|m, _| sent.contains(m.as_str()));
         // Which of the new events were written in private, or are for a message that was, and for
         // whom.
         let mut written = match crate::channels::written(&self.store_dir, &self.room.project) {
@@ -7935,10 +7946,9 @@ impl HostRoom {
         }
         self.room.missed.retain(|_, who| !who.is_empty());
         let mut shown = events.len();
-        let private = crate::chat::private_ids(events);
         let let_in = self.all_let_in();
         for (i, e) in events[from..].iter().enumerate() {
-            if crate::chat::stays_on_this_mac(e) || crate::chat::host_only(e, &private) {
+            if stays(e) {
                 continue;
             }
             let Some(e) = fit_event(names.named(from + i)) else {
@@ -8171,7 +8181,9 @@ impl HostRoom {
             if !shared.threads.is_empty() || !shared.placed.is_empty() {
                 let hidden = hidden_messages(view, written, events, &member);
                 shared.threads.retain(|root, _| !hidden.contains(root));
-                shared.placed.retain(|message, _| !hidden.contains(message));
+                // A moved one was everyone's when it moved, and left out it would show in General.
+                let moved = &shared.moved;
+                (shared.placed).retain(|m, _| !hidden.contains(m) || moved.contains(m));
             }
             let handed = crate::dm::Sealed::Channels {
                 from: me.clone(),
@@ -8227,15 +8239,24 @@ impl HostRoom {
         let channels = crate::channels::shared_with(view, member, |p| self.let_in(p));
         let people = channels.iter().flat_map(|c| c.people.iter().flatten());
         let names = people.map(|p| (p.clone(), self.name_of(p))).collect();
-        let placed = (self.room.placed_before.iter().flatten())
-            .filter(|(_, channel)| channels.iter().any(|c| &c.id == *channel))
+        let reads = |channel: &String| channels.iter().any(|c| &c.id == channel);
+        let mut placed: BTreeMap<String, String> = (self.room.placed_before.iter().flatten())
+            .filter(|(message, channel)| reads(channel) && !view.moves.contains_key(*message))
             .map(|(message, channel)| (message.clone(), channel.clone()))
             .collect();
+        for message in view.moves.keys() {
+            if let Some(channel) = view.placed.get(message) {
+                // One they can't read now isn't named, only that it is none of theirs.
+                let said = if reads(channel) { channel } else { "-" };
+                placed.insert(message.clone(), said.into());
+            }
+        }
         crate::dm::SharedChannels {
             threads: crate::channels::threads_shared(view, written, &channels, member),
             channels,
             names,
             placed,
+            moved: view.moves.keys().cloned().collect(),
         }
     }
 
@@ -14432,6 +14453,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_add_with_a_field_the_host_cant_read_is_refused_and_keeps_nothing() {
+        use crate::library_room::{seal, Reply, NOT_AN_ASK};
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = admitted(dir.path(), &FakeSous::default());
+        crate::store::keep_test_project(dir.path(), &h.room.project);
+        // A field this host doesn't know, as `card` is to a host from before it.
+        let add = serde_json::json!({ "op": "add", "kind": "text", "card_from_later": "yoke-t1" });
+        let parts = seal(&h.key, Sender::Guest, "r1", "q1", &add, b"words").unwrap();
+        let ask = Frame {
+            from: Some("m1".into()),
+            ..parts.into_iter().next().unwrap()
+        };
+        let Some(Reply::Refused { error }) = answer_to(&mut h, ask, &sam()) else {
+            panic!("an add with an unknown field is refused");
+        };
+        assert!(error.starts_with(NOT_AN_ASK), "{error}");
+        let lib = crate::library::Library::of(dir.path(), &h.room.project).unwrap();
+        assert!(lib.list().unwrap().is_empty());
+    }
+
+    #[test]
     fn only_an_admitted_owner_reads_the_hosts_memory_finds() {
         use crate::library_room::{Reply, OWNERS_MEMORY};
         let dir = tempfile::tempdir().unwrap();
@@ -14774,6 +14816,7 @@ pub(crate) mod tests {
                     title: "Room note".into(),
                     mime: String::new(),
                     url: None,
+                    card: None,
                     follows: None,
                 },
                 b"Collaborator meeting minutes".to_vec(),

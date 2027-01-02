@@ -560,6 +560,7 @@ pub(super) fn desk_prompt(
     };
     let text = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
     let text = b.guest_images_for(project, author, &text)?;
+    let text = super::people::words_for_agent(message, &text);
     let threads = Threads::new(b.store().dir());
     let context = super::context_for_agents(&threads, thread, context.as_deref(), author);
     // As a rendered ticket does: the bytes stay out of the shell argument, the files are listed.

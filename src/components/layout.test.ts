@@ -287,7 +287,7 @@ describe("sidebar", () => {
     expect(await offer()).toBeNull();
     app.state.mode = { kind: "view" };
     // A joined project's name is its host's.
-    app.state.joined = [{ room: "p" }] as never;
+    app.state.joined = [{ room: "p", name: "Sam" }] as never;
     try {
       expect(await offer()).toBeNull();
     } finally {
