@@ -118,6 +118,10 @@ it("tells the sign-in page which project the invite is for, in the part of its a
     expect((await page({ logIn: true })).hash).toBe(`#log-in&${hash.slice(1)}`);
     expect(at.href.slice(0, -at.hash.length)).not.toMatch(/invited|Garden|%F0|i=test/);
   }
+  // It says it goes on to join, which a sign-in with the link only in the box doesn't.
+  await s.client.invoke('web_prepare_invite', { link: `${invite}&n=Garden`, join: false });
+  expect((await page()).hash).toBe('');
+  expect((await page({ logIn: true })).hash).toBe('#log-in');
   s.client.dispose();
 });
 

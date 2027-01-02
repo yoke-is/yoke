@@ -27,6 +27,13 @@ function notice(message: string, role = "alert") {
   return p;
 }
 
+let status: HTMLElement | null = null;
+/** The one line that says what the page is doing before the app is drawn; null takes it away. */
+function saying(message: string | null) {
+  status?.remove();
+  status = message === null ? null : notice(message, "status");
+}
+
 function browserFile(args: Record<string, unknown>) {
   return typeof args.png === "string"
     ? saveFile(String(args.name), Uint8Array.from(atob(args.png), c => c.charCodeAt(0)), "image/png")
@@ -49,6 +56,8 @@ async function bootWeb() {
   const invite = takeSignInInvite(sessionStorage);
   const link = takeSignInLink(sessionStorage);
   const item = takeKeptSharedItem(sessionStorage);
+  if (callback) saying("Signing you in…");
+  else if (initialInvite) saying("Opening your invite…");
   const response = await fetch("/web-config.json", { redirect: "error" });
   if (!response.ok) throw new Error("Web configuration unavailable");
   const { issuer, clientId, relay, trustedRelays } = await response.json() as Omit<WebAuthConfig, "redirect"> & { trustedRelays: string[] };
@@ -85,24 +94,22 @@ async function bootWeb() {
   if (back && !returned) sharedItem = item;
   if (returned) client.restoreInvite(returned);
   else if (startsOnArrival({ ...arrival, sharedItem: !!sharedItem })) {
-    notice("Signing you in…", "status");
+    saying("Signing you in…");
     return client.auth.beginSignIn();
   }
 
   let resumeJoin: string | null = null;
   if (initialInvite && !callback) {
-    const opening = notice("Opening your invite…", "status");
     const step = await opensInvite((cmd, args) => client.invoke(cmd, args), initialInvite);
-    opening.remove();
     if (step === "sign-in") {
-      const leaving = notice("You're invited to a project. Opening sign-in…", "status");
+      saying("You're invited to a project. Opening sign-in…");
       // The page is left here. Back can bring it as it was, and then the link waits in the Join form.
       const back = new Promise<void>(shown => addEventListener("pageshow", e => { if (e.persisted) shown(); }));
       await Promise.race([client.invoke("auth_sign_in"), back]);
       // The join waits for a press again: no other sign-in from this page carries it.
       await client.invoke("auth_cancel_sign_in");
       ahead = { link: initialInvite, join: true };
-      leaving.remove();
+      saying(null);
     } else {
       client.restoreInvite(null);
       resumeJoin = initialInvite;
@@ -110,7 +117,6 @@ async function bootWeb() {
   }
   if (callback) {
     finishing = true;
-    const signing = notice("Signing you in…", "status");
     try {
       await client.finishSignIn(callback);
       if (declined) return location.replace("/");
@@ -126,10 +132,13 @@ async function bootWeb() {
       // for isn't theirs.
       if (!invite && !link && !e.stray) sharedItem = item;
     } finally {
-      signing.remove();
+      saying(null);
       finishing = false;
     }
   }
+
+  // Until the app asks for the invite, and then says by itself how the join goes.
+  if (resumeJoin) saying("Opening your project…");
 
   installBridge({ listen: client.listen, async invoke<T>(cmd: string, args: Record<string, unknown> = {}) {
     switch (cmd) {
@@ -154,6 +163,7 @@ async function bootWeb() {
       case "web_resume_join": {
         const resume = resumeJoin;
         resumeJoin = null;
+        saying(null);
         return resume as T;
       }
       case "open_url": {
@@ -186,4 +196,7 @@ async function bootWeb() {
   await import("../main");
 }
 
-void bootWeb().catch(() => notice("Yoke couldn't start in this browser. Reload to try again."));
+void bootWeb().catch(() => {
+  saying(null);
+  notice("Yoke couldn't start in this browser. Reload to try again.");
+});

@@ -58,9 +58,15 @@ describe("the web app's first screen", () => {
     platform.browser = true;
     const { loadPerson } = await import("./signin");
     Object.assign(app.state, { role: "fresh" });
-    app.call.mockImplementation(async (cmd: string) => cmd === "auth_person" ? { user_id: "u", name: "Sam Rivera", email: "", org: null, org_name: null } : true);
+    app.call.mockImplementation(async (cmd: string) => cmd === "auth_person" ? { user_id: "u", name: "Sam Rivera", email: "", org: null, org_name: null }
+      : cmd === "web_invites" ? { invites: [], failed: false } : cmd === "list_projects" ? [] : true);
     expect(welcome(() => {}).querySelector(".web-no-projects")).toBeNull();
     await loadPerson();
+    // Before the list is read, it doesn't say there are none.
+    Object.assign(app.state, { loaded: true });
+    const { loadInvitations } = await import("./guest");
+    expect(welcome(() => {}).querySelector(".web-no-projects")?.textContent).toBe("Loading your projects…");
+    await loadInvitations();
     const empty = welcome(() => {});
     expect(empty.querySelector(".web-no-projects")?.textContent).toContain("You're signed in as Sam Rivera.");
     expect(empty.querySelector(".web-no-projects")?.textContent).toContain("Coming: see and use the projects on your Mac right here. For now, a project on your Mac shows here once you share it from Yoke there, and opens fully here once it moves to Yoke's server.");
@@ -193,6 +199,16 @@ describe("the web app's window once signed in", () => {
     app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [], failed: false } : cmd === "list_projects" ? [{ ...onMac, on_mac: undefined }] : null);
     await loadInvitations();
     expect(sessionStorage.getItem("yoke.web.createAfterSignIn")).not.toBeNull();
+  });
+
+  it.each([
+    ["fresh", false, "No projects yet"],
+    ["host", false, "Loading your projects…"],
+    ["host", true, "No projects yet"],
+  ])("on a Mac, says so only while a list is being read (%s, read: %s)", async (role, loaded, says) => {
+    platform.browser = false;
+    Object.assign(app.state, { role, loaded });
+    expect((await import("./guest")).noneListed()).toBe(says);
   });
 
   it("says the projects couldn't be loaded when only their own read fails", async () => {

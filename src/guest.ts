@@ -185,14 +185,19 @@ let waitingInvites: Invitation[] = [];
 /** Their own addresses that can't use an invite sent to them. */
 let uncounted: string[] = [];
 let listFailed = false;
+/** Whether the web app's first read of the projects ended, well or not: `state.loaded` comes before
+ *  that is known. */
+let listAnswered = false;
+/** Nothing is listed yet on a Mac with no project, so nothing is waited for there. */
+const listRead = () => (browserGuest ? listAnswered : state.loaded || state.role === "fresh");
 /** What the web app says where projects would be, when none are listed. */
-export const noneListed = () => (listFailed ? "Couldn't load your projects" : "No projects yet");
+export const noneListed = () => (listFailed ? "Couldn't load your projects" : listRead() ? "No projects yet" : "Loading your projects…");
 let accepting: string | null = null;
 let acceptError: { project: string; message: string } | null = null;
 
 export async function loadInvitations() {
   const got = await call<{ invites: Invitation[]; failed: boolean; uncounted?: string[] }>("web_invites").catch(() => null);
-  const drawn = () => JSON.stringify([waitingInvites, listFailed, uncounted, state.projects.map((p) => [p.id, p.name, p.on_mac])]);
+  const drawn = () => JSON.stringify([waitingInvites, listFailed, listAnswered, uncounted, state.projects.map((p) => [p.id, p.name, p.on_mac])]);
   const was = drawn();
   let failed = !got || got.failed;
   const onMac = state.projects.some((p) => p.id === state.selected && p.on_mac);
@@ -213,6 +218,7 @@ export async function loadInvitations() {
   if (browserGuest && !adding && shown && !shown.on_mac && !openingRoom && !joinedIn(shown.id)) void openBrowserRoom(shown.id);
   waitingInvites = got?.invites ?? [];
   listFailed = failed;
+  listAnswered = true;
   uncounted = got?.uncounted ?? [];
   if (drawn() !== was) render();
 }
@@ -402,22 +408,30 @@ async function joinRoom(invite: string, joined: (room: string) => void, failed: 
 }
 
 /** Join with the invite this tab was opened with, or was opening when it went to sign in. One that
- *  fails goes in the Join form with its reason, or over an open project stays here for a retry. */
+ *  fails goes in the Join form with its reason. Over an open project, or one still being joined, it
+ *  stays here for a retry, with a way to that form. */
 export function resumeBrowserJoin(root: HTMLElement, invite: string, joined: () => void) {
   const status = h("p", { role: "status" }, "Opening your project…");
   const fallback = button("Open Yoke", () => void open(), "btn primary");
   const notice = h("aside", { class: "web-join-return" }, status, fallback);
-  const stopped = (why: string) => {
-    if (state.role !== "fresh") return void (status.textContent = why);
+  const toForm = (why: string) => {
     notice.remove();
     linkField().value = invite;
     joinError = why;
     webStep = "join";
-    render();
+    if (state.role === "fresh") render();
+    else setMode({ kind: "add" });
+  };
+  const another = button("Use another link", () => toForm(status.textContent ?? ""), "btn");
+  const stopped = (why: string) => {
+    if (state.role === "fresh") return toForm(why);
+    status.textContent = why;
+    notice.append(another);
   };
   async function open() {
     if (busy || fallback.disabled) return;
     fallback.disabled = true;
+    another.remove();
     status.textContent = "Opening your project…";
     await joinRoom(invite, () => {
       notice.remove();
@@ -517,10 +531,10 @@ export function welcome(start: () => void): HTMLElement {
           p.on_mac ? h("span", { class: "note web-room-later" }, p.subtitle ?? "") : null)))) : null,
       person && !adding && !state.projects.length ? h("section", { class: "add-form web-no-projects" },
         h("h2", {}, noneListed()),
-        h("p", { class: "note" }, listFailed
+        !listRead() ? null : h("p", { class: "note" }, listFailed
           ? "Yoke couldn't load them from the server just now. Reload in a minute to try again."
           : `You're signed in as ${shownName(person)}. Projects you make or join show here. Someone can invite you by the email address you signed in with.`),
-        listFailed ? null : h("p", { class: "note" }, "Coming: see and use the projects on your Mac right here. For now, a project on your Mac shows here once you share it from Yoke there, and opens fully here once it moves to Yoke's server.")) : null,
+        !listRead() || listFailed ? null : h("p", { class: "note" }, "Coming: see and use the projects on your Mac right here. For now, a project on your Mac shows here once you share it from Yoke there, and opens fully here once it moves to Yoke's server.")) : null,
       webStartView(enter, !!person),
       // Signed in, both are in the sidebar's account menu.
       person ? null : button("Sign up or log in", () => void signInKeepingLink(), "link"),
