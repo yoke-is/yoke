@@ -1374,7 +1374,7 @@ mod tests {
     /// A fake kitchen `chef` (id i1) that runs while `up` exists in the rig's folder. `resume-only`
     /// brings it up, unless `open-fails` exists; `already` reports one that runs;
     /// `closed` makes it one closed, with no agents saved, `refuses` holds the words `status` fails
-    /// with, and `lists` what `ls` prints.
+    /// with, and `lists` what `ls` prints, unless `ls-fails` exists.
     fn fake() -> Fake {
         let rig = Rig::new();
         rig.kitchen_cases(
@@ -1396,6 +1396,7 @@ mod tests {
   suspend) rm -f "$(dirname "$0")/up"; exit 0 ;;
   ls)
     root=$(dirname "$0")
+    if [ -e "$root/ls-fails" ]; then echo "ERR_KITCHEN busy" >&2; exit 1; fi
     if [ -e "$root/lists" ]; then cat "$root/lists"; exit 0; fi
     if [ -e "$root/closed" ]; then echo '{"operations":["resume-only","start-delivery"],"kitchens":[]}'; exit 0; fi
     if [ -e "$root/up" ]; then echo '{"operations":["resume-only","start-delivery"],"kitchens":[{"id":"i1","name":"chef","cwd":"/work/chef","running":true}]}'
@@ -2103,6 +2104,36 @@ exit $rc
                     fs::read(f.path("state.json")).unwrap(),
                     br#"{"version":17}"#
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_kitchen_called_closed_reads_as_closed_only_when_its_mac_lists_it_readable() {
+        let closed = "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open in /work/chef";
+        for host in ["local", "box"] {
+            let f = fake();
+            let k = kitchen(host);
+            f.project(host);
+            fs::write(f.path("up"), "").unwrap();
+            read(&f, &k).unwrap();
+            fs::write(f.path("refuses"), closed).unwrap();
+            // Its Mac can't list its kitchens, so nothing says whether agents are saved.
+            fs::write(f.path("ls-fails"), "").unwrap();
+            let down = read(&f, &k);
+            assert!(
+                matches!(&down, Err(Down::NotRunning(said)) if said.contains("not open")),
+                "{host}: {down:?}"
+            );
+            fs::remove_file(f.path("ls-fails")).unwrap();
+            // Saved in a format that Mac's Kitchen reads: no version is in the way.
+            for saved in [15, 16] {
+                let lists = format!(
+                    r#"{{"kitchens":[{{"id":"i1","name":"chef","running":false,"state_format":{saved}}}],"formats":{{"request":8,"state":16}}}}"#
+                );
+                fs::write(f.path("lists"), lists).unwrap();
+                let down = read(&f, &k);
+                assert!(matches!(down, Err(Down::Error(_))), "{host}: {down:?}");
             }
         }
     }

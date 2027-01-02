@@ -4195,6 +4195,16 @@ impl crate::stop::Kitchens for KitchenBridge {
             Started::Refused { code, .. } if code == "lead_paused" => {
                 Err("its Concierge is back but paused; open Agents to see its pause".into())
             }
+            // Neither has a Start agents button: the project's own note has the next step.
+            Started::Refused { code, .. }
+                if code == "version_unsupported"
+                    || code == crate::agents_start::SUPERVISOR_OLDER =>
+            {
+                Err(
+                    "Yoke can't work with its agents yet (open the project to see what to do)"
+                        .into(),
+                )
+            }
             Started::Refused { .. } => {
                 Err("its agents couldn't start (Start agents, in the project, says why)".into())
             }

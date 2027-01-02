@@ -4866,6 +4866,18 @@ esac
             if nothing_saved {
                 std::fs::remove_file(dir.path().join("saved.conversation")).unwrap();
                 std::fs::write(dir.path().join("empty-swarm"), "").unwrap();
+            } else {
+                // A Kitchen too old to bring it back safely: the next step is one that works.
+                let kitchen = dir.path().join("kitchen");
+                let able = std::fs::read_to_string(&kitchen).unwrap();
+                let old = able.replace(r#""resume-only","#, "");
+                assert_ne!(old, able);
+                std::fs::write(&kitchen, old).unwrap();
+                let said = run(Action::Start).unwrap_err().to_string();
+                assert!(said.contains("File a ticket from Help"), "{said}");
+                assert!(!said.contains("Update Yoke"), "{said}");
+                assert!(dir.path().join("saved.conversation").exists());
+                std::fs::write(&kitchen, able).unwrap();
             }
             assert_eq!(run(Action::Start).unwrap().phase, "running");
             assert!(load(&b).unwrap()[0].created_engine);

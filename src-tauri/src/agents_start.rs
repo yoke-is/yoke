@@ -69,7 +69,7 @@ const COMES_UP: Duration = Duration::from_secs(60);
 const DISK_FULL: &str = "disk_full";
 
 /// Kitchen's `version_unsupported` where its running supervisor is the older one.
-const SUPERVISOR_OLDER: &str = "supervisor_older";
+pub(crate) const SUPERVISOR_OLDER: &str = "supervisor_older";
 
 /// Kitchen's code for saved agents, or a running supervisor, of a build it can't work with.
 const VERSION_UNSUPPORTED: &str = "version_unsupported";
@@ -2706,6 +2706,28 @@ echo "Connection to box closed by remote host." >&2; exit 255
             ["chef on local: its agents couldn't start (Start agents, in the project, says why)"]
         );
         assert_eq!(f.asked("open") + f.asked("start-delivery"), 0);
+    }
+
+    #[test]
+    fn a_resume_refused_for_a_version_points_to_the_project_and_not_to_start_agents() {
+        for words in [
+            "A newer kitchen saved this one.",
+            "UNSUPPORTED: this kitchen's supervisor (pid 7) runs an older build",
+        ] {
+            let f = Fake::on("local");
+            f.set("up");
+            stopped(&f);
+            fs::write(f.dir.path().join("says"), "version_unsupported").unwrap();
+            fs::write(f.dir.path().join("words"), words).unwrap();
+            f.stop.resume(&[]).unwrap();
+            f.stop.wait_for_reopens();
+            assert_eq!(
+                f.stop.state().not_reopened,
+                ["chef on local: Yoke can't work with its agents yet (open the project to see what to do)"],
+                "{words}"
+            );
+            assert_eq!(f.asked("open") + f.asked("start-delivery"), 0);
+        }
     }
 
     #[test]

@@ -12890,8 +12890,22 @@ mod tests {
                 kind(Down::NotRunning(format!("{hint} --resume in /x"))),
                 kind(Down::Error(BridgeError::Failed(format!("{hint} in /x")))),
                 kind(Down::Error(BridgeError::Failed("ERR_KITCHEN busy".into()))),
+                kind(Down::Version {
+                    newer: true,
+                    said: hint.into()
+                }),
+                kind(Down::Version {
+                    newer: false,
+                    said: hint.into()
+                }),
             ],
-            ["not_running", "kitchen_closed", "failed"]
+            [
+                "not_running",
+                "kitchen_closed",
+                "failed",
+                "agents_newer",
+                "agents_older"
+            ]
         );
     }
 
