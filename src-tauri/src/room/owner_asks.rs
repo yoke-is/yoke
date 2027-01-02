@@ -10,7 +10,7 @@ use super::*;
 use crate::dm::{self, AskState};
 
 /// How long the relay keeps a message for a Mac that is offline.
-const RELAY_KEEPS_MS: u64 = 24 * 60 * 60 * 1000;
+pub(super) const RELAY_KEEPS_MS: u64 = 24 * 60 * 60 * 1000;
 /// How long one that person's app has is waited for.
 const WAIT_MS: u64 = 30 * RELAY_KEEPS_MS;
 /// The most messages waiting on Owners' agents at once.
@@ -82,12 +82,16 @@ impl HostRoom {
         channel: Option<&str>,
         sous: &dyn Sous,
     ) -> Result<(String, Vec<Frame>), String> {
-        self.ask_written(author, sender, to, text, context, channel, None, sous)
+        let never = |_: &mut Self| false;
+        self.ask_written(
+            author, sender, to, text, context, channel, None, never, sous,
+        )
     }
 
     /// `ask_owner_agent`, for a message written the `spell` time `channel` was private, or when its
     /// writer didn't say, the time it is private now, if it is: it stays that time's
-    /// people's, and goes only if its sender and the agent's person are two.
+    /// people's, and goes only if its sender and the agent's person are two. `ask_again` says, once
+    /// nothing else stops it, whether its sender is to send it again.
     #[allow(clippy::too_many_arguments)]
     fn ask_written(
         &mut self,
@@ -98,6 +102,7 @@ impl HostRoom {
         context: Option<&str>,
         channel: Option<&str>,
         spell: Option<usize>,
+        ask_again: impl FnOnce(&mut Self) -> bool,
         sous: &dyn Sous,
     ) -> Result<(String, Vec<Frame>), String> {
         if !self.running() {
@@ -140,6 +145,9 @@ impl HostRoom {
         }
         if self.room.asked.len() >= MAX_ASKED {
             return Err(FULL.into());
+        }
+        if ask_again(self) {
+            return Err(SEND_AGAIN.into());
         }
         // Placed first, as `channels::send_placed` says: the room must never find it unplaced.
         let (dir, project) = (&self.store_dir, &self.room.project);
@@ -205,8 +213,10 @@ impl HostRoom {
         id: &str,
         to: &OwnerAgentRef,
         msg: &GuestSend,
+        kept: bool,
         sous: &dyn Sous,
     ) -> Vec<Frame> {
+        let (told, channel) = (msg.to.as_ref(), msg.channel.as_deref());
         let sender = self.member(member).filter(|_| self.let_in(member)).cloned();
         let unchecked = self.unchecked_leaves.iter().any(|u| u == member);
         let sent = match sender {
@@ -220,8 +230,9 @@ impl HostRoom {
                 to,
                 &msg.text,
                 msg.context.as_deref(),
-                msg.channel.as_deref(),
-                self.written_in(msg.to.as_ref(), msg.channel.as_deref()),
+                channel,
+                self.written_in(told, channel),
+                |h| h.ask_again(member, id, told, channel, kept, sous),
                 sous,
             ),
             _ => Err("Wait for the owner to let you in first.".into()),

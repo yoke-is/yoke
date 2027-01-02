@@ -2302,8 +2302,9 @@ impl GuestRoom {
         if let Some(c) = &p.channel {
             body["channel"] = c.clone().into();
             let to = p.to.clone().or_else(|| self.to_older(p));
-            if let Some(to) = to.filter(|to| !to.is_empty()) {
-                body["to"] = to.into();
+            if let Some(to) = to {
+                let open = to.is_empty().then_some(crate::room::TO_CHANNEL_OPEN);
+                body["to"] = open.unwrap_or(&to).into();
             }
         }
         let sealed = self.key.seal(
@@ -17039,6 +17040,8 @@ pub(crate) mod tests {
                 serde_json::from_str(&std::fs::read_to_string(kept).unwrap()).unwrap();
             let plans = &kept["private"][&self.plans];
             let earlier = format!("{}{}", plans["ended"], plans["earlier"]);
+            // Beside the lists, that they were in one is kept.
+            let earlier = earlier.replace(r#""gone":["m1"]"#, "");
             assert!(!earlier.contains(r#""m1""#), "{earlier}");
             self.round();
         }
@@ -17986,7 +17989,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_message_queued_in_a_private_channel_stays_its_peoples_when_it_comes_after_it_is_opened() {
-        for (private, older) in [(true, false), (true, true), (false, false)] {
+        for (private, older) in [(true, false), (true, true), (false, false), (false, true)] {
             let d = tempfile::tempdir().unwrap();
             let (mut seq, mut sent) = (0, 0);
             let (mut h, mut g, plans) = shown_channel(d.path(), &["m1"], &mut seq);
@@ -18016,9 +18019,14 @@ pub(crate) mod tests {
             let (_, plain) = g.key.open(Sender::Guest, "send", &g.j.room, body).unwrap();
             let body: serde_json::Value = serde_json::from_slice(&plain).unwrap();
             // With which time it was, unless its Yoke didn't note that.
-            let said_so = (body.get("to").and_then(|to| to.as_str()))
-                .map(|to| to.strip_prefix("channel_people").unwrap().len());
+            let Some(to) = body["to"].as_str() else {
+                assert!(older && !private, "left with nothing noted, open now");
+                continue;
+            };
+            assert!(private || !older);
+            let said_so = to.strip_prefix("channel_people").map(str::len);
             assert_eq!(said_so, private.then_some(if older { 0 } else { 17 }));
+            assert!(private || to == "channel_open");
 
             // Private for others and opened while it was on its way: what counts is when they wrote.
             if !older {
@@ -18163,6 +18171,220 @@ pub(crate) mod tests {
             g.j.outbox.first().and_then(|p| p.ack.clone()),
             Some(Ack::Refused { .. })
         ));
+    }
+
+    /// Sam's message `id` in `channel` to `cook`, from a Yoke that doesn't say whether the channel was
+    /// private as it was written.
+    fn older_frame(
+        g: &GuestRoom,
+        id: &str,
+        (channel, cook): (Option<&str>, Option<&str>),
+    ) -> Frame {
+        let body = serde_json::json!({"text": id, "cook": cook, "channel": channel}).to_string();
+        let sealed = (g.key).seal(Sender::Guest, "send", &g.j.room, id, body.as_bytes());
+        Frame {
+            v: 1,
+            kind: "send".into(),
+            body: Some(sealed),
+            ..Frame::default()
+        }
+    }
+
+    /// Why the message the host's `out` answers was refused, if it was.
+    fn ack_error(g: &GuestRoom, out: &[Frame]) -> Option<String> {
+        let ack = out.iter().find(|f| f.kind == "ack").unwrap();
+        let body = ack.body.as_deref().unwrap();
+        let (_, said) = g.key.open(Sender::Host, "ack", &g.j.room, body).unwrap();
+        let said: serde_json::Value = serde_json::from_slice(&said).unwrap();
+        said["ack"]["error"].as_str().map(str::to_string)
+    }
+
+    /// Why Sam's next `older_frame` was refused, if it was.
+    fn from_older(
+        h: &mut HostRoom,
+        g: &GuestRoom,
+        at: (Option<&str>, Option<&str>),
+        sous: &FakeSous,
+        sent: &mut u64,
+    ) -> Option<String> {
+        let f = older_frame(g, &format!("older{sent}"), at);
+        let went = || sous.sent.borrow().len() + sous.to_cook.borrow().len();
+        let before = went();
+        let out = h.on_frame(relayed(vec![f], "m1", sent).remove(0), sous, &sam());
+        let why = ack_error(g, &out);
+        assert_eq!(went() - before, usize::from(why.is_none()), "{why:?}");
+        why
+    }
+
+    #[test]
+    fn an_older_yokes_messages_are_asked_for_again_once_for_each_time_a_channel_was_private() {
+        let again = Some(crate::room::SEND_AGAIN.to_string());
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, g, plans) = private_channel(d.path(), &["m1"]);
+        let host_dir = d.path().join("host");
+        let set = |people: Option<&[&str]>| {
+            let people = people.map(|all| all.iter().map(|p| p.to_string()).collect());
+            crate::channels::set_people(&host_dir, "P", &plans, people, "Dan").unwrap();
+        };
+        let (sous, mut sent) = (FakeSous::default(), 0);
+        let at = (Some(&*plans), None);
+        // Private since it was made: it goes to its people.
+        assert_eq!(from_older(&mut h, &g, at, &sous, &mut sent), None);
+        // Opened, and private again: for the second time, then open since.
+        for now in [None, Some(&["m1", "m2"][..]), None] {
+            set(now);
+            if now.is_none() {
+                // Several in a row.
+                for _ in 0..3 {
+                    assert_eq!(from_older(&mut h, &g, at, &sous, &mut sent), again);
+                    h.asked_ago(9_000).unwrap();
+                }
+                h = HostRoom::load(&host_dir, "P").unwrap().unwrap();
+                h.on_frame(host_hello_as("host-me"), &sous, &sam());
+                h.asked_ago(11_000).unwrap();
+            }
+            for _ in 0..2 {
+                assert_eq!(from_older(&mut h, &g, at, &sous, &mut sent), None);
+            }
+        }
+    }
+
+    #[test]
+    fn one_in_a_channel_0_1_34_had_private_is_asked_for_again_once_whoever_it_was_for() {
+        let again = Some(crate::room::SEND_AGAIN.to_string());
+        let (sams, bos) = (Some(vec!["m1".to_string()]), Some(vec!["m2".to_string()]));
+        for (first, then, why) in [
+            (&sams, &sams, &again),
+            (&sams, &None, &again),
+            (&bos, &None, &again),
+            (&None, &None, &None),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, g, _) = private_channel(d.path(), &["m1"]);
+            let host_dir = d.path().join("host");
+            let made = crate::channels::add(&host_dir, "P", "More", None, first.clone(), "Dan");
+            let id = made.unwrap().0.id;
+            h.broadcast(&[]);
+            crate::channels::set_people(&host_dir, "P", &id, then.clone(), "Dan").unwrap();
+            let mut h = left_by_0_1_34(&host_dir, h, &id);
+            let (sous, mut sent, at) = (FakeSous::default(), 0, (Some(&*id), None));
+            let said = from_older(&mut h, &g, at, &sous, &mut sent);
+            assert_eq!(&said, why, "{first:?}, then {then:?}");
+            h.asked_ago(11_000);
+            assert_eq!(from_older(&mut h, &g, at, &sous, &mut sent), None);
+        }
+    }
+
+    #[test]
+    fn one_the_relay_kept_is_asked_for_again_for_a_day_after_the_first() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, g, plans) = private_channel(d.path(), &["m1"]);
+        crate::channels::set_people(&d.path().join("host"), "P", &plans, None, "Dan").unwrap();
+        let (sous, mut sent) = (FakeSous::default(), 0);
+        // Hours since the last, whether the relay kept this one, and whether it is asked for.
+        for (later, kept, asked) in [(0, 0, 1), (23, 1, 1), (0, 0, 0), (2, 1, 0)] {
+            h.asked_ago(later * 3_600_000);
+            let mut hello = host_hello_as("host-me");
+            hello.seq = Some(sent + kept);
+            h.on_frame(hello, &sous, &sam());
+            let why = from_older(&mut h, &g, (Some(&plans), None), &sous, &mut sent);
+            assert_eq!(why.is_some(), asked == 1, "{later} hours later");
+        }
+    }
+
+    #[test]
+    fn a_message_yoke_quit_while_sending_is_asked_for_again_only_if_it_didnt_go() {
+        for went in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, g, plans) = private_channel(d.path(), &["m1"]);
+            let host_dir = d.path().join("host");
+            let sous = FakeSous::default();
+            let at = (Some(&*plans), None);
+            sous.quits.set(Some(went));
+            crate::room::tests::quits_in(|| from_older(&mut h, &g, at, &sous, &mut 0));
+            crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
+            let mut h = HostRoom::load(&host_dir, "P").unwrap().unwrap();
+            // The relay sends it again. In the thread, it isn't sent twice.
+            let sent = sous.sent.borrow().len();
+            let f = older_frame(&g, "older0", at);
+            let out = h.on_frame(relayed(vec![f], "m1", &mut 0).remove(0), &sous, &sam());
+            assert_eq!(sous.sent.borrow().len(), sent, "went {went}");
+            let why = ack_error(&g, &out);
+            assert_eq!(why.as_deref(), (!went).then_some(crate::room::SEND_AGAIN));
+        }
+    }
+
+    #[test]
+    fn only_someone_a_channel_was_private_for_is_asked_to_send_a_message_again() {
+        let (sams, bos, both) = (&["m1"][..], &["m2"][..], &["m1", "m2"][..]);
+        let again = Some(crate::room::SEND_AGAIN);
+        let gone = Some(crate::room::CHANNEL_GONE);
+        let viewer = Some(crate::room::VIEWER_ONLY);
+        // Each list of people the channel had, none for everyone; what is known of that, or happened
+        // since; and why Sam's message is refused, if it is.
+        for (lists, known, why) in [
+            (vec![None], "all", None),
+            (vec![Some(bos), None], "all", None),
+            (vec![Some(sams), None], "all", again),
+            (vec![Some(sams), Some(both)], "all", None),
+            (vec![Some(sams), None, Some(both)], "all", again),
+            (vec![Some(sams), None, Some(bos)], "all", gone),
+            (vec![Some(both), Some(bos), None], "all", again),
+            (vec![Some(sams), None, Some(bos), None], "all", again),
+            (vec![Some(sams), None], "its log", again),
+            (vec![None, Some(bos), None], "all", None),
+            (vec![None, Some(bos), None], "an earlier key", again),
+            (vec![Some(bos), None], "not who for", again),
+            (vec![Some(both), None, Some(bos), None], "log only", again),
+            (vec![Some(both), None], "Sam left since", again),
+            (vec![Some(sams), None], "Sam waits", again),
+            (vec![Some(sams), None], "Sam is a Viewer", viewer),
+        ] {
+            let case = format!("{lists:?}, known: {known}");
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, g, _) = private_channel(d.path(), &["m1"]);
+            let host_dir = d.path().join("host");
+            let list = |people: Option<&[&str]>| {
+                people.map(|all| all.iter().map(|p| p.to_string()).collect::<Vec<_>>())
+            };
+            let made = crate::channels::add(&host_dir, "P", "More", None, list(lists[0]), "Dan");
+            let id = made.unwrap().0.id;
+            for people in &lists[1..] {
+                if !["not who for", "log only"].contains(&known) {
+                    h.broadcast(&[]);
+                }
+                crate::channels::set_people(&host_dir, "P", &id, list(*people), "Dan").unwrap();
+            }
+            match known {
+                "its log" | "log only" => forget_private(&host_dir),
+                "Sam left since" => crate::channels::forget_earlier(&host_dir, "P", "m1").unwrap(),
+                "Sam waits" => h.room.members[0].admitted = false,
+                "Sam is a Viewer" => h.room.members[0].role = crate::room::RoomRole::Viewer,
+                "an earlier key" => h.had_a_first_key(&id),
+                "not who for" => edit_channels(&host_dir, |saved| {
+                    let ended = serde_json::json!([{"from": 0, "to": 1, "people": []}]);
+                    saved["private"][&id]["ended"] = ended;
+                }),
+                _ => {}
+            }
+            let sous = FakeSous::default();
+            let said = from_older(&mut h, &g, (Some(&id), None), &sous, &mut 0);
+            assert_eq!(said.as_deref(), why, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_slow_message_doesnt_part_those_that_came_with_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, g, plans) = private_channel(d.path(), &["m1"]);
+        crate::channels::set_people(&d.path().join("host"), "P", &plans, None, "Dan").unwrap();
+        let (sous, mut sent) = (FakeSous::default(), 0);
+        let slow = || std::thread::sleep(Duration::from_millis(80));
+        *sous.sending.borrow_mut() = Some(Box::new(slow));
+        assert!(from_older(&mut h, &g, (Some(&plans), None), &sous, &mut sent).is_some());
+        let asked = h.asked_ago(0);
+        assert!(from_older(&mut h, &g, (None, Some("app")), &sous, &mut sent).is_none());
+        assert!(h.asked_ago(0) >= asked.map(|at| at + 80));
     }
 
     #[test]

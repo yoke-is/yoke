@@ -105,7 +105,7 @@ it('sends a message in the channel it names, and refuses one they were not told 
   await send('plans', { channel: 'c-plans', cook: 'app' });
   await send('to all', { channel: 'general' });
   const bodies = g.sent.filter(f => f.type === 'send').map(f => JSON.parse(new TextDecoder().decode(open(key, 'guest', 'send', room, f.body).plain)));
-  expect(bodies).toEqual([{ text: 'for launch', channel: 'c-launch' }, { text: 'plans', cook: 'app', channel: 'c-plans', to: noted }, { text: 'to all' }]);
+  expect(bodies).toEqual([{ text: 'for launch', channel: 'c-launch', to: 'channel_open' }, { text: 'plans', cook: 'app', channel: 'c-plans', to: noted }, { text: 'to all' }]);
   expect((await g.view()).outbox.map((p: any) => p.channel)).toEqual(['c-launch', 'c-plans', undefined]);
   await expect(send('hi', { channel: 'c-hiring' })).rejects.toThrow('That channel is gone');
   for (const cook of [undefined, 'sous', 'rev']) await expect(send('hi', { channel: 'c-plans', cook })).rejects.toThrow('Only @app can be asked in Plans.');
@@ -167,14 +167,26 @@ it('says a message was written in a private channel, though it goes after the ch
   // What is written in it from now on is everyone's.
   await g.bridge.invoke('chat_send', { id: room, text: 'all', channel: 'c-plans', cook: 'app' });
   await vi.waitFor(() => expect(bodies()).toHaveLength(5));
-  expect(bodies()[4]).toEqual({ text: 'all', cook: 'app', channel: 'c-plans' });
+  expect(bodies()[4]).toEqual({ text: 'all', cook: 'app', channel: 'c-plans', to: 'channel_open' });
   // And stays so though the channel is private again before it is sent.
   g.frame('dm', 'dk-10', step(1).frames[0].plain); await g.settled();
   g.sockets.at(-1).onclose({ code: 1006, reason: '' });
   await vi.waitFor(() => expect(g.sockets).toHaveLength(4), { timeout: 4000 });
   g.hello();
   await vi.waitFor(() => expect(bodies()).toHaveLength(8));
-  expect(bodies().slice(5).map(b => [b.text, b.to])).toEqual([['plans', noted], ['older', 'channel_people'], ['all', undefined]]);
+  expect(bodies().slice(5).map(b => [b.text, b.to])).toEqual([['plans', noted], ['older', 'channel_people'], ['all', 'channel_open']]);
+});
+
+it('says nothing of a message an older app left when its channel is open now', async () => {
+  const g = await joined();
+  await play(g, 1);
+  g.sockets.at(-1).onclose({ code: 1006, reason: '' });
+  await vi.waitFor(async () => expect((await g.view()).connected).toBe(false));
+  await g.store.updateRoom(person, (await g.store.rooms(person))[0], r => { r.outbox = [{ id: 'older', text: 'older', at: 0, channel: 'c-launch' }]; });
+  await vi.waitFor(() => expect(g.sockets).toHaveLength(2), { timeout: 4000 });
+  g.hello();
+  const bodies = () => g.sent.filter(f => f.type === 'send').map(f => JSON.parse(new TextDecoder().decode(open(key, 'guest', 'send', room, f.body).plain)));
+  await vi.waitFor(() => expect(bodies()).toEqual([{ text: 'older', channel: 'c-launch' }]));
 });
 
 it('takes channels only from the host, whole and addressed to this person', async () => {

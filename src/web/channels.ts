@@ -131,6 +131,8 @@ export function toPeople(record: RoomRecord, channel?: string, written = false):
   const key = written ? record.channel_keys?.[channel]?.at(-1) : undefined;
   return 'channel_people' + (key ? `:${bytesToHex(sha256(new TextEncoder().encode(key))).slice(0, 16)}` : '');
 }
+/** What it is told of one written while its channel was open to everyone. */
+export const TO_CHANNEL_OPEN = 'channel_open';
 /** As long as any of those. */
 export const LONGEST_TO = `channel_people:${'0'.repeat(16)}`;
 
