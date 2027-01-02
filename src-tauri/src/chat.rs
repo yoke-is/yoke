@@ -2282,12 +2282,13 @@ impl Threads {
         if deleting.is_some_and(|sends| replied(&events, sends)) {
             return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
         }
-        let Some((to, text, sender, to_cook, private, asked)) =
+        let Some((to, text, at, sender, to_cook, private, asked)) =
             events.iter().find_map(|e| match e {
                 Event::Sent {
                     id,
                     to,
                     text,
+                    at,
                     author,
                     cook,
                     label,
@@ -2295,6 +2296,7 @@ impl Threads {
                 } if id == message => Some((
                     to,
                     text,
+                    *at,
                     author,
                     cook.as_deref(),
                     private_to_host(e),
@@ -2361,13 +2363,11 @@ impl Threads {
             self.cancel_handoff(bridge, thread, message);
             return Ok(());
         }
-        let route = ticket_of(&events, message)
-            .and_then(|id| crate::limit_move::ticket_route(bridge.store(), to, id));
+        let ticket = ticket_of(&events, message);
         let helper = front_desk::helper_now(bridge, to, message)?;
-        let cook = helper
-            .as_deref()
-            .or_else(|| route.as_ref().map(|r| r.cook.as_str()))
-            .or(to_cook);
+        let sent_to = to_cook.unwrap_or("sous");
+        let replacement = crate::limit_move::replacement(bridge.store(), to, sent_to, ticket, at);
+        let cook = helper.as_deref().or(replacement.as_deref()).or(to_cook);
         let guest = (sender.role == Role::Guest).then_some(sender.name.as_str());
         // The project may have changed swarms since, to one whose screens Memory reads: the id
         // says which of the host's iMessages it was, without its words.

@@ -489,6 +489,10 @@ impl Threads {
             return Ok(false);
         }
         let events = self.load(thread)?;
+        // Told that its agent is gone, the person may have sent it elsewhere.
+        if pickup::told_left(&events, message) {
+            return Ok(false);
+        }
         let Some((text, context)) = events.iter().find_map(|e| match e {
             Event::Sent {
                 id, text, context, ..
@@ -585,11 +589,11 @@ impl Threads {
         let ticket = went_with.clone();
         let route = (ticket.as_deref())
             .and_then(|t| crate::limit_move::ticket_route(bridge.store(), to, t));
-        let agent = route
-            .as_ref()
-            .map(|r| r.cook.clone())
-            .or(cook.map(str::to_owned))
-            .unwrap_or_else(|| "sous".into());
+        let sent_to = cook.unwrap_or("sous");
+        let agent =
+            crate::limit_move::replacement(bridge.store(), to, sent_to, ticket.as_deref(), at)
+                .or(cook.map(str::to_owned))
+                .unwrap_or_else(|| "sous".into());
         let ticket = route.map(|r| r.ticket).or(ticket);
         // A helper the message was handed to answers it; a retry to its first agent would go
         // to one that no longer holds it.
@@ -1040,7 +1044,7 @@ fn replied_to(events: &[Event], message: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::pickup::tests::{idle, Swarm};
+    use super::super::pickup::tests::{eng_moved, idle, sent_again, sent_to_eng, settle, Swarm};
     use super::*;
     use crate::store::LOCAL;
 
@@ -1839,6 +1843,30 @@ mod tests {
     }
 
     #[test]
+    fn telling_the_person_their_agent_is_gone_ends_them() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        failed(&s);
+        assert_eq!(retries(&s, 0, 10), vec![10]);
+        s.threads
+            .say_agent_left(&s.project.id, "m1", None, s.sent + 20_000)
+            .unwrap();
+        assert_eq!(retries(&s, 20, 7200), Vec::<u64>::new());
+        // One that loses its agent again after that has a line of its own.
+        s.threads
+            .say_agent_left(&s.project.id, "m1", None, s.sent + 7_200_000)
+            .unwrap();
+        let events = s.threads.load(&s.project.id).unwrap();
+        let ids: HashSet<_> = (events.iter())
+            .filter_map(|e| match e {
+                Event::AgentChat { id, .. } if id.starts_with("cut-short-") => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+    }
+
+    #[test]
     fn a_cancel_an_interrupt_or_stop_ends_them() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
@@ -2076,6 +2104,36 @@ printf '%s\n' "$s" | {real} "$@"
         s.rig
             .kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#);
         assert_eq!(sent_after_resume(&s), [whole_again()]);
+    }
+
+    #[test]
+    fn a_waiting_message_cut_off_on_its_way_to_a_replacement_stays_under_its_first_agent() {
+        let s = Swarm::on("box");
+        sent_to_eng(&s);
+        eng_moved(&s);
+        s.rig
+            .kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#);
+        let statuses = [("t1", "eng", "completed"), ("t2", "eng-2", "queued")];
+        s.says(&[("eng-2", idle())], &statuses);
+        stop_while_connecting(&s, "replies/m2.md");
+        let now = now_ms();
+        settle(&s, now);
+        settle(&s, now + MINUTE);
+        assert!(stop_file(&s).exists(), "Stop was pressed");
+        assert!(sent_again(&s).is_empty());
+        let dir = s.rig.bridge.store().dir();
+        let kept = crate::waiting::kept(dir, "m2").unwrap();
+        // The next look finds who has the work by then from the agent it was first for.
+        assert_eq!((kept.agent.as_str(), kept.ticket.as_str()), ("eng", "t1"));
+        assert!(!kept.resent && kept.body.starts_with(MAYBE_SENT));
+        fs::remove_file(stop_file(&s)).unwrap();
+        for minute in 2..6 {
+            settle(&s, now + minute * MINUTE);
+        }
+        let again = sent_again(&s);
+        assert_eq!(again.len(), 1, "{again:?}");
+        assert_eq!(again[0].0, "eng-2");
+        assert_eq!(again[0].1.matches(MAYBE_SENT).count(), 1);
     }
 
     #[test]
