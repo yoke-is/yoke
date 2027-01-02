@@ -457,10 +457,7 @@ pub fn thread_open(dir: &std::path::Path, project: &str, target: &Target) -> Res
         crate::room::keyed(dir, project)?;
         let written = crate::channels::written(dir, project)?.through(&view, &events);
         let message = crate::chat::shared_id(&target.id);
-        // Any name it had, not only its newest: the window's words can be from just before a new one.
-        let named = (written.1.get(message))
-            .is_some_and(|names| names.iter().any(|(n, nth)| !n.is_empty() && nth.is_some()));
-        Ok(!named
+        Ok(!crate::channels::named_in_private(&written.1, message)
             && crate::room::answer_names::all_open(&events, &view, &written, message, |channel| {
                 crate::channels::may_have_been_private(dir, project, channel)
             }))
