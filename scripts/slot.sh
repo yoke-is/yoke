@@ -30,7 +30,7 @@
 #   YOKE_SLOTS        how many at once (default: cores / 4, at least 1, since a job
 #                     here runs about four workers)
 #   YOKE_SLOT_MIN_IDLE  the percent of processor time that must be idle before more than one may
-#                     start at a time (default 15; 0 turns this off, for work that can't wait)
+#                     start at a time (default 10; 0 turns this off, for work that can't wait)
 #   YOKE_SLOT_MAX_LOAD  0 turns it off too; any other value does nothing
 #   YOKE_SLOT_DIR     where slots live (default: ~/.cache/yoke/slots)
 #   YOKE_SLOT_TIMEOUT seconds to wait before running anyway (default 3600)
@@ -60,7 +60,7 @@ cap() {
 }
 
 min_idle="${YOKE_SLOT_MIN_IDLE:-}"
-[[ $min_idle =~ ^[0-9]+$ ]] || min_idle=15
+[[ $min_idle =~ ^[0-9]+$ ]] || min_idle=10
 [ "${YOKE_SLOT_MAX_LOAD:-}" != 0 ] || min_idle=0
 idle=""
 # Prints the percent of processor time that was idle over the next two seconds.

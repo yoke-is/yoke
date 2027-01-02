@@ -43,16 +43,16 @@ for i in 1 2 3; do YOKE_SLOTS=3 bash "$slot" -- sh -c "$(job "$d")" & done; wait
 expect "three slots: the same jobs do overlap" yes "$([ -s "$d/overlap" ] && echo yes)"
 
 fresh; d="$tmp/loaded"; mkdir -p "$d"
-for i in 1 2 3; do YOKE_SLOTS=3 YOKE_SLOT_MIN_IDLE=15 YOKE_SLOT_IDLE=14 bash "$slot" -- sh -c "$(job "$d"); echo x >> $d/ran" 2>> "$tmp/err$n" & done; wait
+for i in 1 2 3; do YOKE_SLOTS=3 YOKE_SLOT_MIN_IDLE= YOKE_SLOT_IDLE=9 bash "$slot" -- sh -c "$(job "$d"); echo x >> $d/ran" 2>> "$tmp/err$n" & done; wait
 expect "on a busy machine: three jobs never overlap, and all run" " 3" "$(cat "$d/overlap" 2>/dev/null) $(wc -l < "$d/ran" | tr -d ' ')"
-expect "and a waiter says that is why" yes "$(grep -q "only 14% of this machine's processor time is idle, under 15%, so heavy work starts one at a time" "$tmp/err$n" && echo yes)"
+expect "and a waiter says that is why" yes "$(grep -q "only 9% of this machine's processor time is idle, under 10%, so heavy work starts one at a time" "$tmp/err$n" && echo yes)"
 
 for off in '' YOKE_SLOT_MIN_IDLE=0 YOKE_SLOT_MAX_LOAD=0; do
   fresh; mkdir -p "$YOKE_SLOT_DIR/0"
   sleep 30 & live=$!
   printf '%s\n%s\nbusy\n' "$live" "$(started $live)" > "$YOKE_SLOT_DIR/0/owner"
-  share=15; [ -z "$off" ] || share=3
-  expect "$share% idle${off:+, $off}: a second job starts beside the first" "0 1" "$(YOKE_SLOTS=2 YOKE_SLOT_TIMEOUT=2 env YOKE_SLOT_MIN_IDLE=15 YOKE_SLOT_IDLE=$share ${off:+$off} bash "$slot" -- ls "$YOKE_SLOT_DIR" 2>&1 | paste -sd' ' -)"
+  share=10; [ -z "$off" ] || share=3
+  expect "$share% idle${off:+, $off}: a second job starts beside the first" "0 1" "$(YOKE_SLOTS=2 YOKE_SLOT_TIMEOUT=2 env YOKE_SLOT_MIN_IDLE= YOKE_SLOT_IDLE=$share ${off:+$off} bash "$slot" -- ls "$YOKE_SLOT_DIR" 2>&1 | paste -sd' ' -)"
   kill $live 2>/dev/null; wait $live 2>/dev/null
 done
 
