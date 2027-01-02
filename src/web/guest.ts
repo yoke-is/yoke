@@ -178,7 +178,7 @@ export class GuestRoom {
     const reply = await r.json();
     if (typeof reply.member !== 'string' || typeof reply.name !== 'string') throw new Error(LATER);
     try {
-      this.record = await this.store.commitJoin(this.sub, pending, { access: reply.role, admitted: !!reply.admitted, member: reply.member, name: reply.name });
+      this.record = await this.store.commitJoin(this.sub, pending, { access: reply.role, admitted: !!reply.admitted, member: reply.member, name: reply.name, membership: typeof reply.membership === 'string' ? reply.membership : undefined });
     } catch (e) { this.stoppedWriting(e); throw e; }
     await this.env.persist();
   }

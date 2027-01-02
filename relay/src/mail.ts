@@ -5,6 +5,7 @@ import { verifyToken, type ClerkEnv } from "./clerk";
 import { AUTH_TIMEOUT_MS, cleanName } from "./room";
 import { jsonWithin, pastSignIn } from "./body";
 import { VIDEO_OPS, VIDEO_QUOTA, VIDEOS_MAX, type VideoOp } from "./videoLinks";
+import { ROOM_QUOTA } from "./quota";
 
 /** Unacked mail waits this long for its Mac, then the sender is told it expired. */
 export const MAIL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -18,6 +19,8 @@ export const ENROLL_PER_DAY = 10;
 export const MACS_MAX = 20;
 export const GRANT_DAYS_MAX = 365;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** A try at deleting an account keeps projects from being handed to it for this long, unless called off sooner. */
+export const DELETION_MS = 60 * 60 * 1000;
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const MAC = /^[0-9a-f]{32}$/;
 
@@ -79,7 +82,8 @@ export class Directory extends DurableObject<MailEnv> {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS macs (id TEXT PRIMARY KEY, name TEXT NOT NULL, sign_pub TEXT NOT NULL UNIQUE, box_pub TEXT NOT NULL, created INTEGER NOT NULL, revoked INTEGER);
       CREATE TABLE IF NOT EXISTS grants (grantee TEXT PRIMARY KEY, expires INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, org TEXT NOT NULL, kind TEXT NOT NULL, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, org TEXT NOT NULL, kind TEXT NOT NULL, created INTEGER NOT NULL, offer TEXT);
+      CREATE TABLE IF NOT EXISTS deletions (id TEXT PRIMARY KEY, until INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS invite_emails (at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS videos (room TEXT NOT NULL, id TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY (room, id));
       CREATE TABLE IF NOT EXISTS video_ops (op TEXT PRIMARY KEY, day TEXT NOT NULL, n INTEGER NOT NULL);
@@ -87,6 +91,13 @@ export class Directory extends DurableObject<MailEnv> {
       CREATE TABLE IF NOT EXISTS left_rooms (room TEXT PRIMARY KEY);
     `);
     this.sql.exec(LINK_TABLE);
+    // Runs on every wake, so the column is asked of the table itself, which reads no row.
+    try {
+      this.sql.exec("SELECT offer FROM rooms LIMIT 0");
+    } catch (e) {
+      if (!(e instanceof Error && /no such column/i.test(e.message))) throw e;
+      this.sql.exec("ALTER TABLE rooms ADD COLUMN offer TEXT");
+    }
     // An early room didn't know its id, so its notes lead nowhere.
     this.sql.exec("DELETE FROM listed WHERE room IS NULL");
     this.sql.exec("DELETE FROM left_rooms WHERE room IS NULL");
@@ -188,9 +199,59 @@ export class Directory extends DurableObject<MailEnv> {
    * room and they already own `max` of those; control rooms never count. One object per person runs
    * one call at a time, so two creations at once can't both take the last slot. */
   async claimRoom(room: string, org: string, kind: string, max: number): Promise<boolean> {
-    if (kind === "project" && this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM rooms WHERE kind = 'project'").one().n >= max) return false;
+    if (kind === "project" && this.projects() >= max) return false;
     this.sql.exec("INSERT INTO rooms (id, org, kind, created) VALUES (?, ?, ?, ?)", room, org, kind, Date.now());
     return true;
+  }
+
+  /** How many projects count against this person's quota, places held by `claimOwned` included. */
+  private projects(): number {
+    return this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM rooms WHERE kind = 'project'").one().n;
+  }
+
+  /** Holds a place for a project this person is about to be made the Owner of by `offer`. It isn't theirs
+   *  until `placeOwned`, so `rooms` leaves it out. `going` once they started deleting their account: the
+   *  project would be erased with it, and they were never shown that. */
+  async claimOwned(room: string, org: string, offer: string): Promise<"claimed" | "full" | "going"> {
+    if (await this.accountDeleted() || this.sql.exec("SELECT 1 FROM deletions WHERE until > ? LIMIT 1", Date.now()).toArray().length) return "going";
+    if (!this.sql.exec("SELECT 1 FROM rooms WHERE id = ?", room).toArray().length && this.projects() >= ROOM_QUOTA) return "full";
+    this.sql.exec(
+      "INSERT INTO rooms (id, org, kind, created, offer) VALUES (?1, ?2, 'project', ?3, ?4) ON CONFLICT (id) DO UPDATE SET org = ?2, offer = ?4 WHERE offer IS NOT NULL",
+      room, org, Date.now(), offer,
+    );
+    return "claimed";
+  }
+
+  /** The project is this person's now: listed as one they own, and no longer as one they joined. False,
+   *  listing nothing, once they deleted their account. */
+  async placeOwned(room: string, org: string): Promise<boolean> {
+    if (await this.accountDeleted()) return false;
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("INSERT INTO rooms (id, org, kind, created) VALUES (?1, ?2, 'project', ?3) ON CONFLICT (id) DO UPDATE SET org = ?2, offer = NULL", room, org, Date.now());
+      this.sql.exec("DELETE FROM listed WHERE room = ?", room);
+      this.sql.exec("DELETE FROM left_rooms WHERE room = ?", room);
+    });
+    return true;
+  }
+
+  /** Gives back the place held for `offer`. Never one that is theirs by now, or held for another offer. */
+  async dropClaim(room: string, offer: string): Promise<void> {
+    this.sql.exec("DELETE FROM rooms WHERE id = ? AND offer = ?", room, offer);
+  }
+
+  /** Starts one try at deleting this person's account, which `claimOwned` refuses during. Answers the
+   *  places held before it. Two tries can run at once, so each has a mark of its own: calling one off
+   *  must not let a project in under the other. */
+  async beginDelete(): Promise<{ attempt: string; pending: { room: string; offer: string }[] }> {
+    const attempt = crypto.randomUUID(), now = Date.now();
+    this.sql.exec("DELETE FROM deletions WHERE until <= ?", now);
+    this.sql.exec("INSERT INTO deletions (id, until) VALUES (?, ?)", attempt, now + DELETION_MS);
+    return { attempt, pending: this.sql.exec<{ room: string; offer: string }>("SELECT id AS room, offer FROM rooms WHERE offer IS NOT NULL").toArray() };
+  }
+
+  /** Calls off a try that deleted nothing. */
+  async cancelDelete(attempt: string): Promise<void> {
+    this.sql.exec("DELETE FROM deletions WHERE id = ?", attempt);
   }
 
   /** Lists a room of this person's that was made before rooms were listed here. Nothing once they
@@ -323,8 +384,9 @@ export class Directory extends DurableObject<MailEnv> {
     this.sql.exec("DELETE FROM left_rooms WHERE room = ? AND rowid = ?", room, left);
   }
 
+  /** The rooms this person owns, without the places held by `claimOwned`. */
   async rooms(): Promise<{ room: string; org: string; kind: string; created: number }[]> {
-    return this.sql.exec<{ room: string; org: string; kind: string; created: number }>("SELECT id AS room, org, kind, created FROM rooms ORDER BY created, rowid").toArray();
+    return this.sql.exec<{ room: string; org: string; kind: string; created: number }>("SELECT id AS room, org, kind, created FROM rooms WHERE offer IS NULL ORDER BY created, rowid").toArray();
   }
 }
 

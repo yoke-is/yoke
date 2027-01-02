@@ -3,31 +3,33 @@
 // window, since it owns the microphone; each project keeps its own draft.
 
 import { composing, sendsNow } from "../sendKey";
-import { beadLabel } from "../boardLogic";
-import { call, render, setMode, setView, state } from "../app";
-import { botSuggestions } from "../bots";
+import { render, setMode, setView, state } from "../app";
+import { routeBot } from "../bots";
 import { andList } from "../addAgent";
-import { chat, composerAgent, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage } from "../chat";
+import { chat, composerAgent, draftRecipients, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import { afterPrefix, codeRanges, quoteRanges } from "../markdown";
+import { afterPrefix, codeRanges, formatSpans, quoteRanges, type FormatSpan } from "../markdown";
+import { pastedAt, pastedWords } from "../richPasteLogic";
+import { offFence } from "../voice/formatLogic";
 import { conciergeName } from "../agentLogic";
-import { isRemoteAgent, peopleOnly, type Project } from "../logic";
+import { peopleOnly, type Project } from "../logic";
 import { listedOwnerAgents } from "./ownerAgents";
-import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
+import { leadingMention, mentionAt, mentionKey, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
-import type { Run, TextBox } from "../voice/textBox";
+import type { Look, Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { DRAFT_REPLACED } from "../voice/draftReplaced";
-import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, isUnplaced, messageFor, sentWith, sketchPlace, swapAttachments } from "./attachments";
+import { attachDropped, attachIcons, attachPngFiles, isPng, attachmentChips, attachmentNote, dropAttachments, isUnplaced, messageFor, sentWith, sketchPlace, swapAttachments } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { plusMenu } from "./projectLinks";
 import { beadChip } from "./beadChip";
-import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
+import { iconButton } from "./icons";
 import { X } from "lucide";
-import { isBareHelp } from "../help";
+import { isBareHelp, leadsWithHelp } from "../help";
+import { addressedCook } from "../thread";
 import { chooseReply, clearReply, dropReplies, hasReplies, replyFor, swapReplies } from "../replyDrafts";
 import { dropThread, heldAt, openThread, parked, placeOf, places } from "../threadOpen";
 import { encodeReply, type ReplyReference } from "../replyLogic";
@@ -35,196 +37,25 @@ import { threadTurns } from "../chat";
 import type { DraftAttachment } from "../attachLogic";
 import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySources";
 import { replyQuote } from "./replyQuote";
-import { isOwnerAgentMention, whoseAgent } from "../ownerAgentsLogic";
 import { answersAgent, answersFindings } from "../chat";
-import { chatToEnd, knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
+import { chatToEnd, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
 import { threadToEnd } from "./threadPanel";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
 import { used } from "../called";
 import { kindIcon } from "./kindIcon";
-import { isPersonMention } from "../peopleMentionLogic";
-import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
-import { libraryRef, withLibraryRef } from "../libraryRefLogic";
-import { kindWord, type LibraryItem } from "../libraryLogic";
+import { withLibraryRef } from "../libraryRefLogic";
 import { sendsWith } from "../sketchSend";
-import { boxEmptied, channelHere, channelName, channelsOf, channelsWritten, choose, currentChannel, isWritten, limitedChannel, onLeaving, onOpened, swapWritten, waitingWords, whereLine, wroteIn } from "./channelsPanel";
-import { channelTag, readChannels, type Channel } from "../channelsLogic";
-import { memoryId } from "../memoryIdLogic";
-import type { SavedMemory } from "../memoryLogic";
-import { pointBoxTo } from "./activeOption";
+import { boxEmptied, channelHere, channelName, channelsOf, channelsWritten, choose, currentChannel, isWritten, onLeaving, onOpened, swapWritten, waitingWords, whereLine, wroteIn } from "./channelsPanel";
 import { emojiMenu } from "./emojiMenu";
-import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
-import { Bot, Folder, Hash, Layers, Library, SquareCheck, User } from "lucide";
+import { mentionMenu } from "./mentionMenu";
 import { pastedPill } from "./pastedPill";
-import { callOwner, isGuestIn, joinedIn, onServer, ownProjects, shutOutWhy } from "../role";
+import { callOwner, isGuestIn, joinedIn, onServer, shutOutWhy } from "../role";
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 import { newMessageId } from "../messageIdLogic";
-import { signedInPerson } from "../signin";
-import { spelled } from "../spelledName";
-import { supportChoices, supportMentionAction, supportTeamNow, type SupportMember } from "../supportTeam";
-
-type Choice = MentionItem;
-
-const KIND_ICONS: Record<MentionKind, Icon> = {
-  people: User,
-  agents: Bot,
-  chats: Hash,
-  epics: Layers,
-  tasks: SquareCheck,
-  library: Library,
-  memories: MemoryIcon,
-  projects: Folder,
-};
-
-/** What the @ menu reads with a command, per project: kept between keystrokes and read again when
- *  older than `MENU_DATA_MS`. */
-interface MenuData {
-  at: number;
-  chats: Channel[];
-  library: LibraryItem[];
-  memories: SavedMemory[];
-  /** Yoke's customer success group, offered in every project of the host's. */
-  support: SupportMember[];
-}
-const MENU_DATA_MS = 10_000;
-const menuData = new Map<string, MenuData>();
-const menuReads = new Set<string>();
-
-/** `p`'s chats, Library and memories as last read, starting a new read when they are stale. A
- *  read that fails leaves that kind empty, so its group stays hidden. */
-function menuDataFor(p: Project, then: () => void): MenuData {
-  const had = menuData.get(p.id);
-  if ((!had || Date.now() - had.at > MENU_DATA_MS) && !menuReads.has(p.id)) {
-    menuReads.add(p.id);
-    const quiet = <T,>(cmd: string, fallback: T) => call<T>(cmd, { id: p.id }).catch(() => fallback);
-    void Promise.all([
-      // channels_list is the host's.
-      isGuestIn(p.id) ? Promise.resolve<unknown>(null) : quiet<unknown>("channels_list", null),
-      quiet<LibraryItem[]>("library_list", []),
-      isGuestIn(p.id) ? Promise.resolve([] as SavedMemory[]) : quiet<SavedMemory[]>("memories_list", []),
-    ]).then(([channels, library, memories]) => {
-      menuData.set(p.id, {
-        at: Date.now(),
-        chats: readChannels(channels)?.channels ?? [],
-        library: Array.isArray(library) ? library : [],
-        memories: Array.isArray(memories) ? memories : [],
-        support: [],
-      });
-    }).finally(() => {
-      menuReads.delete(p.id);
-      then();
-    });
-  }
-  const data = had ?? { at: 0, chats: [], library: [], memories: [], support: [] };
-  // The group is the signed-in person's to reach, whatever project they are in; read only while a
-  // pick would open something.
-  const support = !browserGuest && supportMentionAction() ? supportTeamNow(signedInPerson()?.user_id ?? null, then) : [];
-  // An invited person's channels need no reading: the ones shared with them now.
-  return isGuestIn(p.id) ? { ...data, support, chats: channelsOf(p.id).channels } : { ...data, support };
-}
-
-/** A memory's row name: its first words, on one line. */
-function memoryName(text: string): string {
-  const line = text.replace(/\s+/g, " ").trim();
-  return line.length > 48 ? `${line.slice(0, 47).trimEnd()}…` : line;
-}
-
-/** Everything the @ menu offers for `query`, by kind. Guests can pick a cook at the start of their
- *  message. The host can add recipients anywhere. */
-function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Record<MentionKind, Choice[]>> {
-  const q = query.toLowerCase();
-  const pid = current?.id ?? "";
-  const titles = new Map(notedBeads(pid).map((b) => [b.id, b.title]));
-  const beads: Choice[] = [...(chat.beadIds.get(pid) ?? [])]
-    .map((id) => {
-      const epic = chat.beadMarks.get(pid)?.get(id)?.epic;
-      const kind = epic === undefined ? "Bead" : epic ? "Epic" : "Task";
-      const title = titles.get(id);
-      return { kind: epic ? "epics" as const : "tasks" as const, insert: "", bead: id, name: `@${beadLabel(id, epic)}`, detail: title ? `${kind} · ${title}` : kind };
-    })
-    .filter((c) => c.bead.toLowerCase().startsWith(q) || c.bead.slice(c.bead.lastIndexOf("-") + 1).toLowerCase().startsWith(q) || c.name.slice(1).toLowerCase().startsWith(q) || (!!q && matchesWords(q, titles.get(c.bead) ?? "")));
-  // The full id tells apart only tasks whose display ids collide; otherwise it's noise.
-  for (const c of beads) if (beads.some((o) => o !== c && o.name === c.name)) c.detail += ` · ${c.bead}`;
-  const epics = beads.filter((c) => c.kind === "epics");
-  const tasks = beads.filter((c) => c.kind === "tasks");
-  const now = Date.now();
-  const chats: Choice[] = data.chats
-    .filter((c) => matchesWords(query, c.name))
-    .map((c) => {
-      // One word, so the name reads as one reference where it has spaces.
-      const tag = channelTag(c.name);
-      return { kind: "chats" as const, insert: `${tag} `, name: tag, detail: c.at ? `Chat · ${shortDate(c.at, now)}` : "Chat" };
-    });
-  const library: Choice[] = [...data.library]
-    .sort((a, b) => b.added_at - a.added_at)
-    .filter((i) => matchesWords(query, i.title, libraryRef(i.id)))
-    .map((i) => ({ kind: "library", insert: `${libraryRef(i.id)} `, name: i.title, detail: `${kindWord(i)} · ${shortDate(i.added_at, now)}` }));
-  const memories: Choice[] = data.memories.flatMap((m) => {
-    const id = memoryId({ project: pid, source: "saved", storageId: m.key });
-    if (!matchesWords(query, m.text, id)) return [];
-    return [{ kind: "memories" as const, insert: `${id} `, name: memoryName(m.text), detail: m.said ? shortDate(m.said.at, now) : "" }];
-  });
-  const guest = isGuestIn(current?.id);
-  const knownCooks = !current ? [] : guest
-    ? (leading ? cookMentionables(current.id, projectCooks(current)) : [])
-    : recipientMentions(current, ownProjects(), projectCooks).filter((m) => m.cook);
-  const cooks: Choice[] = completions(query, knownCooks).map((c) => {
-    const here = c.project === current?.id;
-    const place = state.projects.find((p) => p.id === c.project)?.name ?? "Other project";
-    const detail = c.label === c.handle ? (here ? "Agent here" : place) : `${c.label}, ${here ? "agent here" : place}`;
-    return { kind: "agents", insert: `@${c.handle} `, name: `@${c.handle}`, detail };
-  });
-  // A message to an Owner's own agent goes to it alone: an invited person's starts with its name.
-  const owned: Choice[] = !current || limitedChannel(current.id) || (guest && !leading) ? [] : knownMentions(current).filter(isOwnerAgentMention)
-    .filter((m) => mentionKey(m.handle).startsWith(mentionKey(query)))
-    .map((m) => ({ kind: "agents", insert: `@${m.handle} `, name: `@${m.handle}`, detail: guest && m.owned.member === joinedIn(current?.id)?.member ? "Your agent" : whoseAgent(m.owned) }));
-  // Anyone can mention the project's other people, anywhere in a message; it doesn't send to them.
-  // A guest's message goes to one agent, so a guest is offered only the group of people.
-  // Yoke's customer success group: a pick opens a conversation with them beside the chat and writes
-  // nothing into the draft.
-  const support: Choice[] = supportChoices(data.support, query).map((m) => ({ kind: "people", insert: null, name: spelled(m.name), detail: "Yoke support", data: m }));
-  const people = current ? [...personChoices(current, query), ...groupChoices(current, query, !guest), ...support] : [];
-  // Guests reach the room's own agents and tasks.
-  if (guest) return { people, agents: [...cooks, ...owned], chats, epics, tasks, library };
-  // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
-  const remote = ownProjects().filter((x) => x.id !== current?.id && isRemoteAgent(x));
-  const here = [current, ...remote].flatMap((x) => (x ? mentionables([x]).slice(0, 1) : []));
-  const kitchens: Choice[] = completions(query, here).map((c) => ({ kind: "agents", insert: `@${c.handle} `, name: `@${c.handle}`, detail: state.projects.find((x) => x.id === c.project)?.name ?? "" }));
-  const bots: Choice[] = botSuggestions(query, chat.bots).map((s) =>
-    s.kind === "alias" ? { kind: "agents", insert: s.insert, name: `@${s.alias}`, detail: "Plow chat" } : { kind: "agents", insert: null, name: "@grok", detail: s.label },
-  );
-  // The host's other projects on this Mac, each by its Concierge, which a mention sends to.
-  const others = ownProjects().filter((x) => x.id !== current?.id && !isRemoteAgent(x));
-  const projects: Choice[] = completions(query, others.flatMap((x) => mentionables([x]).slice(0, 1)))
-    .map((c) => ({ kind: "projects", insert: `@${c.handle} `, name: state.projects.find((x) => x.id === c.project)?.name ?? `@${c.handle}`, detail: "" }));
-  // Two projects of one name are told apart by the handle each inserts.
-  for (const c of projects) if (projects.some((o) => o !== c && o.name === c.name)) c.detail = c.insert!.trim();
-  return { people, agents: [...kitchens, ...cooks, ...owned, ...bots], chats, epics, tasks, library, memories, projects };
-}
-
-/** @all, @all-people and @all-agents, as far as they reach someone from this composer. */
-function groupChoices(p: Project, query: string, agents: boolean): Choice[] {
-  const known = knownMentions(p);
-  const people = known.some((m) => isPersonMention(m) && !m.person.self);
-  return completions(query, offeredGroups(known.filter(isGroupMention), { people, agents }))
-    .map((m) => ({ kind: "people", insert: `@${m.handle} `, name: `@${m.handle}`, detail: spelled(m.label) }));
-}
-
-/** The project's people whose handle starts with `query`, each once, shown by full name and
- *  inserted as the handle the chat shows as theirs; the writer last, to leave themself a reminder. */
-function personChoices(p: Project, query: string): Choice[] {
-  const q = mentionKey(query);
-  const seen = new Set<string>();
-  const people = knownMentions(p).filter(isPersonMention);
-  return [...people.filter((m) => !m.person.self), ...people.filter((m) => m.person.self)].flatMap((m) => {
-    if (!mentionKey(m.handle).startsWith(q) || seen.has(m.label.toLowerCase())) return [];
-    seen.add(m.label.toLowerCase());
-    return [{ kind: "people" as const, insert: `@${m.handle} `, name: spelled(m.label), detail: m.person.self ? "You" : "" }];
-  });
-}
+import { supportMentionAction, type SupportMember } from "../supportTeam";
 
 interface Built {
   wrap: HTMLElement;
@@ -615,6 +446,25 @@ const answering = (p: Project): ReplyReference | null => {
     ?? (placeOf(p.id) ? threadReply(p, placeOf(p.id)) : null);
 };
 
+/** Who `text` would reach from the box, as its "Goes to" line works it out. */
+function reaches(p: Project, text: string): string[] {
+  const reply = answering(p);
+  return draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text, !!placeOf(p.id));
+}
+
+/** Everyone a draft is to: who it reaches, and those its "Goes to" line leaves out, the people it
+ *  names and Help or a Plow bot it starts with. A name alone counts too, which reaches no one until
+ *  words follow it. */
+function addressees(p: Project, text: string): string[] {
+  const bot = routeBot(text, chat.bots);
+  const first = bot ? bot.alias : leadsWithHelp(text) ? "help" : "";
+  const to = reaches(p, text);
+  const said = splitMentions(text, [...mentionWorld(p).known]).filter((r) => r.mention).map((r) => mentionKey(r.text));
+  // Apart from its label: an agent spoken to can also be the one the words would go to anyway.
+  const spoken = addressedCook(text, projectCooks(p));
+  return [first, ...(to.length ? to : reaches(p, `${text}\nx`)), ...new Set(said), ...(spoken && to.includes(spoken.label) ? [`named ${spoken.name}`] : [])];
+}
+
 /** The message as sent: the task it's about, if any, ahead of the words. */
 function withRef(id: string | undefined, text: string): string {
   return id ? afterPrefix(`re: ${id}`, text) : text;
@@ -918,8 +768,8 @@ sendsWith((id, thread, words) => {
   return true;
 });
 
-/** The draft's runs: its code (from {@link codeRanges}), outside it the mentions in `mentions`, and
- *  its quotes. `agentKind` says what runs the agent a mention names ("" when not known), or
+/** The draft's runs: its code (from {@link codeRanges}), outside it the mentions in `mentions`, its
+ *  quotes and its formats. `agentKind` says what runs the agent a mention names ("" when not known), or
  *  undefined when it names no agent. */
 export function draftMarks(draft: string, mentions: { text: string; mention: boolean }[], agentKind: (written: string) => string | undefined = () => undefined): Run[] {
   const ranges: { start: number; end: number; mark: "pill" | "code" | "tick"; agent?: string }[] = codeRanges(draft).map((r) => ({ start: r.start, end: r.end, mark: r.kind }));
@@ -941,8 +791,60 @@ export function draftMarks(draft: string, mentions: { text: string; mention: boo
     last = r.end;
   }
   if (last < draft.length) out.push({ text: draft.slice(last) });
-  return quoted(out, quoteRanges(draft));
+  return formatted(quoted(out, quoteRanges(draft)), formatSpans(draft));
 }
+
+/** `runs` cut where a format or its markers start or end, each piece with the looks it shows in. A
+ *  pill stays whole and keeps its own. */
+export function formatted(runs: Run[], spans: readonly FormatSpan[]): Run[] {
+  const looks: { start: number; end: number; look: Look }[] = [];
+  for (const s of spans) {
+    if (s.kind === "strong" || s.kind === "em" || s.kind === "del" || s.kind === "heading") {
+      looks.push({ start: s.start, end: s.end, look: s.kind });
+      looks.push({ start: s.start, end: s.start + s.open, look: "mark" }, { start: s.end - s.close, end: s.end, look: "mark" });
+    } else if (s.kind === "ul") looks.push({ start: s.start, end: s.start + 1, look: "bullet" });
+  }
+  if (!looks.length) return runs;
+  const cuts = [...new Set(looks.flatMap((l) => [l.start, l.end]))].sort((a, b) => a - b);
+  looks.sort((a, b) => a.start - b.start);
+  const out: Run[] = [];
+  let at = 0;
+  let cut = 0;
+  let next = 0;
+  let open: typeof looks = [];
+  for (const r of runs) {
+    const end = at + r.text.length;
+    const whole = !!r.mark && r.mark !== "code";
+    for (let from = at; from < end; ) {
+      while (cut < cuts.length && cuts[cut] <= from) cut++;
+      const to = whole ? end : Math.min(cuts[cut] ?? end, end);
+      while (next < looks.length && looks[next].start <= from) open.push(looks[next++]);
+      open = open.filter((l) => l.end > from);
+      const piece: Run = { ...r, text: r.text.slice(from - at, to - at) };
+      const on = whole ? [] : [...new Set(open.map((l) => l.look))];
+      if (on.length) piece.looks = on;
+      out.push(piece);
+      from = to;
+    }
+    at = end;
+  }
+  return out;
+}
+
+/** `draft` split for the box: names `p`'s chat will draw as mentions, code and quotes. */
+export function mentionMarks(p: Project, draft: string): Run[] {
+  const world = mentionWorld(p);
+  return draftMarks(draft, splitMentions(draft, [...world.known]), (written) => {
+    const agent = mentionedAgent(p, written, world);
+    return agent ? agent.kind ?? "" : undefined;
+  });
+}
+
+/** The icon an agent's pill in a draft shows for what runs it. */
+export const agentIcon = (kind: string): Node | null => {
+  const k = kindOf(kind);
+  return k ? kindIcon(k) : null;
+};
 
 /** `runs` cut where a quote or its `>` marker starts or ends: those in a quote say so, and a marker
  *  nothing else marks is marked as one. */
@@ -1004,16 +906,11 @@ function build(): Built {
     marks: (draft) => {
       const p = shown;
       if (!p) return draftMarks(draft, []);
-      const world = mentionWorld(p);
-      return draftMarks(draft, splitMentions(draft, [...world.known]), (written) => {
-        const agent = mentionedAgent(p, written, world);
-        return agent ? agent.kind ?? "" : undefined;
-      });
+      return mentionMarks(p, draft);
     },
-    agentIcon: (kind) => {
-      const k = kindOf(kind);
-      return k ? kindIcon(k) : null;
-    },
+    agentIcon,
+    format: true,
+    goesTo: (draft) => (current ? addressees(current, draft).join("\n") : ""),
     // Throwing hands the words back to the composer, which shows why.
     send: async (text) => {
       const steer = steerNext;
@@ -1193,137 +1090,45 @@ function build(): Built {
   };
   const text = vc.el.querySelector<TextBox>(".vc-text")!;
   const box = vc.el.querySelector<HTMLElement>(".vc-box")!;
-  const list = h("div", { class: "mentions", id: "mention-menu", role: "listbox", "aria-label": "Mention", hidden: "" });
-  box.prepend(list);
   emoji.attach(text, box);
-  let rows: MenuRow[] = [];
-  let selected = 0;
-  /** The groups opened past their first rows, for the mention at `openAt`. */
-  let opened = new Set<MentionKind>();
-  let openAt = -1;
-  /** The project the open menu was drawn for. */
-  let menuFor = "";
-
-  function hide() {
-    // The next @ reads again, showing what was kept until then.
-    const kept = list.hidden ? undefined : menuData.get(menuFor);
-    if (kept) kept.at = 0;
-    rows = [];
-    opened = new Set();
-    openAt = -1;
-    list.hidden = true;
-    pointBoxTo(text, list, undefined);
-  }
-  /** What a row is, so a redraw keeps the highlight on it. */
-  function rowKey(row: MenuRow | undefined): string | undefined {
-    return !row ? undefined : "more" in row ? `more:${row.more}` : `${row.item.kind}:${row.item.bead ?? row.item.insert ?? row.item.name}`;
-  }
-  /** `keep` is the row to highlight: its place, or what it is. */
-  function suggest(keep?: number | string) {
-    selected = typeof keep === "number" ? keep : 0;
-    const at = mentionAt(text.value, text.selectionStart ?? text.value.length);
-    if (!at || !current) {
-      hide();
-      return;
-    }
-    if (at.start !== openAt) {
-      opened = new Set();
-      openAt = at.start;
-    }
-    const p = current;
-    menuFor = p.id;
-    const data = menuDataFor(p, () => {
-      // Draw again with what the read brought while the same mention is being typed, even if
-      // nothing matched before it came. By id: reading the project list again replaces the object.
-      if (built === b && current?.id === p.id && openAt === at.start) suggest(rowKey(rows[selected]));
-    });
-    const groups = menuGroups(choicesFor(at.query, !text.value.slice(0, at.start).trim(), data), opened);
-    rows = menuRows(groups);
-    if (typeof keep === "string") selected = Math.max(rows.findIndex((r) => rowKey(r) === keep), 0);
-    selected = Math.min(selected, Math.max(rows.length - 1, 0));
-    let n = 0;
-    list.replaceChildren(
-      ...groups.map((g) => {
-        const title = h("div", { class: "mention-group-title", id: `mention-group-${g.kind}` }, g.title);
-        const items = g.items.map((c) => {
-          const index = n++;
-          const li = h("li", { role: "option", class: "mention-row", "data-kind": c.kind },
-            icon(KIND_ICONS[c.kind], 15), h("div", { class: "mention-text" }, h("b", {}, c.name), ...(c.detail ? [" ", h("span", {}, c.detail)] : [])));
-          li.addEventListener("mousedown", (e) => {
-            e.preventDefault();
-            pick(index);
-          });
-          return li;
-        });
-        if (g.more) {
-          const index = n++;
-          const more = h("li", { role: "option", class: "mention-more" }, `${g.more} more`);
-          more.addEventListener("mousedown", (e) => {
-            e.preventDefault();
-            pick(index);
-          });
-          items.push(more);
+  const menu = mentionMenu({
+    text,
+    box,
+    project: () => (built === b ? current : null),
+    accept(c, p) {
+      if (c.insert === null) {
+        const open = supportMentionAction();
+        if (c.kind === "people" && open && c.data) {
+          // The @ and what was typed after it go: the conversation opens beside the chat instead.
+          const caret = text.selectionStart ?? text.value.length;
+          const at = mentionAt(text.value, caret);
+          if (at) setDraft(b, text.value.slice(0, at.start) + text.value.slice(caret));
+          open(p, c.data as SupportMember);
+          return;
         }
-        return h("div", { class: "mention-group", role: "group", "aria-labelledby": `mention-group-${g.kind}` }, title, h("ul", {}, ...items));
-      }),
-    );
-    list.hidden = rows.length === 0;
-    markChoice();
-  }
-  function markChoice() {
-    const options = [...list.querySelectorAll<HTMLElement>('[role="option"]')];
-    options.forEach((li, i) => {
-      // Its place and what it is, so another row in that place is another one to a screen reader.
-      li.id = `${list.id}-${i}-${encodeURIComponent(rowKey(rows[i]) ?? "")}`;
-      li.setAttribute("aria-selected", String(i === selected));
-    });
-    pointBoxTo(text, list, options[selected]);
-    options[selected]?.scrollIntoView?.({ block: "nearest" });
-  }
-  /** Take row `at`: a group's "N more" opens that group, keeping the place; any other row is
-   *  written into the draft. */
-  function pick(at: number) {
-    const row = rows[at];
-    if (!row) return;
-    if ("more" in row) {
-      opened.add(row.more);
-      suggest(at);
-      text.focus();
-      return;
-    }
-    accept(row.item);
-  }
-  function accept(c: Choice) {
-    hide();
-    if (c.insert === null) {
-      const open = supportMentionAction();
-      if (c.kind === "people" && open && current && c.data) {
-        // The @ and what was typed after it go: the conversation opens beside the chat instead.
-        const caret = text.selectionStart ?? text.value.length;
-        const at = mentionAt(text.value, caret);
-        if (at) setDraft(b, text.value.slice(0, at.start) + text.value.slice(caret));
-        open(current, c.data as SupportMember);
+        setMode({ kind: "settings" });
         return;
       }
-      setMode({ kind: "settings" });
-      return;
-    }
-    const caret = text.selectionStart ?? text.value.length;
-    const at = mentionAt(text.value, caret);
-    if (!at) return;
-    if (c.bead && current) {
-      wroteIn(current.id);
-      taskMentions.set(current.id, [...new Set([...(taskMentions.get(current.id) ?? []), c.bead])]);
-      showRef(b);
-    }
-    setDraft(b, text.value.slice(0, at.start) + c.insert + text.value.slice(caret));
-    text.selectionStart = text.selectionEnd = at.start + c.insert.length;
-    text.focus();
-  }
+      if (c.bead) {
+        wroteIn(p.id);
+        taskMentions.set(p.id, [...new Set([...(taskMentions.get(p.id) ?? []), c.bead])]);
+        showRef(b);
+      }
+      return c.insert;
+    },
+    write: (draft) => setDraft(b, draft),
+  });
 
-  text.addEventListener("input", () => suggest());
-  // Sent or replaced with the box still focused: the @ the menu was for is gone.
-  text.addEventListener(DRAFT_REPLACED, () => mentionAt(text.value, text.selectionStart) || hide());
+  /** While a paste this puts in itself is going in: new words, though the box calls it a replacement. */
+  let pasting = false;
+  const putIn = (put: () => void) => {
+    pasting = true;
+    try {
+      put();
+    } finally {
+      pasting = false;
+    }
+  };
   text.addEventListener("input", (e) => {
     const now = text.value;
     const p = current;
@@ -1332,7 +1137,7 @@ function build(): Built {
       const back = kind.startsWith("history") ? wroteAs.get(now) : undefined;
       const kept = keptOf(before, now);
       // An emoji for its name, or a tool's rewrite: made from what was there, whatever letters stay.
-      const rewritten = kind === "insertReplacementText" && !!before.trim() && !!now.trim();
+      const rewritten = kind === "insertReplacementText" && !pasting && !!before.trim() && !!now.trim();
       wroteAs.set(before, channelsWritten(p.id));
       // Nothing of what was there is left.
       if ((back || !(kept || rewritten)) && !carries(p.id)) boxEmptied(p.id);
@@ -1357,11 +1162,11 @@ function build(): Built {
     if (built !== b) clearInterval(refresh);
     else showTo(b);
   }, TO_REFRESH_MS);
+  const taking = () => (current?.id === shown?.id && !switching && !text.disabled ? current : null);
   function attachImages(transfer: DataTransfer | null): boolean {
-    const p = current;
-    if (!p || p.id !== shown?.id || switching || text.disabled) return false;
-    const images = Array.from(transfer?.files ?? []).filter((file) => file.type === "image/png" || /\.png$/i.test(file.name));
-    if (!images.length) return false;
+    const p = taking();
+    const images = Array.from(transfer?.files ?? []).filter(isPng);
+    if (!p || !images.length) return false;
     void attachPngFiles(p, images);
     return true;
   }
@@ -1373,8 +1178,29 @@ function build(): Built {
       return;
     }
     // Windows and old Mac line endings, as a textarea would store them.
-    const words = (e.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
-    if (!current || !isLongPaste(words)) return;
+    const plain = (e.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
+    const from = text.selectionStart;
+    const to = text.selectionEnd;
+    // The chat draws no words on a code block's fences, so they get a line of their own.
+    const rest = text.value.slice(0, from) + text.value.slice(to);
+    const gone = text.value.slice(from, to);
+    const off = offFence(rest, from, plain, gone);
+    const words = off?.beside === null ? plain : pastedWords(plain, e.clipboardData?.getData("text/html") ?? "", off ? rest : text.value, off?.beside ?? from);
+    if (!current) return;
+    if (!isLongPaste(words)) {
+      const put = off && offFence(rest, from, words, gone);
+      if (put) {
+        e.preventDefault();
+        putIn(() => text.setRangeText(put.insert, put.start, put.end + to - from, "end"));
+        text.setSelectionRange(put.from, put.to);
+        return;
+      }
+      // The box puts plain words in itself.
+      if (words === plain) return;
+      e.preventDefault();
+      putIn(() => text.setRangeText(pastedAt(words, text.value, from, to), from, to, "end"));
+      return;
+    }
     e.preventDefault();
     wroteIn(current.id);
     pastes.set(current.id, [...(pastes.get(current.id) ?? []), { text: words }]);
@@ -1385,16 +1211,23 @@ function build(): Built {
     if (!e.dataTransfer?.types.includes("Files") || text.disabled) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
+    vc.el.classList.add("drop");
   });
+  vc.el.addEventListener("dragleave", () => vc.el.classList.remove("drop"));
   vc.el.addEventListener("drop", (e) => {
-    if (attachImages(e.dataTransfer)) e.preventDefault();
+    vc.el.classList.remove("drop");
+    const p = taking();
+    const dropped = Array.from(e.dataTransfer?.files ?? []);
+    if (!p || !dropped.length) return;
+    e.preventDefault();
+    void attachDropped(p, dropped);
   });
   text.addEventListener("blur", () => {
     steerNext = false;
     // The window lost focus, not the box.
-    if (document.activeElement === text) hide();
+    if (document.activeElement === text) menu.hide();
     // Chrome also blurs the box when a draw moves it. keepingFocus has focused it again once that's done.
-    else queueMicrotask(() => document.activeElement !== text && hide());
+    else queueMicrotask(() => document.activeElement !== text && menu.hide());
   });
   // The Send button queues, whatever ⌥↩ was pressed before it.
   vc.el.addEventListener("click", (e) => {
@@ -1414,28 +1247,13 @@ function build(): Built {
       if (emoji.key(e)) return;
       // ⌥↩ steers: the composer's own Enter sends, and its send reads this.
       const enter = e.key === "Enter" && !e.shiftKey;
-      if (!browserGuest && enter) steerNext = e.altKey && !rows.length && !!text.value.trim();
-      if (rows.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
-        e.preventDefault();
-        e.stopPropagation();
-        selected = stepRow(selected, e.key === "ArrowDown" ? 1 : -1, rows.length);
-        markChoice();
-      } else if (rows.length && (e.key === "Tab" || enter)) {
-        e.preventDefault();
-        e.stopPropagation();
-        pick(selected);
-      } else if (enter && steerNext && !sendsNow(e)) {
+      if (!browserGuest && enter) steerNext = e.altKey && !menu.open() && !!text.value.trim();
+      if (menu.key(e)) return;
+      if (enter && steerNext && !sendsNow(e)) {
         // ⌥↩ still steers where only ⌘↩ sends.
         e.preventDefault();
         e.stopPropagation();
         vc.controller.sendNow();
-      } else if (e.key === "Escape") {
-        // Closing the menu is all Esc does while it is open.
-        if (rows.length) {
-          e.preventDefault();
-          e.stopPropagation();
-        }
-        hide();
       } else if (e.key === "Backspace" && text.selectionStart === 0 && text.selectionEnd === 0 && current && refs.has(current.id)) {
         // Backspace at the very start takes the pill away, as if it were the first word.
         e.preventDefault();

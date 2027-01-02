@@ -36,7 +36,7 @@ const counter = (env: HourEnv) => env.COUNTS!.get(env.COUNTS!.idFromName("hours"
 const PREFIXES: [string, Route][] = [
   ["/api/rooms", "rooms"], ["/api/projects", "projects"], ["/api/nodes", "nodes"], ["/api/account", "account"], ["/api/orgs", "account"],
   ["/api/credits", "credits"], ["/api/memory", "memory"], ["/api/speech", "speech"], ["/api/deploys", "deploys"], ["/api/mail", "mail"],
-  ["/api/link", "link"], ["/api/health", "health"], ["/preview", "previews"], ["/preview-open", "previews"], ["/api/preview-access", "previews"],
+  ["/api/link", "link"], ["/api/health", "health"], ["/preview", "previews"], ["/preview-open", "previews"], ["/api/preview-access", "previews"], ["/api/preview-data", "previews"],
   ["/api/preview-grants", "previews"], ["/sign-in", "sign_in"], ["/sign-up", "sign_in"], ["/signed-in", "sign_in"], ["/auth-logo.svg", "sign_in"], ["/.well-known/apple-app-site-association", "sign_in"], ["/s", "shared"], ["/m", "shared"], ["/join", "join"],
 ];
 export const routeOf = (path: string): Route => PREFIXES.find(([p]) => path === p || path.startsWith(p + "/"))?.[1] ?? "other";

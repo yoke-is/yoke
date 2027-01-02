@@ -15,7 +15,7 @@ export const SEALED_KEPT = 50;
 const SEALED_CHARS = 1 << 20;
 const READS_EVERY = 6 * 60 * 60 * 1000;
 
-export interface SharedChannels { channels: Channel[]; names: Record<string, string>; placed: Record<string, string>; threads?: Record<string, string> }
+export interface SharedChannels { channels: Channel[]; names: Record<string, string>; placed: Record<string, string>; threads?: Record<string, string>; /** Messages moved to another channel, whose place only `placed` says. */ moved?: string[] }
 
 const isMap = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const isWords = (x: unknown): x is string[] => Array.isArray(x) && x.every(v => typeof v === 'string');
@@ -36,8 +36,8 @@ export function takeHandout(record: RoomRecord, host: string, body: string): boo
   if (shared == null) delete record.shared;
   else {
     if (!isMap(shared) || !Array.isArray(shared.channels) || !shared.channels.every(isChannel)
-      || !isNames(shared.names ?? {}) || !isNames(shared.placed ?? {}) || !isNames(shared.threads ?? {})) return false;
-    record.shared = { channels: shared.channels, names: (shared.names ?? {}) as Record<string, string>, placed: (shared.placed ?? {}) as Record<string, string>, ...(shared.threads ? { threads: shared.threads as Record<string, string> } : {}) };
+      || !isNames(shared.names ?? {}) || !isNames(shared.placed ?? {}) || !isNames(shared.threads ?? {}) || !isWords(shared.moved ?? [])) return false;
+    record.shared = { channels: shared.channels, names: (shared.names ?? {}) as Record<string, string>, placed: (shared.placed ?? {}) as Record<string, string>, ...(shared.threads ? { threads: shared.threads as Record<string, string> } : {}), ...(shared.moved ? { moved: shared.moved as string[] } : {}) };
   }
   record.channel_keys = said.keys;
   record.sealed = (record.sealed ?? []).filter(kept => !openPrivate(record, kept));
@@ -83,9 +83,10 @@ const messageOf = (e: Said) => (typeof e.id === 'string' ? e.id : undefined);
 /** The channel of each message outside General: as the event says, or the list for older ones. */
 function placed(record: RoomRecord): Record<string, string> {
   const at = { ...record.shared?.placed };
+  const moved = new Set(record.shared?.moved);
   for (const event of Object.values(record.events ?? {}) as Said[]) {
     const message = messageOf(event);
-    if (message !== undefined && typeof event.channel === 'string') at[message] = event.channel;
+    if (message !== undefined && !moved.has(message) && typeof event.channel === 'string') at[message] = event.channel;
   }
   return at;
 }
