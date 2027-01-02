@@ -308,6 +308,19 @@ it("closes on Stop without exposing a link from an in-flight request", async () 
   expect(actions.emailLink).not.toHaveBeenCalled();
 });
 
+it.each([
+  [{ name: true, messages: 3 }, "This thread's name and 3 of its messages are private, for chosen people only.", "will include them."],
+  [{ name: false, messages: 2 }, "2 messages in this thread are private, for chosen people only.", "will include them."],
+  [{ name: false, messages: 1 }, "1 message in this thread is private, for chosen people only.", "will include it."],
+  [{ name: true, messages: 0 }, "This thread's name is private, for chosen people only.", "will include it."],
+  ["unread" as const, "Yoke couldn't check whether anything in this thread is private.", "will include it if so."],
+])("says what of a thread is private (%j), before its link is made and before a change makes another", async (held, what, goes) => {
+  const dialog = open({ ...item, thread: true, private: held }, service());
+  expect(dialog.textContent).toContain(`${what} The link ${goes}`);
+  button(dialog, "Create link").click();
+  await vi.waitFor(() => expect(dialog.textContent).toContain(`${what} Any new link made here, as when you open it to anyone or change Hide sensitive data, ${goes}`));
+});
+
 it("opened to create, makes the link at once and hands its address on to be copied", async () => {
   const actions = service();
   const made = vi.fn();

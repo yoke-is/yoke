@@ -2013,6 +2013,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "env_undo_restore",
     "item_share_get",
     "item_share_members_apart",
+    "item_share_private",
     "item_share_revoke",
     "item_shares_followed",
     "item_shares_made_before",

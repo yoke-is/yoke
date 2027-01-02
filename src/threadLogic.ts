@@ -200,6 +200,9 @@ export function privateIds(events: readonly ChatEvent[]): ReadonlySet<string> {
   return ids;
 }
 
+/** A line of a thread as `private_lines` in channels.rs names it. */
+export const lineKey = (e: { id: string; at: number }): string => `${e.id}@${e.at}`;
+
 const joined = new WeakMap<readonly ChatEvent[], (id: string) => string>();
 /** For any message of `events`, deleted ones too, one id that all those joined to it share: by what
  *  each answers, and as deliveries of one message. As wide as the host's Mac reads a thread (`link`
@@ -241,19 +244,20 @@ function short(text: string): string {
  *  src-tauri/src/room/answer_names.rs). */
 const CHECKED = "<!-- yoke:thread-name-checked -->";
 
-/** The name the thread under `root` got from its answers: the newest one's that gave it any. An
- *  answer sums up the whole thread, and its name goes where the thread does, so none counts that
- *  only the host may see, or that came after something in the thread only they may see, even one
- *  deleted since; nor does a deleted one. An invited person's window (`invited`) can't tell what it
- *  was never sent, so there only a name the host's Mac checked replaces the first. */
-export function nameFromAnswers(events: readonly ChatEvent[], threads: Threads, root: string, invited: boolean): string {
-  let newest = "";
+/** The name the thread under `root` got from its answers, the newest one's that gave it any, and how
+ *  `private_lines` in channels.rs lists that name when not everyone may read it (`key`). An answer
+ *  sums up the whole thread, and its name goes where the thread does, so none counts that only the
+ *  host may see, or that came after something in the thread only they may see, even one deleted
+ *  since; nor does a deleted one. An invited person's window (`invited`) can't tell what it was
+ *  never sent, so there only a name the host's Mac checked replaces the first. */
+export function nameFromAnswers(events: readonly ChatEvent[], threads: Threads, root: string, invited: boolean): { name: string; key: string } | null {
+  let newest: { name: string; key: string } | null = null;
   for (const e of events) {
     if (privateIds(events).has(e.id) && joinedIn(events)(e.id) === joinedIn(events)(root)) break;
     if (e.type !== "reply" || !e.is_final || !e.text.includes("<!-- yoke:thread-name ") || threads.top(e.id) !== root || goneFrom(events)(e)) continue;
     if (newest && invited && !e.text.includes(CHECKED)) continue;
     const name = short(quoteText(NAMED.exec(e.text.replace(CODE, "code"))?.[1] ?? ""));
-    if (name) newest = name;
+    if (name) newest = { name, key: `${lineKey(e)} name` };
   }
   return newest;
 }

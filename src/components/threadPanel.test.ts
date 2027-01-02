@@ -582,7 +582,7 @@ describe("the thread panel", () => {
       expect(link(), "kept across redraws").toBe(button);
       button.click();
       const { text, ...target } = open.mock.calls[0][0] as { text: string };
-      expect(target).toEqual({ project: "p", kind: "message", id: "thread-a", title: expect.stringMatching(/^Thread started by Owner, .*\d:\d\d/), author: "Owner" });
+      expect(target).toEqual({ lines: ["a@1", "a@2", "b@3", "b@4"], named: undefined, project: "p", kind: "message", id: "thread-a", title: expect.stringMatching(/^Thread started by Owner, .*\d:\d\d/), author: "Owner" });
       const when = "[^*\\n]*\\d:\\d\\d[^\\n]*";
       const said = [`Which logo\\?`, `\\*\\*AD\\*\\* · ${when}\n\nThis one\\.\n\n\\[Image: Logo\\]`, `\\*\\*Owner\\*\\* · ${when}\n\nNice`, `\\*\\*AD\\*\\* · ${when}\n\nThanks\\.`];
       expect(text).toMatch(new RegExp(`^${said.join("\n\n---\n\n")}$`));
@@ -698,6 +698,11 @@ describe("the thread panel", () => {
       press("Enter");
       await flush();
       expect(mac.threads).toEqual({ a: "New logo" });
+      const open = vi.fn();
+      (await import("./secretLinkButton")).registerSecretItemPublisher({ canShare: () => true, open });
+      draw();
+      document.querySelector<HTMLButtonElement>(".thread-panel .side-panel-head [aria-label='Secret link']")!.click();
+      expect(open.mock.calls[0][0].named, "the host's name, not the answer's").toBe("a");
       expect([heading(), input()]).toEqual(["New logo", null]);
       chat.threads.set("p", [...events, named, { ...named, file: "b3.md", text: "<!-- yoke:thread-name Something else -->" }] as never);
       draw();
@@ -758,6 +763,7 @@ describe("the thread panel", () => {
       document.querySelector<HTMLButtonElement>(".thread-panel .side-panel-head [aria-label='Secret link']")!.click();
       expect(open.mock.calls[0][0].title).toMatch(/^Logo choice · Thread started by Owner, /);
       expect(open.mock.calls[0][0].text).not.toContain("Logo choice");
+      expect(open.mock.calls[0][0].named).toBe("b@6 name");
       expect(pencil().hidden).toBe(false);
       chat.threads.set("p", [sent("a", 1, '<!-- yoke:imessage {"sent":"2026-12-22T10:00:00Z"} -->\nPrivate'), ...events.slice(1)] as never);
       draw();

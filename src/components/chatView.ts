@@ -76,6 +76,7 @@ import { listedOwnerAgents } from "./ownerAgents";
 import { fromOwnerAgent, isOwnerAgentMention, ownerAgentMentions } from "../ownerAgentsLogic";
 import { agentAskCards } from "./agentAsks";
 import { kindIcon } from "./kindIcon";
+import { lineKey } from "../threadLogic";
 import { foldLabel, foldPosts, foldReplies, postFolds } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { answersInThread, firstWords, groupTurns, mentionsFirst, nameFromAnswers, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
@@ -1271,7 +1272,7 @@ export function answererOf(p: Project, t: Turn): string {
  *  since a name goes to everyone in the channel. */
 export function threadTitle(p: Project, root: string, { groups, threads } = channelThreads(p)): { name: string; named: boolean; may: boolean } {
   const first = groups.find(([t]) => t.id === root)?.[0];
-  const name = threadNamed(p.id, root) || nameFromAnswers(chat.threads.get(p.id) ?? [], threads, root, isGuestIn(p.id));
+  const name = threadNamed(p.id, root) || nameFromAnswers(chat.threads.get(p.id) ?? [], threads, root, isGuestIn(p.id))?.name;
   const words = first?.posted ? first.replies[0]?.text ?? "" : sentWithFiles(first?.text ?? "");
   return { name: name || firstWords(words), named: !!name, may: !isGuestIn(p.id) && mayShare(p, root) };
 }
@@ -1294,20 +1295,20 @@ export function threadLinkNow(p: Project, root: string): ReturnType<typeof threa
 
 function threadWords(p: Project, root: string, drawn: ReturnType<typeof channelThreads>) {
   const { groups, threads } = drawn;
-  const rows: { who: string; at: number; text: string }[] = [];
+  const rows: { who: string; at: number; text: string; line: string }[] = [];
   for (const group of [...groups.filter(([t]) => t.id === root), ...(threads.under.get(root) ?? [])]) {
     const [first] = group;
     if (!group.every((t) => mayShare(p, t.id)) || first.interrupted) continue;
-    if (!first.posted) rows.push({ who: authorName(first.author), at: first.at, text: stripMarkers(sentWithFiles(first.text)) });
+    if (!first.posted) rows.push({ who: authorName(first.author), at: first.at, text: stripMarkers(sentWithFiles(first.text)), line: lineKey(first) });
     for (const t of group) for (const r of t.steered ? [] : t.replies) {
-      if (!r.note) rows.push({ who: r.from || answererOf(p, t), at: r.at, text: withoutTicket(stripMarkers(r.text)) });
+      if (!r.note) rows.push({ who: r.from || answererOf(p, t), at: r.at, text: withoutTicket(stripMarkers(r.text)), line: lineKey({ id: t.id, at: r.at }) });
     }
   }
   const title = threadTitle(p, root, drawn);
   // The first stays first, whatever the clocks of those who answered it say.
   const [top, ...rest] = rows;
   if (!top) return null;
-  return { kind: "message" as const, id: threadLinkId(root), title: `${title.named ? `${title.name} · ` : ""}Thread started by ${top.who}, ${threadTime(top.at)}`, author: top.who, text: threadText([top, ...rest.sort((a, b) => a.at - b.at)]) };
+  return { kind: "message" as const, id: threadLinkId(root), title: `${title.named ? `${title.name} · ` : ""}Thread started by ${top.who}, ${threadTime(top.at)}`, author: top.who, text: threadText([top, ...rest.sort((a, b) => a.at - b.at)]), lines: rows.map((r) => r.line), named: threadNamed(p.id, root) ? root : nameFromAnswers(chat.threads.get(p.id) ?? [], threads, root, isGuestIn(p.id))?.key };
 }
 
 /** Off rebuilds every turn on each draw, as before turns were kept: for benchmarks (dev/benchThread.mjs).

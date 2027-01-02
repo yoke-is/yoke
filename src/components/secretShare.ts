@@ -40,6 +40,8 @@ export type SecretShareItem = {
   link?: SecretShareLink;
   /** A whole reply thread, which goes on after its link is made. */
   thread?: boolean;
+  /** What of the thread is for chosen people only: whether its name is, and how many messages; or it couldn't be read. */
+  private?: { name: boolean; messages: number } | "unread";
   /** Why the thread's link takes in nothing more, if it doesn't: now, and `watch` as that changes. */
   stopped?: { now(): keyof typeof THREAD_STOPPED | undefined; watch(told: () => void): () => void };
   /** The project's links live in a room only its owner is in (its own room is on another relay,
@@ -71,10 +73,10 @@ export class KnownLink extends Error {
   }
 }
 
-const THREAD_FOLLOWED = "Shows the thread as it goes on: later messages are added while Yoke is open on this Mac. Once any of the thread is in a channel that is private, or may have been, nothing more is added.";
+const THREAD_FOLLOWED = "Shows the thread as it goes on: later messages are added while Yoke is open on this Mac. Once any of the thread is in a channel that is private, or may have been, or it is named in one, nothing more is added.";
 /** Of a link that takes in nothing more. */
 const THREAD_STOPPED = {
-  private: "No longer takes in later messages: some of the thread is in a channel that is private, or may have been.",
+  private: "No longer takes in later messages: some of the thread is in a channel that is private, or may have been, or it was named in one.",
   too_large: "No longer takes in later messages: the thread is too long for one page.",
 };
 /** Of a link made before links took in later messages, whose host was told so. */
@@ -111,6 +113,17 @@ export type SecretShareOpening = { from?: HTMLElement; create?: boolean; again?:
 export const MADE_BEFORE_HIDE = "Made before Hide sensitive data. This link still shows the original text: revoke it to stop that.";
 export const IDS_SHOWN = "Made before Hide sensitive data hid task, epic and PR numbers, so this link still shows them. Make it again to hide them: the old link stops opening.";
 
+/** What a thread's link would hold that was private, and when it goes; `made`: it has a link already. */
+function privateWords(held: NonNullable<SecretShareItem["private"]>, made: boolean): string {
+  const goes = (what: string) => made
+    ? `Any new link made here, as when you open it to anyone or change Hide sensitive data, ${what}.` : `The link ${what}.`;
+  if (held === "unread") return `Yoke couldn't check whether anything in this thread is private. ${goes("will include it if so")}`;
+  const { name, messages: n } = held;
+  const what = name ? `This thread's name${n ? ` and ${n} of its messages` : ""}` : `${n} message${n === 1 ? "" : "s"} in this thread`;
+  const many = n + Number(name) > 1;
+  return `${what} ${many ? "are" : "is"} private, for chosen people only. ${goes(`will include ${many ? "them" : "it"}`)}`;
+}
+
 /** An action that ended well and has already said so in the status line. */
 class Settled extends Error {}
 
@@ -141,6 +154,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   let making: string | null = null;
   const lifetime = new AbortController();
   const description = h("p", { class: "secret-share-muted" });
+  const held = item.private ? h("p", { class: "made-before-hide" }) : null;
   const unsureOption = h("option", { value: "", disabled: "", hidden: "" }, "Choose who can watch");
   const anyoneOption = h("option", { value: "anyone" }, item.stream ? "Anyone with this link can watch" : "Anyone with this link can view");
   const select = h("select", { "aria-label": "Visibility" },
@@ -283,6 +297,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       h("section", { class: "secret-share-access" },
         h("div", { class: "secret-share-access-row" },
           h("span", { class: "secret-share-label" }, icon(Shield), "Visibility"), select),
+        held,
         description),
       h("section", { class: "secret-share-section" },
         h("h3", { class: "secret-share-label" }, icon(Link), item.stream ? "Live stream link" : "Share secret link"),
@@ -372,6 +387,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     if (!ids) idsShown.remove();
     else if (!idsShown.isConnected) hiding.element.after(idsShown);
     makeAgain.disabled = busy;
+    if (held) held.textContent = privateWords(item.private!, !!link);
     hiding.input.checked = hide;
     hiding.input.disabled = busy || !!link?.pending || !!link?.sending || hideLocked() || (!!item.stream && !!link);
     const pending = link?.pending;

@@ -450,6 +450,7 @@ const HOST_ONLY: &[&str] = &[
     "item_share_create",
     "item_share_get",
     "item_share_members_apart",
+    "item_share_private",
     "item_share_revoke",
     "item_share_update",
     "item_share_visibility",
@@ -8888,6 +8889,16 @@ async fn item_share_members_apart(r: RoomsState<'_>, id: String) -> R<bool> {
     on_rooms(r, move |r| r.item_links_apart(&id)).await
 }
 
+/// What the Share dialog warns of in the thread under `root`: `channels::private_lines`.
+#[tauri::command]
+async fn item_share_private(b: State<'_, Bridge>, id: String, root: String) -> R<Vec<String>> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        Ok(channels::private_lines(b.store().dir(), &id, &root)?)
+    })
+    .await
+}
+
 /// The project server of project `id`, when this Mac hosts it and it has moved there; none
 /// otherwise, since only a project on the server can be open to a domain.
 fn domain_server(
@@ -12844,6 +12855,7 @@ pub fn run() {
             room_move,
             item_share_get,
             item_share_members_apart,
+            item_share_private,
             item_share_create,
             stream_create,
             stream_dismiss_ended,

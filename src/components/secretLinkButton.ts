@@ -24,6 +24,9 @@ export type SecretLinkTarget = {
   text: string;
   /** Who sent a message, for its link's card when the host turns its preview on. */
   author?: string;
+  /** A thread's: the messages the link will hold, and its name, each as `private_lines` in channels.rs
+   *  lists it (the name by its first message's id when the host gave it). */
+  lines?: string[]; named?: string;
 };
 
 export type SecretItemPublisher = {

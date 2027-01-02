@@ -6921,6 +6921,57 @@ exit 5
     }
 
     #[test]
+    fn a_moved_thread_lists_as_private_only_what_was_said_or_named_while_it_was() {
+        let m = Moving::new();
+        let (dir, p) = (m.3.app_dir(), &m.1.id);
+        let product = m.id("Product");
+        let turn = |people| crate::channels::set_people(dir, p, &product, people, "Ana").unwrap();
+        let name =
+            |to: &str| crate::channels::name_thread(dir, p, "ROOT", to, "Ana", false).unwrap();
+        let answer = |id: &str, file: &str| {
+            let text = "Done.\n\n<!-- yoke:thread-name Plan -->".into();
+            let reply = Reply {
+                text,
+                ..reply(file, true)
+            };
+            let events = m.3.load(p).unwrap();
+            m.3.append(p, &new_replies(&events, id, vec![reply], now_ms()))
+                .unwrap();
+        };
+        // Each without its time.
+        let listed = || {
+            let lines = crate::channels::private_lines(dir, p, "ROOT").unwrap();
+            let short = |l: String| match l.split_once('@') {
+                Some((id, at)) if at.ends_with(" name") => format!("{id} name"),
+                Some((id, _)) => id.into(),
+                None => "the host's name".into(),
+            };
+            lines.into_iter().map(short).collect::<Vec<_>>()
+        };
+        m.say("ROOT", "General", "");
+        answer("ROOT", "a.md");
+        name("Launch");
+        for (to, from) in [
+            ("Product", "General"),
+            ("General", "Product"),
+            ("Product", "General"),
+        ] {
+            assert_eq!(m.go("ROOT", to, &[]), from);
+            assert!(listed().is_empty(), "open in {to}");
+        }
+        turn(Some(vec!["m1".into()]));
+        assert_eq!(listed(), ["ROOT", "ROOT", "ROOT name", "the host's name"]);
+        m.say("SAID", "Product", "ROOT");
+        turn(None);
+        assert_eq!(listed(), ["SAID"], "the rest was everyone's before");
+        answer("ROOT", "b.md");
+        let sums_up = ["SAID", "ROOT name"];
+        assert_eq!(listed(), sums_up, "a newer name sums up what was private");
+        assert!(m.go("ROOT", "General", &[]).contains("can't move"));
+        assert_eq!(listed(), sums_up);
+    }
+
+    #[test]
     fn a_thread_waits_for_the_agents_working_on_it_and_stays_in_a_project_on_its_server() {
         let m = Moving::new();
         let only = Some(vec!["ada".to_string()]);

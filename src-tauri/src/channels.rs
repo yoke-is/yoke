@@ -165,6 +165,12 @@ pub struct Channel {
 /// (`private_list`): it has the readers of a message written then.
 type Names = BTreeMap<String, Vec<(String, Option<(usize, usize)>)>>;
 
+/// Whether the thread under message `root` ever had a name given while its channel was private. Not
+/// only its newest: what a window sends can be from just before a new one.
+pub(crate) fn named_in_private(names: &Names, root: &str) -> bool {
+    (names.get(root)).is_some_and(|all| all.iter().any(|(n, nth)| !n.is_empty() && nth.is_some()))
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 struct Saved {
     #[serde(default)]
@@ -2091,8 +2097,7 @@ pub(crate) fn move_messages(
         (c.id == from || c.id == to) && c.id != GENERAL && private()
     };
     // Whose a name is goes by a time its channel was private, which means nothing in another one.
-    let kept = |(name, given): &(String, Option<_>)| !name.is_empty() && given.is_some();
-    let named = (saved.names.iter()).any(|(m, names)| thread.contains(m) && names.iter().any(kept));
+    let named = (thread.iter()).any(|m| named_in_private(&saved.names, m));
     if named || before.channels.iter().any(unsure) || private(&before) || private(&after) {
         return refused(format!(
             "Yoke can't move this to {}. It can't move messages into or out of a channel that is private or may once have been, messages written while either channel was private, or a thread that was named while its channel was private.",
@@ -2155,6 +2160,43 @@ pub(crate) fn follow(dir: &Path, project: &str, answers: &[(&str, String)]) -> R
         return Ok(());
     }
     save(dir, project, &saved)
+}
+
+/// Which of `project`'s lines are for chosen people only (`private_at`), each as its message's id and
+/// time (`id@at`, never its words), with `root` itself when the name the host gave that thread is, and
+/// `id@at name` for each answer that gives its thread a name not everyone may read.
+pub fn private_lines(dir: &Path, project: &str, root: &str) -> Result<Vec<String>> {
+    let events = crate::chat::Threads::new(dir).load(project)?;
+    // Read after the thread: a message is in its channel before it is in the thread.
+    let view = view(dir, project)?;
+    // Without the room's keys, a lost record can't tell what was private.
+    crate::room::keyed(dir, project)?;
+    let written = written_unsaved(dir, project)?.through(&view, &events);
+    let name = written.1.get(root).and_then(|names| names.last());
+    let at = view
+        .channels
+        .iter()
+        .find(|c| view.placed.get(root) == Some(&c.id));
+    let now = at.is_some_and(|c| c.people.is_some());
+    let named = name.is_some_and(|(name, nth)| !name.is_empty() && (now || nth.is_some()));
+    let mut answers = crate::room::answer_names::AnswerNames::new(&events, &view, &written, 0);
+    let given: Vec<String> = (events.iter().enumerate())
+        .filter(|(at, _)| answers.kept(*at))
+        .filter_map(|(_, e)| Some(format!("{}@{} name", message_of(e)?, e.at())))
+        .collect();
+    Ok((events.iter().enumerate())
+        .filter(|(at, e)| private_at(&view, &written, *at, e).is_some())
+        .filter_map(|(_, e)| {
+            // A post by its own id, as the window draws it, though it may be about a message.
+            let id = match e {
+                crate::chat::Event::Posted { id, .. } => id,
+                _ => message_of(e)?,
+            };
+            Some(format!("{id}@{}", e.at()))
+        })
+        .chain(given)
+        .chain(named.then(|| root.to_string()))
+        .collect())
 }
 
 /// Whether `channel` is one `project` has, General included.
@@ -3546,6 +3588,191 @@ mod tests {
             let reads = |m| !threads_shared(&v, &w, &v.channels, m).is_empty();
             assert_eq!(["m1", "m2"].map(reads), readers, "{turned:?} {older}");
         }
+    }
+
+    #[test]
+    fn what_was_private_when_written_or_named_is_listed_after_its_channel_opens() {
+        let d = tempfile::tempdir().unwrap();
+        let (c, _) = add(d.path(), "P", "Plans", None, None, "Ana").unwrap();
+        let turn = |people| set_people(d.path(), "P", &c.id, people, "Ana").unwrap();
+        let say = |id: &str, at: u64| {
+            place(d.path(), "P", id, &c.id).unwrap();
+            let e = format!(r#"{{"type":"posted","id":"{id}","at":{at},"file":"f","text":""}}"#);
+            let said = [serde_json::from_str(&e).unwrap()];
+            (crate::chat::Threads::new(d.path()).add_from_server("P", &said)).unwrap();
+        };
+        let name = |to: &str| name_thread(d.path(), "P", "M1", to, "Ana", false).unwrap();
+        let lines = || private_lines(d.path(), "P", "M1").unwrap();
+        say("M1", 1);
+        name("Launch");
+        assert!(lines().is_empty());
+        turn(Some(vec!["m1".into()]));
+        say("M2", 2);
+        assert_eq!(lines(), ["M1@1", "M2@2", "M1"], "all of it, while private");
+        name("Launch slips");
+        turn(None);
+        say("M3", 3);
+        say("M2", 4);
+        assert_eq!(lines(), ["M2@2", "M2@4", "M1"]);
+        name("Launch day");
+        assert_eq!(lines(), ["M2@2", "M2@4"]);
+        turn(Some(vec![]));
+        let mut saved = load(d.path(), "P").unwrap();
+        saved.channels[0].people = None;
+        write_json(&file(d.path(), "P").unwrap(), &saved).unwrap();
+        lines();
+        assert_eq!(load(d.path(), "P").unwrap(), saved, "saves nothing");
+        let thread = d.path().join("threads/P.jsonl");
+        std::fs::remove_file(&thread).unwrap();
+        std::fs::create_dir(&thread).unwrap();
+        assert!(private_lines(d.path(), "P", "M1").is_err(), "unread");
+    }
+
+    #[test]
+    fn a_name_an_answer_gives_is_private_when_it_or_what_came_before_it_in_its_thread_was() {
+        let d = tempfile::tempdir().unwrap();
+        let (c, _) = add(d.path(), "P", "Plans", None, None, "Ana").unwrap();
+        let turn = |people| set_people(d.path(), "P", &c.id, people, "Ana").unwrap();
+        let line = |e: serde_json::Value| {
+            let e = [serde_json::from_value(e).unwrap()];
+            (crate::chat::Threads::new(d.path()).add_from_server("P", &e)).unwrap();
+        };
+        let ask = |id: &str, at: u64, to: Option<&str>| {
+            place(d.path(), "P", id, &c.id).unwrap();
+            let quote = |to| {
+                format!("[Quoted Yoke message]\n{{\"source\":\"reply\",\"id\":\"{to}\",\"created_at\":1,\"text\":\"\"}}")
+            };
+            line(
+                serde_json::json!({"type": "sent", "id": id, "at": at, "text": "?", "to": "P", "label": "C", "context": to.map(quote)}),
+            );
+        };
+        let answer = |id: &str, at: u64| {
+            let text = "Done.\n\n<!-- yoke:thread-name Plan -->";
+            line(
+                serde_json::json!({"type": "reply", "id": id, "at": at, "file": format!("{id}-{at}.md"), "seq": null, "is_final": true, "text": text}),
+            );
+        };
+        let names = || {
+            let mut lines = private_lines(d.path(), "P", "A").unwrap();
+            lines.retain(|l| l.ends_with(" name"));
+            lines
+        };
+        ask("A", 1, None);
+        answer("A", 2);
+        ask("X", 3, None);
+        answer("X", 4);
+        assert!(names().is_empty(), "always open");
+        turn(Some(vec!["m1".into()]));
+        ask("B", 5, Some("A"));
+        answer("B", 6);
+        assert_eq!(
+            names(),
+            ["A@2 name", "X@4 name", "B@6 name"],
+            "while private"
+        );
+        turn(None);
+        assert_eq!(names(), ["B@6 name"], "its answer was written in private");
+        ask("D", 7, Some("A"));
+        answer("D", 8);
+        answer("X", 9);
+        let both = ["B@6 name", "D@8 name"];
+        assert_eq!(names(), both, "an open answer sums up the private one too");
+        let lines = private_lines(d.path(), "P", "A").unwrap();
+        assert!(
+            !lines.contains(&"D@8".to_string()),
+            "its words are everyone's"
+        );
+        line(serde_json::json!({"type": "cancelled", "id": "B", "at": 10, "deleted": true}));
+        assert_eq!(names(), both, "nor does deleting that one change it");
+        // As an older Yoke leaves it: its log still tells of it.
+        let path = file(d.path(), "P").unwrap();
+        let mut saved = load(d.path(), "P").unwrap();
+        (saved.private, saved.settled) = (BTreeMap::new(), None);
+        write_json(&path, &saved).unwrap();
+        let found = names();
+        assert!(
+            both.iter().all(|n| found.contains(&n.to_string())),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn what_a_lost_record_cant_tell_is_listed_as_private_or_not_at_all() {
+        let d = tempfile::tempdir().unwrap();
+        let people = Some(vec!["m1".to_string()]);
+        let (c, _) = add(d.path(), "P", "Plans", None, people, "Ana").unwrap();
+        place(d.path(), "P", "M1", &c.id).unwrap();
+        let said = r#"{"type":"posted","id":"M1","at":1,"file":"f","text":""}"#;
+        let said = [serde_json::from_str(said).unwrap()];
+        (crate::chat::Threads::new(d.path()).add_from_server("P", &said)).unwrap();
+        set_people(d.path(), "P", &c.id, None, "Ana").unwrap();
+        // As an older Yoke leaves it, and its log lost too.
+        let path = file(d.path(), "P").unwrap();
+        let mut saved = load(d.path(), "P").unwrap();
+        (saved.private, saved.settled) = (BTreeMap::new(), None);
+        write_json(&path, &saved).unwrap();
+        let log = path.with_extension("jsonl");
+        let whole = std::fs::read(&log).unwrap();
+        let lines = || private_lines(d.path(), "P", "M1");
+        assert_eq!(lines().unwrap(), ["M1@1"], "the log tells of it");
+        std::fs::remove_file(&log).unwrap();
+        let room = crate::room::path(d.path(), "P");
+        std::fs::create_dir_all(&room).unwrap();
+        assert!(lines().is_err(), "nor can the keys");
+        std::fs::write(&log, whole).unwrap();
+        assert!(lines().is_err(), "the log alone isn't enough");
+    }
+
+    #[test]
+    fn the_lines_listed_as_private_are_those_someone_never_in_the_channel_may_not_read() {
+        let d = tempfile::tempdir().unwrap();
+        let say = |id: &str, at: u64, file: &str| {
+            let e =
+                format!(r#"{{"type":"posted","id":"{id}","at":{at},"file":"{file}","text":""}}"#);
+            let said = [serde_json::from_str(&e).unwrap()];
+            (crate::chat::Threads::new(d.path()).add_from_server("P", &said)).unwrap();
+        };
+        let (c, _) = add(d.path(), "P", "Plans", None, None, "Ana").unwrap();
+        let turn = |to: Option<&str>| {
+            let people = to.map(|m| vec![m.to_string()]);
+            set_people(d.path(), "P", &c.id, people, "Ana").unwrap();
+        };
+        let post = |id: &str, at: u64| {
+            place(d.path(), "P", id, &c.id).unwrap();
+            say(id, at, "f");
+        };
+        post("M0", 1);
+        turn(Some("m1"));
+        post("M1", 2);
+        name_thread(d.path(), "P", "M0", "Launch slips", "Ana", false).unwrap();
+        turn(Some("m2"));
+        post("M2", 3);
+        turn(None);
+        post("M3", 4);
+        // Written in private and sent once it is open, and Yoke's note about a private message.
+        let held = place_held(d.path(), "P", Some(&c.id), true, Some(0)).unwrap();
+        let held = held.unwrap();
+        say(&held, 5, "f");
+        say("N", 6, "send-refused-M1.md");
+
+        let lines = private_lines(d.path(), "P", "M0").unwrap();
+        let held = format!("{held}@5");
+        assert_eq!(lines, ["M1@2", "M2@3", &held, "N@6", "M0"]);
+        let v = view(d.path(), "P").unwrap();
+        let events = crate::chat::Threads::new(d.path()).load("P").unwrap();
+        let w = written(d.path(), "P").unwrap().through(&v, &events);
+        for (member, unread) in [("m2", 1), ("m9", 4)] {
+            let kept = |(at, e): &(usize, &crate::chat::Event)| {
+                private_at(&v, &w, *at, e).is_some_and(|s| !s.readers().contains(member))
+            };
+            assert_eq!(
+                events.iter().enumerate().filter(kept).count(),
+                unread,
+                "{member}"
+            );
+        }
+        let channels = shared_with(&v, "m9", |_| true);
+        assert!(threads_shared(&v, &w, &channels, "m9").is_empty());
     }
 
     #[test]

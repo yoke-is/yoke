@@ -72,14 +72,21 @@ describe("threads", () => {
 describe("a thread's name", () => {
   const named = (id: string, at: number, text: string, over: object = {}) => ({ ...said(id, at), text, ...over });
   const mark = (name: string) => `Done.\n\n<!-- yoke:thread-name ${name} -->`;
-  const name = (...events: object[]) => nameFromAnswers(events as ChatEvent[], threads(...events), "a", false);
-  const invited = (...events: object[]) => nameFromAnswers(events as ChatEvent[], threads(...events), "a", true);
+  const name = (...events: object[]) => nameFromAnswers(events as ChatEvent[], threads(...events), "a", false)?.name ?? "";
+  const invited = (...events: object[]) => nameFromAnswers(events as ChatEvent[], threads(...events), "a", true)?.name ?? "";
 
   it("is the one its newest answer gives", () => {
     const first = [sent("a", 1), named("a", 2, "No name here."), sent("b", 3, of("a")), named("b", 4, mark("Checkout crash"))];
     expect(name(...first)).toBe("Checkout crash");
     expect(name(...first, sent("c", 5, of("b")), named("c", 6, mark("Card payments")))).toBe("Card payments");
     expect(name(...first, sent("c", 5, of("b")), named("c", 6, "Done, with no name."))).toBe("Checkout crash");
+  });
+
+  it("comes with the key of the answer it is from, which is the one the Share dialog asks about", () => {
+    const key = (...events: object[]) => nameFromAnswers(events as ChatEvent[], threads(...events), "a", false)?.key;
+    const all = [sent("a", 1), named("a", 2, mark("Checkout crash")), sent("b", 3, of("a")), named("b", 4, mark("Card payments")), named("b", 5, "Done, with no name.")];
+    expect(key(...all)).toBe("b@4 name");
+    expect(key(...all, { type: "cancelled", id: "b", at: 9, deleted: true })).toBe("a@2 name");
   });
 
   it("is replaced for an invited person only by one the host's Mac checked", () => {
@@ -121,7 +128,7 @@ describe("a thread's name", () => {
     const gone = (id: string) => ({ type: "cancelled", id, at: 9, deleted: true });
     const first = [sent("a", 1), named("a", 2, mark("Launch date")), secret];
     const later = [sent("b", 5, of("a")), named("b", 6, mark("Private plan"))];
-    const drawn = (root: string, ...events: object[]) => nameFromAnswers(events as ChatEvent[], threads(...events), root, false);
+    const drawn = (root: string, ...events: object[]) => nameFromAnswers(events as ChatEvent[], threads(...events), root, false)?.name ?? "";
     expect(drawn("a", ...first, ...later, gone("i"))).toBe("Launch date");
     // Nor through a deleted message between, which leaves the later ones a thread of their own.
     expect(drawn("c", ...first, ...later, sent("c", 7, of("b")), named("c", 8, mark("Private plan")), gone("i"), gone("b"))).toBe("");
