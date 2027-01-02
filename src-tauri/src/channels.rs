@@ -165,6 +165,12 @@ pub struct Channel {
 /// (`private_list`): it has the readers of a message written then.
 type Names = BTreeMap<String, Vec<(String, Option<(usize, usize)>)>>;
 
+/// Whether the thread under message `root` ever had a name given while its channel was private. Not
+/// only its newest: what a window sends can be from just before a new one.
+pub(crate) fn named_in_private(names: &Names, root: &str) -> bool {
+    (names.get(root)).is_some_and(|all| all.iter().any(|(n, nth)| !n.is_empty() && nth.is_some()))
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 struct Saved {
     #[serde(default)]
@@ -2091,8 +2097,7 @@ pub(crate) fn move_messages(
         (c.id == from || c.id == to) && c.id != GENERAL && private()
     };
     // Whose a name is goes by a time its channel was private, which means nothing in another one.
-    let kept = |(name, given): &(String, Option<_>)| !name.is_empty() && given.is_some();
-    let named = (saved.names.iter()).any(|(m, names)| thread.contains(m) && names.iter().any(kept));
+    let named = (thread.iter()).any(|m| named_in_private(&saved.names, m));
     if named || before.channels.iter().any(unsure) || private(&before) || private(&after) {
         return refused(format!(
             "Yoke can't move this to {}. It can't move messages into or out of a channel that is private or may once have been, messages written while either channel was private, or a thread that was named while its channel was private.",
