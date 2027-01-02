@@ -157,6 +157,13 @@ pub fn set_last_ticket(dir: &Path, project: &str, agent: &str, ticket: &str) -> 
     })
 }
 
+/// Leaves `agent` no ticket for the next message to join, so it goes as its own.
+pub fn forget_last_ticket(dir: &Path, project: &str, agent: &str) -> io::Result<()> {
+    change(dir, |s| {
+        s.last.retain(|(p, a, _)| !(p == project && a == agent));
+    })
+}
+
 /// Keeps `entry`, replacing any kept under its id.
 pub fn keep(dir: &Path, entry: Entry) -> io::Result<()> {
     change(dir, |s| {

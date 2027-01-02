@@ -20,7 +20,7 @@ fn settings() {
         "YOKE_CLERK_ISSUER",
         "YOKE_CLERK_CLIENT_ID",
         "YOKE_IOS_HTTPS_CALLBACK",
-        "YOKE_EVENTS_URL",
+        "YOKE_IOS_EVENTS_URL",
     ] {
         println!("cargo:rerun-if-env-changed={name}");
         let kept = saved
@@ -29,10 +29,10 @@ fn settings() {
         if let Some(value) = std::env::var(name).ok().or(kept.map(String::from)) {
             // Only an encrypted address may be compiled in.
             assert!(
-                name != "YOKE_EVENTS_URL"
+                name != "YOKE_IOS_EVENTS_URL"
                     || value.trim().is_empty()
                     || value.trim().starts_with("https://"),
-                "YOKE_EVENTS_URL isn't an https:// address"
+                "YOKE_IOS_EVENTS_URL isn't an https:// address"
             );
             println!("cargo:rustc-env={name}={value}");
         }

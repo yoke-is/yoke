@@ -292,7 +292,7 @@ reads no body; the error itself goes only to the Worker's log.
 |---|---|---|
 | `GET /api/health` | anyone, no token | 200 `{service: "yoke-relay", protocol: 2, commit}`; the app shows room controls only for a protocol it speaks. `commit` is the git commit the deploy scripts stamp with `--var BUILD_COMMIT`, so `curl …/api/health` says whether a PR's merge is live (null for a deploy run without the scripts; it ends in `-dirty` when the tree had uncommitted changes). 2 is this Clerk contract; 1 was the earlier host-token one, which Yoke 0.1.7 and older speak |
 | `GET /api/orgs/<org>` | any member of `org` (rate-limited per person) | 200 `{org, name}` from Clerk's membership answer (`name` null if the org has none). Clerk's token names an org only when two or more were granted, so the app asks here for the sign-in chip |
-| `POST /api/rooms` `{org, kind?}` | any member of `org` (rate-limited per IP, an IPv6 one by its /64) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind`. One account may own 50 project rooms across all its orgs (control rooms don't count); past that it is 403 `{error: "room_quota", message}`, where `message` is the copy the app shows |
+| `POST /api/rooms` `{org, kind?, guest_scope?}` | any member of `org` (rate-limited per IP, an IPv6 one by its /64) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind`. With `guest_scope: "project"`, which the answer repeats, whoever the host invites can join; without it only members of `org` can ([older rooms](#older-team-rooms)). One account may own 50 project rooms across all its orgs (control rooms don't count); past that it is 403 `{error: "room_quota", message}`, where `message` is the copy the app shows |
 | `GET /api/rooms` | signed in (rate-limited per person) | 200 `{rooms: [{room, org, kind, created}], quota: 50}`: the rooms the caller created and hasn't deleted, oldest first. A project room whose project is kept on the server also has `on_server: true` and its `name` (or `null`): its delete needs `?erase=project`. Rooms created before the quota existed aren't listed or counted |
 | `DELETE /api/rooms/<room>` | host | 204: the room is deleted for good (members, invites, devices, backlog), every socket closes with 4005, and its quota slot is free. The room's links stop working (404), and a websocket that connects later closes with 4005 at once. A room that holds a moved project is its only live copy, so it is 409 `tasks_on_server` unless the request says it means to erase it, with `?erase=project` |
 | `POST /api/rooms/<room>/invites` `{role?, reusable?, lasts?, until?}` | host | 201 `{id, secret, expires, role, reusable, created, email}`. `email` says whether this relay is set up to email the invite: it is single use and the Worker has a `RESEND_API_KEY` (a send can still be refused or fail). The app hands over an address only after a `true`. `role` is `owner`, `lead` (Team lead: here it writes as a Collaborator does), `collaborator` (the default) or `viewer`; anything else is 400 `bad_role`. Without `reusable` (or `false`) the invite is single use, for 7 days, and the member it lets in waits for Admit. With `reusable: true` it is a secret link that works for anyone who opens it, and adds each of them at once, admitted, with its role; anything but a boolean is 400 `bad_reusable`. `lasts` is how long the link works, in milliseconds from now: one of 60000 (a minute), 3600000 (an hour), 86400000 (a day), 604800000 (a week), 2592000000 (30 days) or 31536000000 (365 days); absent or `null` keeps it until the host revokes it (`expires` is `null`). Anything else, or any `lasts` on a single-use invite, is 400 `bad_lasts`. `until`, in place of `lasts`, is the exact time a secret link stops, in milliseconds since 1970, for one made again in place of another: the `expires` this relay gave that one. It is 409 `ended` once that time has passed, and 400 `bad_until` when it is more than 365 days off, comes with a valid `lasts` or on a single-use invite, or isn't a time. Once it runs out, opening it is 410 `invite_expired` |
@@ -314,10 +314,25 @@ reads no body; the error itself goes only to the Worker's log.
 
 A leave can reach the relay late, after the same person has joined again in another browser, on a Mac
 or by an emailed invite. So each join gets an id, `membership`: `/redeem` and a project's `/join` answer
-with it, also for someone already in, and a project's `GET /members` tells the caller their own. A leave
+with it, also for someone already in. A project's `GET /members` and the caller's project listing
+tell them their own id, so a waiting project can keep it after a reload without access to `/members`. A leave
 may name the one it is for, `{"membership":"<id>"}`. When they have joined again since, it changes nothing
-and answers 409 `joined_again`. A leave that names none ends whichever join there is. 400
-`bad_membership` for one that isn't text. The id lets no one in, and nobody else is told it.
+and answers 409 `joined_again`, with the caller's current `membership` (text, or `null` for a join
+from an older relay). An explicit empty string names only that older, id-less join. A leave that
+omits the field ends whichever join there is. 400 `bad_membership` for one that isn't text.
+The id lets no one in, and nobody else is told it. Older saved app records whose id was never
+captured omit the selector and keep the previous leave behavior; they cannot guard that older join
+until they have learned an id. An explicit empty string is reserved for a join the relay said has none.
+
+Apps save the join's id and capture it before waiting for sign-in to send a leave. A server project
+reads its own id from `/members`, rather than trusting a browser's saved copy. On `joined_again`
+they keep the project, explain why, and remember the returned id so another press can leave it.
+A browser still gives up waiting for an unavailable sign-in token after two seconds and forgets its
+local copy. Once the request is sent, it waits for the answer (up to a 15-second network timeout),
+so a slow refusal can keep the project. An offline network failure keeps the previous local-forget behavior.
+The refusal carries the id because someone still waiting for admission cannot read `/members`.
+Deploy this relay response before releasing the clients that use it; the original membership-aware
+relay can refresh an admitted person's id through `/members`, but cannot refresh a waiting person's.
 After a rollback to a relay from before these ids, a join made there has none, and a leave that names an
 earlier one still gets the 409. One case that relay leaves no trace of: someone already in who joins again
 through the project's domain keeps the id they had.
@@ -764,6 +779,12 @@ deleted, so a try that fails can be run again. Finishing deletes the sealed `bea
 refuses new ones (`tasks_on_server`), so there is never a second copy here. It happens once, and nothing moves a
 project back. An empty import will do for a new project.
 
+<a id="older-team-rooms"></a>
+**Older teams' rooms.** A room made without `guest_scope` lets in only members of its creator's Clerk organization. The web
+app used to make projects that way, so the room gives itself `guest_scope` when such a project's import finishes, or
+the next time it wakes, unless a Mac has hosted it: its app has connected (`host_app`, `registry`), or a task has an id this log
+didn't make. Those stay their team's. It lets no one in by itself: they still need an invite, a link or an open domain.
+
 **Writes run once.** Each write's JSON body has an `id` (16 to 64 of `A-Za-z0-9_-`) the client makes up.
 Sent again by the same person it answers as it first did and does nothing; from anyone else it is 409
 `id_used`. A refused write doesn't use up its id. Ids are remembered for `PROJECT_ID_DAYS` (default 14).
@@ -835,9 +856,10 @@ Someone with no name who isn't in the project yet then gets 409 `name_needed`, b
 their request is recorded, and the same request works once they have a name. In an older team's room, a valid link or a
 shared item's request has by then saved what Clerk's team list has for them (role, email and photo address). An app that
 doesn't send it lets them in as before. Nobody already in is refused for having no name, and Clerk not answering is 503
-`identity_unavailable`, never "no name". The team list leaves usernames out, so in an older team's room a link or a
-shared item's request looks up the username of anyone new it has no name for, whether or not the app sends `asks_name`;
-when that lookup fails, the answer is the same 503. The
+`identity_unavailable`, never "no name". The team list leaves out usernames, and whether an account is banned
+or locked, so in an older team's room a link or a shared item's request looks up the account of anyone not let in yet,
+whether or not the app sends `asks_name`. A banned, locked or deleted one gets 403 `not_member`, as in newer projects, and
+when the lookup fails the answer is the same 503. The
 hosted sign-in page also asks for a missing name when the person continues; if Clerk won't save it, sign-in goes on.
 An older team's room asks Clerk's team list about anyone who calls it, and stores the answer only for its creator and members.
 
@@ -1156,7 +1178,7 @@ Uploaded previews now run an access gate before every asset. The default is Perm
 
 The preview's `YOKE_ACCESS` service binding calls `/api/preview-access/<script>` with a preview-scoped grant. `/api/preview-grants/<script>` issues a signed five-minute grant to a verified desktop OAuth caller or browser session from `DEPLOY_LOGIN_ORIGIN`, only for someone who can open the preview: its deployer, a current admitted member (an Admin, while it is `admins`) or someone who used a link to it, and anyone while it is Public. It answers 403 `not_member` to anyone else, 402 `paused` while the preview is paused and 404 `nothing_live` when nobody can open it. Browser sessions are accepted on this grant endpoint alone. The `/preview/<script>` and `/preview-open/<script>` pages keep Clerk sign-in on the relay origin. The grant is stored only as a hash by the meter and in a Secure, HttpOnly cookie by the preview. Switching access invalidates existing grants. Responses are private/no-store and membership failures deny access.
 
-A deployer lets in someone outside the project with a link for one person, made by `POST /api/deploys/<project>/links` (below). Its secret is in the address's fragment; the sign-in page moves it to that tab's sessionStorage before any other script runs. Once they are signed in, `/preview-open/<script>` asks for a grant without it, so a link isn't used up by someone who can already open the preview. Anyone else is asked first, and their **Open** sends `{"link":"<secret>"}` in the body of a second grant request. The meter checks the link, marks it used by that account and issues the grant in one step, so it lets in one person. A link that was used, removed, expired or never made gets the same 403 `not_member`. The preview then opens for that account until the deployer removes the link or takes the preview down.
+A deployer lets in someone outside the project with a link for one person, made by `POST /api/deploys/<project>/links` (below). Its secret is in the address's fragment; the sign-in page moves it to that tab's sessionStorage before any other script runs. Once they are signed in, `/preview-open/<script>` asks for a grant without it, so a link isn't used up by someone who can already open the preview. Anyone else is asked first, and their **Open** sends `{"link":"<secret>"}` in the body of a second grant request. The meter checks the link, marks it used by that account and issues the grant in one step, so it lets in one person. A link for several people gives that account one of its 25 places instead, for as long as it is open. A link that was used, full, closed, removed, expired or never made gets the same 403 `not_member`, and so does one for several people from someone taken off such a link to this preview before. The preview then opens for that account until the deployer removes the link, takes them off it, or takes the preview down.
 
 Grant issuance shares the configured rooms limiter's per-user 10-per-minute bucket. A preview retains at most five grants per viewer and 100 overall; opening more replaces the oldest grant, so older tabs may need to sign in again. The deployer's Mac asks for its screenshot's grant with `POST /api/deploys/<project>/grant?brief=1`: that session lasts five minutes rather than eight hours and is counted apart, so it never replaces a browser's. These bounds limit storage without letting one viewer fill the global cap. Every request rechecks membership rather than caching a positive result, so removing a guest takes effect on the next file request.
 
@@ -1214,12 +1236,26 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   `redeploy_required` for a preview from before access existed; 409 `too_many_links` at 50 for one
   preview, used and unused together; 403 `blocked`; 429 past the `preview-link:<user>` limit on
   `ROOMS_RL`. It needs the allowlist and the switch, as a deploy does.
+- `POST /api/deploys/<project>/links` with `{ "shared": true }` makes one link for several people: up to 25 can
+  come in by it within 7 days. It counts as one of the 50. The answer adds `shared: true`; a relay
+  from before these links makes one for one person and answers without it.
 - `GET /api/deploys/<project>/links` answers `{ links: [{ id, made, expires, used }] }` for the caller's
   own preview: `used` is when a link was used, or null, never by whom, and `expires` is null once it was.
   Expired links that nobody used are left out, and don't count toward the 50; what is stored for one
   goes with the next change to the preview's links, or its takedown.
+  One for several people adds `limit`, `taken` (the places given out, also to people since taken off) and
+  `people: [{ id, at, name }]`, who is in by it: `id` is the link's own for that person, never their account id, and
+  `name` the one on their Yoke account, asked of Clerk for each list, or null when Clerk doesn't know them or can't be
+  asked. No email address is ever in it. There `used` is when the first came in, and `expires` until when it lets
+  people in; the people stay past that. It leaves the list once it lets nobody in and nobody is in by it.
+- `POST /api/deploys/<project>/links/<id>/close` lets nobody new in by a link for several people and leaves in those
+  who are: 200 `{ ok: true }`, or 404 `no_link`, also for a link for one person.
+- `DELETE /api/deploys/<project>/links/<id>/people/<person>` takes one person off a link for several, with their
+  grants and sessions: 200 `{ ok: true }`, or 404 `no_person`. No link for several people to this preview lets that
+  account in again until the preview is taken down; one for one person does. This and `close` need only the
+  caller's sign-in, as removing a link does.
 - `DELETE /api/deploys/<project>/links/<id>` removes a link, used or not, with the grants and sessions
-  of the account that used it: 200 `{ ok: true }`, or 404 `no_link`. Someone who is also a project
+  of whoever is in by it: 200 `{ ok: true }`, or 404 `no_link`. Someone who is also a project
   member can still sign in and open the preview. It needs only the caller's sign-in, so access can
   be taken back while deploys are off.
 - `/api/preview-data/<script>` and `/api/preview-data/<script>/<key>` hold what a Private hosted app keeps
@@ -1229,7 +1265,8 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   makes a change conditional, and `x-yoke-version` answers the value's version. The person's `CreditAccount` lists the
   previews that keep data for them, so deleting their account finds it.
 - For each link the preview's `DeployMeter` keeps its id, the secret's SHA-256, when it was made and
-  expires, and, once used, when and by which account id. Links outlast a redeploy of a live preview, a
+  expires, and, once used, when and by which account id (for several people: each of theirs, how many places are
+  taken, and apart from the links, which accounts were taken off one). Links outlast a redeploy of a live preview, a
   rollback, a pause and a switch to Public and back. A takedown of any kind deletes them, and so does
   a deploy of a preview that was down. Someone who deletes their own Yoke account stays on the links
   they used, as an id that no longer leads anywhere: finding them would take a record per person of
@@ -1404,7 +1441,9 @@ everyone in it, so the app warns first. `GET /api/account/projects` answers `{pr
 people}]}`: each project that would go and how many other people are let in. The deletion's body names
 the ones the person was shown, `{"erases": ["<project>", …]}`. If any is missing the answer is 409
 `projects_not_confirmed` and nothing is deleted, so an older app, or a project begun since, can't skip the
-warning. When a room can't answer, both routes give 503 `projects_unavailable` and nothing is deleted. A
+warning. While a deletion runs, and for up to an hour after one that failed part way, no project can be
+handed to the account (`beginDelete` and `claimOwned` in `src/mail.ts`; nothing hands one over yet).
+When a room can't answer, both routes give 503 `projects_unavailable` and nothing is deleted. A
 room made before rooms were listed in its creator's directory is listed there at the first write to its log.
 The domains such a project was [open to](#sharing-by-domain) stay stored with its room but let no one in, and every project route,
 theirs included, answers 404 `project_erased`.

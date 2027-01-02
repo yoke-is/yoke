@@ -11,7 +11,7 @@ import type { Project } from "../logic";
 import type { Turn } from "../thread";
 import { icon } from "./icons";
 import { link } from "./markdownView";
-import { EMAIL_KEY, errorText } from "./reportProblem";
+import { droppedText, EMAIL_KEY, errorText, type Sent } from "./reportProblem";
 
 type Preview = { diagnostics: string };
 type Card = { email: HTMLInputElement; include: boolean; preview: Preview | null | "failed"; sending: boolean; error: string };
@@ -59,7 +59,8 @@ function card(id: string): Card {
 }
 
 /** What Help says in the chat once a ticket is filed. Everyone in the project reads it, and the link
- *  lets whoever has it answer as the person who filed, so it is never part of this. */
+ *  lets whoever has it answer as the person who filed, so it is never part of this. That the diagnostics
+ *  weren't kept may follow it. */
 const FILED = "Filed. The Yoke team replies by email and on the ticket's page.";
 
 /** The links of the tickets filed on this Mac, by the message to Help each is under: `links` as saved,
@@ -83,7 +84,7 @@ async function readTickets() {
   tickets.version++;
 }
 
-const saidFiled = (t: Turn) => t.replies.some((r) => r.from === HELP && r.text === FILED);
+const saidFiled = (t: Turn) => t.replies.some((r) => r.from === HELP && r.text.startsWith(FILED));
 /** The links under `t` that no read has had. One whose own read failed may be in a later one. */
 const unsavedOf = (t: Turn) => (tickets.unsaved[t.id] ?? []).filter((url) => !tickets.links[t.id]?.includes(url));
 const linksOf = (t: Turn) => [...(tickets.links[t.id] ?? []), ...unsavedOf(t)];
@@ -119,11 +120,11 @@ async function file(p: Project, t: Turn, ticket: Ticket, c: Card) {
   render();
   const diagnostics = c.include && c.preview && c.preview !== "failed" ? c.preview.diagnostics : null;
   try {
-    const url = await call<string>("report_send", { report: { email: c.email.value.trim(), subject: ticket.subject, message: ticket.summary, diagnostics }, help: t.id });
+    const sent = await call<Sent>("report_send", { report: { email: c.email.value.trim(), subject: ticket.subject, message: ticket.summary, diagnostics }, help: t.id });
     localStorage.setItem(EMAIL_KEY, c.email.value.trim());
     await readTickets();
-    if (!tickets.links[t.id]?.includes(url)) (tickets.unsaved[t.id] ??= []).push(url);
-    await record(p, helpLine(t.id, FILED));
+    if (!tickets.links[t.id]?.includes(sent.url)) (tickets.unsaved[t.id] ??= []).push(sent.url);
+    await record(p, helpLine(t.id, FILED + droppedText(sent)));
   } catch (e) {
     c.error = errorText(e);
   }

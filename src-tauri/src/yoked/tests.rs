@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 mod caller;
 mod front;
+mod raise;
 mod wake;
 mod work;
 
@@ -5032,6 +5033,8 @@ fn a_stop_while_the_runtime_is_checked_wins_even_once_resumed() {
         let mut c = Client::connected(&n);
         let params = json!({"name": "a1", "project": "p1", "folder": &work, "prompt": "work", "autonomy": "teammate"});
         c.send(&Message::request("a1", "agent.start", params));
+        let checking = home.path().join("checking");
+        wait_for("the runtime's check", &|| checking.exists());
         let (method, params) = stop;
         let r = c.ask("s1", method, params.clone());
         assert_eq!(body(&r)["ok"], true, "{method}: {r:?}");
@@ -5762,6 +5765,82 @@ fn an_agent_a_stop_left_suspended_says_so_until_a_stop_ends_all_of_it() {
     assert_eq!(body(&r)["result"], "Stopped 1 agents.", "{r:?}");
     assert!(!super::tree::running(left), "global Stop skipped it");
     assert_eq!(said(&row()), (json!("stopped"), Value::Null));
+}
+
+/// A node restarted after a Stop left agent `id`, saved with `edit`, suspended: with its pid.
+fn half_stopped(id: &str, edit: Value) -> (Node, i32, EndSession, tempfile::TempDir) {
+    let home = tempfile::tempdir().unwrap();
+    let (pid, _) = survivor_as(home.path(), id);
+    // SAFETY: kill only sends a signal, to a process the test started.
+    unsafe { libc::kill(pid, libc::SIGSTOP) };
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    saved[id]["unstopped"] = json!(true);
+    (saved[id].as_object_mut().unwrap()).extend(edit.as_object().unwrap().clone());
+    fs::write(&file, saved.to_string()).unwrap();
+    let n = node(home.path(), Arc::default(), Timing::default());
+    let s = n.shared.clone();
+    // one-shot: a test's loop, which ends with the test process.
+    std::thread::spawn(move || super::work::work_loop(&s, &NEVER));
+    (n, pid, EndSession(pid), home)
+}
+
+#[test]
+fn a_stop_that_failed_partway_is_gone_on_with_after_a_restart_up_to_a_limit() {
+    let (n, pid, _end, _home) = half_stopped("t-retry", json!({}));
+    let next = |at| (n.shared.lock().retries.values_mut()).for_each(|r| r.1 = at);
+    let tries = || (n.shared.lock().retries.values()).any(|r| r.0 >= super::RETRIES);
+    n.shared.lock().agents.set_listing(unlisted);
+    wait_for("its last try", &tries);
+    let row = body(&Client::connected(&n).ask("l", "agent.list", json!({})));
+    assert_eq!(row["agents"][0]["unstopped"], true, "{row}");
+    n.shared.lock().agents.set_listing(super::tree::listed);
+    next(Instant::now());
+    std::thread::sleep(n.shared.grace * 2);
+    assert!(super::tree::running(pid), "it went on past its limit");
+    // A person's Stop that fails too is gone on with again.
+    super::tree::with_listing(unlisted, || {
+        let (state, _) = super::stop_agent(&n.shared, "t-retry");
+        assert_eq!(state, super::State::Failed);
+    });
+    wait_for("its end", &|| !super::tree::running(pid));
+}
+
+#[test]
+fn a_stop_gone_on_with_ends_nothing_it_cant_tell_is_that_agents() {
+    // No start or tag saved, or a pid that another program has now.
+    for edit in [
+        json!({"started": null}),
+        json!({"tag": null}),
+        json!({"started": 1}),
+    ] {
+        let (n, pid, _end, _home) = half_stopped("t-unsure", edit.clone());
+        std::thread::sleep(n.shared.grace * 4);
+        assert!(super::tree::running(pid), "{edit}");
+    }
+}
+
+#[test]
+fn a_try_under_way_changes_nothing_of_a_persons_stop_or_an_agent_started_since() {
+    let id = "t-since";
+    let (n, _, _end, home) = half_stopped(id, json!({}));
+    let old = n.shared.lock().agents.get(id).cloned().unwrap();
+    assert_eq!(super::stop_agent(&n.shared, id).0, super::State::Done);
+    super::record_stop(&n.shared, &old, agents::Outcome::Cancelled, true);
+    let log = n.shared.lock().events_after(0).unwrap();
+    let kinds: Vec<_> = log.iter().map(|m| body(m)["kind"].clone()).collect();
+    assert_eq!(kinds, ["agent.stopped"]);
+    // Started again, under the same id.
+    let start = json!({"name": id, "project": "p1", "folder": "/", "prompt": "go"});
+    let start = serde_json::from_value(start).unwrap();
+    let tag = n.shared.lock().agents.begin(id, &start).unwrap();
+    let pid = tagged_sleep(home.path(), &tag).id() as i32;
+    let _new = EndSession(pid);
+    let set = |life| n.shared.lock().agents.set(id, life, Some(pid), None);
+    set(Life::Running).unwrap();
+    super::retry_stop(&n.shared, &old);
+    assert!(super::tree::running(pid), "it ended another agent");
+    assert_eq!(n.shared.lock().agents.get(id).unwrap().life, Life::Running);
 }
 
 #[test]

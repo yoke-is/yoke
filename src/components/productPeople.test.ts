@@ -134,7 +134,7 @@ it("makes a link for the person named and copies it, from inside the press", asy
   press("Copy link");
   // WebKit refuses a write that begins after an await.
   expect(written).toHaveLength(1);
-  expect(calls("product_link_make")).toEqual([{ id: "p1.docs", name: "Sam" }]);
+  expect(calls("product_link_make")).toEqual([{ id: "p1.docs", name: "Sam", shared: false }]);
   press("Copying…");
   expect(calls("product_link_make")).toHaveLength(1);
   answers.product_links = [sam];
@@ -365,4 +365,94 @@ it("opens a message to the address typed, and keeps the address when none opened
   expect(document.activeElement!.textContent).toBe("Invite by email");
   expect(calls("product_link_make")).toEqual([]);
   expect(written).toHaveLength(0);
+});
+
+const HOUR = 3_600_000;
+const mia = { id: "1".repeat(32), at: new Date(new Date().getFullYear(), 11, 30, 9).getTime(), name: "Mia Lee" };
+const odd = { id: "2".repeat(32), at: mia.at, name: "<img src=x>\nMia Lee" };
+const nameless = { id: "3".repeat(32), at: mia.at, name: null };
+const press_ = (o: Partial<ProductLink> = {}): ProductLink => ({ id: "c".repeat(32), used: mia.at, name: "Press list", people: [mia, odd, nameless], limit: 25, taken: 4, expires: Date.now() + 100 * HOUR, ...o });
+const question = () => $(".ask-link p")?.textContent;
+const focused = () => document.activeElement!.textContent;
+
+it("makes one link for several people, and says why when the server has none", async () => {
+  await opened(product());
+  await flush();
+  press("Secret link");
+  press("Several people");
+  expect($(".shipped-kind [aria-pressed=true]")!.textContent).toBe("Several people");
+  expect($(".shipped-people input")!.getAttribute("aria-label")).toBe("What do you call it?");
+  expect(panel().textContent).toContain("Lets in up to 25 people, for 7 days. Anyone who gets hold of it can take a place.");
+  answers.product_link_make = new Error("Links for several people aren't available yet.");
+  name("Press list");
+  press("Copy link");
+  await flush();
+  expect($(".shipped-people [role=alert]")!.textContent).toBe("Links for several people aren't available yet.");
+  // Made but not copied, it isn't what a press for one person copies.
+  answers.product_link_make = URL_;
+  vi.mocked(navigator.clipboard.write).mockRejectedValueOnce(new Error("NotAllowedError"));
+  press("Copy link");
+  await flush();
+  press("One person");
+  press("Copy link");
+  await flush();
+  expect(calls("product_link_make").map((a) => (a as { shared: boolean }).shared)).toEqual([true, true, false]);
+});
+
+it("names who is in by a link as plain text, with the places left", async () => {
+  answers.product_links = [press_()];
+  await opened(product());
+  await flush();
+  expect(rows()[0]).toMatch(/^Press list · 3 people in · 21 of 25 places left · open until /);
+  expect(rows().slice(1)).toEqual(["Mia Lee · Dec 30Remove", "<img src=x>\nMia Lee · Dec 30Remove", "Name unavailable · Dec 30Remove"]);
+  expect($(".shipped-people img")).toBeNull();
+  expect(panel().textContent).toContain("a name is no proof of who someone is");
+});
+
+it.each([
+  ["full", { taken: 25 }, "all 25 places taken"],
+  ["closed", { expires: Date.now() - HOUR }, "closed to new people"],
+])("offers no Stop new people on a %s link", async (_, is, says) => {
+  answers.product_links = [press_(is)];
+  await opened(product());
+  await flush();
+  expect(rows()[0]).toContain(`Press list · 3 people in · ${says}`);
+  expect(panel().textContent).not.toContain("Stop new people");
+});
+
+it.each([
+  ["Remove Mia Lee, in since Dec 30", "Remove", "product_link_person_remove", { person: mia.id }, ["loses the access this link gave", "No link for several people lets them open this page again until you take it down", "A link for one person does", "another Yoke account"], "Removed Mia Lee."],
+  ["Stop new people on Press list", "Stop new people", "product_link_close", {}, ["nobody new can come in", "can't be opened again", "Anyone already in keeps access. If nobody is, the link leaves this list"], "Nobody new can use that link now."],
+  ["Remove the link Press list", "Remove link", "product_link_remove", {}, ["This ends the link for everyone", "Anyone who came in by it loses access too", "Project members keep theirs"], undefined],
+])("%s: says what it does before it does it, and says a refusal", async (label, yes, cmd, args, says, note) => {
+  // Someone may have come in since the list was read, so what it says of them holds for an empty one too.
+  answers.product_links = [press_("person" in args ? {} : { people: [] })];
+  await opened(product());
+  await flush();
+  press(label);
+  for (const words of says) expect(question()).toContain(words);
+  expect(focused()).toBe("Cancel");
+  app.render();
+  expect(focused()).toBe("Cancel");
+  press("Cancel");
+  expect(question()).toBeUndefined();
+  expect(document.activeElement!.getAttribute("aria-label")).toBe(label);
+  expect(calls(cmd)).toEqual([]);
+
+  const answer = () => [...document.querySelectorAll<HTMLButtonElement>(".ask-link button")].find((b) => b.textContent === yes)!;
+  answers[cmd] = new Error("Couldn't reach Yoke's server.");
+  press(label);
+  answer().focus();
+  answer().click();
+  await flush();
+  expect($(".shipped-people [role=alert]")!.textContent).toBe("Couldn't reach Yoke's server.");
+  expect(rows()).toHaveLength("person" in args ? 4 : 1);
+  answers[cmd] = null;
+  press(label);
+  answer().focus();
+  answer().click();
+  await flush();
+  expect(calls(cmd).at(-1)).toEqual({ id: "p1.docs", link: "c".repeat(32), ...args });
+  expect($(".shipped-people [role=status]")?.textContent).toBe(note);
+  expect(focused()).toBe("Secret link");
 });
