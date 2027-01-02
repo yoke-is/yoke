@@ -9347,6 +9347,8 @@ async fn item_share_update(
         if !may_send() {
             return Ok(ThreadLink::Later);
         }
+        // Read after the window's words, as the rest is, so whoever wrote any of them is known.
+        let people = item_share_snapshots::people_known(bridge.store().dir(), &id, people, r)?;
         let words = ItemShareWords {
             title,
             text,

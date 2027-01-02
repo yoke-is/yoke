@@ -40,8 +40,8 @@ export type SecretShareItem = {
   link?: SecretShareLink;
   /** A whole reply thread, which goes on after its link is made. */
   thread?: boolean;
-  /** Why the thread's link takes in nothing more, if it doesn't. */
-  stopped?: keyof typeof THREAD_STOPPED;
+  /** Why the thread's link takes in nothing more, if it doesn't: now, and `watch` as that changes. */
+  stopped?: { now(): keyof typeof THREAD_STOPPED | undefined; watch(told: () => void): () => void };
   /** The project's links live in a room only its owner is in (its own room is on another relay,
    *  such as the test server), so a members-only link opens for the owner alone. */
   membersApart?: boolean;
@@ -294,6 +294,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
         h("h3", { class: "secret-share-label" }, icon(Mail), "Share link via email"), form) : null),
     h("footer", {}, status, h("div", {}, revoke, close)), confirmation);
   const unsubscribe = onStop(finish);
+  const unwatch = item.stopped?.watch(refresh);
 
   function closeConfirmation() {
     confirmation.close();
@@ -343,6 +344,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     opening.made?.(null);
     lifetime.abort();
     unsubscribe();
+    unwatch?.();
     dialog.remove();
     // The browser gives focus back only to the element that had it, which a redraw may have replaced.
     if (opening.from && document.activeElement === document.body) focusAgain(opening.from);
@@ -356,7 +358,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     // A stream made for members holds the project as it is: opening it to anyone takes a new one.
     const membersStream = !!item.stream && !!link && !link.hide;
     anyoneOption.disabled = membersStream;
-    if (item.thread) opens.textContent = link && !link.follows ? THREAD_FIXED : link && item.stopped ? THREAD_STOPPED[item.stopped] : THREAD_FOLLOWED;
+    const why = link && item.stopped?.now();
+    if (item.thread) opens.textContent = link && !link.follows ? THREAD_FIXED : why ? THREAD_STOPPED[why] : THREAD_FOLLOWED;
     // Not offered to members, who see everything in the app already: not greyed, not there. A link
     // sealed before it existed says so in its place: that it shows the original text now is what the
     // host needs to know, and Revoke below stops it.

@@ -118,7 +118,7 @@ export const itemSharePublisher = {
           const { who, names } = mentionTable(project);
           return { title, text, who, people: names, ...(kind === "message" ? { author: author ?? "" } : {}) };
         };
-        openSecretShare({ title, ...copies, ...(kind === "message" && threadLinked(id) !== null ? { thread: true, stopped: link ? threadLinkStopped(project, id) : undefined } : {}), link: link ?? undefined, membersApart }, {
+        openSecretShare({ title, ...copies, ...(kind === "message" && threadLinked(id) !== null ? { thread: true, stopped: threadLinkStopped(project, id) } : {}), link: link ?? undefined, membersApart }, {
           addressLink: (visibility, hide, signal) =>
             change<SecretShareLink>("item_share_create", signal, { ...words(), visibility, hide, address: true }),
           createLink: (visibility, hide, signal) =>

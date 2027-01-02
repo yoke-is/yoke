@@ -394,6 +394,38 @@ pub fn shared_message(
     }
 }
 
+/// Everyone in the project whose name a thread may hold, for Hide sensitive data to hide: those the
+/// `window` names, who may not be read yet, those the room lists, and those who wrote in the chat,
+/// who may have left since. An error when this Mac can't read who they are.
+pub fn people_known(
+    dir: &std::path::Path,
+    project: &str,
+    window: Vec<String>,
+    rooms: &Rooms,
+) -> Result<Vec<String>, String> {
+    let unread = |e: String| {
+        eprintln!("yoke: couldn't read who is in the project to bring a link up to date ({e})");
+        MESSAGE_UNREAD.to_string()
+    };
+    let events = crate::chat::Threads::new(dir)
+        .load(project)
+        .map_err(|e| unread(e.to_string()))?;
+    let wrote = events.into_iter().filter_map(|e| match e {
+        crate::chat::Event::Sent { author, .. } if author.role == crate::chat::Role::Guest => {
+            Some(author.name)
+        }
+        _ => None,
+    });
+    let listed = rooms.listed(project).map_err(unread)?;
+    let mut people = window;
+    for name in listed.into_iter().map(|m| m.name).chain(wrote) {
+        if !name.trim().is_empty() && !people.contains(&name) {
+            people.push(name);
+        }
+    }
+    Ok(people)
+}
+
 /// Whether a thread's link may take in what the thread holds now: not once any of it was written
 /// in a private channel, whose people never chose to share it, or in one that may have been private
 /// with no record of when. Nothing it can't read counts as open.

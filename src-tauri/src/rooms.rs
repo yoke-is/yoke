@@ -836,6 +836,17 @@ impl Rooms {
         }
     }
 
+    /// Everyone the project's room lists, closed or not. An error when that can't be read.
+    pub fn listed(&self, project: &str) -> Result<Vec<Member>, String> {
+        if let Some((room, _, _)) = self.live(project) {
+            let h = room.lock().unwrap_or_else(|e| e.into_inner());
+            return Ok(h.room.members.clone());
+        }
+        HostRoom::load(&self.dir, project)
+            .map(|h| h.map_or(Vec::new(), |h| h.room.members))
+            .map_err(|e| e.to_string())
+    }
+
     /// Rooms on the relay at `relay`, asked with a stand-in sign-in.
     #[cfg(test)]
     pub(crate) fn at(dir: &Path, bridge: Arc<KitchenBridge>, relay: &str) -> Rooms {
@@ -2464,6 +2475,41 @@ mod tests {
         assert!(r.view("p").is_none());
         let names: Vec<_> = r.members("p").into_iter().map(|m| m.name).collect();
         assert_eq!(names, ["Sam"]);
+    }
+
+    #[test]
+    fn a_threads_link_hides_everyone_this_mac_knows_of_when_the_window_names_no_one() {
+        let d = tempfile::tempdir().unwrap();
+        let r = rooms(d.path());
+        let known = |window: &[&str]| {
+            let window = window.iter().map(|n| n.to_string()).collect();
+            crate::item_share_snapshots::people_known(d.path(), "p", window, &r)
+        };
+        assert_eq!(known(&["Ana"]).unwrap(), ["Ana"]);
+        let mut room = room::new_room("p", NOWHERE, ROOM, "org_1", 0);
+        room.members.push(Member {
+            id: "m1".into(),
+            name: "Sam Newly".into(),
+            ..Default::default()
+        });
+        HostRoom::new(d.path(), room).unwrap();
+        // Someone who wrote here and has left is in the room no more.
+        let wrote = |id: &str, role: &str, name: &str| {
+            let e = serde_json::json!({"type": "sent", "id": id, "at": 1, "text": "?", "to": "p", "label": "C",
+                "author": {"id": "m9", "name": name, "role": role}});
+            Threads::new(d.path())
+                .add_from_server("p", &[serde_json::from_value(e).unwrap()])
+                .unwrap();
+        };
+        wrote("a", "guest", "Quill Gone");
+        wrote("b", "agent", "finch");
+        let mut names = known(&[]).unwrap();
+        names.sort();
+        assert_eq!(names, ["Quill Gone", "Sam Newly"]);
+        assert_eq!(known(&["Sam Newly"]).unwrap().len(), 2, "each once");
+
+        std::fs::write(room::path(d.path(), "p"), "{").unwrap();
+        assert!(known(&["Ana"]).is_err(), "unread, nothing is published");
     }
 
     /// A live room, never connected, whose admitted guest m1 needs the host's Approve, and the id

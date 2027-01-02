@@ -104,7 +104,7 @@ it("keeps why a link takes in nothing more for its dialog, until it does again o
     stands = now;
     chat.threads.set("p", [sent("a", 1, "Which soup?")]);
     await refreshThreadLinks();
-    return threadLinkStopped("p", "thread-a");
+    return threadLinkStopped("p", "thread-a").now();
   };
   expect(await pass("too_large")).toBe("too_large");
   expect(await pass("private")).toBe("private");
@@ -112,5 +112,5 @@ it("keeps why a link takes in nothing more for its dialog, until it does again o
   await pass("private");
   followed = [];
   await refreshThreadLinks();
-  expect(threadLinkStopped("p", "thread-a")).toBeUndefined();
+  expect(threadLinkStopped("p", "thread-a").now()).toBeUndefined();
 });

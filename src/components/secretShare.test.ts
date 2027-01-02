@@ -873,10 +873,26 @@ it("says a link given out doesn't open yet when its item couldn't be sent, and s
 
 it("says of a thread's link whether later messages are added, and why not", () => {
   const says = (link: Partial<Link> | null, stopped?: "private" | "too_large") =>
-    open({ ...item, thread: true, stopped, link: link ? { url, visibility: "members", ...link } : undefined }, service()).textContent;
+    open({ ...item, thread: true, stopped: { now: () => stopped, watch: () => () => {} }, link: link ? { url, visibility: "members", ...link } : undefined }, service()).textContent;
   expect(says(null)).toContain("later messages are added");
   expect(says({ follows: true })).toContain("later messages are added");
   expect(says({})).toContain("when the link was made");
   expect(says({ follows: true }, "private")).toMatch(/No longer takes in later messages.*private/);
   expect(says({ follows: true }, "too_large")).toMatch(/No longer takes in later messages.*too long/);
+});
+
+it("says so while open once a thread's link takes in nothing more, and stops listening when closed", async () => {
+  const { setStopped, threadLinkStopped } = await import("../threadLinkState");
+  const stopped = threadLinkStopped("p", "thread-a");
+  const now = vi.fn(stopped.now);
+  const dialog = open({ ...item, thread: true, stopped: { ...stopped, now }, link: { url, visibility: "members", follows: true } }, service());
+  expect(dialog.textContent).toContain("later messages are added");
+  setStopped("p|thread-a", "private");
+  expect(dialog.textContent).toMatch(/No longer takes in later messages.*private/);
+  setStopped("p|thread-a", "current");
+  expect(dialog.textContent).toContain("later messages are added");
+  button(dialog, "Close").click();
+  now.mockClear();
+  setStopped("p|thread-a", "private");
+  expect(now).not.toHaveBeenCalled();
 });
