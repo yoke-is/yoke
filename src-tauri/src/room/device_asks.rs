@@ -279,10 +279,12 @@ impl HostRoom {
         for _ in 0..2 {
             let released = self.add_device(&keys, id, now)?;
             self.send_additions(members);
-            self.hand_over(&keys, &released, members, frames)?;
+            let sent = self.hand_over(&keys, &released, members, frames);
+            // What holds up another member's device isn't this row's to say.
             if !self.device_asks.waiting.iter().any(|w| w.commit == id) {
                 return Ok(());
             }
+            sent?;
         }
         Err(KEYCHAIN_NOT_SAVED.into())
     }

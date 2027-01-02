@@ -344,7 +344,7 @@ fn a_direct_message_read_before_is_not_brought_back_by_going_back_for_others() {
         room,
         secret: "s".into(),
     };
-    p.g.moved(&to, SAM.into()).unwrap();
+    p.g.moved(&to, SAM.into(), None).unwrap();
     assert!(p.g.j.dms_taken.is_empty() && p.g.j.unread_from.is_none());
 }
 

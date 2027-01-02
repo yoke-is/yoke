@@ -1,7 +1,9 @@
 use super::*;
 use crate::device::ask::{Asking, Seat};
 use crate::device::DeviceKey;
-use crate::room::key_change::tests::{hello, keys, member, out, Kc, Relay, ANN, BO};
+use crate::room::key_change::tests::{
+    a_minute_later, hello, keys, member, out, Kc, Relay, ANN, BO,
+};
 use crate::room::tests::{host_room, FakeSous};
 use std::cell::Cell;
 
@@ -402,4 +404,53 @@ fn someone_who_may_have_been_taken_out_is_handed_no_key_by_an_admit() {
         assert_eq!(w.admit(&id).unwrap().len(), 1, "known {known}");
         assert_eq!(w.relay.rows.borrow().len(), 1, "known {known}");
     }
+}
+
+#[test]
+fn someone_taken_out_unheard_of_has_to_ask_again_once_back() {
+    let mut w = world();
+    let asking = w.ask(ANN, &DeviceKey::random(), "MacBook");
+    let code = asking.code().unwrap().to_string();
+    let id = w.h.device_asks()[0].id.clone();
+    w.h.type_device_code(&id, &code, 2_000).unwrap();
+    // No frame says how she went, and she is back before the host settles it.
+    let list = w.relay.members.borrow().clone();
+    w.relay.members.borrow_mut().retain(|m| m.id != ANN);
+    w.h.merge_read(w.relay.list().unwrap(), w.h.changes());
+    *w.relay.members.borrow_mut() = list;
+    w.h.merge_read(w.relay.list().unwrap(), w.h.changes());
+    a_minute_later(&mut w.h);
+    w.h.retry_key_change(&w.relay).unwrap();
+    assert_eq!(w.h.key.epoch(), 2);
+    assert!(w.h.let_in(ANN));
+    w.relay.rows.borrow_mut().clear();
+    assert_eq!(w.admit(&id), Err(GONE.to_string()));
+    assert!(w.relay.rows.borrow().is_empty());
+
+    let asking = w.ask(ANN, &DeviceKey::random(), "MacBook");
+    let code = asking.code().unwrap().to_string();
+    let id = w.h.device_asks()[0].id.clone();
+    w.h.type_device_code(&id, &code, 2_000).unwrap();
+    assert_eq!(w.admit(&id).unwrap().len(), 1);
+}
+
+#[test]
+fn an_admit_that_went_through_says_so_while_another_members_waits() {
+    let mut w = world();
+    w.kc.stuck(true);
+    let mut ids = Vec::new();
+    for who in [ANN, BO] {
+        let asking = w.ask(who, &DeviceKey::random(), "Mac");
+        let id = w.h.device_asks().last().unwrap().id.clone();
+        let code = asking.code().unwrap().to_string();
+        w.h.type_device_code(&id, &code, 1).unwrap();
+        w.admit(&id).unwrap_err();
+        ids.push(id);
+    }
+    w.kc.stuck(false);
+    w.relay.members.borrow_mut().retain(|m| m.id != ANN);
+    w.h.merge_read(w.relay.list().unwrap(), w.h.changes());
+    let frames = w.admit(&ids[1]).unwrap();
+    assert!(!frames.is_empty() && frames.iter().all(|f| f.to.as_deref() == Some(BO)));
+    assert_eq!(w.admit(&ids[0]), Err(CHANGING.to_string()));
 }

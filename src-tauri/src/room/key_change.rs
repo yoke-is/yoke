@@ -243,6 +243,8 @@ impl HostRoom {
         if !self.room.taken_out.iter().any(|m| m == member) {
             self.room.taken_out.push(member.into());
         }
+        // An ask from before is for the key they lose: back in, they ask again.
+        self.drop_device_asks(member);
         self.room.rekey = true;
     }
 

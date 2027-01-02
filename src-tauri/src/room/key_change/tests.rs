@@ -360,7 +360,7 @@ fn migrated(dir: &std::path::Path, relay: &Relay, dev: &Kc, kc: &Kc) -> HostRoom
 }
 
 /// Anyone noted as missing has been for a minute.
-fn a_minute_later(h: &mut HostRoom) {
+pub(crate) fn a_minute_later(h: &mut HostRoom) {
     for (_, since) in &mut h.room.missing {
         *since -= MISSING_FOR;
     }
