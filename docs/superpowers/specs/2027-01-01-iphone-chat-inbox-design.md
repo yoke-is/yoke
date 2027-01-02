@@ -87,14 +87,15 @@ On main today, these screens have less to draw from than they look:
 | Today | Needed | For |
 |---|---|---|
 | A message from the phone carries only a project and its words (`Op::Send`, `src-tauri/src/control.rs`) | The channel, and the message it replies to | Channels, threads |
-| The phone shows all of a project's channels as one list, private ones included, and isn't told which one a message is in | The channels, who each is for, and each message's channel, so an answer to a private message can only go back to that channel | Channels |
+| The phone shows a project's channels as one list and isn't told which one a message is in. #2945 keeps private channels off it until it is. | The channels, who each is for, and each message's channel, so an answer to a private message can only go back to that channel | Channels |
 | It can't send a reaction, and the Mac keeps everyone's to itself (`stays_on_this_mac`, `src-tauri/src/chat.rs`) | A command for it, undone by sending it again. Reactions and who made them sent to the phone, by the rules of the message they are on. | Reactions |
 | It is told a project's agents, not its people | The people's names | @ and pictures of people |
 | It can't send a picture | A way to send one | + in the text box |
-| It starts with a project's latest 30 events (`HISTORY`, same file), and can ask for one older message | Older messages as you scroll, and search on the Mac or server | Scrolling back, search |
+| It holds only part of a chat, so it can't know every thread or how many replies one has | The Mac sends a list of each channel's threads: first message, number of replies, time of the last, and whether you are in it. It is made from the whole chat by the code the Mac's own chat uses (`summarize` and `threadsOf`, `src/threadLogic.ts`), and holds only what this phone may read. Opening a thread asks for all its messages. For a hosted project the phone makes the list with the same code, once it has read the project's whole chat from the server. | Threads on the first screen, reply counts and times |
+| It starts with a project's latest 30 events (`HISTORY`, `src-tauri/src/control.rs`), and can ask for one older message | Older messages as you scroll, and search on the Mac or server | Scrolling back, search |
 | It can't cancel or delete a message | A command for each, for your own messages only | Touch and hold |
 | Direct messages don't reach the phone; AGENTS.md says they don't | The path #2971 builds through the Mac, with AGENTS.md's text changed in the same PR, since it is new data on the phone | Inbox |
-| What is read isn't shared with the Mac | One place per channel and thread, so reading on either counts on both | Unread, Catch up |
+| What is read isn't shared with the Mac | One place per channel and thread, so reading on either counts on both, with the unread counts worked out on the Mac | Unread, Catch up |
 | It connects only to the Mac's private room (`src-tauri-ios/src/link.rs`) | Reading and writing hosted projects on yoke.is with the phone's own sign-in, as the web app does | Working with the Mac off |
 | A request to an agent left on the server isn't taken by any Mac (`src-tauri/src/project_chat.rs` only shows it) | The Mac takes its agents' waiting requests when it comes back, runs each once and reports how it ended | An agent's answer after the Mac was off |
 
@@ -107,7 +108,7 @@ Every new command follows the existing rule: the Mac, or the server for a hosted
 ## Order of work
 
 1. **Chat tab** (yoke-fav4y.2), in parts that can land one at a time:
-   1. The two tabs, channels and threads, with older messages loading as you scroll. The first 30 events can all be from one busy channel, so a channel with none yet says it is loading, never that it is empty.
+   1. The two tabs, channels and threads, with older messages loading as you scroll. The first 30 events can all be from one busy channel, so a channel with none yet says it is loading, never that it is empty. This part includes the Mac's list of threads. Until that list arrives, Threads says it is loading and a message shows "Replies" with no number or time; the phone never counts from the part it holds.
    2. What is read, shared with the Mac: bold names, counts and the "New" line. Until then none of these show.
    3. Mentions with people's names, reactions, Cancel and Delete.
 2. **Inbox tab:** #2971 in the new design (yoke-fav4y.3).
