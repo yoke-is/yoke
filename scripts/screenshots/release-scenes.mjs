@@ -3747,4 +3747,97 @@ export const SCENES = {
       return { selector: '#mac-setup .worker-tools', pad: 24 };
     },
   },
+  'thread-link-follows': {
+    alt: 'The Secret link dialog of a reply thread, saying later messages are added while Yoke is open',
+    query: 'signedin=1&silent=1&update=none&relay=up&calm',
+    steps: [
+      { text: 'Press Secret link at the top of a thread. One link shares all of it.', at: 'dialog[open].secret-share-dialog .secret-share-section .secret-share-field-row' },
+      { text: 'Replies written later are added to the same link.', at: 'dialog[open].secret-share-dialog p:has-text("later messages are added")' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      const now = Date.now();
+      const answer = (id, minutes, text) => ({ type: 'reply', id, at: now - minutes * 60_000, file: `${id}.md`, seq: null, is_final: true, text });
+      // The mock's links follow a thread whose id starts with thread-.
+      await chatOf(page, [
+        said('thread-openday', 9, 'What do we still need for the open day on Saturday?'),
+        answer('thread-openday', 7, 'Three things:\n\n- Someone to run the seed table.\n- Signs for the car park.\n- Tea for about 80 people.\n\n<!-- yoke:thread-name Open day plans -->'),
+      ], 'thread-openday');
+      const panel = await openReplies(page, 'open day on Saturday');
+      await panel.locator('.side-panel-head').getByRole('button', { name: 'Secret link', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'Share a secret link' });
+      await dialog.getByText('later messages are added while Yoke is open', { exact: false }).waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'agent-gives-up': {
+    alt: 'A blocked task where an agent says it gave up after 3 tries, and why',
+    query: 'signedin=1&silent=1&update=none',
+    steps: [
+      { text: 'The task is held in Blocked, and no agent has it.', at: '.drawer .task-status select' },
+      { text: 'How many tries it took, and why it stopped.', at: '.drawer :text("Gave up after 3 tries")' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      const said = 'Unblock: Gave up after 3 tries. The news sites answer "too many requests" above 4 pages a second, and each fix only moved the limit to another site. It needs a crawl rate for each site, not one for all.';
+      await page.evaluate(async (said) => {
+        // The mock signs what its page writes as the person; an agent's own command writes this.
+        const ipc = window.__TAURI_INTERNALS__, mock = ipc.invoke.bind(ipc);
+        const signed = (v) => {
+          if (!v || typeof v !== 'object') return v;
+          if (Array.isArray(v)) return v.map(signed);
+          return v.text === said ? { ...v, author: 'crawler' } : Object.fromEntries(Object.entries(v).map(([k, it]) => [k, signed(it)]));
+        };
+        ipc.invoke = async (...args) => signed(await mock(...args));
+        const { HOOLI_BEADS } = await import('/dev/memoryFixture.ts');
+        HOOLI_BEADS.find((b) => b.id === 'srch-44').assignee = null;
+        const app = await import('/src/app.ts');
+        await app.call('bead_write', { id: app.state.selected, bead: 'srch-44', write: { kind: 'comment', text: said } });
+      }, said);
+      await view(page, 'board');
+      // Opening a task does nothing until the Board is there.
+      await page.locator('main.board .card').first().waitFor();
+      await page.evaluate(async () => (await import('/src/board.ts')).openBead('srch-44'));
+      await page.locator('.drawer', { hasText: 'Gave up after 3 tries' }).waitFor();
+      await settled(page, '.drawer .task-status select');
+      await page.locator('.drawer :text("Gave up after 3 tries")').first().evaluate((el) => el.scrollIntoView({ block: 'nearest' }));
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'own-agent-sign-in': {
+    alt: 'Add agents in a shared project, with the sign-in to Claude open in the form for your own agent',
+    query: 'mode=guest&access=owner&relay=up&silent=1&update=none&calm&nologin=1',
+    steps: [
+      { text: 'Pick Claude or Codex for your own agent.', at: 'form[aria-label="Your own agent"] [aria-label="Kind of your agent"] button' },
+      { text: 'Not signed in on this Mac? Sign in right here.', at: 'form[aria-label="Your own agent"] .signin button:has-text("Open in browser")' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.locator('.panel-add-agent').first().click();
+      const mine = page.locator('form[aria-label="Your own agent"]');
+      await mine.getByText("You aren't signed in to Claude on this Mac.").waitFor();
+      await mine.getByRole('list', { name: 'Kind of your agent' }).getByRole('button', { name: 'Claude' }).click();
+      await mine.getByRole('button', { name: 'Open in browser' }).waitFor();
+      await settled(page, 'form[aria-label="Your own agent"] .signin');
+      await mine.locator('.signin').evaluate((el) => el.scrollIntoView({ block: 'end' }));
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'first-log-in': {
+    alt: 'Yoke’s first screen, with Log in beside Start a project',
+    query: 'mode=fresh&relay=up&update=none',
+    steps: [
+      { text: 'Have an account? Log in opens your browser.', at: 'main button:text-is("Log in")' },
+      { text: 'Were you invited? Paste the link here and press Join.', at: 'main textarea[name=link]' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.locator('main textarea[name=link]').waitFor();
+      // Every scene starts signed in.
+      await page.evaluate(async () => (await import('/src/signin.ts')).signOut());
+      await page.getByRole('main').getByRole('button', { name: 'Log in', exact: true }).waitFor();
+      await settled(page, 'main.first-run');
+      return { selector: 'main.first-run', pad: 0 };
+    },
+  },
 };
