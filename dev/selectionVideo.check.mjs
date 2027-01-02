@@ -57,7 +57,7 @@ try {
   };
   await page.goto(url.href);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
-  const target = page.getByRole("img", { name: "Yoke", exact: true });
+  const target = page.locator("nav.side .side-home img");
   await target.waitFor();
   const { x, y, width, height } = await target.boundingBox();
   await page.mouse.move(x + 2, y + 2);
@@ -84,7 +84,7 @@ try {
   // No camera in this browser: the bar says so and the bubble isn't left in the video.
   await bar.getByText("Yoke couldn't use the camera.", { exact: false }).waitFor();
   assert.equal(await page.locator(".camera-bubble").count(), 0);
-  assert.match(await bar.locator(".screen-video-time").textContent(), /^0:0\d of 3:00$/);
+  assert.match(await bar.locator(".screen-video-time").textContent(), /^0:0\d of 10:00$/);
   await surrounds();
   await page.screenshot({ path: `${out}/selection-video-recording${tag}.png` });
 

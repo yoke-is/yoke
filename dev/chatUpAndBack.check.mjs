@@ -14,9 +14,10 @@ const STEP_PX = 60;
 const ROUNDS = 2;
 
 const words = (n) => 'The relay keeps what it was sent for a day, then lets it go. '.repeat(n);
+// Questions, since plain news from an agent folds under one line.
 const events = Array.from({ length: TURNS }, (_, i) => ({
   type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`,
-  text: [`Post ${i}. ${words(1 + (i % 3))}`, ...(i % 4 === 2 ? [`PICTURE ${120 + (i % 3) * 60}`] : []), words(3)].join('\n\n'),
+  text: [`Post ${i}? ${words(1 + (i % 3))}`, ...(i % 4 === 2 ? [`PICTURE ${120 + (i % 3) * 60}`] : []), words(3)].join('\n\n'),
 }));
 
 const failed = [];

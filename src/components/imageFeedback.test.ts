@@ -40,11 +40,11 @@ describe("an image's feedback toolbar", () => {
     document.body.replaceChildren();
   });
 
-  it("offers thumbs up, thumbs down and Sketch as labelled buttons on the image", async () => {
+  it("offers thumbs up, thumbs down, Copy, Download and Sketch as labelled buttons on the image", async () => {
     const el = await toolbar();
     const bar = el.querySelector('[role="toolbar"]')!;
     expect(bar.getAttribute("aria-label")).toBe("After: feedback");
-    expect([...bar.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Thumbs up", "Thumbs down", "Sketch"]);
+    expect([...bar.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Thumbs up", "Thumbs down", "Copy picture", "Download picture", "Sketch"]);
     expect(bar.querySelectorAll('[aria-pressed="false"]')).toHaveLength(2);
   });
 
@@ -58,6 +58,21 @@ describe("an image's feedback toolbar", () => {
     expect(text).toBe("👍");
     expect(help).toBe(false);
     expect(decodeReply(context)).toMatchObject({ id: "m1", source, image: 2, text: "[Image 2: After]" });
+  });
+
+  it("counts a choice that was sent, and none that wasn't", async () => {
+    const count = vi.fn();
+    const el = await toolbar();
+    const { onUsed } = await import("../called");
+    onUsed(count);
+    const up = el.querySelector<HTMLButtonElement>('[aria-label="Thumbs up"]')!;
+    sendMessage.mockResolvedValueOnce(false);
+    up.click();
+    await flush();
+    expect(count).not.toHaveBeenCalled();
+    up.click();
+    await flush();
+    expect(count.mock.calls).toEqual([["message_sent"]]);
   });
 
   it("shows the reactions already recorded on the image, with the viewer's own pressed", async () => {
@@ -139,19 +154,69 @@ describe("an image's feedback toolbar", () => {
     el.querySelector<HTMLButtonElement>('[aria-label="Thumbs down"]')!.click();
     await flush();
     expect(chat.sendError.get("p")).toBe("Couldn't send your reaction. Try again.");
-    expect(el.querySelector<HTMLButtonElement>('[aria-label="Thumbs down"]')!.disabled).toBe(false);
+    expect(el.querySelector<HTMLButtonElement>('[aria-label="Thumbs down"]')!.hasAttribute("aria-disabled")).toBe(false);
   });
 
-  it("gives a guest reactions but not Sketch, which attaches from the host's Mac", async () => {
+  it("sends one reaction however often the chat is redrawn before it is through", async () => {
+    let through = (_: boolean) => {};
+    sendMessage.mockImplementationOnce(() => new Promise<boolean>((r) => { through = r; }));
+    const button = (el: HTMLElement, name: string) => el.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)!;
+    button(await toolbar(), "Thumbs up").click();
+    const redrawn = await toolbar();
+    button(redrawn, "Thumbs up").click();
+    button(redrawn, "Thumbs down").click();
+    await flush();
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(button(redrawn, "Thumbs up").getAttribute("aria-disabled")).toBe("true");
+    // The message's other image isn't held up.
+    const other = await toolbar(1);
+    expect(button(other, "Thumbs up").hasAttribute("aria-disabled")).toBe(false);
+    // The buttons drawn meanwhile work again once it is through.
+    through(false);
+    await flush();
+    expect(button(redrawn, "Thumbs down").hasAttribute("aria-disabled")).toBe(false);
+    button(redrawn, "Thumbs down").click();
+    await flush();
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the keyboard on the pressed button through the send and the redraw after it", async () => {
+    const { keepingFocus } = await import("../dom");
+    const { imageTools } = await import("./imageFeedback");
+    const { messageImage } = await import("./messageImage");
+    // The thread's first message is on the page twice: in the chat, and in the thread panel.
+    const chatCopy = document.createElement("div");
+    const threadCopy = document.createElement("div");
+    const fill = () => {
+      chatCopy.replaceChildren(messageImage(PNG, "After", "p", imageTools(p as never, "m1#0"), 2));
+      threadCopy.replaceChildren(messageImage(PNG, "After", "p", imageTools(p as never, "m1#0", true), 2));
+    };
+    document.body.replaceChildren(chatCopy, threadCopy);
+    for (const at of [chatCopy, threadCopy]) for (const name of ["Thumbs up", "Thumbs down"]) {
+      fill();
+      const button = () => at.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)!;
+      const pressed = button();
+      pressed.focus();
+      pressed.click();
+      expect(pressed.disabled).toBe(false);
+      expect(document.activeElement).toBe(pressed);
+      keepingFocus(fill);
+      expect(button()).not.toBe(pressed);
+      expect(document.activeElement).toBe(button());
+      await flush();
+    }
+  });
+
+  it("gives a guest reactions, Copy and Download but not Sketch, which attaches from the host's Mac", async () => {
     app.state.role = "guest";
     const el = await toolbar();
     expect(el.querySelector('[aria-label="Sketch"]')).toBeNull();
-    expect(el.querySelector('[aria-label="Thumbs up"]')).not.toBeNull();
+    expect([...el.querySelectorAll('[role="toolbar"] button')].map((b) => b.getAttribute("aria-label"))).toEqual(["Thumbs up", "Thumbs down", "Copy picture", "Download picture"]);
   });
 
   it("offers Choose first on an image captioned as an option, and nowhere else", async () => {
     const el = await toolbar(2, "B: Dark header");
-    expect([...el.querySelectorAll('[role="toolbar"] button')].map((b) => b.getAttribute("aria-label"))).toEqual(["Choose option B", "Thumbs up", "Thumbs down", "Sketch"]);
+    expect([...el.querySelectorAll('[role="toolbar"] button')].map((b) => b.getAttribute("aria-label"))).toEqual(["Choose option B", "Thumbs up", "Thumbs down", "Copy picture", "Download picture", "Sketch"]);
     expect(el.querySelector('[aria-label="Choose option B"]')!.getAttribute("aria-pressed")).toBe("false");
     expect(el.querySelector(".media-caption")?.textContent).toBe("B: Dark header");
     expect((await toolbar(2, "After")).querySelector(".image-choose")).toBeNull();
@@ -167,6 +232,34 @@ describe("an image's feedback toolbar", () => {
     expect(recipient).toBe("Option B");
     expect(help).toBe(false);
     expect(decodeReply(context)).toMatchObject({ id: "m1", source, image: 2, option: "B", text: "[Option B, image 2: Dark header]" });
+  });
+
+  it("holds Choose and the reactions for one send across a redraw, and keeps the keyboard on Choose", async () => {
+    const { keepingFocus } = await import("../dom");
+    const { imageTools } = await import("./imageFeedback");
+    const { messageImage } = await import("./messageImage");
+    chat.sendError.clear();
+    let through = (_: boolean) => {};
+    sendMessage.mockImplementationOnce(() => new Promise<boolean>((r) => { through = r; }));
+    const fill = () => document.body.replaceChildren(messageImage(PNG, "B: Dark header", "p", imageTools(p as never, "m1#0"), 2));
+    const button = (name: string) => document.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)!;
+    fill();
+    const pressed = button("Choose option B");
+    pressed.focus();
+    pressed.click();
+    expect(document.activeElement).toBe(pressed);
+    keepingFocus(fill);
+    expect(button("Choose option B")).not.toBe(pressed);
+    expect(document.activeElement).toBe(button("Choose option B"));
+    expect(button("Choose option B").getAttribute("aria-disabled")).toBe("true");
+    button("Choose option B").click();
+    button("Thumbs up").click();
+    await flush();
+    expect(sendMessage).toHaveBeenCalledOnce();
+    through(false);
+    await flush();
+    expect(button("Choose option B").hasAttribute("aria-disabled")).toBe(false);
+    expect(chat.sendError.get("p")).toBe("Couldn't send your choice. Try again.");
   });
 
   it("shows the viewer's choice pressed, and doesn't send it twice", async () => {

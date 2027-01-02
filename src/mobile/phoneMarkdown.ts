@@ -45,6 +45,7 @@ function inline(xs: Inline[]): Child[] {
         return [x.text];
       case "strong":
       case "em":
+      case "del":
         return [h(x.kind, {}, ...inline(x.children))];
       case "code":
         return [h("code", {}, x.text)];

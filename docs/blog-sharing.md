@@ -31,7 +31,8 @@ mailto), lists, `h2`/`h3` headings and block quotes. Anything else is removed be
 
 ## In Share
 
-Each connected blog is a "Draft on <blog>" box. Ticking one turns the caption into a rich-text
+**Blog** opens a "Draft on <blog>" box for each connected blog; pressing it again unticks them
+and brings the caption back. Ticking one turns the caption into a rich-text
 editor with a title. The X, LinkedIn and Copy caption buttons keep getting the post as plain
 text. Save draft saves the draft on each ticked blog and shows Open draft and, when the server
 offers `delete_content`, Undo. With a blog that can't delete drafts, Share says to delete an

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::follow_up::FollowUp;
 use super::scope::{Approved, Counted, Hold, Scope};
 use crate::store::{read_json, write_json};
 
@@ -114,6 +115,8 @@ impl State {
             (_, Ended) => true,
             // Words in a ticket that may have gone out can't be taken back.
             (Queued | Unconfirmed, Withdrawn) => !words,
+            // They can only be sent again.
+            (Unconfirmed, Queued) => words,
             (Saved | Held | Sending | Refused | Taken, Withdrawn) => true,
             (Saved, Held | Sending) | (Held, Saved) => true,
             (Sending, Queued | Unconfirmed | Refused | Saved) => true,
@@ -157,17 +160,28 @@ pub struct Handoff {
     /// When it was saved, in epoch ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
+    /// When it was given to kitchen, or may have been, which can be long after it was saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<u64>,
     /// The reply file its researcher writes findings in, apart from the lead's answer, which goes
     /// under the message's own id. Saved with the attempt, so a restart looks in the same place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
+    /// Who was last reminded of it. A move off a usage limit can have given it to another agent
+    /// than `to`, and the reminder's ticket, which `ticket` then is, has no route to say so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminded: Option<String>,
     /// Saved before the take command is typed into the lead's session, and never typed again for
     /// this attempt. Only the file in `taken` says it worked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub steered: bool,
+    /// That line certainly went, so a person may be told so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steer_sent: bool,
     /// When Yoke saw that the agent has it.
+    /// Where its file says when the agent took it, that time instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken_at: Option<u64>,
     /// Where it goes next, saved before its file is withdrawn.
@@ -177,6 +191,9 @@ pub struct Handoff {
     /// gone counts as asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead_asked: Option<u64>,
+    /// The ticket that asked it, when kitchen said which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_ticket: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<Why>,
 }
@@ -264,6 +281,9 @@ pub struct Record {
     pub asked_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leftovers: Vec<Leftover>,
+    /// None while it has no handoff to follow up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<FollowUp>,
 }
 
 /// How far a handoff has got, as a person is told it.
@@ -363,6 +383,17 @@ impl Records {
         Ok(ids)
     }
 
+    /// The ids of the messages whose record was saved since `since`, in epoch ms.
+    pub fn saved_since(&self, since: u64) -> io::Result<Vec<String>> {
+        let since = std::time::UNIX_EPOCH + std::time::Duration::from_millis(since);
+        let mut ids = self.ids()?;
+        ids.retain(|id| {
+            let saved = std::fs::metadata(self.dir.join(format!("{id}.json")));
+            saved.and_then(|m| m.modified()).is_ok_and(|at| at >= since)
+        });
+        Ok(ids)
+    }
+
     /// Message `id`'s record as last saved, for a reader that changes nothing.
     pub fn peek(&self, id: &str) -> io::Result<Option<Record>> {
         let id = (id.parse::<ulid::Ulid>())
@@ -443,7 +474,7 @@ mod tests {
             (
                 Unconfirmed,
                 vec![Taken, Withdrawn, Ended],
-                Some(vec![FindingsIn, Answered, Ended]),
+                Some(vec![Queued, FindingsIn, Answered, Ended]),
             ),
             (Refused, vec![Withdrawn, Ended], None),
             (Taken, vec![FindingsIn, Withdrawn, Answered, Ended], None),

@@ -159,10 +159,35 @@ fn decision(line: &str) -> Option<Said> {
     })
 }
 
+/// Whether `line`, still being written, may turn out to be one of those lines.
+pub fn may_become_decision(line: &str) -> bool {
+    const LINES: [&str; 4] = [
+        "ANSWER",
+        "HANDOFF researcher",
+        "HANDOFF lead",
+        "HANDOFF agent:",
+    ];
+    let line = line.trim();
+    !line.is_empty() && decision(line).is_none() && LINES.iter().any(|l| l.starts_with(line))
+}
+
 /// Whether `reply` can be shown: it says something, and holds no second decision, which would
-/// mean that the session changed its mind after the one Yoke acted on.
+/// mean that the session changed its mind after the one Yoke acted on. Nor may it hold one of
+/// Yoke's marks: people don't see them, however they are spaced, and one can settle an agent's
+/// question.
 pub fn can_show(reply: &str) -> bool {
-    !reply.trim().is_empty() && !reply.lines().any(|l| decision(l.trim_start()).is_some())
+    // What the window's `\s` takes: JavaScript counts U+FEFF as a space.
+    let space = |c: char| c.is_whitespace() || c == '\u{feff}';
+    let mut comments = reply.split("<!--").skip(1);
+    !reply.trim().is_empty()
+        && !comments.any(|c| c.trim_start_matches(space).starts_with("yoke:"))
+        && !reply.lines().any(|l| decision(l.trim_start()).is_some())
+}
+
+/// What people see of `reply`: its words after any leading urgent and quiet marks, which come off
+/// before it is judged. None when it can't be shown.
+pub fn shown(reply: &str) -> Option<String> {
+    Some(crate::reply_review::without_attention_markers(reply)).filter(|r| can_show(r))
 }
 
 /// Who can be given a message in one channel now.
@@ -194,6 +219,7 @@ impl Roster {
             words: words(a),
         };
         let here = KitchenStatus {
+            awaiting_release: None,
             kitchen_id: status.kitchen_id.clone(),
             agents: (status.agents.iter())
                 .filter(|a| a.name != LEAD && channel.refusal(Some(&a.name)).is_none())
@@ -334,11 +360,17 @@ mod tests {
     #[test]
     fn a_reply_that_is_empty_or_decides_again_isn_t_shown() {
         assert!(can_show("Four are open.\n\nThe lead has the rest."));
+        assert!(can_show(
+            "In yoke: write\n```html\n<!-- a note on yoke: -->\n```"
+        ));
         for bad in [
             "",
             " \n",
             "Four.\n\nHANDOFF lead\n\nPassing it on.",
             "ANSWER",
+            "Four.\n<!--yoke:needs-answer-->",
+            "<!--  yoke:room-conversation -->",
+            "<!--\n\u{feff}yoke:needs-answer -->",
         ] {
             assert!(!can_show(bad), "{bad:?}");
         }
@@ -346,6 +378,7 @@ mod tests {
 
     fn status(agents: serde_json::Value) -> KitchenStatus {
         KitchenStatus {
+            awaiting_release: None,
             kitchen_id: "k".into(),
             agents: serde_json::from_value(agents).unwrap(),
         }
