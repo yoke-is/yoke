@@ -3160,18 +3160,18 @@ export const SCENES = {
     },
   },
   'inbox-recheck': {
-    alt: 'The Inbox’s Only you can do list, where Yoke marked an item handled and says why',
+    alt: 'The Inbox’s Only you can do list, and under Handled an item Yoke marked handled, with why',
     query: 'hands=swept&silent&signedin=1&update=none',
     steps: [
       { text: 'What still needs you says what to do.', at: '[data-hands-id="device"] .hands-todo' },
-      { text: 'Yoke took this one off your list, and says why.', at: '[data-hands-id="merged"] .hands-settled' },
-      { text: 'Undo puts it back, and Yoke leaves it there.', at: '[data-hands-id="merged"] button:text-is("Undo")' },
+      { text: 'Yoke took this one off your list, and says why.', at: '.inbox-handled-row:has-text("Approve the export change") .hands-settled' },
+      { text: 'Put back returns it, and Yoke leaves it there.', at: '.inbox-handled-row:has-text("Approve the export change") .inbox-handled-back' },
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
-      await page.locator('[data-hands-id="merged"] .hands-settled').waitFor();
-      await settled(page, '[data-hands-id="merged"]');
+      await page.locator('.inbox-handled-toggle').click();
+      await settled(page, '.inbox-handled-row');
       return { selector: '.window', pad: 0 };
     },
   },

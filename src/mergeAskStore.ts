@@ -8,13 +8,13 @@ export interface KeptAsk {
   title: string;
   /** `repo` is owner/name once GitHub's address for it is known, else as the agent wrote it. */
   prs: { repo: string | null; number: number }[];
-  /** When the person marked it handled; Undo clears it. */
+  /** When the person marked it handled; Undo and Put back clear it. */
   handled?: number;
 }
 
 const KEY = "yoke.inbox.mergeAsks";
-/** How long a handled one stays listed, for Undo. */
-const UNDO_MS = 24 * 60 * 60_000;
+/** How long a handled one stays under Handled: its project is gone, so nothing else ends it. */
+const KEEP_MS = 30 * 24 * 60 * 60_000;
 
 type Store = Pick<Storage, "getItem" | "setItem">;
 
@@ -68,9 +68,9 @@ export function pruneAsks(project: string, beads: readonly Bead[], store: Store 
   }), store);
 }
 
-const past = (a: KeptAsk, now: number) => a.handled !== undefined && now - a.handled >= UNDO_MS;
+const past = (a: KeptAsk, now: number) => a.handled !== undefined && now - a.handled >= KEEP_MS;
 
-/** Mark one handled, or not (Undo). Those past their Undo go. */
+/** Mark one handled, or not. Those handled long ago go. */
 export function setAskHandled(ask: Pick<KeptAsk, "project" | "id">, handled: boolean, now: number, store: Store | undefined = globalThis.localStorage) {
   save(keptAsks(store).filter((a) => !past(a, now)).map((a) => {
     if (a.project !== ask.project || a.id !== ask.id) return a;
@@ -79,11 +79,8 @@ export function setAskHandled(ask: Pick<KeptAsk, "project" | "id">, handled: boo
   }), store);
 }
 
-/** The kept asks whose project isn't among `projects`, unhandled ones first; a handled one leaves
- *  a day after it was. */
+/** The kept asks whose project isn't among `projects`, without those handled long ago. */
 export function orphanAsks(projects: readonly string[], now: number, store: Store | undefined = globalThis.localStorage): KeptAsk[] {
   const here = new Set(projects);
-  return keptAsks(store)
-    .filter((a) => !here.has(a.project) && !past(a, now))
-    .sort((a, b) => Number(a.handled !== undefined) - Number(b.handled !== undefined));
+  return keptAsks(store).filter((a) => !here.has(a.project) && !past(a, now));
 }

@@ -12,11 +12,11 @@ For each checklist item the Concierge answers with a verdict and one line, which
 
 | Verdict | Meaning | What Yoke does |
 |---|---|---|
-| `settled` | Done, answered, replaced or withdrawn | Marks it handled, with the reason and Undo |
+| `settled` | Done, answered, replaced or withdrawn | Moves it to Handled, with the reason and Put back |
 | `decided` | Autonomy lets the agents decide it, and they did | The same, naming the decision. While Autonomy leaves agents nothing to decide, it stays |
 | `person` | Only the host can do it | Keeps it, with the line saying what to do |
 
-An item with no readable answer stays as it was. One the host put back with Undo is never rechecked. Answers to a review that was cancelled, or asked under another policy, don't count. One review carries at most 60 Inbox asks within its byte budget; the least recently rechecked items go first, including questions that still need a person. Overflow goes in later reviews at the usual interval. Only a completed review advances that order; an unreadable Inbox keeps it. A question leaves when the Concierge posts its `yoke:resolved` marker, as it does outside a review. A review decides one only when it can record the decision in a comment on its task. That post says only that no answer is needed any more, since everyone in the project may read it and the question may have been private. Another agent's question isn't rechecked: only that agent can mark it.
+An item with no readable answer stays as it was. One the host put back is never rechecked. Answers to a review that was cancelled, or asked under another policy, don't count. One review carries at most 60 Inbox asks within its byte budget; the least recently rechecked items go first, including questions that still need a person. Overflow goes in later reviews at the usual interval. Only a completed review advances that order; an unreadable Inbox keeps it. A question leaves when the Concierge posts its `yoke:resolved` marker, as it does outside a review. A review decides one only when it can record the decision in a comment on its task. That post says only that no answer is needed any more, since everyone in the project may read it and the question may have been private. Another agent's question isn't rechecked: only that agent can mark it.
 
 ## Backlog sweeps
 

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const call = vi.fn(async (): Promise<unknown> => null);
@@ -47,6 +47,7 @@ const words = (name: string) => list(name).map((r) => r.querySelector(".threads-
 const back = () => document.querySelector<HTMLButtonElement>(".catch-up-back");
 
 beforeAll(async () => { await start(); }, 60_000);
+afterEach(() => { vi.useRealTimers(); });
 beforeEach(() => {
   call.mockImplementation(async () => null);
   vi.resetModules();
@@ -251,6 +252,41 @@ it("leaves a change the Inbox couldn't save to the Inbox", async () => {
   expect(handsSection()!.textContent).toContain("That change wasn't saved.");
   app.render();
   expect(yours()).not.toContain("wasn't saved");
+});
+
+it("leaves out a task whose request is marked handled, until it is put back", async () => {
+  const item = (done: boolean) => ({ items: [{ id: "h1", project: "p", source: "task/p/y-1", need: { title: "Sign in", steps: ["Sign in"] }, done, active: true }] });
+  call.mockImplementation(async (...args: unknown[]) => (args[0] === "hands_list" ? item(true) : args[0] === "hands_set_done" ? item(false) : null));
+  const { chat } = await start([sent("x", 1, "Hi"), answer("x", 2, "Hello.")]);
+  chat.beadNeedsYou.set("p", new Set(["y-1", "y-2"]));
+  chat.beadMarks.set("p", new Map([["y-1", { epic: false }], ["y-2", { epic: false }]]) as never);
+  app.render();
+  await flush();
+  app.render();
+  expect(words("Your turn")).toEqual(["y-2"]);
+  const { handledHands } = await import("./hands");
+  await handledHands()[0].putBack();
+  expect([...words("Your turn")].sort()).toEqual(["y-1", "y-2"]);
+});
+
+it.each(["at the next draw", "by itself, a minute on"])("lists a task marked handled again once it asks something else, with the Inbox never opened: %s", async (when) => {
+  if (when !== "at the next draw") vi.useFakeTimers({ shouldAdvanceTime: true });
+  const note = (why: string) => `Unblock:\nThe blocker: ${why}\nProposed fix: Merge it.\nWhat you can do: Approve it.`;
+  const ask = (why: string) => note(why).replace(/\n/g, " ");
+  const item = { id: "h1", project: "p", source: "task/p/y-1", need: { title: "Approve", steps: ["Approve it"] }, done: true, active: true, ask: ask("The old one.") };
+  let now = "The old one.";
+  call.mockImplementation(async (...args: unknown[]) => (args[0] === "hands_list" ? { items: [item] } : args[0] === "bead_blocked_comments" ? { "y-1": [{ author: "kim", text: note(now), created_at: "2026-12-24T10:00:00Z" }] } : null));
+  const { chat } = await start([sent("x", 1, "Hi"), answer("x", 2, "Hello.")]);
+  chat.beadNeedsYou.set("p", new Set(["y-1"]));
+  chat.beadMarks.set("p", new Map([["y-1", { epic: false }]]) as never);
+  for (let i = 0; i < 2; i++) { app.render(); await flush(); }
+  expect(words("Your turn")).toEqual([]);
+  now = "A new one.";
+  if (when === "at the next draw") {
+    (await import("./mergeApprovals")).rereadMergeAsks("p");
+    for (let i = 0; i < 2; i++) { app.render(); await flush(); }
+  } else await vi.advanceTimersByTimeAsync(61_000);
+  expect(words("Your turn")).toEqual(["y-1"]);
 });
 
 it("says when the messages couldn't be read", async () => {

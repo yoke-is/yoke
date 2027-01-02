@@ -1361,7 +1361,8 @@ mod tests {
                 title: id.into(),
                 steps: vec!["Look.".into()],
             };
-            hands::collect(&rig.bridge, id, &p.id, &format!("outbox/{id}.md"), need).unwrap();
+            let source = format!("outbox/{id}.md");
+            hands::collect(&rig.bridge, id, &p.id, &source, need, None).unwrap();
         }
         let crate::bridge::tests::Rig { dir: _dir, bridge } = rig;
         let bridge = Arc::new(bridge);

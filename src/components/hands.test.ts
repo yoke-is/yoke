@@ -24,7 +24,7 @@ const draw = (hands: typeof import("./hands")) => {
   document.body.replaceChildren(...(s ? [s] : []));
 };
 
-it("lists each human-only item with its steps in the Inbox, and saves Mark handled with Undo", async () => {
+it("lists each human-only item with its steps in the Inbox, and saves Mark handled and its Undo", async () => {
   const hands = await import("./hands");
   let snapshot = snap();
   app.call.mockImplementation(async (cmd, args) => {
@@ -46,10 +46,10 @@ it("lists each human-only item with its steps in the Inbox, and saves Mark handl
   document.querySelector<HTMLButtonElement>("[data-hands-id] button")!.click();
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("hands_set_done", { id: "one", done: true }));
   await Promise.resolve(); draw(hands);
-  expect(document.querySelector("[data-hands-id] button")!.textContent).toBe("Undo");
-  // A handled item stays listed for Undo, but no longer counts.
+  // It leaves the list and the count for Handled, which puts it back.
+  expect(document.querySelector("[data-hands-id]")).toBeNull();
   expect(hands.handsCount()).toBe(0);
-  document.querySelector<HTMLButtonElement>("[data-hands-id] button")!.click();
+  void hands.handledHands()[0].putBack();
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("hands_set_done", { id: "one", done: false }));
 });
 it("says why Yoke marked an item handled, and drops that once Undo puts it back", async () => {
@@ -60,12 +60,12 @@ it("says why Yoke marked an item handled, and drops that once Undo puts it back"
     return structuredClone(snapshot);
   });
   await hands.refreshHands(true); draw(hands);
-  expect(document.querySelector(".hands-settled")!.textContent).toBe("Yoke marked this handled: You answered it in the chat (msg-01YES).");
+  expect(hands.handledHands().map((i) => i.why)).toEqual(["You answered it in the chat (msg-01YES)."]);
   expect(hands.handsCount()).toBe(0);
-  document.querySelector<HTMLButtonElement>("[data-hands-id] button")!.click();
+  void hands.handledHands()[0].putBack();
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("hands_set_done", { id: "one", done: false }));
   await Promise.resolve(); draw(hands);
-  expect(document.querySelector(".hands-settled")).toBeNull();
+  expect(hands.handledHands()).toEqual([]);
   expect(hands.handsCount()).toBe(1);
 });
 it("says in one line what is left to do, until the item is handled", async () => {
@@ -89,7 +89,7 @@ it("does not let an older refresh overwrite a completed choice", async () => {
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("hands_set_done", { id: "one", done: true }));
   await Promise.resolve(); release(snap()); await refresh;
   draw(hands);
-  expect(document.querySelector("[data-hands-id] button")!.textContent).toBe("Undo");
+  expect([document.querySelector("[data-hands-id]"), hands.handledHands().length]).toEqual([null, 1]);
 });
 it("keeps guest sessions out of the host checklist", async () => {
   app.state.role = "guest";
@@ -162,7 +162,7 @@ it("notes the project an agent's live choice opens, while the Inbox is still the
   expect(arrival.leaveInboxFor.mock.calls).toEqual([["p"]]);
   expect(arrival.leaveInboxFor.mock.invocationCallOrder[0]).toBeLessThan(app.setMode.mock.invocationCallOrder[0]);
 });
-it("an item that stands for a task opens it over the Inbox from its title and its pill; Mark handled keeps the focus", async () => {
+it("an item that stands for a task opens it over the Inbox from its title and its pill; Mark handled takes it off the list", async () => {
   const { beadChip } = await import("./beadChip");
   const hands = await import("./hands");
   const listed = { ...item, project: "q", source: "task/q/t-1" };
@@ -175,7 +175,8 @@ it("an item that stands for a task opens it over the Inbox from its title and it
   expect([app.setMode.mock.calls, app.select.mock.calls, app.setView.mock.calls]).toEqual([[], [], []]);
   app.render.mockImplementation(() => draw(hands));
   document.querySelector<HTMLButtonElement>("[data-hands-id] > button")!.click();
-  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Undo"));
+  await vi.waitFor(() => expect(hands.taskHandledAt("q", "t-1")).toBeDefined());
+  expect(document.querySelector("[data-hands-id]")).toBeNull();
 });
 it("an item from the chat has no task to open: its title is plain words", async () => {
   const hands = await import("./hands");
@@ -201,7 +202,7 @@ it("rejects a stale read started while completion is being saved", async () => {
   await Promise.resolve(); await Promise.resolve();
   finishRead(structuredClone(before)); await refreshing;
   draw(hands);
-  expect(document.querySelector("[data-hands-id] button")!.textContent).toBe("Undo");
+  expect([document.querySelector("[data-hands-id]"), hands.handledHands().length]).toEqual([null, 1]);
 });
 it("ignores a failure from a read that a newer change has superseded", async () => {
   const hands = await import("./hands");
@@ -242,7 +243,7 @@ it("names the tasks that an active item stands for, per project, handled ones to
   // A handled item's task stays out of the Needs you rows; a superseded item's doesn't.
   expect([[...hands.handsTaskIds("p")].sort(), [...hands.handsTaskIds("q")]]).toEqual([["yoke-done", "yoke-human"], ["yoke-other"]]);
 });
-it("gives each item its task's priority, lists P0 first and handled last, and keeps only what the Inbox filter keeps", async () => {
+it("gives each item its task's priority, lists P0 first and none handled, and keeps only what the Inbox filter keeps", async () => {
   const hands = await import("./hands");
   const task = (id: string, t: string, done = false) => ({ ...item, id, source: `task/p/${t}`, need: { title: id, steps: [] }, done });
   app.call.mockResolvedValue(snap([task("low", "t-3"), task("none", "x"), { ...item, id: "plain", need: { title: "plain", steps: [] } }, task("urgent", "t-0"), task("handled", "t-00", true)]));
@@ -251,9 +252,9 @@ it("gives each item its task's priority, lists P0 first and handled last, and ke
   const priority = (_p: string, t: string | null) => (t ? pri[t] ?? null : null);
   const titles = () => [...document.querySelectorAll("[data-hands-id] h3")].map((h) => h.textContent);
   document.body.replaceChildren(hands.handsSection(() => true, priority)!);
-  expect(titles()).toEqual(["P0 urgent", "P– none", "P– plain", "P3 low", "P0 handled"]);
+  expect(titles()).toEqual(["P0 urgent", "P– none", "P– plain", "P3 low"]);
   document.body.replaceChildren(hands.handsSection((_p, t) => priority("p", t) === 0, priority)!);
-  expect(titles()).toEqual(["P0 urgent", "P0 handled"]);
+  expect(titles()).toEqual(["P0 urgent"]);
   // The count is what the filter shows; with nothing shown, the section is left out, as when empty.
   expect(document.querySelector(".inbox-count")!.textContent).toBe("1");
   expect(hands.handsSection(() => false, priority)).toBeNull();

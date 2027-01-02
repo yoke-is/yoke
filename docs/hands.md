@@ -1,7 +1,11 @@
 # Hands list
 
 The host's Hands button collects human-only actions across projects. An open list
-contains exact steps and a reversible Mark handled / Undo acknowledgement. This
+contains exact steps and a reversible Mark handled / Undo acknowledgement. A handled
+item leaves the list at once. Undo is offered until you leave the Inbox, and Handled,
+at the Inbox's end, keeps it with Put back. It returns by itself when its task asks
+something new: its latest Unblock differs from the one the item was reviewed for. A
+repeat of the same Unblock doesn't, unless its review words the steps otherwise. This
 acknowledgement does not approve agent work, finish a task or claim the steps
 succeeded. Source task pills open the task in its project. Live agent choices use
 the existing prompt controls, including their fresh-screen and authority checks.
@@ -57,7 +61,7 @@ here to restore the reviewer. Yoke publishes each such reply and clears its item
 
 Items that came from a reply or a post are rechecked on a schedule by the review in
 [automatic-unblocking.md](automatic-unblocking.md#the-hosts-inbox). One it finds settled, or that
-the agents decided, is marked handled with the reason and an Undo; one that still needs the host
+the agents decided, moves to Handled with the reason and Put back; one that still needs the host
 says what to do in one line.
 
 ## Which agent posts notify the host
