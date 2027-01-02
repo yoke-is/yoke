@@ -41,17 +41,45 @@ button { font: inherit; color: inherit; border: 0; background: none; padding: 0;
 .settings .error { color: var(--danger); }
 .action { min-height: 44px; padding: 0 16px; border-radius: 6px; background: var(--ink); color: var(--white); font-weight: 600; }
 .action.danger { background: var(--danger); }
-.phone-inbox h2 { margin: 8px 0; font-size: 15px; color: var(--muted); }
-.phone-inbox section + section { margin-top: 24px; }
-.inbox-row { display: flex; flex-direction: column; text-align: left; width: 100%; min-height: 44px; gap: 4px; overflow-wrap: anywhere; }
-.inbox-detail { overflow-wrap: anywhere; }
-.inbox-detail h2 { font-size: 21px; }
-.inbox-back { min-height: 44px; text-decoration: underline; }
-.inbox-body { white-space: pre-wrap; margin-bottom: 20px; }
-.inbox-detail textarea { display: block; width: 100%; min-height: 100px; font: inherit; color: var(--ink); background: var(--white); border: 1px solid var(--muted); border-radius: 6px; padding: 10px; resize: vertical; }
+/* The Inbox: what waits on the person first, each with its answer on the row. */
+.inbox-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.inbox-filter { min-height: 44px; padding: 0 9px; border: 1px solid var(--rule); border-radius: 6px; font-size: 15px; }
+.inbox-filter.on { border-color: var(--ink); background: var(--ink); color: var(--white); }
+.phone-inbox section { margin-top: 22px; }
+.phone-inbox h2 { margin: 0; font-size: 14px; font-weight: 600; color: var(--muted); }
+.phone-inbox .needs-you h2 { color: var(--danger); }
+.phone-inbox .rows li { gap: 8px; }
+.phone-inbox .rows li.swipes { touch-action: pan-y; background: var(--white); }
+.phone-inbox .rows li.settled .inbox-row { opacity: .6; }
+.inbox-none { margin-top: 18vh; text-align: center; color: var(--muted); }
+.inbox-row { display: flex; flex-direction: column; text-align: left; width: 100%; min-height: 44px; gap: 2px; overflow-wrap: anywhere; }
+.row-meta { display: flex; align-items: center; gap: 8px; width: 100%; font-size: 13px; color: var(--muted); }
+.row-mark { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 4px; background: var(--side); font-size: 11px; font-weight: 700; }
+.row-where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone-inbox .rows .row-title { font-weight: 600; }
+.row-line { font-size: 15px; color: var(--muted); }
+.row-said { margin: 0; font-size: 14px; }
+.row-answers { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+.row-answer { min-height: 44px; padding: 0 16px; border-radius: 6px; background: var(--amber); color: var(--on-light); font-weight: 600; }
+.row-other { min-height: 44px; min-width: 44px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.tab-count { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 6px; background: var(--danger); color: var(--white); font-size: 12px; font-weight: 700; }
+/* One item. Its answer box sits at the bottom of a short one, and ends a long one. */
+.inbox-where { margin: 0; font-size: 13px; color: var(--muted); }
+.inbox-detail { display: flex; flex-direction: column; min-height: 100%; overflow-wrap: anywhere; }
+.inbox-detail h2 { margin: 0 0 8px; font-size: 21px; line-height: 1.25; }
+.inbox-back { min-width: 44px; min-height: 44px; }
+.chat-head .inbox-back { font-size: 28px; line-height: 1; text-align: left; }
+.inbox-detail .inbox-back { text-align: left; text-decoration: underline; }
+.inbox-body { white-space: pre-wrap; margin-bottom: 16px; }
+.inbox-actions { display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin-bottom: 20px; }
+.inbox-answer { display: flex; flex-direction: column; justify-content: center; min-height: 48px; padding: 8px 16px; border: 1px solid var(--muted); border-radius: 6px; text-align: left; font-weight: 600; }
+.inbox-answer.first { border-color: var(--amber); background: var(--amber); color: var(--on-light); }
+.answer-note { font-size: 14px; font-weight: 400; }
+.inbox-actions .row-other, .inbox-chat { min-height: 44px; text-align: left; font-weight: 600; }
+.inbox-detail textarea { display: block; flex: none; width: 100%; min-height: 64px; margin-top: auto; font: inherit; color: var(--ink); background: var(--white); border: 1px solid var(--muted); border-radius: 6px; padding: 10px; resize: none; }
 .inbox-detail textarea::placeholder { color: var(--muted); opacity: 1; }
-.inbox-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
-.inbox-notice { font-size: 14px; }
+.inbox-send { display: flex; justify-content: flex-end; margin-top: 8px; }
+.inbox-notice { margin: 8px 0 0; font-size: 14px; }
 .inbox-detail button:disabled { opacity: .6; }
 /* Scanning: the camera is behind the web view, so the page goes see-through. */
 html.scanning, html.scanning body { background: transparent; }

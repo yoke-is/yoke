@@ -24,7 +24,7 @@ import { markTicketsRead, moreTickets, unreadTickets, type TicketUpdate } from "
 import { handledTaskIds, handsCount, handsSection, handsTaskIds, markTaskHandled, phoneHands, setDone } from "./hands";
 import { answerAgentAsk } from "./agentAsks";
 import { phoneChat, phoneDm, phoneTask } from "../phoneInboxActions";
-import type { PhoneInboxEntry } from "../phoneInboxLogic";
+import { fitsRow, type PhoneInboxEntry } from "../phoneInboxLogic";
 import { realPrompts, shownName } from "../agentPrompts";
 import { setAskHandled } from "../mergeAskStore";
 import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
@@ -285,28 +285,35 @@ export function phoneInboxEntries(): PhoneInboxEntry[] {
   const entries: PhoneInboxEntry[] = merges.map((a) => phoneTaskChecklist(phoneTask(a.project, a.id, a.title, "Merge approvals", () => {
     if (a.news) seenTaskNews([a.news]);
     rereadMergeAsks(a.project);
-  }), a.project, a.id));
+  }, a.news?.at), a.project, a.id));
   for (const a of orphanMergeAsks(now)) entries.push({
-    id: `orphan:${a.project}:${a.id}`, project: a.project, section: "Merge approvals", title: a.title,
+    id: `orphan:${a.project}:${a.id}`, project: a.project, section: "Merge approvals", title: a.title, from: "Approval",
+    ...(a.handled === undefined ? {} : { settled: true as const }),
     body: "This project is no longer available on the Mac. Check its source before approving anything.",
-    actions: [{ id: "handled", label: a.handled === undefined ? "Mark handled" : "Undo", run: async () => { setAskHandled(a, a.handled === undefined, Date.now()); render(); } }],
+    actions: [{ id: "handled", label: a.handled === undefined ? "Mark handled" : "Undo", ...(a.handled === undefined ? {} : { quick: true as const }), run: async () => { setAskHandled(a, a.handled === undefined, Date.now()); render(); } }],
   });
-  for (const x of requests()) entries.push({
-    id: `request:${x.project.id}:${x.held.member}:${x.held.id}`, project: x.project.name,
-    section: "Requests to your agents", title: `${x.who} → ${heldTo(x.held)}`,
-    body: [x.held.text, hireNote(x.held), x.held.context, x.held.capped,
-      x.held.hire || x.held.offer ? "Manage agents on the Mac." : !x.admitted ? "Admit them first, in Share on the Mac." : ""].filter(Boolean).join("\n\n"),
-    actions: x.held.hire || x.held.offer ? [] : [
-      ...(x.admitted ? [{ id: "approve", label: "Approve", run: async () => { const error = await answerHeld(x, true); if (error) throw new Error(error); } }] : []),
-      { id: "deny", label: "Deny", run: async () => { const error = await answerHeld(x, false); if (error) throw new Error(error); } },
-    ],
-  });
+  for (const x of requests()) {
+    // A new agent, quoted context or a reason it waits needs the whole item.
+    const quick = x.admitted && !x.held.hire && !x.held.offer && !x.held.context && !x.held.capped && fitsRow(x.held.text) ? { quick: true as const } : {};
+    entries.push({
+      id: `request:${x.project.id}:${x.held.member}:${x.held.id}`, project: x.project.name,
+      section: "Requests to your agents", title: `${x.who} → ${heldTo(x.held)}`,
+      from: `${x.who} → ${heldTo(x.held)}`, ask: rowWords(x.held.text), ...(x.held.held_at === undefined ? {} : { at: x.held.held_at }),
+      body: [x.held.text, hireNote(x.held), x.held.context, x.held.capped,
+        x.held.hire || x.held.offer ? "Manage agents on the Mac." : !x.admitted ? "Admit them first, in Share on the Mac." : ""].filter(Boolean).join("\n\n"),
+      actions: x.held.hire || x.held.offer ? [] : [
+        ...(x.admitted ? [{ id: "approve", label: "Approve", ...quick, run: async () => { const error = await answerHeld(x, true); if (error) throw new Error(error); } }] : []),
+        { id: "deny", label: "Deny", ...quick, run: async () => { const error = await answerHeld(x, false); if (error) throw new Error(error); } },
+      ],
+    });
+  }
   for (const { project, ask } of ownAgentAsks()) entries.push({
     id: `own-agent-request:${project.id}:${ask.id}`, project: project.name,
     section: "Requests to your agents", title: `${ask.name.trim() || "Someone who joined"} → @${ask.agent}`,
+    from: `${ask.name.trim() || "Someone who joined"} → @${ask.agent}`, ask: rowWords(ask.text), at: ask.at,
     body: ask.text, version: JSON.stringify(ask),
     actions: ([true, false] as const).map((yes) => ({
-      id: yes ? "approve" : "deny", label: yes ? "Approve" : "Deny", run: async () => {
+      id: yes ? "approve" : "deny", label: yes ? "Approve" : "Deny", ...(fitsRow(ask.text) ? { quick: true as const } : {}), run: async () => {
         const why = await answerAgentAsk(project, ask, yes);
         if (why) throw new Error(why);
       },
@@ -317,14 +324,15 @@ export function phoneInboxEntries(): PhoneInboxEntry[] {
     const task = item.source.startsWith("task/") ? item.source.split("/").at(-1) : null;
     if (!item.done && task && merging.has(`${item.project} ${task}`)) continue;
     entries.push({ id: `hands:${item.id}`, project: state.projects.find((p) => p.id === item.project)?.name ?? item.project,
-      section: "Only you can do", title: item.need.title, body: [!item.done && item.todo ? `What to do: ${item.todo}` : "", ...item.need.steps].filter(Boolean).join("\n\n"),
-      actions: [{ id: "handled", label: item.done ? "Undo" : "Mark handled", run: async () => {
+      section: "Only you can do", title: item.need.title, from: "Only you can do", ...(item.todo ? { line: firstLine(item.todo, 160) } : {}), ...(item.done ? { settled: true as const } : {}), body: [!item.done && item.todo ? `What to do: ${item.todo}` : "", ...item.need.steps].filter(Boolean).join("\n\n"),
+      actions: [{ id: "handled", label: item.done ? "Undo" : "Mark handled", ...(item.done ? { quick: true as const } : {}), run: async () => {
         if (!await setDone(item)) throw new Error("That change wasn't saved. Check the checklist on the Mac.");
       } }],
     });
   }
   for (const p of state.projects) for (const ask of realPrompts(p.id)) entries.push({
     id: `prompt:${p.id}:${ask.id}`, project: p.name, section: "Only you can do", title: `${shownName(p, ask.agent)}: ${ask.question}`,
+    from: `${shownName(p, ask.agent)} asks`, ask: ask.question,
     body: [ask.subject, ask.excerpt, !ask.options?.length ? "This prompt must be answered in the agent's terminal on the Mac." : ""].filter(Boolean).join("\n\n"),
     actions: (ask.options ?? []).map((label, i) => ({ id: `option:${i + 1}`, label, run: async () => {
       const result = await call<string>("agent_answer", { id: p.id, cook: ask.agent, ask: ask.id, option: i + 1 });
@@ -332,7 +340,7 @@ export function phoneInboxEntries(): PhoneInboxEntry[] {
     } })),
   });
   for (const t of tasksNeedingYou()) if (!merging.has(`${t.project} ${t.id}`)) entries.push(phoneTask(t.project, t.id, beadTitle(t.project, t.id) ?? t.id, "Tasks that need you"));
-  for (const n of newsToList()) if (!merging.has(`${n.project} ${n.id}`)) entries.push(phoneSeen(phoneTask(n.project, n.id, n.title, "Tasks that need you", () => seenTaskNews([n])), () => {
+  for (const n of newsToList()) if (!merging.has(`${n.project} ${n.id}`)) entries.push(phoneSeen(phoneTask(n.project, n.id, n.title, "Tasks that need you", () => seenTaskNews([n]), n.at), () => {
     if (readTaskNews().some((now) => now.project === n.project && now.id === n.id && now.at === n.at)) seenTaskNews([n]);
   }, n));
   for (const p of projectRows()) entries.push({
@@ -356,6 +364,10 @@ export function phoneInboxEntries(): PhoneInboxEntry[] {
     body: "Mentions of you show once Yoke knows your name.", actions: [] });
   return entries;
 }
+
+/** Someone's request on a phone row: word for word when it can be answered there, so nothing
+ *  `firstLine` leaves out is approved unseen. */
+const rowWords = (text: string) => (fitsRow(text) ? text.trim() : firstLine(text, 160));
 
 /** A merge row also stands for its checklist, including the saved completion action. */
 function phoneTaskChecklist(entry: PhoneInboxEntry, project: string, task: string): PhoneInboxEntry {

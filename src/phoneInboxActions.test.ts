@@ -292,7 +292,7 @@ it("keeps a reply editor mounted while a new DM is being reread", async () => {
   await inbox.act({ item: copy.id, revision: copy.revision, action: "open", view: "phone" });
   copy = inbox.items()[0];
   const state = { ...newInbox(), selected: copy, draft: "A reply I am typing", opened: true };
-  const act = { openItem: vi.fn(), closeItem: vi.fn(), draft: vi.fn(), inboxAction: vi.fn(), withdrawInbox: vi.fn() };
+  const act = { openItem: vi.fn(), closeItem: vi.fn(), draft: vi.fn(), inboxAction: vi.fn(), withdrawInbox: vi.fn(), rowAction: vi.fn(), filterInbox: vi.fn(), openChat: vi.fn() };
   const page = document.createElement("div");
   page.append(inboxView([copy], state, act)); document.body.append(page);
   const box = page.querySelector("textarea")!; box.focus();
@@ -396,4 +396,33 @@ it("releases an open phone view when its source becomes Mac-only", async () => {
   expect(inbox.items()).toEqual([]);
   await expect(inbox.act({ item: copy.id, revision: copy.revision, action: "comment", text: "Reply" })).rejects.toThrow("changed on the Mac");
   expect(chat.sendMessage).not.toHaveBeenCalled();
+});
+
+it("gives a question's row its words, its recommendation and an Approve only when the row shows all of it", async () => {
+  const { phoneChat } = await import("./phoneInboxActions");
+  const quick = (text: string) => phoneChat({ ...item, text }, "Needs you")!.actions.find((a) => a.id === "approve")?.quick;
+  const entry = phoneChat({ ...item, text: "Take same-day orders?\nI recommend we say no." }, "Needs you")!;
+  expect(entry).toMatchObject({ from: "Fern asks", ask: "Take same-day orders?", line: "I recommend we say no.", at: 1 });
+  expect(entry.actions.find((a) => a.id === "approve")?.quick).toBe(true);
+  expect(quick("May I run this?\n```\nrm -r build\n```")).toBeUndefined();
+  expect(quick(`Take same-day orders?\nI recommend ${"a longer wait ".repeat(20)}.`)).toBeUndefined();
+  expect(phoneChat({ ...item, text: "Hello @Sam" }, "Mentions")).toMatchObject({ ask: "Fern", line: "Hello @Sam" });
+});
+
+it("names the chat message an item came from, and none for an agents' log line", async () => {
+  const { phoneChat } = await import("./phoneInboxActions");
+  chat.savedThread.mockReturnValue([{ type: "posted", id: "q1", at: 1, file: "q1", text: item.text }]);
+  expect(phoneChat(item, "Needs you")!.chat).toEqual({ project: "p", message: "q1" });
+  chat.savedThread.mockReturnValue([{ type: "agent_chat", id: "q1", at: 1, text: item.text }]);
+  expect(phoneChat(item, "Mentions")!.chat).toBeUndefined();
+});
+
+it("keeps a task's approval off its row: its note and pull requests are read first", async () => {
+  const { phoneTask } = await import("./phoneInboxActions");
+  const task = () => phoneTask("p", "t1", "Release", "Merge approvals", undefined, 7);
+  expect(task()).toMatchObject({ from: "Approval", at: 7 });
+  await task().actions.find((a) => a.id === "read")!.run("");
+  expect(task().actions.find((a) => a.id === "approve")).toBeDefined();
+  expect(task().actions.some((a) => a.quick)).toBe(false);
+  expect(task().refresh!()).toMatchObject({ at: 7 });
 });

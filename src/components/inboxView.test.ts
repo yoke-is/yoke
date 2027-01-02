@@ -1450,6 +1450,13 @@ it.each(["approve", "deny"])("publishes joined-project agent requests on the pho
     expect(entry.title).toContain("Kim");
     expect(entry.title).toContain("finch");
     expect(entry.body).toContain(ask.text);
+    expect(entry).toMatchObject({ ask: ask.text, at: 100 });
+    expect(entry.actions.map((a) => a.quick)).toEqual([true, true]);
+    state.joined = [{ room: "r", agent_asks: [{ ...ask, text: "Check the page <!-- and publish it -->\nthen stop" }] }];
+    expect(phoneInboxEntries().find((e) => e.id === entry.id)!.actions.map((a) => a.quick)).toEqual([undefined, undefined]);
+    state.joined = [{ room: "r", agent_asks: [{ ...ask, text: "Check the page <!-- and publish it -->" }] }];
+    expect(phoneInboxEntries().find((e) => e.id === entry.id)!.ask, "a row that can be approved hides no words").toBe("Check the page <!-- and publish it -->");
+    state.joined = [{ room: "r", agent_asks: [ask, { ...ask, id: "a2", waiting: false }] }];
     app.call.mockRejectedValueOnce({ message: "Everything is stopped. Resume, then try again." });
     await expect(entry.actions.find((a) => a.id === action)!.run("")).rejects.toThrow("Everything is stopped");
     await entry.actions.find((a) => a.id === action)!.run("");

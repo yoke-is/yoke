@@ -4,7 +4,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { keepingFocus } from "../dom";
-import { inboxReceipt, inboxSnapshot, newInbox, type InboxState } from "./inboxLogic";
+import { inboxReceipt, inboxSnapshot, newInbox, swipeSettled, type InboxFilter, type InboxState } from "./inboxLogic";
 import { keepInboxEditor } from "./inbox";
 import { newMessageId } from "../messageIdLogic";
 import {
@@ -172,7 +172,7 @@ function render() {
     openItem, closeItem, draft: (text) => {
       state.inbox!.draft = text;
       if (state.inbox!.selected) inboxDrafts.set(state.inbox!.selected.id, text);
-    }, inboxAction, withdrawInbox, demo: openDemo }, usage.parts());
+    }, inboxAction, rowAction, withdrawInbox, filterInbox, openChat, demo: openDemo }, usage.parts());
   const current = root.querySelector(".phone");
   // The demo's page has tabs too, but is its own page: none of it is kept.
   if (!current?.querySelector(".tabs") || current.classList.contains("demo") || !next.classList.contains("phone")) root.replaceChildren(next);
@@ -224,13 +224,40 @@ function closeItem() {
   state.inbox = newInbox(); render(); document.querySelector(".phone-page")!.scrollTop = 0;
 }
 
-async function inboxAction(actionId: string) {
-  const s = state.inbox!;
+/** An answer from the list. It names no view: the item was never opened here. */
+function rowAction(id: string, actionId: string) {
+  const item = inboxFor(state.account, state.control)?.find((i) => i.id === id);
+  const s = inboxStates.get(id) ?? { ...newInbox(), draft: inboxDrafts.get(id) ?? "" };
+  if (!item || s.busy) return;
+  s.selected = item;
+  inboxStates.set(id, s);
+  void inboxAction(actionId, s, null);
+}
+
+function filterInbox(filter: InboxFilter) {
+  state.inboxFilter = filter;
+  render();
+  document.querySelector(".phone-page")!.scrollTop = 0;
+}
+
+/** Go to the message an item came from, as a message link does. The item stays open in the Inbox. */
+function openChat(project: string, message: string) {
+  stopRenewingView();
+  toOpen = { project, message };
+  missed = false;
+  openProject = null;
+  state.tab = "projects";
+  render();
+}
+
+async function inboxAction(actionId: string, s = state.inbox!, view = s.selected && inboxViewId(s.selected.id)) {
   const item = s.selected;
   if (actionId === "read" && item?.actions.some((a) => a.id === "open")) actionId = "open";
   const action = item?.actions.find((a) => a.id === actionId) ?? (actionId === "open" ? { id: "open", label: "Open", text: false } : undefined);
   if (s.busy || state.pending || !item || !action || (action.text && !s.draft.trim()) || !canStop(state.link) || !inboxFor(state.account, state.control)) return;
   s.busy = true;
+  s.done = false;
+  s.swiped = view === null && action.id === "seen";
   s.sentDraft = action.text ? s.draft : null;
   s.reading = action.id === "read" || action.id === "open";
   if (!s.reading) s.actionNotice = "";
@@ -238,7 +265,7 @@ async function inboxAction(actionId: string) {
   render();
   try {
     const id = await invoke<string>("inbox_action", {
-      item: item.id, revision: item.revision, action: action.id, text: action.text ? s.draft : null, view: inboxViewId(item.id),
+      item: item.id, revision: item.revision, action: action.id, text: action.text ? s.draft : null, view,
     });
     if (inboxStates.get(item.id) !== s) return;
     s.command = id;
@@ -247,7 +274,7 @@ async function inboxAction(actionId: string) {
   } catch (e) {
     if (inboxStates.get(item.id) !== s) return;
     s.busy = false;
-    s.notice = typeof e === "string" ? e : "The action couldn't be queued. Your comment is still here.";
+    s.notice = typeof e === "string" ? e : `The action couldn't be queued.${s.sentDraft === null ? "" : " Your comment is still here."}`;
     if (!s.reading) s.actionNotice = s.notice;
   }
   render();
@@ -295,8 +322,13 @@ function adoptInboxSnapshot() {
     if (lost && current.opened && !current.busy && state.tab === "waiting" && document.visibilityState === "visible" && state.link.kind === "connected" && !state.pending) void inboxAction("open");
   };
   recover();
-  for (const s of inboxStates.values()) {
-    if (inboxSnapshot(s, items, state.control?.inbox_receipts) && s.sentDraft !== null && s.selected) inboxDrafts.delete(s.selected.id);
+  for (const [id, s] of inboxStates) {
+    if (s !== state.inbox && swipeSettled(s, items)) {
+      inboxStates.delete(id);
+      continue;
+    }
+    if (!inboxSnapshot(s, items, state.control?.inbox_receipts) || !s.selected) continue;
+    if (s.sentDraft !== null) inboxDrafts.delete(s.selected.id);
   }
   recover();
 }
@@ -309,12 +341,18 @@ function markInboxSeen() {
   void invoke("inbox_action", { item: item.id, revision: item.revision, action: "seen", view: inboxViewId(item.id), text: null }).catch(() => {});
 }
 
-async function withdrawInbox() {
-  const s = state.inbox!, item = s.selected, id = s.command;
-  if (!item || !id || !s.busy || s.phase !== "queued") return;
+async function withdrawInbox(row?: string) {
+  const s = row === undefined ? state.inbox! : inboxStates.get(row);
+  const item = s?.selected, id = s?.command;
+  if (!s || !item || !id || !s.busy || s.phase !== "queued") return;
   const withdrawn = await invoke<boolean>("withdraw_command", { id }).catch(() => false);
   if (inboxStates.get(item.id) !== s || s.command !== id) return;
-  if (withdrawn) { s.busy = false; s.command = null; s.phase = null; s.notice = s.actionNotice = "Not sent. Your comment is still here."; }
+  if (withdrawn) {
+    s.busy = false; s.command = null; s.phase = null;
+    s.notice = s.sentDraft === null ? "Not sent." : "Not sent. Your comment is still here.";
+    // An open taken back is no answer: nothing about it stays once the item does open.
+    if (!s.reading) s.actionNotice = s.notice;
+  }
   else refreshInbox();
   render();
 }
@@ -358,7 +396,11 @@ function open(project: string) {
 }
 
 function go(tab: Tab) {
-  if (tab !== "waiting") stopRenewingView();
+  if (tab !== "waiting") {
+    stopRenewingView();
+    // What was answered here has said so; the next look at the list starts without it.
+    for (const [id, s] of inboxStates) if (s.done && !s.busy && !s.swiped && s !== state.inbox) inboxStates.delete(id);
+  }
   // A link that waits for a pairing or a sign-in sends them to Settings, so it goes on waiting.
   if (missed) {
     toOpen = null;
@@ -570,7 +612,7 @@ seen?.addEventListener("resize", () => {
   // iOS scrolls the page to the text box itself, which would push the header off the top.
   window.scrollTo(0, 0);
   if (covered && document.activeElement?.closest(".inbox-detail")) {
-    document.activeElement.closest(".inbox-detail")?.querySelector(".inbox-actions")?.scrollIntoView({ block: "nearest" });
+    document.activeElement.closest(".inbox-detail")?.querySelector(".inbox-send")?.scrollIntoView({ block: "nearest" });
   }
 });
 const launchTurn = accountTurn;
