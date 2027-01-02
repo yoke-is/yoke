@@ -2,7 +2,7 @@
 
 import { arciLabeller, arciPerson } from "./arciPeople";
 import { beadReferences } from "./beadReferenceLogic";
-import { MESSAGE_ID } from "./messageIdLogic";
+import { MESSAGE_CITATION, MESSAGE_ID } from "./messageIdLogic";
 import { spelled } from "./spelledName";
 import { ONE_READING } from "./readingLogic";
 
@@ -86,11 +86,11 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
 
 /** Labels that keep a task out of the work order agents claim from: a lesson, the person's own
  *  step (asked of them now, or human-only), an access the agents lack, work whose merge waits on the host, two people's asks that
- *  wait for one agreed reading, a design question waiting for a person's decision, an idea people are thinking over, or a hold
+ *  wait for one agreed reading, a design question waiting for a person's decision, an idea people are thinking over, a support ticket, or a hold
  *  that puts the task in Blocked (`BLOCK_LABELS`, which `bd ready` doesn't weigh). The claim
  *  command's own list is `PULL_SKIPS` in
  *  src-tauri/src/preamble.rs; a test keeps the two the same. */
-export const NOT_CLAIMABLE = ["retro", "needs-you", "human-only", "needs-access", "risk:very-high", "one-reading", "discussion", "yoke:idea", ...BLOCK_LABELS];
+export const NOT_CLAIMABLE = ["retro", "needs-you", "human-only", "needs-access", "risk:very-high", "one-reading", "discussion", "yoke:idea", "ticket", ...BLOCK_LABELS];
 
 /** Whether an agent's claim command may take `b` now: an open task nobody holds, waiting on no
  *  open task, carrying none of the labels above, under nothing held for one reading, without an
@@ -228,6 +228,8 @@ export interface UnblockPlan {
   blockers: string[];
   /** The Unblock: comment asks the person to approve something. */
   approve: boolean;
+  /** It asked for an approval, which a later comment gave. */
+  approved?: true;
   blocker?: string;
   proposal?: string;
   /** The request contains internal terminology that may need explanation. */
@@ -252,15 +254,24 @@ const NEEDS_YOU_FIELDS = /^The blocker:[ \t]*(\S[^\n]*)\nProposed fix:[ \t]*(\S[
 
 /** What the Approve button posts; a later comment that says exactly this has approved. */
 export const APPROVED = "Approved. Go ahead.";
+/** What Undo of an approval posts; the request then waits for an answer again. */
+export const WITHDRAWN = "Approval withdrawn. Don't go ahead.";
 
 /** `commentsShown`: false for a guest, whose snapshot carries no comments and who can't comment. */
-export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[], commentsShown = true, reading?: { card: boolean }): UnblockPlan | null {
+export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[], commentsShown = true, reading?: { card: boolean }, noAgents = false): UnblockPlan | null {
   const blocked = columnOf(b, byId) === "blocked";
   if (!blocked) return null;
   const blockers = openBlockers(b, byId);
   const why = heldWhy(b, byId);
   // A task that also needs its person for something else keeps that ask's own note and Approve.
   if (b.labels.includes(ONE_READING) && !b.labels.includes(NEEDS_YOU) && b.status !== "closed") {
+    if (noAgents) {
+      return {
+        blocked, why, blockers, approve: false, inChat: true,
+        blocker: "Two people asked for different things here, so it is held until one reading is agreed.",
+        how: reading?.card ? "Answer the card in the chat." : "Agree on one reading in the project's chat.",
+      };
+    }
     return {
       blocked, why, blockers, approve: false, inChat: true,
       blocker: "Two people asked for different things here, so agents are held off it until one reading is agreed.",
@@ -282,12 +293,13 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
     const needsExplanation = /\borg_id\b|\bkid\b|\b(?:a|the|your) capture\b|\bcapture-/i.test(prose);
     // A one-click request starts with "approve". A later matching comment hides the
     // repeat action, but plain comment text cannot confirm who made the decision.
-    const approved = texts.slice(at + 1).some((t) => t.trim() === APPROVED);
+    const approved = texts.slice(at + 1).map((t) => t.trim()).filter((t) => t === APPROVED || t === WITHDRAWN).at(-1) === APPROVED;
     const asksApproval = /^approve(\s|$)/i.test(action);
     const asked = action.replace(/\s+/g, " ").replace(/’/g, "'");
     const movesLive = MOVE_LIVE.test(asked) && !HOLD_OFF.test(asked);
     return {
       blocked, why, how: action, blockers, approve: asksApproval && !approved,
+      ...(asksApproval && approved ? { approved: true as const } : {}),
       // Agents write the three fields on any blocked task, not only one that needs the person.
       ...(fields ? { blocker: fields[1].trim(), proposal: fields[2].trim() } : {}),
       ...(needsExplanation ? { needsExplanation: true } : {}),
@@ -297,7 +309,7 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
   const how = blockers.length
     ? `Finish ${blockers.join(", ")}, or remove an obsolete dependency.`
     : commentsShown
-      ? "No unblock instructions yet. Ask the Concierge in Comments."
+      ? `No unblock instructions yet.${noAgents ? "" : " Ask the Concierge in Comments."}`
       : "Comments stay on the project owner's Mac. Ask the project owner.";
   return { blocked, why, how, blockers, approve: false };
 }
@@ -669,7 +681,7 @@ export function beadIdsIn(text: string, known: Iterable<string>): string[] {
 }
 
 const ANY_MESSAGE = new RegExp(`\\b${MESSAGE_ID}\\b`, "g");
-const FIRST_CITED = new RegExp(`(?<![\\w./:-])(?:Yoke msg |msg-)(${MESSAGE_ID})(?![\\w-])`);
+const FIRST_CITED = new RegExp(MESSAGE_CITATION);
 
 /**
  * The chat messages beads cite, each mapped to the ids of the beads that cite it, in list order.
@@ -757,11 +769,11 @@ const listed = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${part
 const holder = (b: Bead) => (b.assignee?.trim() ? ` (${spelled(b.assignee.trim())})` : "");
 
 /** The question asked before an epic goes back to Backlog: what stops, and where the epic ends up. */
-export function epicStopQuestion(epic: Bead, tasks: Bead[], after: Column): string {
+export function epicStopQuestion(epic: Bead, tasks: Bead[], after: Column, noAgents = false): string {
   const one = tasks.length === 1;
   const names = listed(tasks.map((t) => `${beadLabel(t.id, false)} “${t.title || t.id}”${holder(t)}`));
   const stays = after === "backlog" ? "" : ` The epic stays ${columnTitle(after)}, since some of its tasks are done.`;
-  return `Move ${beadLabel(epic.id, true)} back to Backlog? This stops work on ${tasks.length} ${one ? "task" : "tasks"}: ${names}. ${one ? "It goes" : "They go"} back to Backlog, and the Concierge tells ${one ? "its agent" : "their agents"} to stop.${stays}`;
+  return `Move ${beadLabel(epic.id, true)} back to Backlog? This stops work on ${tasks.length} ${one ? "task" : "tasks"}: ${names}. ${one ? "It goes" : "They go"} back to Backlog${noAgents ? "" : `, and the Concierge tells ${one ? "its agent" : "their agents"} to stop`}.${stays}`;
 }
 
 /** The Concierge's ticket when an epic is dragged to In progress. */

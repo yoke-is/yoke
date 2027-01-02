@@ -1,6 +1,6 @@
 use super::*;
 use crate::instant::scope::{Epoch, Writer};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn acc(id: &str) -> AccountId {
     AccountId::try_from(id.to_string()).unwrap()
@@ -17,7 +17,7 @@ fn sam() -> Writer {
     }
 }
 
-fn scope(channel: &str, author: Writer) -> Scope {
+pub(crate) fn scope(channel: &str, author: Writer) -> Scope {
     Scope {
         project: "p1".into(),
         channel: channel.into(),
@@ -73,7 +73,7 @@ impl Desktop {
     /// Take a session, put its replacement in place, and say which it was.
     fn take(&mut self, scope: &Scope, now: Instant) -> Option<String> {
         self.book.note(now);
-        let h = self.book.take(scope, Some(&self.rooms), now)?;
+        let h = self.book.take(scope, Some(&self.rooms), None, now)?;
         let id = h.session.session.clone();
         self.settle(now);
         Some(id)
@@ -128,7 +128,7 @@ fn a_taken_spare_is_replaced_at_once() {
     let mut d = Desktop::new(&["a", "b"], t);
     let h = d
         .book
-        .take(&scope("general", Writer::Host), Some(&d.rooms), t);
+        .take(&scope("general", Writer::Host), Some(&d.rooms), None, t);
     assert_eq!(h.unwrap().session.account(), &acc("a"), "the most room");
     let steps = d.book.plan(Some(&d.rooms), false, t);
     assert_eq!(steps.start, rooms(&["a"]), "beside the one left on b");
@@ -188,7 +188,7 @@ fn a_session_ends_after_ten_idle_minutes_forty_messages_or_sixty_thousand_tokens
         d.free(&id, t);
         change(d.held(&id).unwrap());
         // Before any look at its age, a message doesn't get it either.
-        let got = d.book.take(&general, Some(&d.rooms), after(t, secs));
+        let got = d.book.take(&general, Some(&d.rooms), None, after(t, secs));
         let got = got.unwrap();
         assert_eq!(got.session.session == id, stays, "{what}");
         got.busy = false;
@@ -301,7 +301,7 @@ fn short_memory_leaves_one_spare_and_never_none() {
     }
     // One still starting doesn't count as the one that is ready.
     let mut d = Desktop::new(&["a", "b"], t);
-    d.book.take(&scope("general", Writer::Host), None, t);
+    d.book.take(&scope("general", Writer::Host), None, None, t);
     d.book.plan(Some(&d.rooms), false, t);
     d.book.plan(Some(&d.rooms), true, t);
     assert_eq!((d.spares().len(), d.book.starting.len()), (1, 1));
@@ -316,7 +316,7 @@ fn an_account_without_room_keeps_no_session() {
     d.free(&id, t);
     assert_eq!(d.held(&id).unwrap().session.account(), &acc("a"));
     d.rooms = rooms(&["b"]);
-    let got = d.book.take(&general, Some(&d.rooms), t).unwrap();
+    let got = d.book.take(&general, Some(&d.rooms), None, t).unwrap();
     assert_eq!(got.session.account(), &acc("b"));
     d.settle(t);
     assert!(d.held(&id).is_none());
@@ -361,9 +361,24 @@ fn an_account_a_session_can_t_start_on_waits_longer_each_time() {
     assert_eq!(book.plan(Some(&only), false, after(t, 5)).start.len(), 1);
 }
 
+/// What the sessions on one account do with a message.
+#[derive(Clone)]
+pub(crate) enum Play {
+    /// Write each piece, and then nothing until the session is ended.
+    Slow(&'static [&'static str]),
+    /// Write each piece, and fail on the account's limit.
+    Limit(&'static [&'static str]),
+    Says(&'static [&'static str]),
+    /// Say it at the same moment as the others that wait on the barrier.
+    Together(Arc<std::sync::Barrier>, &'static str),
+}
+
 /// A node that keeps its sessions in memory. `hold` keeps each from being ready once it runs.
 #[derive(Default)]
-struct Fake {
+pub(crate) struct Fake {
+    on: Mutex<BTreeMap<String, String>>,
+    /// By account.
+    pub(crate) plays: Mutex<BTreeMap<&'static str, Play>>,
     runs: Mutex<BTreeSet<String>>,
     most: Mutex<usize>,
     /// Each message: the session, its channel and its words.
@@ -379,6 +394,34 @@ fn gone() -> Failed {
     Failed {
         reason: Reason::Gone,
         why: "It was ended.".into(),
+    }
+}
+
+impl Fake {
+    fn account(&self, session: &str) -> String {
+        self.on.lock().unwrap()[session].clone()
+    }
+
+    /// The account of each session that was given a message, in order.
+    pub(crate) fn given(&self) -> Vec<String> {
+        let said = self.said.lock().unwrap();
+        said.iter().map(|(id, _, _)| self.account(id)).collect()
+    }
+
+    /// What each message gave its session.
+    pub(crate) fn words(&self) -> Vec<String> {
+        let said = self.said.lock().unwrap();
+        said.iter().map(|(_, _, text)| text.clone()).collect()
+    }
+
+    pub(crate) fn runs(&self, session: &str) -> bool {
+        self.runs.lock().unwrap().contains(session)
+    }
+
+    /// Whether every session that was given a message on `account` was ended.
+    pub(crate) fn ended_on(&self, account: &str) -> bool {
+        let (said, runs) = (self.said.lock().unwrap(), self.runs.lock().unwrap());
+        (said.iter()).all(|(id, _, _)| self.account(id) != account || !runs.contains(id))
     }
 }
 
@@ -428,6 +471,7 @@ impl Node for Line {
             }
         }
         let account = start.account.clone();
+        (self.on.lock().unwrap()).insert(id.clone(), account.as_str().into());
         Ok(Session::spare(&id, "mac", "claude", &start.model, account))
     }
 
@@ -443,6 +487,37 @@ impl Node for Line {
             say.text.clone(),
         );
         self.said.lock().unwrap().push(line);
+        let account = self.account(&say.session);
+        let play = self.plays.lock().unwrap().get(account.as_str()).cloned();
+        if let Some(play) = play {
+            let mut write =
+                |pieces: &[&str]| pieces.iter().for_each(|p| on(Piece::Delta((*p).into())));
+            return match play {
+                Play::Slow(pieces) => {
+                    write(pieces);
+                    while runs() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(gone())
+                }
+                Play::Limit(pieces) => {
+                    write(pieces);
+                    Err(Failed {
+                        reason: Reason::Failed,
+                        why: "You hit your limit".into(),
+                    })
+                }
+                Play::Says(pieces) => {
+                    write(pieces);
+                    Ok(pieces.concat())
+                }
+                Play::Together(all, text) => {
+                    all.wait();
+                    write(&[text]);
+                    Ok(text.into())
+                }
+            };
+        }
         on(Piece::Delta("I".into()));
         if say.text == "limit" {
             return Err(Failed {
@@ -484,7 +559,7 @@ impl Node for Line {
 }
 
 /// What a test sets of the app and the Mac.
-struct Set {
+pub(crate) struct Set {
     node: Mutex<Result<Arc<Fake>, String>>,
     switches: Mutex<Switches>,
     rooms: Mutex<Vec<AccountId>>,
@@ -528,9 +603,9 @@ const ON: Switches = Switches {
     stopped: false,
     ai: true,
 };
-const HANG: Duration = Duration::from_secs(30);
+pub(crate) const HANG: Duration = Duration::from_secs(30);
 
-fn wait_for(what: &str, cond: impl Fn() -> bool) {
+pub(crate) fn wait_for(what: &str, cond: impl Fn() -> bool) {
     let until = Instant::now() + HANG;
     while !cond() {
         assert!(Instant::now() < until, "timed out waiting for {what}");
@@ -565,7 +640,12 @@ fn ready(pool: &Pool) -> usize {
 }
 
 fn open() -> (Pool, Arc<Set>, Arc<Fake>) {
+    open_on(&["a", "b"])
+}
+
+pub(crate) fn open_on(accounts: &[&str]) -> (Pool, Arc<Set>, Arc<Fake>) {
     let (set, node) = set();
+    *set.rooms.lock().unwrap() = rooms(accounts);
     let pool = Pool::with(Box::new(set.clone()));
     wait_for("two spares", || ready(&pool) == 2);
     (pool, set, node)
@@ -943,6 +1023,7 @@ fn who_can_read_a_channel_that_can_t_be_checked_gets_no_answer() {
     let (pool, set, node) = open();
     let general = scope("general", Writer::Host);
     let taken = pool.take(&general, HANG).unwrap();
+    let _parked = park(&set);
     let file = set.dir.path().join("front-line-epochs/p1.json");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "zqxv").unwrap();
@@ -951,6 +1032,22 @@ fn who_can_read_a_channel_that_can_t_be_checked_gets_no_answer() {
     assert_eq!(node.said.lock().unwrap().len(), 0);
     let got = pool.take(&general, HANG).err();
     assert_eq!(got, Some(NoSession::Unchecked));
+}
+
+#[test]
+fn a_session_ends_by_itself_once_who_can_read_its_channel_can_t_be_checked() {
+    let (pool, set, node) = open();
+    let ours = scope("general", Writer::Host);
+    let mut other = ours.clone();
+    other.project = "p2".into();
+    let taken = pool.take(&ours, HANG).unwrap();
+    let theirs = pool.take(&other, HANG).unwrap();
+    let session = taken.session().session.clone();
+    let file = set.dir.path().join("front-line-epochs/p1.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "zqxv").unwrap();
+    wait_for("its end", || !node.runs(&session));
+    assert!(node.runs(&theirs.session().session), "another project's");
 }
 
 #[test]
@@ -1020,4 +1117,92 @@ fn a_message_that_comes_as_ai_is_turned_on_wakes_the_accounts_too() {
 #[test]
 fn free_memory_is_a_share() {
     assert!((0..=100).contains(&free_memory().unwrap()));
+}
+
+#[test]
+fn a_second_session_is_on_another_account_and_counts_as_no_new_message() {
+    let t = Instant::now();
+    let general = scope("general", Writer::Host);
+    let mut d = Desktop::new(&["a", "b"], t);
+    let second = |d: &mut Desktop, than: &str| {
+        let h = d.book.take(&general, Some(&d.rooms), Some(&acc(than)), t);
+        h.map(|h| h.session.account().as_str().to_string())
+    };
+    // The conversation has a free session, on the account the message is slow on.
+    let own = d.take(&general, t).unwrap();
+    d.free(&own, t);
+    assert_eq!(d.held(&own).unwrap().session.account(), &acc("a"));
+    assert_eq!(second(&mut d, "a").as_deref(), Some("b"));
+
+    let mut only = Desktop::new(&["a"], t);
+    assert_eq!(second(&mut only, "a").as_deref(), Some("a"), "the only one");
+
+    // One that failed a message moments ago comes after the one the message is slow on.
+    let mut d = Desktop::new(&["a", "b"], t);
+    d.book.rest(&acc("b"), t);
+    assert_eq!(second(&mut d, "a").as_deref(), Some("a"));
+
+    let (pool, _set, _node) = open();
+    let first = pool.take(&general, HANG).unwrap();
+    for _ in 0..3 {
+        let than = first.session().account();
+        drop(pool.take_beside(&general, HANG, than).unwrap());
+    }
+    assert_eq!(pool.0.lock().book.asked.len(), 1);
+}
+
+#[test]
+fn an_account_that_failed_a_message_gets_the_next_one_last_and_loses_its_spares() {
+    let general = scope("general", Writer::Host);
+    let (pool, _set, node) = open();
+    let taken = pool.take(&general, HANG).unwrap();
+    let account = taken.session().account().clone();
+    // Its replacement is a spare on the same account.
+    wait_for("its replacement", || ready(&pool) == 2);
+    taken.send("limit", |_| {}).unwrap_err();
+    wait_for("two spares elsewhere", || {
+        let s = pool.0.lock();
+        let spares = s.book.held.iter().filter(|h| h.spare());
+        let on: Vec<_> = spares.map(|h| h.session.account()).collect();
+        on.len() == 2 && !on.contains(&&account)
+    });
+    drop(node);
+
+    let (pool, _set, _node) = open_on(&["a"]);
+    let taken = pool.take(&general, HANG).unwrap();
+    wait_for("its replacement", || ready(&pool) == 2);
+    taken.send("limit", |_| {}).unwrap_err();
+    assert_eq!(ready(&pool), 2, "nothing could take their place");
+}
+
+#[test]
+fn this_mac_keeps_sessions_while_a_project_can_have_them_and_the_off_switch_is_not_there() {
+    let rig = crate::bridge::tests::Rig::new();
+    let desk = Mac {
+        bridge: Arc::new(rig.bridge),
+        readers: Readers::default(),
+        stop: Arc::new(Stop::load(rig.dir.path())),
+    };
+    let dir = desk.bridge.store().dir().to_path_buf();
+    assert!(!desk.switches().ai, "no project");
+    let swarm = crate::store::KitchenRef {
+        host: crate::store::LOCAL.into(),
+        name: "k".into(),
+    };
+    let project = desk.bridge.store().add_project("K", "/", swarm).unwrap();
+    let on = || (desk.switches().ai, desk.epochs(&project.id).is_ok());
+    assert_eq!(on(), (true, true));
+    assert!(desk.epochs("other").is_err());
+
+    let server = crate::project_chat::path(&dir, &project.id);
+    std::fs::create_dir_all(server.parent().unwrap()).unwrap();
+    for file in [server, dir.join(crate::chat::FRONT_LINE_OFF)] {
+        std::fs::write(&file, "{}").unwrap();
+        // One under way is given to no other session.
+        assert_eq!(on(), (false, false), "{file:?}");
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(on(), (true, true));
+    }
+    desk.bridge.set_ai_enabled(false).unwrap();
+    assert_eq!(on(), (false, false));
 }

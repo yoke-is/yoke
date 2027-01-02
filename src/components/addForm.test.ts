@@ -1,5 +1,10 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { open } from "@tauri-apps/plugin-dialog";
 import { expect, it, vi } from "vitest";
+import { askedFolder } from "../askedFolder";
 
 let finish: (err: unknown) => void = () => {};
 const app = { addProject: vi.fn(() => new Promise((r) => (finish = r))), setMode: vi.fn(), call: vi.fn(async () => null) };
@@ -118,4 +123,81 @@ it("still adds an existing folder, or a project on another Mac, behind Use an ex
   form.requestSubmit();
   expect((app.addProject.mock.calls[0] as unknown[])[0]).toMatchObject({ name: "Mine", folder: "/Users/me/mine", host: "imac" });
   finish(null);
+});
+
+it("says macOS may ask before a project is added from a folder it guards, typed or picked, on this Mac only", async () => {
+  const { addForm } = await import("./addForm");
+  const form = addForm() as HTMLFormElement;
+  const type = (n: string, value: string) => {
+    const field = form.querySelector<HTMLInputElement>(`[name=${n}]`)!;
+    field.value = value;
+    field.dispatchEvent(new Event("input"));
+  };
+  const said = () => form.querySelector(".add-mac-asks")!.textContent;
+  expect(said()).toBe("");
+  type("folder", "/Users/me/Downloads/my-app");
+  expect(said()).toBe("This folder is in Downloads, so macOS may ask to let Yoke or its agents use your Downloads folder. They need it to work on this project.");
+  type("host", "imac");
+  expect(said()).toBe("");
+  type("host", "local");
+  type("folder", "/Users/me/Projects/my-app");
+  expect(said()).toBe("");
+  vi.mocked(open).mockResolvedValueOnce("/Users/me/Documents/book");
+  [...form.querySelectorAll("button")].find((b) => b.textContent === "Choose…")!.click();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(said()).toContain("use your Documents folder");
+  form.querySelector<HTMLInputElement>("[name=withoutAgents]")!.click();
+  type("folder", "/Users/me/Desktop/site");
+  expect(said(), "a project without agents too").toContain("use your Desktop folder");
+});
+
+it.each([
+  ["/Users/me/Downloads", "Downloads"],
+  ["~/Desktop/site", "Desktop"],
+  [" /Users/me/documents/x ", "Documents"],
+  ["/Users/me/Downloads-old/x", null],
+  ["/Users/me/Projects/Downloads", null],
+  ["/Volumes/disk/Downloads", null],
+  ["", null],
+])("knows which folder macOS guards: %s", (path, folder) => {
+  expect(askedFolder(path)).toBe(folder);
+});
+
+it.each(["Desktop", "Documents", "Downloads"])("gives macOS's %s prompt a reason, and says Yoke works without it", (folder) => {
+  const plist = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src-tauri/Info.plist"), "utf8");
+  const prompt = new RegExp(`<key>NS${folder}FolderUsageDescription</key>\\s*<string>([^<]*)</string>`).exec(plist)?.[1] ?? "";
+  expect(prompt).toContain(`in your ${folder} folder`);
+  expect(prompt).toContain("Yoke works without it");
+});
+
+it("makes a project without agents when asked, on a Mac that could run them, and only on this Mac", async () => {
+  const { addForm } = await import("./addForm");
+  const ask = async (without: boolean, press: boolean, host = "local") => {
+    app.addProject.mockClear();
+    const form = addForm(without) as HTMLFormElement;
+    const field = (n: string) => form.querySelector<HTMLInputElement>(`[name=${n}]`)!;
+    if (press) field("withoutAgents").click();
+    field("name").value = "Garden";
+    field("folder").value = "/garden";
+    field("host").value = host;
+    field("host").dispatchEvent(new Event("input"));
+    form.requestSubmit();
+    finish(null);
+    await new Promise((r) => setTimeout(r, 0));
+    return (app.addProject.mock.calls[0] as unknown[])[0] as { withoutAgents?: boolean };
+  };
+  expect((await ask(false, false)).withoutAgents).toBeUndefined();
+  expect((await ask(false, true)).withoutAgents).toBe(true);
+  expect((await ask(true, false)).withoutAgents).toBe(true);
+  expect((await ask(true, false, "imac")).withoutAgents).toBeUndefined();
+});
+
+it("on a Mac that can't run agents says so, with nothing to choose", async () => {
+  const { addForm } = await import("./addForm");
+  app.call.mockResolvedValueOnce([{ id: "claude", done: false, detail: "" }] as never);
+  const form = addForm();
+  const box = form.querySelector<HTMLInputElement>("[name=withoutAgents]")!;
+  await vi.waitFor(() => expect(box.disabled).toBe(true));
+  expect(box.checked).toBe(true);
+  expect(form.textContent).toContain("This Mac isn't set up for agents.");
 });

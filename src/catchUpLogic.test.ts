@@ -32,6 +32,12 @@ it("lists a thread once, by the newest message someone else wrote in it", () => 
   ])).toEqual([["b", "thread"]]);
 });
 
+it("goes by the newest answer that shows, not one that only marks its message as room conversation", () => {
+  expect(listed([
+    sent("a", 1), answer("a", 2, "First."), sent("b", 3, under("a")), answer("b", 4, "<!-- yoke:room-conversation -->"),
+  ])).toEqual([["a#0", "thread"]]);
+});
+
 it("lists what the Concierge posted on its own, once, but not a quiet line or an answer in another's thread", () => {
   expect(listed([
     posted("news", 1, "The site is live."), posted("hush", 2, "<!-- yoke:quiet -->\nRoutine."),

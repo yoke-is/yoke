@@ -40,11 +40,11 @@ describe("an image's feedback toolbar", () => {
     document.body.replaceChildren();
   });
 
-  it("offers thumbs up, thumbs down and Sketch as labelled buttons on the image", async () => {
+  it("offers thumbs up, thumbs down, Copy, Download and Sketch as labelled buttons on the image", async () => {
     const el = await toolbar();
     const bar = el.querySelector('[role="toolbar"]')!;
     expect(bar.getAttribute("aria-label")).toBe("After: feedback");
-    expect([...bar.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Thumbs up", "Thumbs down", "Sketch"]);
+    expect([...bar.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Thumbs up", "Thumbs down", "Copy picture", "Download picture", "Sketch"]);
     expect(bar.querySelectorAll('[aria-pressed="false"]')).toHaveLength(2);
   });
 
@@ -58,6 +58,21 @@ describe("an image's feedback toolbar", () => {
     expect(text).toBe("👍");
     expect(help).toBe(false);
     expect(decodeReply(context)).toMatchObject({ id: "m1", source, from: "AD", image: 2, text: "[Image 2: After]" });
+  });
+
+  it("counts a choice that was sent, and none that wasn't", async () => {
+    const count = vi.fn();
+    const el = await toolbar();
+    const { onUsed } = await import("../called");
+    onUsed(count);
+    const up = el.querySelector<HTMLButtonElement>('[aria-label="Thumbs up"]')!;
+    sendMessage.mockResolvedValueOnce(false);
+    up.click();
+    await flush();
+    expect(count).not.toHaveBeenCalled();
+    up.click();
+    await flush();
+    expect(count.mock.calls).toEqual([["message_sent"]]);
   });
 
   it("shows the reactions already recorded on the image, with the viewer's own pressed", async () => {
@@ -192,16 +207,16 @@ describe("an image's feedback toolbar", () => {
     }
   });
 
-  it("gives a guest reactions but not Sketch, which attaches from the host's Mac", async () => {
+  it("gives a guest reactions, Copy and Download but not Sketch, which attaches from the host's Mac", async () => {
     app.state.role = "guest";
     const el = await toolbar();
     expect(el.querySelector('[aria-label="Sketch"]')).toBeNull();
-    expect(el.querySelector('[aria-label="Thumbs up"]')).not.toBeNull();
+    expect([...el.querySelectorAll('[role="toolbar"] button')].map((b) => b.getAttribute("aria-label"))).toEqual(["Thumbs up", "Thumbs down", "Copy picture", "Download picture"]);
   });
 
   it("offers Choose first on an image captioned as an option, and nowhere else", async () => {
     const el = await toolbar(2, "B: Dark header");
-    expect([...el.querySelectorAll('[role="toolbar"] button')].map((b) => b.getAttribute("aria-label"))).toEqual(["Choose option B", "Thumbs up", "Thumbs down", "Sketch"]);
+    expect([...el.querySelectorAll('[role="toolbar"] button')].map((b) => b.getAttribute("aria-label"))).toEqual(["Choose option B", "Thumbs up", "Thumbs down", "Copy picture", "Download picture", "Sketch"]);
     expect(el.querySelector('[aria-label="Choose option B"]')!.getAttribute("aria-pressed")).toBe("false");
     expect(el.querySelector(".media-caption")?.textContent).toBe("B: Dark header");
     expect((await toolbar(2, "After")).querySelector(".image-choose")).toBeNull();

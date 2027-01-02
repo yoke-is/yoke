@@ -16,7 +16,7 @@ import { topLayer } from "../components/modal";
 import { reviewBadge } from "../components/reviewBadge";
 import { markdown } from "../components/markdownView";
 import type { Project } from "../logic";
-import { chiefLabel, deliveryDetail, elapsed, OPENING_QUESTION, SLOW_MS, stripMarkers, type Turn } from "../thread";
+import { chiefLabel, deliveryDetail, elapsed, onlyRoomMarker, OPENING_QUESTION, SLOW_MS, stripMarkers, type Turn } from "../thread";
 import { HELP, pendingTicket, toHelp, withoutTicket } from "../help";
 import { isGuestIn } from "../role";
 import { SEND_FAILED } from "../voice/backend";
@@ -257,12 +257,12 @@ function turnEl(p: Project, t: Turn, unsure: string | null): HTMLElement {
       attached ? sentAttachmentStrip(attached.files, p.id) : null)));
   }
   for (const r of t.replies) {
-    if (r.note) continue;
+    if (r.note || onlyRoomMarker(r.text)) continue;
     parts.push(
       h(
         "div",
-        { class: `msg${r.isFinal ? "" : " progress"}` },
-        h("div", { class: "who" }, h("b", {}, r.from || label), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.review)),
+        { class: `msg${r.isFinal || r.front ? "" : " progress"}` },
+        h("div", { class: "who" }, h("b", {}, r.from || label), r.isFinal || r.front ? null : h("span", {}, "progress"), reviewBadge(r.review)),
         ...markdown(withoutTicket(stripMarkers(r.text)), undefined, undefined, `popover:${t.id}#${t.replies.indexOf(r)}`, undefined, p.id, undefined, /* agent */ true),
       ),
     );

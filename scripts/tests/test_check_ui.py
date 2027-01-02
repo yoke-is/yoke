@@ -167,6 +167,29 @@ server.serve_forever()
         self.assertIn("links to a copy other checkouts share", message)
         self.assertNotIn("run npm ci", message)
 
+    def test_a_checker_that_exits_as_it_is_stopped_still_gets_the_server_stopped(self):
+        # macOS refuses killpg with PermissionError for a child that has exited but hasn't been reaped.
+        spawn, killpg = subprocess.Popen, os.killpg
+        for refused in (signal.SIGTERM, signal.SIGKILL):
+            checkers = []
+            def started(*args, **kwargs):
+                child = spawn(*args, **kwargs)
+                if "-c" in child.args:
+                    checkers.append(child.pid)
+                return child
+            def refuse(pid, sig):
+                if pid not in checkers:
+                    return killpg(pid, sig)
+                if sig == refused:
+                    killpg(pid, signal.SIGKILL)
+                    raise PermissionError(1, "Operation not permitted")
+            with self.subTest(refused.name), patch.object(ui.subprocess, "Popen", side_effect=started), \
+                    patch.object(ui.os, "killpg", side_effect=refuse):
+                self.assertEqual(self.run_check("import time; time.sleep(60)", timeout=0.2), 124)
+            self.assertEqual(len(checkers), 1)
+            self.assert_server_gone()
+            self.port = self.free_port()
+
     def test_failed_check_preserves_exit_status_and_stops_owned_server(self):
         self.assertEqual(self.run_check("raise SystemExit(7)"), 7)
         self.assert_server_gone()
@@ -220,6 +243,57 @@ server.serve_forever()
         with patch.dict(os.environ, {"NODE_OPTIONS": "--title=mine"}):
             self.assertEqual(ui.check(repo, ["node", "-e", code], 10, 5, self.port, self.command), 0)
 
+    # What Vite 6 prints, with NO_COLOR, when a source file changes under an open page.
+    RELOADED = "10:22:31 AM [vite] (client) page reload src/main.ts"
+    UPDATED = "10:22:32 AM [vite] (client) hmr update /src/styles.css?direct, /src/board.css (x2)"
+
+    def run_while_vite_prints(self, lines, code, **options):
+        """run_check() with a server that prints `lines` once the check asks for a page."""
+        script = self.server_script.read_text()
+        self.server_script.write_text(script.replace("server.serve_forever()", f"server.handle_request(); print({lines!r}, flush=True); server.serve_forever()"))
+        error, out = io.StringIO(), io.StringIO()
+        ask = 'import os, sys, time, urllib.request\nfor _ in range(2): urllib.request.urlopen(os.environ["YOKE_MOCK_URL"].replace("/dev/mock.html", "/"), timeout=5).read()\n'
+        with contextlib.redirect_stderr(error), contextlib.redirect_stdout(out):
+            result = self.run_check(ask + code, **options)
+        self.server_script.write_text(script)
+        self.assert_server_gone()
+        return result, error.getvalue()
+
+    def test_a_check_that_fails_or_times_out_while_sources_change_is_an_invalid_run(self):
+        for code, options in (("sys.exit(23)", {}), ("time.sleep(30)", {"timeout": 2})):
+            with self.subTest(code):
+                result, error = self.run_while_vite_prints(f"{self.RELOADED}\n{self.UPDATED}", code, **options)
+                self.assertEqual(result, ui.INVALID)
+                self.assertRegex(error, r"INVALID RUN: .*\(src/main\.ts, src/styles\.css, src/board\.css\)")
+                self.port = self.free_port()
+
+    def test_a_config_file_change_is_an_invalid_run_too(self):
+        for line, file in (("vite.config.ts changed, restarting server...", "vite.config.ts"),
+                           (f"changed tsconfig file detected: {self.repo}/tsconfig.json - Clearing cache and forcing full-reload to ensure "
+                            "TypeScript is compiled with updated config values.", "tsconfig.json")):
+            with self.subTest(file):
+                result, error = self.run_while_vite_prints(f"10:22:31 AM [vite] {line}", "sys.exit(1)")
+                self.assertEqual(result, ui.INVALID)
+                self.assertIn(f"({file})", error)
+                self.port = self.free_port()
+
+    def test_a_check_that_passes_while_sources_change_still_passes_and_says_so(self):
+        # A release capture writes the pictures the app imports as its last step, so it isn't a failure.
+        result, error = self.run_while_vite_prints(self.RELOADED, "")
+        self.assertEqual(result, 0)
+        self.assertIn("run it again", error)
+        self.assertIn("src/main.ts", error)
+        self.assertNotIn("INVALID", error)
+
+    def test_other_dev_server_output_leaves_a_failure_as_it_was(self):
+        for line in ("[vite] new dependencies optimized: marked\n[vite] optimized dependencies changed. reloading",
+                     "a page reload src/main.ts is going to ask for it"):
+            with self.subTest(line):
+                result, error = self.run_while_vite_prints(line, "sys.exit(23)")
+                self.assertEqual(result, 23)
+                self.assertNotIn("changed while", error)
+                self.port = self.free_port()
+
     def test_checker_signal_exit_uses_shell_convention(self):
         self.assertEqual(self.run_check("import os,signal; os.kill(os.getpid(), signal.SIGTERM)"), 128 + signal.SIGTERM)
         self.assert_server_gone()
@@ -252,19 +326,19 @@ server.serve_forever()
             child = spawn(*args, **kwargs)
             wait = child.wait
             def first_early(timeout=None):
-                if child.args not in early:
-                    early.append(child.args)
+                if child not in early:
+                    early.append(child)
                     raise subprocess.TimeoutExpired(child.args, timeout)
                 return wait(timeout=timeout)
             child.wait = first_early
             return child
+        # Both rounds use one port, so their servers have the same arguments and only the child tells them apart.
         for status in (0, 23):
             with self.subTest(status), patch.object(ui.subprocess, "Popen", side_effect=raises_early_once), \
                     patch.object(ui.os, "killpg", wraps=os.killpg) as killed:
                 self.assertEqual(self.run_check(f"import sys; sys.exit({status})", timeout=20), status)
                 self.assertNotIn(signal.SIGKILL, [call.args[1] for call in killed.call_args_list])
             self.assert_server_gone()
-            self.port = self.free_port()
         self.assertEqual(len(early), 4)
 
     def test_port_collision_never_runs_check_or_kills_preexisting_listener(self):
@@ -639,6 +713,15 @@ server.serve_forever()
         self.assertIn("Check exited 1 on this checkout and 1 on HEAD", said)
         self.assertNotIn("didn't start", said)
 
+    def test_base_stops_after_a_run_the_sources_changed_under(self):
+        self.base_repo()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), patch.object(ui, "run_check", return_value=(ui.INVALID, True)) as run:
+            # Failed, so its logs are kept.
+            self.assertEqual(ui.compare_both(self.repo, ["true"], "HEAD"), (ui.INVALID, True))
+        self.assertEqual(run.call_count, 1)
+        self.assertNotIn("Check exited", out.getvalue())
+
     def test_base_compares_when_vite_started_but_the_check_command_couldnt(self):
         self.base_repo()
         out = io.StringIO()
@@ -649,6 +732,42 @@ server.serve_forever()
         self.assertIn("Check exited 1 on this checkout and 1 on HEAD", out.getvalue())
         self.assertNotIn("didn't start", out.getvalue())
         self.assert_server_gone()
+
+    def summary(self, source, *before_node, after=1, before=0, **options):
+        """What compare() ends with for a check file holding `source`, given both runs' exit statuses."""
+        if not (self.repo / ".git").exists():
+            self.base_repo()
+        (self.repo / "x.check.mjs").write_text(source)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), patch.object(ui, "run_check", side_effect=[(after, True), (before, True)]):
+            self.assertEqual(ui.compare(self.repo, [*before_node, "node", "x.check.mjs", "my shots"], "HEAD", **options), after)
+        return out.getvalue().split("Before (HEAD):\n")[1]
+
+    def test_base_names_a_check_that_may_have_skipped_its_asserts_and_how_to_run_them(self):
+        for source in ("const tag = process.env.SHOT_TAG ?? 'after';\nif (tag === 'before') process.exit(0);",
+                       'if (process.env.SHOT_TAG !== "before") assert.ok(ok);',
+                       "const tag = process.env.SHOT_TAG ?? '';\nif (!tag.startsWith('before')) assert.ok(ok);",
+                       "const tag = process.env.SHOT_TAG;\nif (tag === 'after') assert.ok(ok);",
+                       "const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';\nif (tag === '-before') process.exit(0);"):
+            with self.subTest(source):
+                said = self.summary(source)
+                self.assertTrue(said.startswith("Check exited 1 on this checkout and 0 on HEAD\nThat 0 on HEAD may mean nothing: x.check.mjs "), said)
+                self.assertIn("python3 scripts/check-ui.py --base HEAD -- env SHOT_TAG=after node x.check.mjs 'my shots' (", said)
+
+    def test_base_keeps_the_callers_time_limits_in_the_command_it_gives(self):
+        said = self.summary("if (process.env.SHOT_TAG === 'before') process.exit(0);", timeout=900.0, startup_timeout=45.0)
+        self.assertIn("check-ui.py --timeout 900 --startup-timeout 45 --base HEAD -- env", said)
+
+    def test_base_adds_nothing_when_the_check_skipped_nothing_there(self):
+        skips = "if (process.env.SHOT_TAG === 'before') process.exit(0);"
+        for name, source, env, before in (
+                ("never reads the tag", "assert.ok(ok);", (), 0),
+                ("only names its shots by the tag", "const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';", (), 0),
+                ("defaults the tag", "const tag = process.env.SHOT_TAG ?? 'after';", (), 0),
+                ("ran with the tag set in the command", skips, ("env", "SHOT_TAG=after"), 0),
+                ("failed there", skips, (), 1)):
+            with self.subTest(name):
+                self.assertEqual(self.summary(source, *env, before=before), f"Check exited 1 on this checkout and {before} on HEAD\n")
 
     def fake_node(self, version):
         bin_dir = self.repo / "fake-bin"

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
-import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, laneSummary, epicColumn, statusColumn, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, startRefusal, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, readBeadsAnswer, sizeOf, undoRankWrites, unblockPlan, epicDrop, epicStopQuestion, epicStartTicket, epicStopTicket, epicWithdrawTicket, sameTasks, APPROVED, type Bead, type Column } from "./boardLogic";
+import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, laneSummary, epicColumn, statusColumn, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, startRefusal, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, readBeadsAnswer, sizeOf, undoRankWrites, unblockPlan, epicDrop, epicStopQuestion, epicStartTicket, epicStopTicket, epicWithdrawTicket, sameTasks, APPROVED, WITHDRAWN, type Bead, type Column } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -273,8 +273,8 @@ describe("citedMessages", () => {
     const a = "01M9MAJBPEPKKS6V7RJBGMYF46";
     const b = "01M9KKYA542DYAGQNWESGE13D7";
     const cited = citedMessages([
-      bead("yoke-715", { description: `DROdio (Yoke msg ${a}): show how. Yoke msg ${a} again.` }),
-      bead("yoke-tqi", { description: `Source: DROdio's Yoke message ${a} and ${b}.` }),
+      bead("yoke-715", { description: `Marlow (Yoke msg ${a}): show how. Yoke msg ${a} again.` }),
+      bead("yoke-tqi", { description: `Source: Marlow's Yoke message ${a} and ${b}.` }),
       bead("yoke-plain", { description: "Chief capture capture-dcesa882qma2bohfsin0, no message" }),
       bead("yoke-none", { description: null as unknown as string }),
     ]);
@@ -447,6 +447,12 @@ describe("unblockPlan", () => {
     expect(unblockPlan(t, byId, [], true, { card: false })).toMatchObject({
       proposal: "The agent's question couldn't be read.", how: "Ask the Concierge to post both asks and its proposed reading again.",
     });
+    // Where there are no agents, nobody posts a card or can be asked for one.
+    for (const [reading, how] of [[undefined, "Agree on one reading in the project's chat."], [{ card: false }, "Agree on one reading in the project's chat."], [{ card: true }, "Answer the card in the chat."]] as const) {
+      const plan = unblockPlan(t, byId, [], true, reading, true)!;
+      expect(plan).toMatchObject({ approve: false, how, blocker: "Two people asked for different things here, so it is held until one reading is agreed." });
+      expect(JSON.stringify(plan)).not.toMatch(/Concierge|agent/);
+    }
   });
   it("has nothing to say about a task that isn't blocked and doesn't need you", () => {
     const t = bead("t", { status: "in_progress", assignee: "eng1" });
@@ -460,6 +466,7 @@ describe("unblockPlan", () => {
       blocked: true, why: "Blocked", how: "approve the staging deploy.", blockers: [], approve: true,
     });
     expect(unblockPlan(t, new Map([["t", t]]), [])!.how).toBe("No unblock instructions yet. Ask the Concierge in Comments.");
+    expect(unblockPlan(t, new Map([["t", t]]), [], true, undefined, true)!.how).toBe("No unblock instructions yet.");
     expect(unblockPlan(t, new Map([["t", t]]), [], false)!.how).toBe("Comments stay on the project owner's Mac. Ask the project owner.");
   });
   it("names open blockers and says to finish them first", () => {
@@ -483,7 +490,10 @@ describe("unblockPlan", () => {
     for (const text of ["Unblock: wait for Pat's PR to be approved", "Unblock: don't approve until CI is green"]) {
       expect(unblockPlan(t, byId, [c(text)])!.approve).toBe(false);
     }
-    expect(unblockPlan(t, byId, [c("Unblock: approve the deploy"), c(APPROVED, "DROdio")])!.approve).toBe(false);
+    expect(unblockPlan(t, byId, [c("Unblock: approve the deploy"), c(APPROVED, "Marlow")])!.approve).toBe(false);
+    // An approval taken back waits for an answer again; one given after that counts.
+    expect(unblockPlan(t, byId, [c("Unblock: approve the deploy"), c(APPROVED), c(WITHDRAWN)])).toMatchObject({ approve: true });
+    expect(unblockPlan(t, byId, [c("Unblock: approve the deploy"), c(APPROVED), c(WITHDRAWN), c(APPROVED)])).toMatchObject({ approve: false, approved: true });
     expect(unblockPlan(t, byId, [c("Unblock: Approve? No, wait for CI")])!.approve).toBe(false);
     // Someone else's approval isn't the person's.
     expect(unblockPlan(t, byId, [c("Unblock: approve the deploy"), c("Approved by legal last week, but this still needs you.")])!.approve).toBe(true);
@@ -728,6 +738,7 @@ describe("dragging an epic between lanes", () => {
     expect(epicStopQuestion(epic, [a, b], "backlog")).toBe(
       "Move epic-e back to Backlog? This stops work on 2 tasks: task-a “Task a” (eng1) and task-b “Task b” (eng2). They go back to Backlog, and the Concierge tells their agents to stop.",
     );
+    expect(epicStopQuestion(epic, [a, b], "backlog", true)).toMatch(/They go back to Backlog\.$/);
     expect(epicStopQuestion(epic, [a], "in_progress")).toBe(
       "Move epic-e back to Backlog? This stops work on 1 task: task-a “Task a” (eng1). It goes back to Backlog, and the Concierge tells its agent to stop. The epic stays In progress, since some of its tasks are done.",
     );

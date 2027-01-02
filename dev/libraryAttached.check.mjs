@@ -25,8 +25,10 @@ async function check(engine, type) {
         return row && JSON.stringify([...row.querySelectorAll('.lib-label')].map((l) => l.textContent)) === want;
       }, [title, JSON.stringify(expected)], { timeout: 5000 }).catch(async () => assert.deepEqual(await item(title).locator('.lib-label').allTextContents(), expected, title));
     };
+    // Beside a message being written, a sketch waits in the box for its Send.
     const attach = async (note) => {
       await show('chat');
+      await page.locator('.composer-wrap .vc-text').fill(`About ${note}`);
       await page.getByRole('button', { name: 'Draw on a canvas', exact: true }).click();
       const sketch = page.locator('.inline-sketch');
       await sketch.locator('.excalidraw').waitFor();
@@ -37,7 +39,7 @@ async function check(engine, type) {
       await page.mouse.down();
       await page.mouse.move(box.x + 420, box.y + 200, { steps: 8 });
       await page.mouse.up();
-      await sketch.getByRole('button', { name: 'Attach sketch', exact: true }).click();
+      await sketch.getByRole('button', { name: 'Send to chat', exact: true }).click();
       await sketch.waitFor({ state: 'detached' });
     };
 

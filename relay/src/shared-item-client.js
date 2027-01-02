@@ -63,6 +63,9 @@ function showUnavailable(message = unavailable) {
   content.hidden = true;
   clearPanel();
   actions.replaceChildren();
+  // Whoever could post here before no longer can, so a reply waiting on a sign-in ends too.
+  session = null;
+  postAfterSignIn = false;
   retireReply();
   status.textContent = message;
 }
@@ -386,8 +389,8 @@ function decorated(text, refs, mentions) {
   return parts;
 }
 
-/** `code`, **bold**, *italic* or _italic_, [a link](https://…) and a bare https address, as the
- *  app's Markdown shows them. Code stays as written; bold and italic words keep their pills. */
+/** `code`, **bold**, ~~struck~~, *italic* or _italic_, [a link](https://…) and a bare https address, as the
+ *  app's Markdown shows them. Code stays as written; other formatted words keep their pills. */
 const INLINE = new RegExp([
   '`([^`\\n]+)`',
   '\\*\\*(?=\\S)([^\\n]+?)(?<=\\S)\\*\\*',
@@ -395,6 +398,7 @@ const INLINE = new RegExp([
   '(?<![\\p{L}\\p{N}_./@-])(https://[^\\s<>"`\\uE000\\uE001]+)',
   '(?<![\\p{L}\\p{N}*])\\*(?=[^\\s*])([^*\\n]+?)(?<=[^\\s*])\\*(?![\\p{L}\\p{N}*])',
   '(?<![\\p{L}\\p{N}_])_(?=[^\\s_])([^_\\n]+?)(?<=[^\\s_])_(?![\\p{L}\\p{N}_])',
+  '(?<!~)~~(?=[^\\s~])([^\\n]+?)(?<=\\S)~~',
 ].join('|'), 'gu');
 
 /** A bare address without the sentence punctuation after it, or a closing bracket it doesn't
@@ -438,7 +442,7 @@ function inline(text, refs, mentions) {
   let at = 0;
   for (const match of text.matchAll(INLINE)) {
     parts.push(...decorated(text.slice(at, match.index), refs, mentions));
-    const [, code, bold, label, href, bare, star, under] = match;
+    const [, code, bold, label, href, bare, star, under, struck] = match;
     if (bare !== undefined) {
       const url = trimmedUrl(bare);
       if (openable(url)) {
@@ -454,6 +458,7 @@ function inline(text, refs, mentions) {
     if (code !== undefined) parts.push(el('code', null, ...shown(code)));
     else if (bold !== undefined) parts.push(el('strong', null, ...inline(bold, refs, mentions)));
     else if (label !== undefined) parts.push(mdLink(href, label));
+    else if (struck !== undefined) parts.push(el('del', null, ...inline(struck, refs, mentions)));
     else parts.push(el('em', null, ...inline(star ?? under, refs, mentions)));
     at = match.index + match[0].length;
   }
@@ -648,11 +653,20 @@ function showProject(project) {
   banner.querySelector('.project').replaceChildren(...shown(projectName));
 }
 
-/** Who this tab is signed in as, by the name the sign-in tab read from their account. */
+/** The account whose name the banner shows. */
+let named;
+
+/** Who this tab is signed in as, by the name the sign-in tab read from their account. With no name,
+ *  the same account keeps the one shown and any other hides it. */
 function showAccount(name) {
   const shown = typeof name === 'string' ? name.trim().slice(0, 80) : '';
   const account = banner.querySelector('.account');
-  if (!shown) return;
+  const signedIn = claims(asker.token)?.sub;
+  if (!shown) {
+    if (signedIn !== named) account.hidden = true;
+    return;
+  }
+  named = signedIn;
   account.replaceChildren(el('span', 'avatar', [...shown][0].toUpperCase()), el('span', null, shown));
   account.title = 'Signed in as ' + shown;
   account.hidden = false;
@@ -792,7 +806,7 @@ function askForName() {
   const save = el('button', 'primary', 'Save and request');
   const choices = el('div', 'choices', save);
   const form = el('form', null,
-    el('p', null, 'The owner and Admins see it with your request, and so does everyone in a project you join or share later. It is saved to your Yoke account.'),
+    el('p', null, 'The owner and Admins see it with your request, and so does everyone in the projects you are in, now or later. It is saved to your Yoke account.'),
     el('label', 'name-field', 'Name', input), said, choices);
   form.addEventListener('submit', async event => {
     event.preventDefault();
@@ -820,7 +834,8 @@ function askForName() {
         close.setAttribute('aria-describedby', 'join-why');
         close.focus();
       }
-    } else if (asker.dismissals !== dismissals) status.textContent = answer;
+    // Closed meanwhile: there is no box left to type another name in.
+    } else if (asker.dismissals !== dismissals) status.textContent = answer === BAD_NAME ? NO_NAME : answer;
     else {
       said.textContent = answer;
       if (answer === BAD_NAME) input.setAttribute('aria-invalid', 'true');
@@ -911,6 +926,8 @@ function signInHref(key) {
       // from nothing known. The same one keeps what was known while the relay can't be asked; Request
       // to join stays on offer then, and the relay keeps one request per account.
       if (asker.token !== token) asker.standing = null;
+      // A name typed for one account is never offered to another.
+      if (claims(asker.token)?.sub !== claims(token)?.sub) asker.typed = '';
       asker.token = token;
       showAccount(event.data.name);
       signIn = null;
@@ -1026,7 +1043,7 @@ async function post(key) {
     const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
     let response = await sendReply({ id, sealed: encodeBase64Url(new Uint8Array([...iv, ...cipher])) });
     let error = await refusal(response);
-    if (error === 'tasks_on_server') {
+    if (error === 'tasks_on_server' && session) {
       response = await sendReply({ id, text: replyContext + '\n\n' + text });
       error = await refusal(response);
     }
@@ -1045,6 +1062,8 @@ async function post(key) {
       replyNote('Sent to the project. The owner\'s Yoke posts it in the chat when it\'s online.');
       return;
     }
+    // Someone who can't post signed in while it was on its way: what that put on the page stands.
+    if (!session) return replyNote('');
     if (response.status === 401) {
       // The page's sign-in lasts only so long: a new one posts this reply.
       postAfterSignIn = true;

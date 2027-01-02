@@ -2,7 +2,7 @@
 // is an ordinary chat message whose context names the card, so the lead reads what it is about and
 // the main chat can leave it out. Taking it to the main chat posts the exchange there in the open.
 import { withoutLineMarks } from "./markdown";
-import { authorName, stripMarkers, type Turn } from "./thread";
+import { authorName, onlyRoomMarker, stripMarkers, type Turn } from "./thread";
 
 export interface CardChat {
   /** Which card: its kind, project and the message or task it is about. */
@@ -82,7 +82,7 @@ export interface CardLine {
 export function cardLines(turns: Turn[], answerer: (t: Turn) => string = (t) => t.label): CardLine[] {
   return turns.flatMap((t) => [
     ...(t.text.trim() ? [{ key: t.id, at: t.at, who: authorName(t.author), text: t.text, reply: false }] : []),
-    ...t.replies.filter((r) => r.isFinal && !r.note).map((r) => ({ key: r.key, at: r.at, who: r.from || answerer(t), text: stripMarkers(r.text), reply: true })),
+    ...t.replies.filter((r) => r.isFinal && !r.note && !onlyRoomMarker(r.text)).map((r) => ({ key: r.key, at: r.at, who: r.from || answerer(t), text: stripMarkers(r.text), reply: true })),
   ]);
 }
 

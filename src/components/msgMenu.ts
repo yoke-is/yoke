@@ -1,7 +1,7 @@
 // A message's "More" menu contains Library, Delete and desktop draft actions.
-import { Ellipsis, Library, Trash2 } from "lucide";
+import { Ellipsis, FolderInput, Library, Trash2 } from "lucide";
 import { call } from "../app";
-import { button, h } from "../dom";
+import { button, h, pressKeepsFocus } from "../dom";
 import { openInApp, type DesktopApp } from "../openInApp";
 import { icon } from "./icons";
 import { agentTypeIcon } from "./agentTypeIcon";
@@ -25,11 +25,19 @@ export interface MessageMenuReference {
 export interface MessageMenuDelete {
   allowed: () => boolean;
   run: () => void;
+  /** Set when no agent has the message to answer. */
+  noAgent?: boolean;
   /** What it says when it takes the message back rather than deleting it, and what that does. */
   cancels?: { label: string; title: string };
 }
 
-export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference, addToLibrary?: (() => void) | null, remove?: MessageMenuDelete | null): HTMLElement {
+/** Move to channel in the menu: `to` lists where the message can go, asked each time it opens. */
+export interface MessageMenuMove {
+  to: () => readonly { id: string; name: string }[];
+  run: (channel: string) => void;
+}
+
+export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference, addToLibrary?: (() => void) | null, remove?: MessageMenuDelete | null, move?: MessageMenuMove | null): HTMLElement {
   const item = (app: DesktopApp) => {
     const b = button(MENU_NAME[app], () => (close(), void openIn(app, text())), "item");
     b.dataset.app = app;
@@ -49,6 +57,12 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
   const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
   const items = h("div", { class: "items", role: "menu", "aria-label": "More" }, item("grok"), item("codex"));
   const menu = h("details", { class: "msg-menu" }, summary, items) as HTMLDetailsElement;
+  pressKeepsFocus(items);
+  // Each opening starts over, here and not in the late "toggle", which can come after Move to channel was pressed.
+  summary.addEventListener("click", () => {
+    menu.querySelector(".move-channels")?.remove();
+    items.classList.remove("choosing");
+  });
   // A long thread has one menu per message; the rest of its markup is built on opening.
   menu.addEventListener("toggle", () => {
     if (!menu.open) return;
@@ -58,8 +72,14 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
       if (remove) {
         const del = button([icon(Trash2, 14), remove.cancels?.label ?? "Delete"], () => { close(); if (remove.allowed()) remove.run(); }, "item delete-message");
         del.setAttribute("role", "menuitem");
-        del.title = remove.cancels?.title ?? "Deletes this message for everyone in the project, and stops the agent answering it.";
+        del.title = remove.cancels?.title ?? `Deletes this message for everyone in the project${remove.noAgent ? "" : ", and stops the agent answering it"}.`;
         items.prepend(del);
+      }
+      if (move) {
+        const to = button([icon(FolderInput, 14), "Move to channel…"], chooseChannel, "item move-message");
+        to.setAttribute("role", "menuitem");
+        to.title = "Moves this message and its replies to another channel.";
+        items.prepend(to);
       }
       if (addToLibrary) {
         const library = button([icon(Library, 14), "Add to Library"], () => { close(); addToLibrary(); }, "item");
@@ -70,11 +90,23 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     // Once an agent has replied, deleting is no longer offered.
     const del = items.querySelector<HTMLButtonElement>("button.delete-message");
     if (del && remove) del.hidden = !remove.allowed();
+    if (move) items.querySelector<HTMLButtonElement>("button.move-message")!.hidden = !move.to().length;
     if (reference && !items.querySelector(".message-menu-id")) items.prepend(idRow(reference));
     // From its button, focus goes in with the menu.
     if (document.activeElement === summary) items.querySelector<HTMLElement>('[role="menuitem"]:not([hidden])')?.focus();
   });
   const close = () => (menu.open = false);
+  // The channels take the other items' place, which stay in the menu: a click on one that had left it would close it.
+  const chooseChannel = () => {
+    const channels = move!.to().map((c) => {
+      const b = button(`#${c.name}`, () => { close(); move!.run(c.id); }, "item move-channel");
+      b.setAttribute("role", "menuitem");
+      return b;
+    });
+    items.classList.add("choosing");
+    items.append(h("div", { class: "move-channels", role: "group", "aria-label": "Move to channel" }, h("p", { class: "draft-label", role: "none" }, "Move to…"), ...channels));
+    channels[0]?.focus();
+  };
   menu.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && menu.open) {
       e.stopPropagation();

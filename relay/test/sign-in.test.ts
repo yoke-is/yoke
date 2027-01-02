@@ -67,6 +67,22 @@ describe('hosted Yoke sign-in page', () => {
     expect(link).toContain('display:block');
     expect(px(link, 'min-height')).toBeGreaterThanOrEqual(44);
   });
+  it('serves the page that verifies an address on an account, under the same policy', async () => {
+    const at = (path: string, method = 'GET') => worker.fetch(new Request(`https://relay.test${path}`, { method }), { ...env, ...config } as never);
+    const page = await at('/sign-in/verify-email');
+    const html = await page.text();
+    expect(page.status).toBe(200);
+    expect(html).toContain('<title>Verify your email address · Yoke</title>');
+    expect(html).toContain('<h1>Verify your email address</h1>');
+    expect(html).toContain('mountVerifyEmail(window.Clerk, accountParam(location.hash))');
+    // Nothing of the sign-in form is left to use before the script has run.
+    expect(html).toContain('<form></form>');
+    expect(html).not.toContain('mountEmailPage(window.Clerk');
+    expect(html).not.toMatch(/\{\{[A-Z_]+\}\}/);
+    const bare = (csp: string | null) => csp!.replace(/'nonce-[^']+'/g, 'nonce');
+    expect(bare(page.headers.get('content-security-policy'))).toBe(bare(signInPage(config).headers.get('content-security-policy')));
+    expect((await at('/sign-in/verify-email', 'POST')).status).toBe(405);
+  });
   it('rejects incomplete or mismatched public configuration', () => {
     for (const value of [{}, { ...config, CLERK_ISSUER: 'http://evil.test' }, { ...config, CLERK_PUBLISHABLE_KEY: 'pk_test_' + btoa('other.test$').replace(/=+$/, '') }])
       expect(signInPage(value).status).toBe(503);
@@ -147,5 +163,19 @@ describe('where the page sends someone once Clerk is done', () => {
     expect((await pageConfig('https://yoke.is/sign-in')).homeClient).toBe(live.CLERK_AUDIENCE);
     for (const url of ['https://relay-staging.yoke.is/sign-in', 'https://app.yoke.is.evil.test/sign-in'])
       expect(await pageConfig(url), url).not.toHaveProperty('homeClient');
+  });
+  it('serves the page that connects GitHub, which comes back to itself and leads only to its own admin page', async () => {
+    const connect = async (url: string) => {
+      const page = await worker.fetch(new Request(url), live);
+      const html = await page.text();
+      expect(html).toContain('<title>Connect GitHub · Yoke</title>');
+      return JSON.parse(/mountConnectGithub\(window\.Clerk, (\{.*?\})\);/.exec(html)![1]);
+    };
+    expect(await connect('https://yoke.is/sign-in/connect-github')).toMatchObject({ home: 'https://yoke.is/sign-in/connect-github', back: null });
+    expect(await connect('https://yoke.is/sign-in/connect-github?from=admin')).toMatchObject({ home: 'https://yoke.is/sign-in/connect-github?from=admin', back: 'https://yoke.is/admin' });
+    for (const from of ['https://evil.test', '//evil.test', 'admin/../x', 'Admin'])
+      expect(await connect('https://yoke.is/sign-in/connect-github?from=' + encodeURIComponent(from))).toMatchObject({ home: 'https://yoke.is/sign-in/connect-github', back: null });
+    expect((await worker.fetch(new Request('https://yoke.is/sign-in/connect-github', { method: 'POST' }), live)).status).toBe(405);
+    expect(await (await worker.fetch(new Request('https://yoke.is/sign-in'), live)).text()).not.toContain('mountConnectGithub(window.Clerk');
   });
 });
