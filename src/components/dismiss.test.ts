@@ -178,7 +178,7 @@ function dialogsIn(file: string, source: string): { name: string; closes: boolea
   const callee = (n: ts.CallExpression) => (ts.isPropertyAccessExpression(n.expression) ? n.expression.name.text : n.expression.getText());
   const modals = all.filter(ts.isImportSpecifier).filter((n) => (n.propertyName ?? n.name).text === "modal" && /\/modal$/.test(text(n.parent.parent.parent.moduleSpecifier) ?? "")).map((n) => n.name.text);
   const calls = all.filter(ts.isCallExpression);
-  const value = (n: ts.Node, key: string) => all.filter(ts.isPropertyAssignment).find((p) => p.parent.parent === n && (text(p.name) ?? p.name.getText()) === key)?.initializer;
+  const value = (n: ts.CallExpression, key: string) => n.arguments.filter(ts.isObjectLiteralExpression).flatMap((o) => [...o.properties]).filter(ts.isPropertyAssignment).find((p) => (text(p.name) ?? p.name.getText()) === key)?.initializer;
   const owner = (n: ts.Node): ts.Node => { let at = n.parent; while (at && !ts.isFunctionLike(at) && !ts.isSourceFile(at)) at = at.parent; return at; };
   const sees = (from: ts.Node, scope: ts.Node) => { for (let at: ts.Node | undefined = from; at; at = at.parent) if (at === scope) return true; return false; };
   /** The variable or property `n` names, by what it was given where `n` can see it. */
@@ -246,9 +246,7 @@ describe("the list of dialogs", () => {
     const src = join(__dirname, "..");
     const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((d) =>
       d.isDirectory() ? (d.name === "upstream" ? [] : files(join(dir, d.name))) : /(?<!\.test)\.tsx?$/.test(d.name) ? [join(dir, d.name)] : []);
-    // Parsing is slow, so only the files that hold one of the words dialogsIn looks for.
-    const may = /aria-modal|["'`]dialog["'`]|\/modal["'`]/;
-    const found = files(src).flatMap((f) => { const source = readFileSync(f, "utf8"); return may.test(source) ? dialogsIn(relative(src, f), source) : []; });
+    const found = files(src).flatMap((f) => dialogsIn(relative(src, f), readFileSync(f, "utf8")));
     const names = (closes: boolean) => found.filter((d) => d.closes === closes).map((d) => d.name).sort();
     expect(names(false)).toEqual([
       // Fills the window too, and its save or its own question on the page decides whether it closes.
