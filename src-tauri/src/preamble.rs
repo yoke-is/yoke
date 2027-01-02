@@ -2887,7 +2887,7 @@ push) echo \"${{PWD##*/}} $DOLT_GIT_REMOTE_MAX_HISTORY_COMMITS $DOLT_GIT_REMOTE_
                 "sysctl() {{ echo 80; }}; \
 top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, 90.0% idle'; done; }}; \
 df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '/dev/disk3s5 1 1 104857600 84% /'; }}; \
-bd() {{ case \"$1\" in list) echo '[]';; ready) printf '%s' '{READY}';; show) printf '%s' '[{{\"status\":\"in_progress\",\"assignee\":\"nova\"}}]';; *) echo \"bd $*\" >> \"$HOME/bd.log\";; esac; }}; \
+bd() {{ case \"$1\" in dolt) [ \"$2 $3\" != 'remote list' ] || echo 'origin file:///tracker';; list) echo '[]';; ready) printf '%s' '{READY}';; show) printf '%s' '[{{\"status\":\"in_progress\",\"assignee\":\"nova\"}}]';; *) echo \"bd $*\" >> \"$HOME/bd.log\";; esac; }}; \
 kitchen() {{ echo ticketed; }}"
             );
             let mut sh = std::process::Command::new("/bin/sh");

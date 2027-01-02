@@ -431,7 +431,7 @@ kitchen() {{ if [ \"$1\" = status ]; then printf '%s' '{status}'; else printf '<
         for (name, body) in [
             ("kitchen", format!("[ \"$1\" = --kitchen-id ] && [ \"$2\" = k1 ] || {{ echo \"wrong swarm: $*\" >&2; exit 9; }}; shift 2\n\
 case \"$1 $2\" in 'schedule ls') printf '%s' \"$EXISTING\";; status*) printf '%s' '{status}';; *) printf '%s\\0' \"$@\"; echo; [ \"$2\" != rm ] || [ -z \"$RM_FAILS\" ];; esac")),
-            ("bd", format!("case \"$1\" in list) echo '[]';; ready) printf '%s' '{READY}';; show) echo '[{{\"status\":\"in_progress\",\"assignee\":\"nova\"}}]';; esac")),
+            ("bd", format!("case \"$1\" in dolt) [ \"$2 $3\" != 'remote list' ] || echo 'origin file:///tracker';; list) echo '[]';; ready) printf '%s' '{READY}';; show) echo '[{{\"status\":\"in_progress\",\"assignee\":\"nova\"}}]';; esac")),
             ("sysctl", "echo 80".into()),
             ("top", "for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, 90.0% idle'; done".into()),
             ("df", "echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '/dev/disk3s5 1 1 104857600 84% /'".into()),
