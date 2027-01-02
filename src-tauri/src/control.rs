@@ -446,21 +446,23 @@ fn phone_event(e: &Event) -> Event {
     e
 }
 
-/// Whether an older message's search passes over `e`, line `at` of the thread: the phone's chat
+/// Whether an older message's search passes over line `at` of the thread's `events`: the phone's chat
 /// never draws it, it was written while its channel was private, or it was sent in a channel the
 /// list no longer has, which may have been one.
-fn passed_over(view: &View, written: &Written, at: usize, e: &Event) -> bool {
+fn passed_over(events: &[Event], view: &View, written: &Written, at: usize) -> bool {
+    let e = &events[at];
     let stray = channels::message_of(e).is_some_and(|m| view.placed.contains_key(m))
         && channels::added_of(view, e).is_none();
     let undrawn = match e {
-        Event::Interrupted { .. } => true,
+        // A phone can't decode a reaction, which is also about its message, as an answer is.
+        Event::Interrupted { .. } | Event::Reaction { .. } => true,
         Event::Reply { text, .. } | Event::Posted { text, .. } => crate::presence::unshown(text),
         Event::Bot { role, text, .. } => role != "me" && crate::presence::unshown(text),
         _ => false,
     };
     stray
         || undrawn
-        || channels::private_at(view, written, at, e).is_some()
+        || channels::private_at(view, written, events, at).is_some()
         || crate::chat::stays_on_this_mac(e)
 }
 
@@ -484,7 +486,7 @@ fn around(events: &[Event], view: &View, written: &Written, id: &str) -> Ack {
     let shown: Vec<&Event> = events
         .iter()
         .enumerate()
-        .filter(|(at, e)| !passed_over(view, written, *at, e))
+        .filter(|(at, _)| !passed_over(events, view, written, *at))
         .map(|(_, e)| e)
         .filter(|e| !crate::chat::host_only(e, &private))
         .filter(|e| !channels::message_of(e).is_some_and(|m| hidden.contains(m)))
@@ -1222,7 +1224,11 @@ impl Control {
         let mut out = Vec::new();
         let private = crate::chat::private_ids(events);
         for e in &events[from..] {
-            if crate::chat::stays_on_this_mac(e) || crate::chat::host_only(e, &private) {
+            // The phone app doesn't show reactions, and older ones can't decode them.
+            if crate::chat::stays_on_this_mac(e)
+                || crate::chat::host_only(e, &private)
+                || matches!(e, crate::chat::Event::Reaction { .. })
+            {
                 continue;
             }
             out.push(self.out(
@@ -4767,6 +4773,11 @@ mod tests {
         let mut events = vec![sent("m1", "Dig?", Author::default()), reply(1)];
         events.extend((0..40).map(|n| sent(&format!("x{n}"), "hm", Author::default())));
         events.push(reply(2));
+        for (n, on) in ["message|m1", "reply|m1|m1.2.md"].into_iter().enumerate() {
+            events.push(ev(
+                serde_json::json!({"type": "reaction", "id": format!("thumb{n}"), "at": 3, "target": on, "emoji": "+1", "on": true}),
+            ));
+        }
         *h.thread.borrow_mut() = events;
         let ack = asked(&mut c, &h, 1, "P", "m1");
         let got = ids(&ack);

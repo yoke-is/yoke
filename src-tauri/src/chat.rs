@@ -50,6 +50,7 @@ mod memory;
 mod people;
 pub(crate) use people::{asked_no_agent, context_for_agents, given_to_no_agent};
 mod reaction;
+pub(crate) use reaction::reacted_to;
 mod reply_model;
 mod secret_link;
 pub(crate) use people::to_people;
@@ -116,13 +117,12 @@ impl Author {
 }
 
 /// Whether `e` stays on this Mac, sent neither to the room nor to a paired phone: agents'
-/// coordination, reactions, what came of a send, Yoke's notices to agents, and the host's
-/// iMessages. Readers built before these can't decode them either.
+/// coordination, what came of a send, Yoke's notices to agents, and the host's iMessages. Readers
+/// built before these can't decode them either. What is about an iMessage takes `host_only`.
 pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
     matches!(
         e,
         Event::AgentChat { .. }
-            | Event::Reaction { .. }
             | Event::AskedAgain { .. }
             | Event::Delivery { .. }
             | Event::Model { .. }
@@ -2504,7 +2504,7 @@ impl Threads {
         let mut lines = events.iter().enumerate();
         let ask = lines.find(|(_, e)| channels::message_of(e) == Some(message));
         let channel = ask.and_then(|(_, e)| channels::added_of(&view, e));
-        let spell = ask.and_then(|(at, e)| channels::private_at(&view, &written, at, e));
+        let spell = ask.and_then(|(at, _)| channels::private_at(&view, &written, &events, at));
         let id = channels::place_held(
             app_dir,
             thread,
@@ -6891,6 +6891,30 @@ exit 5
     }
 
     #[test]
+    fn a_thread_reacted_to_in_private_stays_where_that_was() {
+        let m = Moving::new();
+        let turn = |people: Option<Vec<String>>| {
+            let product = m.id("Product");
+            crate::channels::set_people(m.3.app_dir(), &m.1.id, &product, people, "Ana").unwrap();
+        };
+        m.say("PLAIN", "Product", "");
+        m.say("LIKED", "Product", "");
+        turn(Some(vec!["m1".into()]));
+        (m.3.react(
+            &m.1.id,
+            "message|LIKED",
+            "\u{1f44d}",
+            true,
+            Author::default(),
+        ))
+        .unwrap();
+        turn(None);
+        let why = m.go("LIKED", "General", &[]);
+        assert!(why.starts_with("Yoke can't move this to General."), "{why}");
+        assert_eq!(m.go("PLAIN", "General", &[]), "Product");
+    }
+
+    #[test]
     fn a_thread_never_moves_in_or_out_of_what_was_private() {
         let m = Moving::new();
         let turn = |people: Option<Vec<String>>| {
@@ -7067,8 +7091,7 @@ exit 5
                 let view = crate::channels::view(dir, &p.id).unwrap();
                 let written = crate::channels::written(dir, &p.id).unwrap();
                 let written = written.through(&view, &events);
-                let (at, post) = events.iter().enumerate().next_back().unwrap();
-                let spell = crate::channels::private_at(&view, &written, at, post);
+                let spell = crate::channels::private_at(&view, &written, &events, events.len() - 1);
                 let got = spell.map(|s| s.people.to_vec());
                 assert_eq!(got, people, "{marker}, older: {older}");
             }

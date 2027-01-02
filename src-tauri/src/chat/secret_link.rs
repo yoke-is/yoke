@@ -279,16 +279,16 @@ fn message(
                 ("", _) => "Invited person",
                 _ => name,
             };
-            Some((at, e, id.to_string(), name.to_string(), text))
+            Some((at, id.to_string(), name.to_string(), text))
         }
         // The chat keys a post by its first line, `#0`, and its link with it.
         Event::Posted { id: i, text, .. } if i == id => {
             let name = agent::chief(project).to_string();
-            Some((at, e, format!("{id}#0"), name, text))
+            Some((at, format!("{id}#0"), name, text))
         }
         _ => None,
     });
-    let Some((at, event, id_shown, author, text)) = found else {
+    let Some((at, id_shown, author, text)) = found else {
         return Ok(Err(format!("there is no {named} in this project's chat")));
     };
     if deleted(events, id) {
@@ -300,7 +300,7 @@ fn message(
             "that post was edited after it was shown, so only the owner can share it, from its Secret link button".into(),
         ));
     }
-    if let Some(why) = kept_from_agents(bridge, project, events, (at, event, id), "message")? {
+    if let Some(why) = kept_from_agents(bridge, project, events, (at, id), "message")? {
         return Ok(Err(why));
     }
     let target = Target {
@@ -314,13 +314,13 @@ fn deleted(events: &[Event], id: &str) -> bool {
     (events.iter()).any(|e| matches!(e, Event::Cancelled { id: i, deleted: true, .. } if i == id))
 }
 
-/// Why only the owner may share `event`, line `at` of the thread, which is message `id` or an
-/// answer to it, as `what` says.
+/// Why only the owner may share line `at` of the thread, which is message `id` or an answer to it,
+/// as `what` says.
 fn kept_from_agents(
     bridge: &KitchenBridge,
     project: &Project,
     events: &[Event],
-    (at, event, id): (usize, &Event, &str),
+    (at, id): (usize, &str),
     what: &str,
 ) -> Result<Option<String>> {
     if stays_with_host(events, id) {
@@ -329,7 +329,7 @@ fn kept_from_agents(
     let dir = bridge.store().dir();
     let view = crate::channels::view(dir, &project.id)?;
     let written = crate::channels::written(dir, &project.id)?.through(&view, events);
-    let private = crate::channels::private_at(&view, &written, at, event).is_some();
+    let private = crate::channels::private_at(&view, &written, events, at).is_some();
     Ok(private.then(|| format!("that {what} is in a private channel, so only the owner can share it, from its Secret link button")))
 }
 
@@ -448,7 +448,7 @@ fn answer(
     let Some((n, moved)) = place(events, id, named) else {
         return Ok(Err("that answer was deleted".into()));
     };
-    if let Some(why) = kept_from_agents(bridge, project, events, (at, event, id), "answer")? {
+    if let Some(why) = kept_from_agents(bridge, project, events, (at, id), "answer")? {
         return Ok(Err(why));
     }
     if (events.iter())

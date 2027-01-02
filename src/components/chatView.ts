@@ -90,7 +90,7 @@ import { beingWritten, handoffOf } from "../frontLine";
 import { followed, handoffWords, isLate, isReceived, waitsOn, type HandoffLine } from "../handoffLogic";
 import { replyInThread, rootInThread } from "../threadLogic";
 import { folded, imageTools } from "./imageFeedback";
-import { reactionAdd, reactionRow } from "./reactions";
+import { canReact, reactionAdd, reactionRow, responseFoot } from "./reactions";
 import { isReaction, takenBack } from "../imageFeedbackLogic";
 import type { ImageTools } from "./messageImage";
 import { sentAttachments, sketchId, type SentFile } from "../attachLogic";
@@ -1428,6 +1428,10 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
   return JSON.stringify([
     viewerIn(p.id),
     roleIn(p.id),
+    // An invited person's role can change while the chat is open.
+    canReact(p),
+    // A joined project can move to its server meanwhile: its messages lose the host's place.
+    !!onServer(p.id),
     state.projects,
     Object.keys(chat.bots.aliases),
     known.map((m) => [m.handle, m.label]),
@@ -2233,7 +2237,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         reviewBadge(r.review),
         h("div", { class: "who-tools" },
           r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
-          reactionAdd(p, replyKey),
+          // A response has it in its footer.
+          r.isFinal ? null : reactionAdd(p, replyKey),
           ...downloadAll(p.id, replyKey, messagePictures(display, [], undefined, sourceOfPart(r)), drawing?.panel ? "thread" : "chat"),
           copyButton(copyReply, "Copy message"),
           ...replyActions(replyKey, copyReply, replies, {
@@ -2245,7 +2250,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey, drawing?.panel), sourceOfPart(r))),
       who === HELP && isGreeting(r.text) ? helpOffers(p) : null,
       ...(r.isFinal && !t.bot ? meetingsIn(r.text).map((m) => meetingCard(m, t.id, r.at)) : []),
-      reactionRow(p, replyKey),
+      r.isFinal ? responseFoot(p, replyKey, needsAnswer(r.text)) : reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );
     if (reading && roleIn(p.id) === "host") msg.querySelector(":scope > .reply-body")!.after(...[readingAnswers(target ?? p, reading, display, msg)].filter((n) => n !== null));

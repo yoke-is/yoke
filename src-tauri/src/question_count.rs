@@ -582,12 +582,11 @@ impl<'a> Look<'a> {
 
     /// `who`, when they can be asked the question at line `at` of the thread; else the Owner.
     fn checked(&self, at: usize, rule: Rule, who: &PersonKey) -> Route<'a> {
-        let e = &self.events[at];
         let to = match who {
             PersonKey::Member(id) => (self.members.iter())
                 .find(|m| m.id == *id && m.admitted && m.role != RoomRole::Viewer)
                 .filter(|m| {
-                    private_at(self.view, self.written, at, e)
+                    private_at(self.view, self.written, self.events, at)
                         .is_none_or(|s| s.people.contains(&m.id))
                 })
                 .map(|m| m.id.as_str()),

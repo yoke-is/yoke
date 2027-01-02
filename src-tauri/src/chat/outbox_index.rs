@@ -13,6 +13,8 @@ pub(super) struct OutboxIndex {
     /// one carries, and the handoffs the Concierge made. A message only the host sees keeps the
     /// words that say so (`private_to_host`), and no others.
     pub(super) events: Vec<Event>,
+    /// The thread's reactions, oldest first: a repeated press is told from a change by them.
+    pub(super) reactions: Vec<Event>,
     /// Each post by its file and a hash of its words: the newest message id recording it.
     posts: HashMap<(String, [u8; 32]), String>,
     /// The copies of thread posts, whose answers are part of the thread's history.
@@ -49,6 +51,10 @@ impl OutboxIndex {
     }
 
     fn add(&mut self, at: u64, mut event: Event) {
+        if matches!(event, Event::Reaction { .. }) {
+            self.reactions.push(event);
+            return;
+        }
         let private = private_to_host(&event);
         match &mut event {
             Event::Reaction { .. }

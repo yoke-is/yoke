@@ -64,7 +64,7 @@ impl<'a> AnswerNames<'a> {
         if self.above.is_empty() {
             self.link();
         }
-        let spell = |at: usize| private_at(self.view, self.written, at, &self.events[at]);
+        let spell = |at: usize| private_at(self.view, self.written, self.events, at);
         let answer = spell(at);
         let root = self.root(id_of(&self.events[at]));
         let before = self.events[..at].iter().enumerate();
@@ -135,10 +135,11 @@ impl<'a> AnswerNames<'a> {
     }
 }
 
-/// The message a line is, or is about.
+/// The message a line is, or is about. A reaction holds no words a name could sum up, so it is of
+/// no one's thread.
 fn id_of(e: &Event) -> &str {
     match e {
-        Event::Posted { id, .. } => id,
+        Event::Posted { id, .. } | Event::Reaction { id, .. } => id,
         _ => crate::channels::message_of(e).unwrap_or_default(),
     }
 }

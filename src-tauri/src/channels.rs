@@ -875,12 +875,14 @@ impl<'a> Spell<'a> {
 }
 
 impl Written {
-    /// Whether `e` is a message that was deleted, or an answer to one, which can repeat its words.
+    /// Whether `e` is a message that was deleted, or an answer to one, which can repeat its words,
+    /// or a reaction to either.
     pub fn deleted(&self, e: &crate::chat::Event) -> bool {
         let message = match e {
             crate::chat::Event::Reply { id, .. } | crate::chat::Event::Bot { id, .. } => {
                 Some(id.as_str())
             }
+            crate::chat::Event::Reaction { .. } => message_of(e),
             _ => says(e),
         };
         message.is_some_and(|m| self.0.values().any(|p| p.deleted.contains(m)))
@@ -2075,7 +2077,7 @@ pub(crate) fn move_messages(
         let written = Written(saved.private.clone(), Names::new()).through(view, events);
         (events.iter().enumerate()).any(|(at, e)| {
             message_of(e).is_some_and(|m| thread.contains(m))
-                && private_at(view, &written, at, e).is_some()
+                && private_at(view, &written, events, at).is_some()
         })
     };
     let unsure = |c: &Channel| {
@@ -2268,7 +2270,8 @@ pub fn place_answer(
 ) -> Result<()> {
     let view = view(dir, project)?;
     let written = written(dir, project)?.through(&view, events);
-    let reply = crate::chat::Event::Reply {
+    let mut events = events.to_vec();
+    events.push(crate::chat::Event::Reply {
         id: to.into(),
         at: 0,
         file: String::new(),
@@ -2276,8 +2279,8 @@ pub fn place_answer(
         is_final: true,
         text: String::new(),
         from: None,
-    };
-    let private = private_at(&view, &written, events.len(), &reply);
+    });
+    let private = private_at(&view, &written, &events, events.len() - 1);
     let nth = private.filter(|s| s.channel.id == channel).map(|s| s.nth);
     place_in(dir, project, message, channel, nth)
 }
@@ -2308,25 +2311,34 @@ fn place_in(
     save(dir, project, &saved)
 }
 
-/// The time its channel was private that `e`, line `at` of the thread, belongs to, whose people
-/// alone may read it: the one its message was written in, else the one it was written in itself.
-/// None when it is everyone's. Needs a `written` that has been `through` the thread.
+/// The time its channel was private that line `at` of the thread's `events` belongs to, whose people
+/// alone may read it: the one its message was written in, else the one it was written in itself. A
+/// reaction to an answer written in private goes with that answer, and one to Yoke's note about a
+/// message with that message. None when it is everyone's. Needs a `written` that has been `through`
+/// the thread.
 pub fn private_at<'a>(
     view: &'a View,
     written: &'a Written,
+    events: &[crate::chat::Event],
     at: usize,
-    e: &crate::chat::Event,
 ) -> Option<Spell<'a>> {
-    let channel = added_of(view, e)?;
+    let e = events.get(at)?;
+    let on = crate::chat::reacted_to(events, at);
+    let about = on.map_or(e, |on| &events[on]);
+    let channel = added_of(view, about)?;
     let of = |p: &'a Private| {
-        let mut nth = p.wrote(message_of(e)?).or_else(|| p.spanned(at))?;
+        let mut nth = (p.wrote(message_of(about)?))
+            .or_else(|| p.spanned(on?))
+            .or_else(|| p.spanned(at))?;
         // Whose own time isn't known may be of the one that was on when that was found, which goes on
         // from line 0. An answer to it is for those of both, and of the time it was written in: under
-        // the one whose people were all in the others, or for no one.
+        // the one whose people were all in the others, or for no one. A reaction is for those of the
+        // time what it is on was written in too.
         if p.ended.get(nth).is_some_and(|t| t.unsure.is_some()) && says(e).is_none() {
             let next = (p.ended.get(nth + 1)).map_or(p.since, |t| Some(t.from));
-            let on = next.filter(|from| *from == 0).map(|_| nth + 1);
-            for other in on.into_iter().chain(p.spanned(at)) {
+            let then = next.filter(|from| *from == 0).map(|_| nth + 1);
+            let lines = on.into_iter().chain([at]);
+            for other in then.into_iter().chain(lines.filter_map(|at| p.spanned(at))) {
                 let theirs = p.meant(nth, at, e);
                 let in_other = |m: &&str| p.people(other).iter().any(|o| o == m);
                 if !theirs.iter().all(in_other) {
@@ -2342,7 +2354,7 @@ pub fn private_at<'a>(
             // Open with that not noted yet, it is over too.
             over: channel.people.is_none() || nth != p.ended.len(),
             // Deleted, it goes to no one who was taken out before they were sent it.
-            meant: match written.deleted(e) {
+            meant: match written.deleted(about) {
                 true => p.people(nth).iter().map(String::as_str).collect(),
                 false => p.meant(nth, at, e),
             },
@@ -2392,12 +2404,24 @@ pub fn message_of(e: &crate::chat::Event) -> Option<&str> {
         | Event::Steered { id, .. }
         | Event::Interrupted { id, .. }
         | Event::Cancelled { id, .. }
-        | Event::Reaction { id, .. }
         | Event::AskedAgain { id, .. }
         | Event::Delivery { id, .. }
         | Event::Model { id, .. }
         | Event::AgentChat { id, .. } => Some(id),
         Event::Posted { id, .. } => crate::chat::about_message(e).or(Some(id)),
+        // A reaction is in its message's channel; its own id is placed nowhere.
+        Event::Reaction { target, .. } => message_in(target),
+    }
+}
+
+/// The message a reply source belongs to (`message|id` or `reply|id|file`); a post (`posted|id`)
+/// is its own.
+pub fn message_in(source: &str) -> Option<&str> {
+    let (kind, rest) = source.split_once('|')?;
+    match kind {
+        "message" | "posted" => Some(rest),
+        "reply" => rest.split('|').next(),
+        _ => None,
     }
 }
 
@@ -2564,7 +2588,9 @@ mod tests {
         let who = || {
             let v = view(d.path(), "p1").unwrap();
             let w = written(d.path(), "p1").unwrap();
-            let readers = private_at(&v, &w, 0, &line).unwrap().readers();
+            let readers = private_at(&v, &w, std::slice::from_ref(&line), 0)
+                .unwrap()
+                .readers();
             let who = readers.into_iter().map(String::from);
             who.collect::<Vec<_>>()
         };
@@ -2609,7 +2635,7 @@ mod tests {
             turn(people);
             let v = view(d.path(), "p1").unwrap();
             let w = written(d.path(), "p1").unwrap();
-            let who = private_at(&v, &w, 0, &line).unwrap();
+            let who = private_at(&v, &w, std::slice::from_ref(&line), 0).unwrap();
             assert!(who.readers().is_empty() && who.meant.is_empty());
         }
     }
@@ -2722,7 +2748,7 @@ mod tests {
             by_concierge: true,
             answers: Some("OLD".into()),
         };
-        assert_eq!(private_at(&v, &w, 0, &post).unwrap().people, ["m1"]);
+        assert_eq!(private_at(&v, &w, &[post], 0).unwrap().people, ["m1"]);
     }
 
     #[test]
@@ -2744,7 +2770,9 @@ mod tests {
         let private = |at: usize, e: &Event| -> Option<Vec<String>> {
             let v = view(d.path(), "p1").unwrap();
             let w = written(d.path(), "p1").unwrap();
-            let readers = private_at(&v, &w, at, e)?.readers();
+            let mut events = vec![answer("before"); at];
+            events.push(e.clone());
+            let readers = private_at(&v, &w, &events, at)?.readers();
             Some(readers.into_iter().map(String::from).collect())
         };
         // A folder where the thread's file goes: it can't be read.
@@ -2764,7 +2792,7 @@ mod tests {
         let before = kept();
         let v = view(d.path(), "p1").unwrap();
         let w = written_unsaved(d.path(), "p1").unwrap();
-        let people = private_at(&v, &w, 0, &answer("m1")).map(|s| s.people.to_vec());
+        let people = private_at(&v, &w, &[answer("m1")], 0).map(|s| s.people.to_vec());
         assert_eq!(people, Some(vec!["m1".to_string()]));
         assert!(kept() == before);
         assert!(private(0, &answer("m1")).is_some());
@@ -2805,6 +2833,78 @@ mod tests {
     }
 
     #[test]
+    fn a_reaction_to_an_answer_whose_messages_time_isnt_known_has_no_more_readers_than_the_answer()
+    {
+        use crate::chat::Event;
+        let d = tempfile::tempdir().unwrap();
+        let (c, _) = add(d.path(), "p1", "Plans", None, None, "Ana").unwrap();
+        place(d.path(), "p1", "m1", &c.id).unwrap();
+        let of = |from, to, people: &[&str]| Ended {
+            from,
+            to,
+            people: Some(people.iter().map(|p| p.to_string()).collect()),
+            ..Ended::default()
+        };
+        // Found with no one knowing which time it is of; the time after it doesn't go on from line 0.
+        let unsure = Ended {
+            coming: ["m1".to_string()].into(),
+            unsure: Some(1),
+            ..of(0, 0, &["sam", "bo"])
+        };
+        let private = Private {
+            ended: vec![
+                unsure,
+                of(1, 2, &["sam", "bo"]),
+                of(3, 4, &["sam"]),
+                of(5, 6, &["bo"]),
+            ],
+            ..Private::default()
+        };
+        let v = view(d.path(), "p1").unwrap();
+        let w = Written([(c.id.clone(), private)].into(), Names::default());
+        let answer = Event::Reply {
+            id: "m1".into(),
+            at: 0,
+            file: "m1.md".into(),
+            seq: None,
+            is_final: true,
+            text: String::new(),
+            from: None,
+        };
+        let reaction = Event::Reaction {
+            id: "r1".into(),
+            at: 0,
+            target: "reply|m1|m1.md".into(),
+            emoji: "\u{2705}".into(),
+            on: true,
+            author: crate::chat::Author::default(),
+        };
+        let other = Event::Cancelled {
+            id: "x".into(),
+            at: 0,
+            deleted: false,
+        };
+        // The answer comes in the time that was for Sam alone, and the reaction at `at`.
+        let readers = |at: usize| -> [Vec<String>; 2] {
+            let mut events = vec![other.clone(); at];
+            events[3] = answer.clone();
+            events.push(reaction.clone());
+            assert_eq!(crate::chat::reacted_to(&events, at), Some(3));
+            [3, at].map(|at| {
+                let spell = private_at(&v, &w, &events, at).unwrap();
+                spell.readers().into_iter().map(String::from).collect()
+            })
+        };
+        let sam = vec!["sam".to_string()];
+        assert_eq!(
+            readers(7),
+            [sam.clone(), sam.clone()],
+            "made once it is open"
+        );
+        assert_eq!(readers(5), [sam, vec![]], "made while it is for Bo alone");
+    }
+
+    #[test]
     fn a_message_only_yokes_note_is_there_for_when_its_channel_opens_stays_private() {
         use crate::chat::Event;
         let d = tempfile::tempdir().unwrap();
@@ -2831,8 +2931,10 @@ mod tests {
             at: 1,
             deleted: false,
         };
-        for (at, e) in [(0, &note), (1, &cancel)] {
-            assert_eq!(private_at(&v, &w, at, e).unwrap().people, ["m1"], "{e:?}");
+        let events = [note, cancel];
+        for (at, e) in events.iter().enumerate() {
+            let spell = private_at(&v, &w, &events, at).unwrap();
+            assert_eq!(spell.people, ["m1"], "{e:?}");
         }
     }
 
@@ -3423,13 +3525,30 @@ mod tests {
             answers: None,
         };
         let w = written(d.path(), "p1").unwrap();
-        let private_of = |e: &Event| private_at(&v, &w, 0, e).map(|s| s.channel.id.clone());
+        let private_of = |e: &Event| {
+            private_at(&v, &w, std::slice::from_ref(e), 0).map(|s| s.channel.id.clone())
+        };
         assert_eq!(private_of(&reply("m1")), Some(private.id.clone()));
         assert_eq!(private_of(&cancel), Some(private.id.clone()));
         assert_eq!(private_of(&post("m1")), Some(private.id.clone()));
         assert_eq!(private_of(&post("p1")), None, "names none: General");
         assert_eq!(private_of(&reply("m2")), None, "a channel for everyone");
         assert_eq!(private_of(&reply("m3")), None, "not placed: General");
+        // A reaction is wherever the message it is on is, whatever its own id.
+        let react = |target: &str| Event::Reaction {
+            id: "x1".into(),
+            at: 0,
+            target: target.into(),
+            emoji: "👍".into(),
+            on: true,
+            author: Default::default(),
+        };
+        for on in ["message|m1", "reply|m1|m1.md", "posted|m1"] {
+            assert_eq!(private_of(&react(on)), Some(private.id.clone()), "{on}");
+        }
+        for on in ["message|m2", "reply|m3|m3.md", "posted|p1", "bot|m1"] {
+            assert_eq!(private_of(&react(on)), None, "{on}");
+        }
         let note = |about: &str| Event::Posted {
             id: "n1".into(),
             at: 0,

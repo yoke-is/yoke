@@ -31,12 +31,14 @@ await Promise.all(Object.entries({ chromium, webkit }).map(async ([name, engine]
     }
     await pick('01MSGPANEL1', 'Take back 👎');
     await chips('01MSGPANEL1', '👍1,✅1,👀1,❤️1,🎉1');
-    await pick('01MSGPANEL1#0', 'React 👍');
-    await chips('01MSGPANEL1#0', '👍1');
+    // Approve and Reject carry 👍 and 👎 under an agent's response.
+    await pick('01MSGPANEL1#0', 'React ❤️');
+    await chips('01MSGPANEL1#0', '❤️1');
     await page.screenshot({ path: `${out}/${name}.png` });
     await page.reload();
     await open('01MSGPANEL1');
     await chips('01MSGPANEL1', '👍1,✅1,👀1,❤️1,🎉1');
+    await chips('01MSGPANEL1#0', '❤️1');
     // Your own message has no picker: its chip adds yours.
     await page.reload();
     await open('01REACT');

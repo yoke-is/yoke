@@ -504,8 +504,9 @@ fn the_post_is_for_who_could_read_the_message_whoever_the_channel_is_for_by_then
             };
             (events.iter().enumerate())
                 .filter(|(_, e)| about(e))
-                .map(|(at, e)| {
-                    crate::channels::private_at(&view, &written, at, e).map(|s| s.people.to_vec())
+                .map(|(at, _)| {
+                    crate::channels::private_at(&view, &written, &events, at)
+                        .map(|s| s.people.to_vec())
                 })
                 .collect::<Vec<_>>()
         };

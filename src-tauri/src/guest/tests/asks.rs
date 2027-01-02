@@ -1287,7 +1287,8 @@ fn a_private_message_to_an_owners_agent_stays_with_someone_taken_out_after_it_ca
     }
     let view = crate::channels::view(&host, "P").unwrap();
     let written = crate::channels::written(&host, "P").unwrap();
-    let spell = crate::channels::private_at(&view, &written, 0, &line).unwrap();
+    let spell =
+        crate::channels::private_at(&view, &written, std::slice::from_ref(&line), 0).unwrap();
     assert_eq!(spell.people, ["m2"]);
     assert!(spell
         .readers()
@@ -1336,7 +1337,7 @@ fn an_owners_agents_answer_is_for_no_one_taken_out_of_the_channel_before_it() {
             crate::channels::message_of(e),
             crate::channels::message_of(&events[0])
         );
-        let spell = crate::channels::private_at(&view, &written, at, e).unwrap();
+        let spell = crate::channels::private_at(&view, &written, &events, at).unwrap();
         let readers = spell.readers().into_iter().collect::<Vec<_>>();
         if at < before {
             assert_eq!(readers, ["m1", "m2", "m3"], "{e:?}");
@@ -1412,7 +1413,7 @@ fn a_message_written_in_private_reaches_an_owners_agent_only_as_that_times_peopl
         assert!(matches!(said, Ack::Sent { .. }), "{case}: {said:?}");
         let written = crate::channels::written(&host, "P").unwrap();
         let line = t.sous.events.borrow()[0].clone();
-        let spell = crate::channels::private_at(&view, &written, 9, &line).unwrap();
+        let spell = crate::channels::private_at(&view, &written, &vec![line; 10], 9).unwrap();
         assert_eq!((spell.nth, spell.people), (0, &both[..]), "{case}");
     }
 }
