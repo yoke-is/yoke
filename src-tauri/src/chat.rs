@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod activity;
+mod artifact;
 mod ask_again;
 mod live_line;
 mod saved_handoff;
@@ -1149,6 +1150,8 @@ pub struct Threads {
     retry_held: Mutex<HashMap<String, ask_again::Held>>,
     /// What makes the secret links agents ask for; none until the app gives it.
     links: std::sync::OnceLock<Arc<dyn Links>>,
+    /// Told a project's id when an agent's artifact is kept in its Library (`on_kept`).
+    kept: std::sync::OnceLock<artifact::Told>,
     /// Whether this process asks again on its own for unanswered messages. Only the app does: a
     /// second process polling the same thread (yoke-chat) could otherwise send the same retry.
     retrying: std::sync::atomic::AtomicBool,
@@ -1243,6 +1246,7 @@ impl Threads {
             sending: Mutex::new(HashMap::new()),
             retry_held: Mutex::new(HashMap::new()),
             links: Default::default(),
+            kept: Default::default(),
             retrying: Default::default(),
             changed: Default::default(),
             handoffs: Default::default(),
@@ -3038,6 +3042,22 @@ impl Threads {
                         continue;
                     }
                     match self.agent_link(bridge, project, &post, deliver) {
+                        Ok(true) => files.push(post.file),
+                        Ok(false) => claimed.waits(&post.file, HOLD),
+                        Err(error) => {
+                            claimed.waits(&post.file, unfinished(&error));
+                            failed.get_or_insert(error);
+                        }
+                    }
+                    continue;
+                }
+                if post.text.starts_with(artifact::MARKER) {
+                    // It saves to the Library for the agent, so it waits for Resume.
+                    if !deliver() {
+                        claimed.waits(&post.file, HOLD);
+                        continue;
+                    }
+                    match self.agent_artifact(bridge, project, &post, deliver) {
                         Ok(true) => files.push(post.file),
                         Ok(false) => claimed.waits(&post.file, HOLD),
                         Err(error) => {

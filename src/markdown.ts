@@ -168,7 +168,15 @@ const DOMAIN_AFTER = /[\p{L}\p{N}.@/_\\-]/u;
 
 // A fence closes on a line of at least as many of its marks, so a longer fence can hold a shorter one.
 const FENCE = /^\p{White_Space}*(`{3,}|~{3,})\s*([^\s`]*)/u;
-const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/;
+const HEADING = /^\s{0,3}(#{1,6})\s+(.*)$/s;
+/** A heading's words, without the marks that may close it (`## Words ##`). Not part of HEADING: there
+ *  a line of many spaces takes time in the square of its length. */
+function headingWords(rest: string): string {
+  const words = rest.trimEnd();
+  let end = words.length;
+  while (words[end - 1] === "#") end--;
+  return end < words.length && /\s/.test(words[end - 1] ?? "") ? words.slice(0, end).trimEnd() : words;
+}
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const NUMBERED = /^\s*(\d{1,9})[.)]\s+(.*)$/;
 /** A quote line: up to three spaces, `>`, then a space before its words or nothing after it. A
@@ -441,8 +449,7 @@ function blockSpans(lines: DraftLine[], depth: number, out: FormatSpan[]) {
     const heading = HEADING.exec(line);
     if (heading) {
       flush();
-      // The pattern's last group is the heading's words.
-      const inner = heading[heading.length - 1] ?? "";
+      const inner = headingWords(heading[2] ?? "");
       const start = line.search(/#/);
       const open = /^#+\s+/.exec(line.slice(start))![0].length;
       if (inner) out.push({ kind: "heading", start: at + start, end: at + line.length, open, close: line.length - start - open - inner.length });
@@ -624,7 +631,7 @@ function parseBlocks(src: string, depth: number): Block[] {
     if (heading) {
       flushPara();
       flushList();
-      blocks.push({ kind: "heading", level: (heading[1] ?? "#").length, inline: parseInline(heading[2] ?? "") });
+      blocks.push({ kind: "heading", level: (heading[1] ?? "#").length, inline: parseInline(headingWords(heading[2] ?? "")) });
       continue;
     }
     const item = listItem(line);

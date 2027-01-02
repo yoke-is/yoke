@@ -9,7 +9,7 @@ use crate::capture::Drawn;
 use crate::store::{read_json, write_json, Store};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
@@ -201,6 +201,25 @@ pub(crate) enum Artifact<'a> {
         title: &'a str,
         limit: u64,
     },
+    /// What an agent made out of a conversation, for the task or epic `card`.
+    Made {
+        /// Names the request it came in, so one read twice is kept once.
+        key: &'a str,
+        title: &'a str,
+        card: &'a str,
+        made: Made,
+        /// Whether it came from an invited person's message: then it isn't listed to agents
+        /// ([`Library::agents_brief`]).
+        from_guest: bool,
+    },
+}
+
+/// An agent's artifact that isn't software.
+pub(crate) enum Made {
+    /// Markdown.
+    Document(String),
+    /// A PNG's bytes.
+    Sketch(Vec<u8>),
 }
 
 /// What the window sends to add an item: base64 `data` for a file or recording, `text` for
@@ -275,9 +294,20 @@ struct Replaced {
     at: u64,
 }
 
+/// The item an agent's request became, and the card it went on.
+#[derive(Serialize, Deserialize, Clone)]
+pub(crate) struct KeptMade {
+    pub item: String,
+    pub card: String,
+}
+
 #[derive(Serialize, Deserialize, Default)]
 struct Index {
     items: Vec<Item>,
+    /// What each agent's artifact became, by its request ([`Artifact::Made`]). It outlives the
+    /// item, so a request read again doesn't bring a removed one back.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    kept_made: BTreeMap<String, KeptMade>,
     #[serde(default)]
     removed: Vec<Removed>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -727,10 +757,55 @@ impl Library {
                 item.copied_from = item.sketch.then(|| path.to_string_lossy().into_owned());
                 (item, bytes)
             }
+            Artifact::Made {
+                key,
+                title,
+                card,
+                made,
+                from_guest,
+            } => {
+                if index.kept_made.contains_key(key) {
+                    return Ok(None);
+                }
+                if !is_card_id(card) {
+                    return Err(invalid("That task or epic can't hold files."));
+                }
+                let mut item = Item::new(Kind::File, title, by, now, from_guest);
+                item.card = Some(card.into());
+                let kept = KeptMade {
+                    item: item.id.clone(),
+                    card: card.into(),
+                };
+                index.kept_made.insert(key.into(), kept);
+                let (bytes, ext) = match made {
+                    Made::Document(text) => {
+                        item.mime = "text/markdown".into();
+                        item.excerpt = clip(text.trim(), EXCERPT);
+                        (text.into_bytes(), "md")
+                    }
+                    Made::Sketch(png) => {
+                        item.mime = "image/png".into();
+                        item.sketch = true;
+                        (png, "png")
+                    }
+                };
+                library.write_item_file(&mut item, &bytes, ext)?;
+                return library.write_added(index, item, true).map(Some);
+            }
         };
         // A picture is a PNG, checked above, whatever its title ends in ("Match v1.2").
         library.write_item_file(&mut item, &bytes, "png")?;
         library.write_added(index, item, true).map(Some)
+    }
+
+    /// What request `key` became ([`Artifact::Made`]), if it was kept before, and whether the
+    /// Library still has it.
+    pub(crate) fn made_before(&self, key: &str) -> io::Result<Option<(KeptMade, bool)>> {
+        let index = self.read()?;
+        Ok(index.kept_made.get(key).map(|kept| {
+            let there = index.items.iter().any(|i| i.id == kept.item);
+            (kept.clone(), there)
+        }))
     }
 
     fn write_item_file(&self, item: &mut Item, bytes: &[u8], ext: &str) -> io::Result<()> {

@@ -71,6 +71,16 @@ describe("parseMarkdown blocks", () => {
     expect(parseMarkdown("#1234 and\n##no space")).toEqual([para(text("#1234 and\n##no space"))]);
   });
 
+  it("takes off only the marks that close a heading, and reads a line of many spaces at once", () => {
+    const words = (line: string) => parseMarkdown(line).map((b) => b.kind === "heading" && b.inline);
+    expect(words("## Words ##  ")).toEqual([[text("Words")]]);
+    expect(words("# C#")).toEqual([[text("C#")]]);
+    expect(words("# #")).toEqual([[text("#")]]);
+    const start = performance.now();
+    parseMarkdown(`# a${" ".repeat(200_000)}x`);
+    expect(performance.now() - start).toBeLessThan(2_000);
+  });
+
   it("puts words that open with a heading on their own line after a prefix", () => {
     expect(afterPrefix("re: task-a1", "## Testing\nmore")).toBe("re: task-a1\n## Testing\nmore");
     expect(afterPrefix("re: task-a1", "#12 is fixed")).toBe("re: task-a1 #12 is fixed");

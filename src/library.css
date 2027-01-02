@@ -104,6 +104,14 @@
 .library .lib-preview.audio audio { width: 100%; }
 .library .lib-preview.text { align-items: flex-start; justify-content: flex-start; background: var(--white); }
 .library .lib-preview.text pre { margin: 0; padding: 8px 10px; font: 12px/1.45 var(--text); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); }
+.library .lib-preview.lib-doc { display: block; overflow: auto; padding: 10px 14px; font: 13px/1.5 var(--text); color: var(--ink); }
+.library .lib-doc > :first-child { margin-top: 0; }
+.library .lib-doc > :last-child { margin-bottom: 0; }
+/* Opened from a card: a document or sketch to read, across the whole row. */
+.library .lib-items .lib-item.lib-read { grid-column: 1 / -1; }
+/* Compact's rows are flex: it goes on a line of its own. */
+.library .lib-items.compact .lib-read .lib-preview { flex: 1 0 100%; }
+.library .lib-read .lib-preview, .library .lib-read .lib-preview.image img { max-height: min(70vh, 640px); }
 .library .lib-preview.link { padding: 10px; }
 .library .lib-url-text { font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; color: var(--ink); }
 

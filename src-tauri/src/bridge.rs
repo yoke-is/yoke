@@ -251,6 +251,8 @@ pub enum OutboxNote {
     Held,
     Refused,
     Link,
+    /// The reference of the artifact the post handed over.
+    Kept,
     Linked,
 }
 
@@ -3595,6 +3597,7 @@ impl KitchenBridge {
             OutboxNote::Held => "held",
             OutboxNote::Refused => "why",
             OutboxNote::Link => "link",
+            OutboxNote::Kept => "kept",
             OutboxNote::Linked => "linked",
         };
         let script = format!(
@@ -4555,7 +4558,7 @@ for f in "$d"/*.md "$c"/*.md; do
   # Another read may have moved it meanwhile.
   if [ "$no" ]; then
     if mkdir -p "$d/sent" && mv -f "$f" "$d/sent/"; then
-      rm -f "$d/sent/$n.msg" "$d/sent/$n.link" "$d/sent/$n.linked"
+      rm -f "$d/sent/$n.msg" "$d/sent/$n.link" "$d/sent/$n.linked" "$d/sent/$n.kept"
       printf 'Not sent: %s\n' "$no" > "$d/sent/$n.why" || bad=1
     elif [ -f "$f" ]; then
       bad=1
@@ -4613,22 +4616,23 @@ t=$(mktemp "$c/.note.$3.XXXXXXXX") || exit 1
 [ "$3" = why ] && [ -f "$c/$2.why" ] && grep -vxF -e "$4" "$c/$2.why" > "$t"
 printf '%s\n' "$4" >> "$t" && mv -f "$t" "$c/$2.$3" || { rm -f "$t"; exit 1; }
 # A file whose ack failed is read again, and can end the other way: only the newest outcome stays.
-case $3 in why) rm -f "$c/$2.linked" ;; linked) rm -f "$c/$2.why" ;; esac
+case $3 in why) rm -f "$c/$2.linked" "$c/$2.kept" ;; linked|kept) rm -f "$c/$2.why" ;; esac
 # An ack that moved the file meanwhile left nothing to clear this note.
 [ -e "$c/$2" ] || rm -f "$c/$2.$3"
 "#;
 
 /// After the files, `--` and then (file, message id) pairs: each sent file named there gets a
 /// `<file>.msg` beside it holding `msg-<id>`. A moved file loses any older note of its name.
+/// A `kept` note moves into `sent/` with its file, as a `why` or `link` one does.
 const OUTBOX_ACK_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; shift
 mkdir -p "$d/sent" || exit 1
 while [ $# -gt 0 ] && [ "$1" != -- ]; do
   n=$1; shift
   [ -e "$d/claimed/$n" ] || continue
   mv -f "$d/claimed/$n" "$d/sent/$n" || exit 1
-  rm -f "$d/sent/$n.msg" "$d/sent/$n.why" "$d/sent/$n.link" "$d/sent/$n.linked" "$d/claimed/$n.held"
+  rm -f "$d/sent/$n.msg" "$d/sent/$n.why" "$d/sent/$n.link" "$d/sent/$n.linked" "$d/sent/$n.kept" "$d/claimed/$n.held"
   # A note is only advice: one that won't move is dropped, never a reason to stop the ack.
-  for k in why link linked; do
+  for k in why link linked kept; do
     [ -e "$d/claimed/$n.$k" ] || continue
     mv -f "$d/claimed/$n.$k" "$d/sent/$n.$k" 2>/dev/null || rm -f "$d/claimed/$n.$k"
   done
@@ -5859,6 +5863,7 @@ pub(crate) mod tests {
         // id and secret link aren't left beside it.
         fs::write(d.join("sent/z.md.msg"), "m1").unwrap();
         fs::write(d.join("sent/z.md.link"), "a link").unwrap();
+        fs::write(d.join("sent/z.md.kept"), "lib-1").unwrap();
         fs::write(d.join("z.md"), "one\x1eYOKE-FILE two").unwrap();
         assert_eq!(files(), (vec!["z.md".into()], None));
         assert!(d.join("z.md").exists() && !d.join("sent/z.md").exists());
@@ -5866,6 +5871,7 @@ pub(crate) mod tests {
         assert_eq!(files(), (vec![], None));
         assert!(d.join("sent/z.md.why").exists() && !d.join("sent/z.md.msg").exists());
         assert!(!d.join("sent/z.md.link").exists());
+        assert!(!d.join("sent/z.md.kept").exists());
         fs::write(d.join("claimed/z.md"), "claimed before").unwrap();
         // One that can't be moved: what was claimed is read all the same.
         let set = |mode| {

@@ -2,15 +2,18 @@
 // The core stores them on the host's Mac; this draws them as rows (Compact), cards (Normal)
 // or cards with each item's content (Expanded).
 import "../library.css";
+import { listen } from "@tauri-apps/api/event";
 import { AudioLines, ClipboardPaste, Copy, Download, ExternalLink, File, FileImage, FileText, Globe, Link, MessageSquarePlus, Mic, Pencil, Search, Square, Tag, Trash2, Upload } from "lucide";
 import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64, toBase64 } from "../base64";
 import { button, focusKeyed, h } from "../dom";
 import { plainWords, type Project, type UiError } from "../logic";
+import { parseMarkdown, type Block } from "../markdown";
 import { browserGuest } from "../platform";
 import { callOwner, isGuestIn, joinedIn, roleIn } from "../role";
-import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, labelCounts, labelsOf, relabelled, sameLabel, toRelabel, typedLabels, withLabels, type LabelCount, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
+import { clock, DENSITIES, focusAfterRemove, isDocument, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, openingWords, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, labelCounts, labelsOf, relabelled, sameLabel, toRelabel, typedLabels, withLabels, type LabelCount, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
+import { markdown } from "./markdownView";
 import { chosenLabels, labelChips, labelFilter, labelsButton, labelsPanel, type LabelFilter } from "./libraryLabels";
 import { CornerDownRight } from "lucide";
 import { threadOf } from "../libraryLogic";
@@ -162,7 +165,7 @@ function confirmed(s: Shelf, c: Omit<LocalChange, "turn">) {
 }
 
 /** `quiet` skips the redraw when the list and its error came back as they were. */
-async function load(p: Project, quiet = false) {
+async function load(p: Pick<Project, "id">, quiet = false) {
   const s = shelf(p.id);
   const r = s.reads;
   const turn = ++r.started;
@@ -208,6 +211,13 @@ function watch(p: Project) {
     void load(p, true).finally(() => (w.reading = false));
   }, REFRESH_MS);
   watching = w;
+}
+
+/** Reads a project's list again when an agent's artifact is kept in it, for its card's Files. */
+export function watchKept() {
+  void listen<string>("library-changed", ({ payload }) => {
+    if (shelves.has(payload)) void load({ id: payload }, true);
+  });
 }
 
 function unwatch() {
@@ -1253,6 +1263,12 @@ function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image", now = fals
   return box;
 }
 
+/** A document's block, its code shown as code: a page preview or a paste is the chat's to draw. */
+function asWritten(b: Block): Block {
+  if (b.kind === "quote") return { ...b, blocks: b.blocks.map(asWritten) };
+  return b.kind === "code" ? { ...b, lang: undefined } : b;
+}
+
 /** The item's content, for Expanded. */
 function preview(p: Project, i: LibraryItem): HTMLElement {
   const kind = previewOf(i);
@@ -1270,6 +1286,7 @@ function preview(p: Project, i: LibraryItem): HTMLElement {
   if (kind === "image") el = h("div", { class: "lib-preview image" }, h("img", { src: got, alt: i.title, loading: "lazy" }));
   else if (kind === "audio") el = h("div", { class: "lib-preview audio" }, h("audio", { controls: "", preload: "metadata", src: got }));
   else if (kind === "video") el = h("div", { class: "lib-preview image" }, h("video", { controls: "", preload: "metadata", src: got }));
+  else if (isDocument(i)) el = h("div", { class: "lib-preview text lib-doc", tabindex: "0", role: "region", "aria-label": i.title }, ...markdown(parseMarkdown(got).map(asWritten), undefined, undefined, `library:${i.id}`, undefined, p.id));
   else if (kind === "text") el = h("div", { class: "lib-preview text" }, h("pre", {}, got.slice(0, 4000)));
   else el = h("div", { class: "lib-preview none" }, icon(FileText, 28), h("span", {}, kindWord(i)));
   previews.set(i.id, el);
@@ -1292,12 +1309,15 @@ function card(p: Project, i: LibraryItem): HTMLElement {
   head.addEventListener("dragstart", (ev) => ev.dataTransfer?.setData("text/plain", libraryRef(i.id)));
   const localFile = density !== "compact" && i.kind === "file" && roleIn(p.id) === "host";
   const local = localFile ? localThumbnailKind(i) : null;
-  const content = local ? thumbnail(p, i, local)
+  // One opened from a card is there to be read, however the rest are shown.
+  const read = on && (isDocument(i) || i.sketch);
+  const content = read ? preview(p, i)
+    : local ? thumbnail(p, i, local)
     : density === "expanded" ? preview(p, i)
     : localFile ? iconPreview(i, true) : null;
   const li = h(
     "li",
-    { class: on ? "lib-item lib-focus" : "lib-item", "data-kind": i.kind, "data-item": i.id },
+    { class: read ? "lib-item lib-focus lib-read" : on ? "lib-item lib-focus" : "lib-item", "data-kind": i.kind, "data-item": i.id },
     head,
     density === "compact" ? meta(p, i) : h("div", { class: "lib-item-body" }, meta(p, i), i.kind === "text" || i.kind === "url" ? h("p", { class: "lib-excerpt" }, i.excerpt) : null),
     thread(p, i),
@@ -1333,7 +1353,9 @@ export function readLibrary(p: Project): void {
  *  else its kind's icon, with its title. Pressing it shows the item in the Library. */
 export function libraryTile(p: Project, i: LibraryItem): HTMLElement {
   const local = roleIn(p.id) === "host" ? localThumbnailKind(i) : null;
-  const tile = button([local && drawnUnasked(i, local) ? thumbnail(p, i, local, true) : iconPreview(i, true), h("span", { class: "lib-tile-name" }, i.title)], () => openLibraryItem(p.id, i.id), "lib-tile");
+  const words = isDocument(i) ? openingWords(i.excerpt) : "";
+  const tile = button([local && drawnUnasked(i, local) ? thumbnail(p, i, local, true)
+    : words ? h("div", { class: "lib-preview thumbnail words" }, words) : iconPreview(i, true), h("span", { class: "lib-tile-name" }, i.title)], () => openLibraryItem(p.id, i.id), i.sketch ? "lib-tile sketch" : "lib-tile");
   tile.setAttribute("title", `Show ${i.title} in the Library`);
   return tile;
 }

@@ -217,6 +217,17 @@ export function sizeLabel(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+/** Whether it is a document in Markdown, such as a framework an agent wrote, drawn as one. A file
+ *  larger than an agent's can be (`MAX_DOCUMENT` in src-tauri/src/chat/artifact.rs) would hold up the
+ *  window, so it stays plain text, cut short. */
+export const isDocument = (i: LibraryItem) => i.kind === "file" && i.mime === "text/markdown" && i.size <= 256 * 1024;
+
+/** A document's first words as plain text, one line each, without its Markdown marks. */
+export function openingWords(excerpt: string): string {
+  const plain = (line: string) => line.replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+)/, "").replace(/\*+|__|`/g, "").trim();
+  return excerpt.split("\n").filter((line) => !/^\s*```/.test(line)).map(plain).filter(Boolean).join("\n");
+}
+
 /** What the item is, in a word or two: "PDF", "Pasted text", "Link", "Voice recording". */
 export function kindWord(i: LibraryItem): string {
   if (i.kind === "url") return "Link";

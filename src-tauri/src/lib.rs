@@ -12398,6 +12398,9 @@ pub fn run() {
             app.state::<Arc<Threads>>()
                 .on_change(move |thread| drop(told.emit("thread-changed", thread)));
             let told = app.clone();
+            app.state::<Arc<Threads>>()
+                .on_kept(move |project| drop(told.emit("library-changed", project)));
+            let told = app.clone();
             readings::start(
                 Arc::clone(app.state::<Bridge>().inner()),
                 Arc::clone(app.state::<Arc<Threads>>().inner()),

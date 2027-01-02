@@ -28,7 +28,7 @@ import { mergeQueueSection } from "./components/mergeQueue";
 import { shippedView } from "./components/shippedView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
-import { leaveLibrary, libraryView } from "./components/libraryView";
+import { watchKept, leaveLibrary, libraryView } from "./components/libraryView";
 import { chatView, dropScrollers, newChatView, threadsView, tickClocks } from "./components/chatView";
 import { watchChannels } from "./components/channelsPanel";
 import { newChatShown, threadsListed } from "./threadOpen";
@@ -557,6 +557,7 @@ async function boot() {
   watchStop();
   watchRepairs();
   watchChannels();
+  watchKept();
   watchThreads();
   watchActions();
   const person = loadPerson();
