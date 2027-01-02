@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const call = vi.fn(async (): Promise<unknown> => null);
@@ -47,6 +47,7 @@ const words = (name: string) => list(name).map((r) => r.querySelector(".threads-
 const back = () => document.querySelector<HTMLButtonElement>(".catch-up-back");
 
 beforeAll(async () => { await start(); }, 60_000);
+afterEach(() => { vi.useRealTimers(); });
 beforeEach(() => {
   call.mockImplementation(async () => null);
   vi.resetModules();
@@ -268,7 +269,8 @@ it("leaves out a task whose request is marked handled, until it is put back", as
   expect([...words("Your turn")].sort()).toEqual(["y-1", "y-2"]);
 });
 
-it("lists a task marked handled again once it asks something else, with the Inbox never opened", async () => {
+it.each(["at the next draw", "by itself, a minute on"])("lists a task marked handled again once it asks something else, with the Inbox never opened: %s", async (when) => {
+  if (when !== "at the next draw") vi.useFakeTimers({ shouldAdvanceTime: true });
   const note = (why: string) => `Unblock:\nThe blocker: ${why}\nProposed fix: Merge it.\nWhat you can do: Approve it.`;
   const ask = (why: string) => note(why).replace(/\n/g, " ");
   const item = { id: "h1", project: "p", source: "task/p/y-1", need: { title: "Approve", steps: ["Approve it"] }, done: true, active: true, ask: ask("The old one.") };
@@ -280,8 +282,10 @@ it("lists a task marked handled again once it asks something else, with the Inbo
   for (let i = 0; i < 2; i++) { app.render(); await flush(); }
   expect(words("Your turn")).toEqual([]);
   now = "A new one.";
-  (await import("./mergeApprovals")).rereadMergeAsks("p");
-  for (let i = 0; i < 2; i++) { app.render(); await flush(); }
+  if (when === "at the next draw") {
+    (await import("./mergeApprovals")).rereadMergeAsks("p");
+    for (let i = 0; i < 2; i++) { app.render(); await flush(); }
+  } else await vi.advanceTimersByTimeAsync(61_000);
   expect(words("Your turn")).toEqual(["y-1"]);
 });
 
