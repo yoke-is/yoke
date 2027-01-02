@@ -331,6 +331,25 @@ def compare(repo, command, base, **options):
     return compare_both(repo, command, base, **options)[0]
 
 
+# Playwright's own errors open with the call, as in "locator.click: Timeout 30000ms exceeded.", and name no error.
+ERROR_LINE = re.compile(r"(?:(?:Uncaught )?[\w.]*(?:Error|Exception)(?: \[\w+\])?:|(?:locator|page|frame|browser|elementHandle|jsHandle|cdpSession|keyboard|mouse|expect)\w*\.\w+: |FAIL|✗|✘|×|not ok)")
+# What Node prints below a stack: the error's other properties, and its version.
+ERROR_DUMP = re.compile(r"[{}\[\]]|\w+: (?:['\"\[{\d]|undefined|null|true|false)|Node\.js v")
+
+
+def first_error(log):
+    """The first line of a run's output that opens like an error, else its last line."""
+    lines = [re.sub(r"\x1b\[[0-9;]*m", "", line).strip() for line in log.read_text(errors="replace").splitlines()]
+    lines = [line for line in lines if line]
+    at = next((i for i, line in enumerate(lines) if ERROR_LINE.match(line)), None)
+    if at is not None:
+        # A Playwright timeout reads the same whatever it waited for; its call log says what that was.
+        waited = next((line for line in lines[at + 1:at + 4] if line.startswith("- waiting for ")), "") if lines[at + 1:at + 2] == ["Call log:"] else ""
+        return f"{lines[at]} {waited}".strip()[:300]
+    said = [line for line in lines if not ERROR_DUMP.match(line)] or lines
+    return said[-1][:300] if said else "it printed nothing"
+
+
 def compare_both(repo, command, base, **options):
     """compare(), and whether either run failed: (exit status, failed).
 
@@ -378,6 +397,10 @@ def compare_both(repo, command, base, **options):
         print(f"Vite didn't start on {' or '.join(missing)}, so nothing was compared", flush=True)
         return after or 1, True
     print(f"Check exited {after} on this checkout and {before} on {base}", flush=True)
+    if after and before and options.get("log_dir"):
+        # The same status can come from two different failures, as when the branch renamed what the check looks for.
+        for side, name in (("this checkout", "after"), (base, "before")):
+            print(f"  First error on {side}: {first_error(Path(options['log_dir']) / f'{name}.log')}", flush=True)
     if before == 0 and not zero_explained(repo, command, base, **options):
         # One that skips its asserts under SHOT_TAG=before exits 0 whatever the base does.
         print("A check that skips its asserts when SHOT_TAG=before also exits 0 there, "
