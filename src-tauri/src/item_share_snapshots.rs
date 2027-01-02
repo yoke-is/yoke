@@ -446,7 +446,8 @@ pub fn people_known(
 
 /// Whether a thread's link may take in what the thread holds now: not once any of it was written
 /// in a private channel, whose people never chose to share it, or in one that may have been private
-/// with no record of when. Nothing it can't read counts as open.
+/// with no record of when, nor while the name the host gave it is one of `channels::private_lines`.
+/// Nothing it can't read counts as open.
 pub fn thread_open(dir: &std::path::Path, project: &str, target: &Target) -> Result<bool, String> {
     let read = || -> crate::bridge::Result<bool> {
         let events = crate::chat::Threads::new(dir).load(project)?;
@@ -456,6 +457,9 @@ pub fn thread_open(dir: &std::path::Path, project: &str, target: &Target) -> Res
         crate::room::keyed(dir, project)?;
         let written = crate::channels::written(dir, project)?.through(&view, &events);
         let message = crate::chat::shared_id(&target.id);
+        if crate::channels::name_private(&view, &written, message) {
+            return Ok(false);
+        }
         Ok(crate::room::answer_names::all_open(
             &events,
             &view,
@@ -782,6 +786,41 @@ mod tests {
         std::fs::remove_file(&thread).unwrap();
         std::fs::create_dir(&thread).unwrap();
         assert!(open("X").is_err(), "unread is never open");
+    }
+
+    #[test]
+    fn a_name_the_dialog_lists_as_private_keeps_a_threads_link_as_it_is() {
+        use crate::channels;
+        let d = tempfile::tempdir().unwrap();
+        let (c, _) = channels::add(d.path(), "P", "Plans", None, None, "Ana").unwrap();
+        let people = |to: Option<Vec<String>>| {
+            channels::set_people(d.path(), "P", &c.id, to, "Ana").unwrap()
+        };
+        let name = |to: &str| channels::name_thread(d.path(), "P", "A", to, "Ana", false).unwrap();
+        // Whether the link may be brought up to date, and what the dialog lists.
+        let now = || {
+            let target = Target {
+                kind: Kind::Message,
+                id: "thread-A".into(),
+            };
+            (
+                thread_open(d.path(), "P", &target).unwrap(),
+                channels::private_lines(d.path(), "P", "A").unwrap(),
+            )
+        };
+        channels::place(d.path(), "P", "A", &c.id).unwrap();
+        let said = serde_json::json!({"type": "sent", "id": "A", "at": 1, "text": "?", "to": "P", "label": "C"});
+        let said = [serde_json::from_value(said).unwrap()];
+        (crate::chat::Threads::new(d.path()).add_from_server("P", &said)).unwrap();
+        name("Launch");
+        assert_eq!(now(), (true, vec![]));
+
+        people(Some(vec!["m1".into()]));
+        name("Launch slips");
+        people(None);
+        assert_eq!(now(), (false, vec!["A".to_string()]));
+        name("Launch day");
+        assert_eq!(now(), (true, vec![]), "a name given in the open");
     }
 
     #[test]

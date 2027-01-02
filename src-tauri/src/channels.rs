@@ -2157,6 +2157,18 @@ pub(crate) fn follow(dir: &Path, project: &str, answers: &[(&str, String)]) -> R
     save(dir, project, &saved)
 }
 
+/// Whether the name the host gave the thread under `root` is for chosen people only: its channel is
+/// private now, or was when the name was given.
+pub(crate) fn name_private(view: &View, written: &Written, root: &str) -> bool {
+    let name = written.1.get(root).and_then(|names| names.last());
+    let at = view
+        .channels
+        .iter()
+        .find(|c| view.placed.get(root) == Some(&c.id));
+    let now = at.is_some_and(|c| c.people.is_some());
+    name.is_some_and(|(name, nth)| !name.is_empty() && (now || nth.is_some()))
+}
+
 /// Which of `project`'s lines are for chosen people only (`private_at`), each as its message's id and
 /// time (`id@at`, never its words), with `root` itself when the name the host gave that thread is, and
 /// `id@at name` for each answer that gives its thread a name not everyone may read.
@@ -2167,13 +2179,7 @@ pub fn private_lines(dir: &Path, project: &str, root: &str) -> Result<Vec<String
     // Without the room's keys, a lost record can't tell what was private.
     crate::room::keyed(dir, project)?;
     let written = written_unsaved(dir, project)?.through(&view, &events);
-    let name = written.1.get(root).and_then(|names| names.last());
-    let at = view
-        .channels
-        .iter()
-        .find(|c| view.placed.get(root) == Some(&c.id));
-    let now = at.is_some_and(|c| c.people.is_some());
-    let named = name.is_some_and(|(name, nth)| !name.is_empty() && (now || nth.is_some()));
+    let named = name_private(&view, &written, root);
     let mut answers = crate::room::answer_names::AnswerNames::new(&events, &view, &written, 0);
     let given: Vec<String> = (events.iter().enumerate())
         .filter(|(at, _)| answers.kept(*at))
