@@ -581,10 +581,14 @@ fn a_run_the_node_took_as_yoke_closed_is_neither_sent_nor_asked_about_again() {
     t.kim_asks("tidy up", None).unwrap();
     t.step(&node);
     t.sams_yoke_restarts();
-    // While the node can't say, it stays as it was: it may be running.
-    *node.said.borrow_mut() = None;
-    assert!(t.step(&node).troubled);
-    assert_eq!(t.waiting(), [("tidy up".into(), false)]);
+    // While the node can't say, it stays as it was: it may be running, or have run.
+    for said in [None, Some(Said::Unsure)] {
+        *node.said.borrow_mut() = said;
+        for _ in 0..5 {
+            assert!(t.step(&node).troubled);
+            assert_eq!(t.waiting(), [("tidy up".into(), false)]);
+        }
+    }
     node.answers("done");
     (0..2).for_each(|_| assert!(!t.step(&node).troubled));
     assert_eq!(node.words(), ["tidy up"], "sent once");
