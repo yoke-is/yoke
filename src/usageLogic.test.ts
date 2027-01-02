@@ -30,6 +30,7 @@ describe("what a command counts as", () => {
     expect(featureOf("agent_hire", { state: "hired" })).toBe("agent_added");
     expect(featureOf("guest_hire", { state: "waiting", name: "ada" })).toBeNull();
     expect(featureOf("guest_hire", { state: "added", name: "ada" })).toBe("agent_added");
+    expect(featureOf("guest_hire", { state: "starting", name: "ada" })).toBe("agent_added");
     expect(featureOf("site_deploy", { ok: false, reason: "No index.html." })).toBeNull();
     expect(featureOf("site_deploy", { ok: true })).toBe("preview_deployed");
     expect(featureOf("accountable_set", { changed: false })).toBeNull();

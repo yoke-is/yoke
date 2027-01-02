@@ -42,7 +42,7 @@ const HAPPENED: Readonly<Record<string, (result: unknown) => boolean>> = {
   library_add_sketch: Boolean,
   agent_hire: (r) => field(r, "state") === "hired",
   // Otherwise it waits for the project's owner.
-  guest_hire: (r) => field(r, "state") === "added",
+  guest_hire: (r) => field(r, "state") === "added" || field(r, "state") === "starting",
   site_deploy: (r) => field(r, "ok") === true,
   accountable_set: (r) => field(r, "changed") !== false,
   // A role that has a live link gets the same one again, with no count of who joined.

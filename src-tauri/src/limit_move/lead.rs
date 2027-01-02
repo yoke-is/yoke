@@ -111,6 +111,7 @@ impl<'a> Known<'a> {
                 let account = crate::accounts::find(b.store(), id)?;
                 let launcher = launch::launcher_for(b.store(), &account)?;
                 Ok(launch::set_kitchen_account(
+                    b.store(),
                     &launch::kitchen_root(),
                     &account,
                     &launcher,
@@ -391,10 +392,9 @@ impl Lead<'_> {
 
     /// Answer the dialog on the lead `now`, the one Kitchen restarted for this move. What can
     /// change is checked again in Stop's turn, after everything that takes time, with only the key
-    /// after it.
-    ///
-    /// Kitchen's `press` names the lead and a line on its screen, not the session. One started
-    /// between that last look and the key, with the same dialog up already, would get the key.
+    /// after it. Kitchen compares the session and the dialog's mark once more as it presses, so
+    /// a session started since gets no key, nor does another dialog, unless it opened so soon after
+    /// the first that it kept its mark. A Kitchen that can't compare them refuses the command.
     fn answer(&self, m: &Move, before: &Look, now: &Look) -> Answer {
         let ours = |l: &Look| {
             l.phase.as_deref() == Some("awaiting_session")
@@ -419,13 +419,24 @@ impl Lead<'_> {
             return Answer::No;
         }
         let expect = format!("--expect={}", wording.only_here);
+        let execution = format!("--execution={}", now.execution);
+        let dialog = format!("--dialog={}", first.mark);
+        let press = [
+            "press",
+            &expect,
+            &execution,
+            &dialog,
+            "--",
+            "sous",
+            wording.key,
+        ];
         let sent = self.unless_stopped(|| {
             let status = self.call_in_turn(&["status", "--full"]);
             let still = self.look_in(status).is_some_and(|l| ours(&l))
                 && self.mark(&now.execution).as_ref() == Some(&first.mark)
                 && self.theirs(m).as_ref() == Some(&names);
             // A call that failed can still have sent the key.
-            still.then(|| self.call_in_turn(&["press", &expect, "--", "sous", wording.key]))
+            still.then(|| self.call_in_turn(&press))
         });
         sent.flatten().map_or(Answer::No, |_| Answer::Sent)
     }
@@ -510,7 +521,8 @@ impl Lead<'_> {
         const STOPPED: &str =
             "Everything is stopped, so the lead isn't running. Resume starts it again.";
         // Resume opens each project's agents again, which puts the lead back on its old login.
-        const START_IT: &str = "Stop everything, then Resume, to start it again.";
+        const START_IT: &str =
+            "Its saved conversation was kept. File a ticket from Help to finish recovery safely.";
         let gone = self.wait(self.waits.gone, |l| {
             l.phase.as_deref() == Some("failed") && l.execution == replaced && !l.alive
         });
@@ -529,13 +541,25 @@ impl Lead<'_> {
             );
         }
         // As with the move, what Kitchen then says of the lead is what counts, not this reply.
-        let reopened =
-            self.unless_stopped(|| self.b.reopen_kitchen(self.kitchen, Some(&self.kitchen_id)));
-        if let Some(Err(e)) = reopened {
-            eprintln!(
-                "yoke: starting the lead of kitchen {} again: {e}",
-                self.kitchen.name
+        if let Some(stop) = self.known.stop {
+            let reopened = crate::agents_start::bring_back_within(
+                self.b,
+                stop,
+                self.kitchen,
+                Some(&self.kitchen_id),
+                self.waits.ready,
+                &|| false,
             );
+            if matches!(&reopened, crate::agents_start::Started::Refused { code, .. } if matches!(code.as_str(), "binding_unknown" | "still_exiting"))
+            {
+                return format!("Its change of account remains unfinished, so the project has no working lead. {START_IT}");
+            }
+            if !matches!(reopened, crate::agents_start::Started::Up { .. }) {
+                eprintln!(
+                    "yoke: starting the lead of kitchen {} again: {reopened:?}",
+                    self.kitchen.name
+                );
+            }
         }
         let back = self.wait(self.waits.ready, |l| {
             l.works_on(&m.from) && l.execution != replaced && l.session == before.session

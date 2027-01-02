@@ -16,7 +16,8 @@ const STEPS = 24;
 const STEP_PX = -40;
 
 const events = Array.from({ length: TURNS }, (_, i) => [
-  { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}\n\nAnswer ${i}.\n\n${'A long paragraph of the answer. '.repeat(20)}\n\n${'And a second one. '.repeat(12)}` },
+  // Questions, since plain news from an agent folds under one line.
+  { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}?\n\nAnswer ${i}.\n\n${'A long paragraph of the answer. '.repeat(20)}\n\n${'And a second one. '.repeat(12)}` },
 ]).flat();
 
 /** In the page: the message under the middle of the thread, and where its top is on screen. */
@@ -161,5 +162,41 @@ async function run(engine) {
   }
 }
 
+/** The Library too: with the cursor in its search box and the list scrolled past it, a refresh leaves the
+ *  list where it was. WebKit scrolled back to the box, a frame after the redraw gave it focus again. */
+async function library(engine) {
+  const browser = await engine.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 700 } });
+    await page.goto(`${process.env.YOKE_MOCK_URL}?library=demo&update=none`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    const add = (titles) => page.evaluate(async (titles) => {
+      const { call, state } = await import('/src/app.ts');
+      for (const title of titles) await call('library_add', { id: state.selected, item: { kind: 'text', title, text: 'Words' } });
+    }, titles);
+    await add(Array.from({ length: 40 }, (_, i) => `Note ${i}`));
+    await page.locator('nav.side').getByRole('button', { name: 'Library', exact: true }).click();
+    await page.locator('.lib-item', { hasText: 'Note 39' }).waitFor();
+    await page.getByLabel('Search the Library').click();
+    await page.keyboard.type('note');
+    await page.keyboard.press('ArrowLeft');
+    await page.evaluate(() => { document.querySelector('main.library').scrollTop = 600; });
+    await page.waitForTimeout(500);
+    // A teammate's item, which the Library's own refresh brings within 10 s.
+    await add(['Note from a teammate']);
+    await page.locator('.lib-item', { hasText: 'Note from a teammate' }).waitFor({ state: 'attached' });
+    await page.waitForTimeout(500);
+    const after = await page.evaluate(() => {
+      const box = document.activeElement;
+      return [document.querySelector('main.library').scrollTop, box.className, box.value, box.selectionStart, box.selectionEnd];
+    });
+    console.log(`${engine.name()}: the Library after a refresh: ${after}`);
+    assert.deepEqual(after, [600, 'lib-search', 'note', 3, 3], `${engine.name()}: the Library's place, and its search box's focus, words and caret`);
+  } finally {
+    await browser.close();
+  }
+}
+
 for (const engine of [chromium, webkit]) await run(engine);
+await Promise.all([chromium, webkit].map(library));
 console.log('ok');

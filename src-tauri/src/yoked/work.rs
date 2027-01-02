@@ -238,7 +238,7 @@ const WAS_STOPPED: &str =
 
 /// Milliseconds since this Mac started, asleep or awake. Nobody can set it, so a lease can't
 /// outlast the server's count of it.
-fn clock() -> u64 {
+pub(crate) fn clock() -> u64 {
     #[cfg(target_os = "macos")]
     const SINCE_BOOT: libc::clockid_t = libc::CLOCK_MONOTONIC_RAW;
     #[cfg(not(target_os = "macos"))]
@@ -983,6 +983,7 @@ pub fn work_loop(shared: &Arc<Shared>, quit: &AtomicBool) {
                 }
             });
         }
+        super::retry_stops(shared);
         std::thread::sleep(TICK);
     }
 }

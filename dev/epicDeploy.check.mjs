@@ -2,11 +2,10 @@
 // project's previews, and Deploy publishes there; another epic still deploys to the project's own.
 //   python3 scripts/check-ui.py -- node dev/epicDeploy.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { screenshotFolder } from './screenshotFolder.mjs';
 import { chromium } from 'playwright-core';
 
-const out = process.argv[2] ?? 'evidence/epic-deploy';
-await mkdir(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
@@ -63,6 +62,21 @@ try {
   // Reopened, the first epic kept its pick.
   const again = await openEpic('yoke-7k2');
   assert.equal(await again.locator('button.epic-deploy').innerText(), 'Deploy to Metrics dashboard');
+
+  // Saved picks that can't be read: it says so, offers no deploy, and goes on once one is made.
+  await page.goto(`${process.env.YOKE_MOCK_URL}?site=several&epicpicks=unreadable&epics=1&signedin=1&silent=1&update=none`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
+  await page.locator('.card[data-bead="yoke-7k2"]').first().click();
+  const unread = page.locator('.drawer .epic-deploy-section');
+  await unread.getByText("Yoke can't read where this project's epics were set to deploy.").waitFor();
+  assert.equal(await unread.locator('button.epic-deploy').count(), 0);
+  assert.equal(await unread.locator('select').evaluate((el) => el.selectedOptions[0]?.textContent), 'Choose…');
+  await unread.scrollIntoViewIfNeeded();
+  await unread.screenshot({ path: `${out}/epic-deploy-unreadable.png` });
+  await unread.locator('select').selectOption({ label: "Yoke (the project's usual)" });
+  await unread.locator('button.epic-deploy:not([disabled])').waitFor();
+  assert.equal(await unread.locator('button.epic-deploy').innerText(), 'Deploy to Yoke');
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {

@@ -1,6 +1,6 @@
 import { conciergeName } from "./agentLogic";
 import type { Project } from "./logic";
-import { previewWords } from "./markdown";
+import { previewWords, withoutStrikes } from "./markdown";
 import { authorName, turns, type ChatEvent } from "./thread";
 
 // Searchable destinations; selecting one navigates through the existing UI.
@@ -50,6 +50,7 @@ export const PALETTE_SETTINGS = [
   ["Idle agents", "retire delay keep"], ["Shipped chart", "agent sessions claude code codex activity"], ["Tool paths on this Mac", "kitchen bd plow ssh executable"],
   ["Accounts", "claude codex sign in subscription"], ["Your phone", "iphone pair notifications"],
   ["1Password", "vault backup env"], ["AI Enabled", "ai integrations"], ["Stop everything", "emergency resume"],
+  ["Drag to capture", "screenshot picture selection"], ["Sending messages", "send key return enter"],
 ] as const;
 
 /** A chat message as ⌘K searches it: a turn (`key` its id) or a reply (`turn#n`), as chatView draws them. */
@@ -59,7 +60,7 @@ interface Indexed extends MessageHit { norm: string }
 // Built once per thread array, and again if it grew in place. Threads are append-only: an event
 // is never edited or replaced where it stands.
 const indexes = new WeakMap<ChatEvent[], { length: number; messages: Indexed[] }>();
-const plain = (s: string) => previewWords(s.replace(/<!--[\s\S]*?-->/g, " ")).replace(/\s+/g, " ").trim();
+const plain = (s: string) => previewWords(withoutStrikes(s.replace(/<!--[\s\S]*?-->/g, " "))).replace(/\s+/g, " ").trim();
 
 function messagesOf(p: Pick<Project, "id" | "chief">, events: ChatEvent[]): Indexed[] {
   const had = indexes.get(events);
@@ -78,15 +79,21 @@ function messagesOf(p: Pick<Project, "id" | "chief">, events: ChatEvent[]): Inde
   return out;
 }
 
-/** Messages in `threads` holding every word of `query`, newest first, at most `limit`. */
-export function messageMatches(projects: Pick<Project, "id" | "chief">[], threads: Map<string, ChatEvent[]>, query: string, limit = MESSAGE_LIMIT): MessageHit[] {
+/** Which messages a filter keeps, of every project searched. */
+export type MessageFilter = (all: readonly { project: string; events: ChatEvent[]; messages: readonly MessageHit[] }[]) => (m: MessageHit) => boolean;
+
+/** Messages in `threads` holding every word of `query`, newest first, at most `limit`. A `filter`
+ *  narrows them, and lists what it keeps when there are no words. */
+export function messageMatches(projects: Pick<Project, "id" | "chief">[], threads: Map<string, ChatEvent[]>, query: string, limit = MESSAGE_LIMIT, filter?: MessageFilter): MessageHit[] {
   const words = normalized(query.trim()).split(/\s+/).filter(Boolean);
-  if (!words.length || words.join(" ").length < 2) return [];
-  const hits: Indexed[] = [];
-  for (const p of projects) {
+  if (!filter && words.join(" ").length < 2) return [];
+  const all = projects.flatMap((p) => {
     const events = threads.get(p.id);
-    if (events) for (const m of messagesOf(p, events)) if (words.every((w) => m.norm.includes(w))) hits.push(m);
-  }
+    return events ? [{ project: p.id, events, messages: messagesOf(p, events) }] : [];
+  });
+  const keep = filter?.(all);
+  const hits: Indexed[] = [];
+  for (const { messages } of all) for (const m of messages) if (words.every((w) => m.norm.includes(w)) && (!keep || keep(m))) hits.push(m);
   return hits.sort((a, b) => b.at - a.at).slice(0, limit).map(({ norm: _, ...m }) => m);
 }
 export const MESSAGE_LIMIT = 50;

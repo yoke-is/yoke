@@ -116,6 +116,156 @@ fn a_whole_request_holds_only_what_the_list_says() {
     );
 }
 
+/// Every word `T` is read from, by serde's own list of them, so one added or renamed is here too.
+fn words<T: serde::de::DeserializeOwned>(unknown: Value) -> Vec<String> {
+    let Err(e) = serde_json::from_value::<T>(unknown) else {
+        panic!("a word that isn't one was taken");
+    };
+    let e = e.to_string();
+    let (_, known) = e.split_once("expected ").unwrap();
+    known
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(Into::into)
+        .collect()
+}
+
+/// The same words as `T` writes them, which is how they go.
+fn written<T: serde::de::DeserializeOwned + Serialize>() -> Vec<String> {
+    (words::<T>(json!("?")).into_iter())
+        .map(|w| serde_json::from_value::<T>(json!(w)).unwrap())
+        .map(|w| json!(w).as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Written out from the Mac's lists in yoke.is's src/app-events.js (yoke-is/yoke-website), which
+/// refuses a whole batch for one word that isn't on them. It has some the app doesn't send yet;
+/// those for the sections of Settings (`settings_…`, 32 of them) are left out here.
+#[test]
+fn every_word_the_app_can_send_is_one_yoke_is_takes() {
+    let on = |sent: Vec<String>, taken: &[&str], least: usize| {
+        assert!(sent.len() >= least, "read only {sent:?}");
+        for word in sent {
+            assert!(taken.contains(&word.as_str()), "yoke.is refuses {word}");
+        }
+    };
+    // One of each event, with every field it can have.
+    let events = json!([
+        What::Installed,
+        What::FirstCounted { why: Why::Reset },
+        What::Launched,
+        What::Updated {
+            from: Version(0, 1, 36)
+        },
+        What::Day { setup: setup() },
+        What::FeatureUsed {
+            feature: Feature::Chat,
+            count: 1
+        },
+    ]);
+    let events: Vec<_> = (events.as_array().unwrap().iter())
+        .map(|e| e.as_object().unwrap())
+        .collect();
+    let names: Vec<_> = (events.iter())
+        .map(|e| e["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        words::<What>(json!({"event": "?"})),
+        "an event is missing above"
+    );
+    for event in events {
+        let name = event["event"].as_str().unwrap();
+        let taken: &[&str] = match name {
+            "app_installed" | "app_launched" => &[],
+            "app_first_counted" => &["why"],
+            "app_updated" => &["from"],
+            // The one event yoke.is takes with fields left out.
+            "app_day" => &[
+                "hours",
+                "projects",
+                "agents",
+                "people",
+                "agent_kinds",
+                "signed_in",
+                "voice",
+                "ai",
+            ],
+            "app_feature_used" => &["feature", "count"],
+            "app_problem" => &["kind"],
+            _ => panic!("yoke.is refuses {name}"),
+        };
+        for field in event.keys().filter(|f| *f != "event") {
+            assert!(
+                taken.contains(&field.as_str()),
+                "yoke.is refuses {field} in {name}"
+            );
+        }
+        assert!(
+            name == "app_day" || event.len() == taken.len() + 1,
+            "{name} goes without a field yoke.is needs"
+        );
+    }
+    on(
+        written::<Feature>(),
+        &[
+            "chat",
+            "board",
+            "library",
+            "memory",
+            "deploy",
+            "shipped",
+            "inbox",
+            "people",
+            "settings",
+            "message_sent",
+            "direct_message_sent",
+            "voice_used",
+            "sketch_attached",
+            "screenshot_taken",
+            "short_recorded",
+            "project_added",
+            "agent_added",
+            "agent_retired",
+            "autonomy_changed",
+            "job_changed",
+            "task_created",
+            "task_moved",
+            "task_changed",
+            "inbox_item_answered",
+            "search",
+            "call",
+            "library_item_added",
+            "memory_saved",
+            "project_shared",
+            "person_invited",
+            "item_link_made",
+            "preview_deployed",
+            "page_made_public",
+            "stop_used",
+        ],
+        29,
+    );
+    on(
+        written::<AgentKind>(),
+        &["claude", "codex", "gemini", "antigravity", "grok"],
+        5,
+    );
+    on(written::<Range>(), &["0", "1", "2-5", "6-20", "21+"], 5);
+    on(written::<Why>(), &["updated", "reset"], 2);
+    // What those fields hold: a_whole_request_holds_only_what_the_list_says has the others.
+    assert_eq!(
+        json!([
+            What::FirstCounted { why: Why::Reset },
+            What::Updated {
+                from: Version(0, 1, 36)
+            }
+        ]),
+        json!([{"event": "app_first_counted", "why": "reset"}, {"event": "app_updated", "from": "0.1.36"}])
+    );
+}
+
 #[test]
 fn nothing_is_counted_without_a_choice_an_address_or_while_stopped() {
     let day = now(T, "2027-03-01");
@@ -219,6 +369,145 @@ fn off_that_could_not_be_saved_is_saved_later_and_never_sends_after_a_restart() 
     assert!(next.view().ask);
     // Or it doesn't, and the next hour's look saves it.
     assert_eq!(send(&u, &later), None);
+    let v = open(dir.path(), true, "0.1.36").view();
+    assert_eq!((v.on, v.ask), (false, false));
+}
+
+/// The folder takes no new file, so a save fails, while one in it can still be emptied or deleted.
+#[cfg(target_os = "macos")]
+fn refuse_new_files(dir: &Path, refuse: bool) {
+    let mut chmod = std::process::Command::new("/bin/chmod");
+    if refuse {
+        chmod.args(["+a", "everyone deny add_file"]);
+    } else {
+        chmod.arg("-N");
+    }
+    assert!(chmod.arg(dir).status().unwrap().success());
+}
+
+/// Sharing is on, with something counted and waiting.
+#[cfg(target_os = "macos")]
+fn sharing(dir: &Path, day: &Now) -> Usage {
+    std::fs::write(dir.join("projects.json"), "[]").unwrap();
+    let u = open(dir, true, "0.1.36");
+    u.launch(day, false);
+    u.noted(true, day, false).unwrap();
+    u.set(true, day, false).unwrap();
+    u.count(Feature::Board, day, false);
+    u
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn off_holds_after_a_restart_when_no_new_file_can_be_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let day = now(T, "2027-03-01");
+    let u = sharing(dir.path(), &day);
+    refuse_new_files(dir.path(), true);
+    assert_eq!(u.set(false, &day, false), Ok(false), "it is saved");
+    assert_eq!(send(&u, &day), None);
+    let later = now(T + 86_400, "2027-03-02");
+    let next = open(dir.path(), true, "0.1.36");
+    let v = next.view();
+    assert_eq!((v.on, v.ask), (false, false));
+    refuse_new_files(dir.path(), false);
+    next.launch(&later, false);
+    next.count(Feature::Chat, &later, false);
+    assert_eq!(send(&next, &later), None);
+    // On again starts over, and says it was turned off before.
+    next.set(true, &later, false).unwrap();
+    assert_eq!(
+        next.saved().waiting[0].what,
+        What::FirstCounted { why: Why::Reset }
+    );
+    assert_eq!(
+        send(&next, &later).unwrap(),
+        ["app_first_counted", "app_launched"]
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn off_that_can_neither_be_saved_nor_empty_the_file_shows_the_note_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let day = now(T, "2027-03-01");
+    let u = sharing(dir.path(), &day);
+    let file = dir.path().join(FILE);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    refuse_new_files(dir.path(), true);
+    u.set(false, &day, false).unwrap_err();
+    assert_eq!(send(&u, &day), None);
+    refuse_new_files(dir.path(), false);
+    let later = now(T + 86_400, "2027-03-02");
+    let next = open(dir.path(), true, "0.1.36");
+    next.launch(&later, false);
+    next.count(Feature::Chat, &later, false);
+    assert_eq!(send(&next, &later), None);
+    assert!(next.view().ask, "the note shows again");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn off_that_is_on_disk_stays_as_it_is_when_saving_it_again_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let day = now(T, "2027-03-01");
+    let u = open(dir.path(), true, "0.1.36");
+    u.set(true, &day, false).unwrap();
+    let file = dir.path().join(FILE);
+    // Off is pressed while a batch is on its way, with a folder in the file's place.
+    let result = u.send_once(&day, &|| false, &|_| {
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        u.set(false, &day, false).unwrap_err();
+        std::fs::remove_dir(&file).unwrap();
+        Sent::Taken
+    });
+    assert_eq!(result, Some(Sent::Taken));
+    // The end of that send saved it.
+    let kept = std::fs::read(&file).unwrap();
+    refuse_new_files(dir.path(), true);
+    // "Try again" is still on screen from the first time.
+    assert_eq!(u.set(false, &day, false), Ok(false));
+    refuse_new_files(dir.path(), false);
+    assert_eq!(std::fs::read(&file).unwrap(), kept);
+    let v = open(dir.path(), true, "0.1.36").view();
+    assert_eq!((v.on, v.ask), (false, false));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn off_after_a_file_that_could_not_be_read_is_not_called_saved_while_the_file_says_on() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let day = now(T, "2027-03-01");
+    drop(sharing(dir.path(), &day));
+    let file = dir.path().join(FILE);
+    let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o200);
+    refuse_new_files(dir.path(), true);
+    let u = open(dir.path(), true, "0.1.36");
+    assert!(!u.view().on, "what can't be read counts as off");
+    assert_eq!(u.set(false, &day, false), Ok(false));
+    refuse_new_files(dir.path(), false);
+    mode(0o600);
+    let v = open(dir.path(), true, "0.1.36").view();
+    assert_eq!((v.on, v.ask), (false, false));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_emptied_file_is_kept_when_off_is_pressed_again_and_cannot_be_saved() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let day = now(T, "2027-03-01");
+    let file = dir.path().join(FILE);
+    std::fs::write(&file, "").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    refuse_new_files(dir.path(), true);
+    let u = open(dir.path(), true, "0.1.36");
+    assert_eq!(u.set(false, &day, false), Ok(false));
+    refuse_new_files(dir.path(), false);
     let v = open(dir.path(), true, "0.1.36").view();
     assert_eq!((v.on, v.ask), (false, false));
 }
