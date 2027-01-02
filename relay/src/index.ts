@@ -3,6 +3,7 @@ import type { PushEnv } from "./push";
 import { authLogo, connectGithubPage, signInPage, signedInPage, type SignInEnv } from "./sign-in";
 import { link } from "./link";
 import { linkTransfer } from "./linkTransfer";
+import { stripeCredits, type StripeCreditEnv } from "./stripeCredits";
 import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
 import { speech, type SpeechEnv } from "./speech";
@@ -36,7 +37,7 @@ interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-export interface Env extends ClerkEnv, SignInEnv, Pick<PushEnv, "APNS_TEAM_ID" | "APNS_TOPIC">, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv, SpeechEnv, NodeEnv, HourEnv {
+export interface Env extends StripeCreditEnv, ClerkEnv, SignInEnv, Pick<PushEnv, "APNS_TEAM_ID" | "APNS_TOPIC">, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv, SpeechEnv, NodeEnv, HourEnv {
   ROOMS: DurableObjectNamespace<Room>;
   NODES: DurableObjectNamespace<NodeHub>;
   NODE_DATA: DurableObjectNamespace<NodeData>;
@@ -243,6 +244,8 @@ const handler = {
 
     const o = pathname.match(/^\/api\/orgs\/(org_\w+)$/);
     if (o) return request.method === "GET" ? orgName(request, env, o[1]) : json({ error: "method_not_allowed" }, 405);
+
+    if (pathname.startsWith("/api/credits/") || pathname === "/api/stripe/webhook" || pathname === "/api/credits" && env.STRIPE_TEST_CREDITS) return stripeCredits(request, env);
 
     if (pathname === "/api/credits") return credits(request, env);
 

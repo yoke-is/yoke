@@ -156,3 +156,15 @@ Failures use exactly `{"ok":false,"error":"operation_conflict"}` with one of:
 bounded retryable `billing_unavailable`, never raw storage/payment data. The server
 must not acknowledge a grant/reversal as completed on an error. IDs and text are
 bounded ASCII tokens; issuer is an HTTPS origin; only test Sessions and USD work.
+
+
+## Test-only server adapter additions
+
+`tax_behavior` also accepts `unspecified` for the existing pinned test Prices.
+`purchaseOrder` includes `created_at` (epoch milliseconds) so an unresolved create
+cannot outlive Stripe’s idempotency retention and charge again. New grant operation
+IDs use the PaymentIntent; old immutable receipts still replay unchanged.
+`reversePurchase.refund` accepts `loss_pi_…` for an aggregate signed-event revocation
+identity, shared by a full refund and dispute of that PaymentIntent. It is not a
+Stripe Refund ID. The existing atomic ban, reversal, reservation settlement,
+shortfall hold and operator receipt semantics are unchanged.
