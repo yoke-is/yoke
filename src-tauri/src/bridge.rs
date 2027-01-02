@@ -4719,6 +4719,12 @@ fn remote_script(cwd: &str, argv: &[String], kitchen: Option<&str>) -> String {
 /// What `remote_resume_script` says when it stops waiting for a start that may yet go through.
 pub(crate) const MAY_STILL_FINISH: &str = "may still finish";
 
+/// Whether a start may have run on `host` although ssh failed with `why`: the connection was made,
+/// then lost.
+pub(crate) fn may_have_run(host: &str, why: &str) -> bool {
+    !never_connected(why) && !why.starts_with(&format!("{host}: could not start: "))
+}
+
 /// A one-shot GUI-domain job inherits the desktop audit session rather than SSH's.
 /// Keep its result separate from launchctl's output, and never fall back to SSH
 /// when the account has no desktop session. AbandonProcessGroup lets the detached
