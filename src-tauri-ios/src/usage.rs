@@ -47,7 +47,7 @@ const SHOWN: usize = 200;
 
 /// Where usage goes, compiled into the builds that share it: never a debug one.
 pub fn events_url() -> Option<&'static str> {
-    option_env!("YOKE_EVENTS_URL")
+    option_env!("YOKE_IOS_EVENTS_URL")
         .map(str::trim)
         .filter(|u| !cfg!(debug_assertions) && u.starts_with("https://"))
 }

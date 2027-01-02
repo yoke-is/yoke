@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GuestView } from "../app";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, subtitle: "the app" };
@@ -43,6 +43,7 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
     return started;
   }
   if (cmd === "room_view") return null;
+  if (cmd === "accounts_list" && accounts instanceof Error) throw { kind: "failed", message: accounts.message };
   if (cmd === "accounts_list") return accounts;
   if (cmd === "codex_accounts") return codexAccounts;
   if (cmd === "account_signin_start") return { state: "starting", provider: a!.provider };
@@ -287,7 +288,7 @@ describe("sidebar", () => {
     expect(await offer()).toBeNull();
     app.state.mode = { kind: "view" };
     // A joined project's name is its host's.
-    app.state.joined = [{ room: "p" }] as never;
+    app.state.joined = [{ room: "p", name: "Sam" }] as never;
     try {
       expect(await offer()).toBeNull();
     } finally {
@@ -627,6 +628,39 @@ describe("toolbar", () => {
     } finally { app.state.view = "chat"; }
   });
 
+  it.each(["host", "viewer"])("opens a focused chat search from Discuss's bar for a %s, but not Build's", async (who) => {
+    const { withBuildBar } = await import("./toolbar");
+    const { closeCommandPalette, withChatSearch } = await import("../commandPalette");
+    if (who === "viewer") {
+      app.state.role = "guest";
+      app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: "viewer", admitted: true } as GuestView];
+    }
+    const main = document.createElement("main"); main.className = "chat";
+    withChatSearch(withBuildBar(main, p));
+    const bar = main.querySelector<HTMLElement>(".build-bar")!;
+    document.body.append(main);
+    try {
+      const launch = named(bar, "Search chats");
+      expect(launch).toBeDefined();
+      withChatSearch(main);
+      expect(bar.querySelectorAll(".chat-search")).toHaveLength(1);
+      expect(named(bar, "Search chats")).toBe(launch);
+      expect(launch!.previousElementSibling).toBe(bar.querySelector(".discuss-views"));
+      expect(launch!.nextElementSibling).toBe(named(bar, "New chat") ?? null);
+      launch!.click();
+      const field = document.querySelector<HTMLInputElement>('[role="combobox"]');
+      expect(field?.getAttribute("aria-label")).toBe("Search chats");
+      expect(document.activeElement).toBe(field);
+      app.state.view = "board";
+      const board = document.createElement("main"); board.className = "board";
+      expect(named(withChatSearch(withBuildBar(board, p)), "Search chats")).toBeUndefined();
+    } finally {
+      closeCommandPalette(false);
+      main.remove();
+      app.state.view = "chat";
+    }
+  });
+
   it("offers a Viewer Chat alone on Discuss, since they can't attach a sketch", async () => {
     app.state.role = "guest";
     app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: "viewer", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] }];
@@ -640,13 +674,16 @@ describe("toolbar", () => {
   });
 
   it("offers Chat alone on Discuss in the web app, whatever the role and while waiting to be let in", async () => {
-    const { buildBar } = await import("./toolbar");
+    const { buildBar, withBuildBar } = await import("./toolbar");
+    const { withChatSearch } = await import("../commandPalette");
     app.state.role = "guest";
     platform.browserGuest = true;
     try {
       for (const access of ["owner", "collaborator", "viewer"]) for (const admitted of [true, false]) {
         app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: access as "owner" | "collaborator" | "viewer", admitted, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] }];
         expect([...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.textContent), `${access}, admitted ${admitted}`).toEqual(["Chat"]);
+        const main = document.createElement("main"); main.className = "chat";
+        expect(named(withChatSearch(withBuildBar(main, p)), "Search chats")).toBeUndefined();
       }
     } finally { platform.browserGuest = false; }
   });
@@ -1627,6 +1664,47 @@ describe("toolbar", () => {
     expect(call).not.toHaveBeenCalledWith("rename_bot_alias", { from: "a", to: "half-typ" });
   });
 
+  it("keeps a half-typed name, its caret and focus through a redraw, and saves it once they leave", async () => {
+    bots = { a: "cht_a" };
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    const field = () => byLabel(d, "New name for @a") as HTMLInputElement;
+    withText(d, "@a")!.click();
+    await flush();
+    const typed = field();
+    typed.value = "half";
+    typed.setSelectionRange(2, 2);
+    const row = typed.closest("li")!;
+    // As Chromium does when a redraw takes the field off the page.
+    const append = Element.prototype.append;
+    const taken = vi.spyOn(Element.prototype, "append").mockImplementation(function (this: Element, ...nodes) {
+      if (nodes.includes(typed) && typed === document.activeElement) typed.blur();
+      append.apply(this, nodes);
+    });
+    withText(d, "Enter a chat ID manually")!.click();
+    taken.mockRestore();
+    await flush();
+    expect(row.isConnected).toBe(false);
+    expect(document.activeElement).toBe(field());
+    expect([field().value, field().selectionStart]).toEqual(["half", 2]);
+    expect(call).not.toHaveBeenCalledWith("rename_bot_alias", expect.anything());
+    field().blur();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("rename_bot_alias", { from: "a", to: "half" }));
+    d.remove();
+  });
+
+  it("gives the next agent a name field of its own after a rename is cancelled", async () => {
+    bots = { a: "cht_a", b: "cht_b" };
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "@a")!.click();
+    esc(byLabel(d, "New name for @a")!);
+    withText(d, "@b")!.click();
+    const field = d.querySelector<HTMLInputElement>("input.rename");
+    expect([field?.getAttribute("aria-label"), field?.value]).toEqual(["New name for @b", "b"]);
+    d.remove();
+  });
+
   it("a blur that comes once the dialog is gone saves nothing", async () => {
     bots = { a: "cht_a" };
     const { d, dialogOverlay } = await openAddAgent();
@@ -1900,6 +1978,9 @@ describe("toolbar", () => {
       expect(place.value).toBe("");
       const name = form.querySelector<HTMLInputElement>('[name="own-agent"]')!;
       const submit = () => form.dispatchEvent(new Event("submit", { cancelable: true }));
+      // Once the accounts on this Mac are known.
+      const ready = () => vi.waitFor(() => expect(form.querySelector<HTMLButtonElement>('[type="submit"]')!.disabled).toBe(false));
+      await ready();
       name.value = "Builder-Mary";
       submit();
       expect(form.querySelector(".hire-status")!.textContent).toContain("already used");
@@ -1933,6 +2014,7 @@ describe("toolbar", () => {
       kinds[1].click();
       expect(pressed()).toEqual([["Claude", "false"], ["Codex", "true"]]);
       expect([...adding.querySelectorAll('[aria-label="Kinds of agent"] button')].map((b) => b.getAttribute("aria-pressed"))).toEqual(["true", "false"]);
+      await ready();
       name.value = "builder-3";
       submit();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("node_agent_start", { id: "mine", name: "builder-3", folder: "/garden", backend: "codex" }));
@@ -1954,6 +2036,7 @@ describe("toolbar", () => {
       expect(place.selectedOptions[0].textContent).toBe("picked (/Users/me)");
       expect(choices()).toEqual(["/Users/me/picked", "/Users/me/Projects/Launch", "", "mine"]);
       kinds[0].click();
+      await ready();
       name.value = "builder-5";
       submit();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("guest_own_agent_start", { id: p.id, name: "builder-5", folder: "/Users/me/picked", backend: "claude" }));
@@ -1967,6 +2050,183 @@ describe("toolbar", () => {
     } finally {
       app.state.projects = [p];
     }
+  });
+
+  it.each([["claude", "Claude", "Claude", 0], ["codex", "Codex", "ChatGPT", 1]] as const)("has an invited Admin nobody is signed in for on %s sign in, see the account, and start on it", async (backend, label, vendor, tile) => {
+    app.state.role = "guest";
+    app.state.projects = [p];
+    app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: "owner", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [], host: { name: "Dana" }, hires: [], offers: [] }];
+    const login = (id: string, logged_in: boolean, name: string, dir = "") => ({ id, provider: backend, label: name, dir, email: null, logged_in, meter: null });
+    const own = login(`${backend}-default`, false, `This Mac's ${label} login`);
+    accounts = [own];
+    signinNext = { state: "starting", provider: backend };
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    call.mockClear();
+    try {
+      const { openDialog, dialogOverlay } = await import("./dialogs");
+      openDialog("bots", p.id);
+      const adding = dialogOverlay()!;
+      document.body.append(adding);
+      const form = adding.querySelector<HTMLFormElement>('form[aria-label="Your own agent"]')!;
+      const start = form.querySelector<HTMLButtonElement>('[type="submit"]')!;
+      const press = () => form.dispatchEvent(new Event("submit", { cancelable: true }));
+      const calls = (cmd: string) => call.mock.calls.filter(([c]) => c === cmd).map(([, a]) => a);
+      const help = () => form.querySelector<HTMLElement>(".account-pick > .help")!;
+      const poll = async () => { await flush(); vi.advanceTimersByTime(1000); await flush(); };
+      expect(start.disabled).toBe(true);
+      await flush();
+      expect(calls("account_signin_start")).toEqual([]);
+      // Picking the kind starts its sign-in, once.
+      const kind = form.querySelectorAll<HTMLButtonElement>('[aria-label="Kind of your agent"] button')[tile];
+      kind.click();
+      await vi.waitFor(() => expect(calls("account_signin_start")).toEqual([{ provider: backend }]));
+      kind.click();
+      await flush();
+      expect(calls("account_signin_start")).toHaveLength(1);
+      press();
+      expect(form.querySelector(".hire-status")!.textContent).toContain("Sign in first");
+
+      // Cancelled: nothing was started or offered, and it says what to do.
+      withText(form.querySelector(".signin")!, "Cancel")!.click();
+      expect(calls("account_signin_cancel")).toHaveLength(1);
+      expect([start.disabled, help().hidden, help().textContent]).toEqual([true, false, `You aren't signed in to ${vendor} on this Mac. Sign in, then start your agent.`]);
+
+      // Failed: the same, with why and Try again.
+      withText(form, `Sign in to ${vendor}…`)!.click();
+      signinNext = { state: "failed", provider: backend, message: "It timed out." };
+      await poll();
+      expect(form.querySelector(".signin")!.textContent).toBe("It timed out.Try again");
+      expect([start.disabled, help().hidden]).toEqual([true, false]);
+      press();
+      for (const cmd of ["guest_own_agent_start", "guest_offer_agent"]) expect(calls(cmd)).toEqual([]);
+
+      // Signed in: the account shows, and nothing starts until they press Start.
+      signinNext = { state: "starting", provider: backend };
+      withText(form, "Try again")!.click();
+      accounts = [own, login("acc-9", true, "zqxv@example.com", "/a/9")];
+      signinNext = { state: "saved", account: { id: "acc-9", provider: backend, label: "zqxv@example.com" } };
+      await poll();
+      await vi.waitFor(() => expect(start.disabled).toBe(false));
+      expect(form.querySelector<HTMLSelectElement>('[name="account"]')!.selectedOptions[0].textContent).toBe("zqxv@example.com");
+      expect(help().hidden).toBe(true);
+      expect(form.querySelector(".signin")!.textContent).toBe("Saved zqxv@example.com. Press Start on this Mac to start your agent.");
+      expect(calls("guest_own_agent_start")).toEqual([]);
+      form.querySelector<HTMLInputElement>('[name="own-agent"]')!.value = "scout";
+      press();
+      await vi.waitFor(() => expect(calls("guest_offer_agent")).toEqual([{ id: p.id, name: "scout" }]));
+      expect(calls("guest_own_agent_start")).toEqual([{ id: p.id, name: "scout", folder: "", backend, account: "acc-9" }]);
+      adding.remove();
+    } finally {
+      vi.useRealTimers();
+      accounts = [];
+      signinNext = { state: "idle" };
+    }
+  });
+
+  describe("the account of an invited Admin's own agent", () => {
+    const saved = (id: string, email: string, used: number, more = {}) => ({ id, provider: "claude", label: email, dir: id.endsWith("-default") ? "" : `/a/${id}`, email, logged_in: true, meter: { windows: [{ used_percent: used, resets_at: Date.now() / 1000 + 9999 }] }, ...more });
+    const mac = (used: number, more = {}) => saved("claude-default", "sam@example.com", used, { label: "This Mac's Claude login", ...more });
+    const twins = [mac(60, { same_login_as: "sam@example.com" }), saved("acc-sam", "sam@example.com", 60, { mac_login: true })];
+    const other = saved("acc-other", "other@example.com", 5);
+    let adding: HTMLElement;
+    const open = async () => {
+      app.state.role = "guest";
+      app.state.projects = [p];
+      app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: "owner", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [], host: { name: "Dana" }, hires: [], offers: [] }];
+      call.mockClear();
+      const { openDialog, dialogOverlay } = await import("./dialogs");
+      openDialog("bots", p.id);
+      adding = dialogOverlay()!;
+      document.body.append(adding);
+      const form = adding.querySelector<HTMLFormElement>('form[aria-label="Your own agent"]')!;
+      await flush();
+      const [start, pick] = [form.querySelector<HTMLButtonElement>('[type="submit"]')!, form.querySelector<HTMLSelectElement>('[name="account"]')!];
+      return {
+        form, start, pick,
+        help: form.querySelector<HTMLElement>(".account-pick > .help")!,
+        another: () => { withText(form, "Sign in to another Claude account…")!.click(); return flush(); },
+        poll: async () => { await flush(); vi.advanceTimersByTime(1000); await flush(); },
+        /** The account a press on Start names. */
+        starts: async () => {
+          form.dispatchEvent(new Event("submit", { cancelable: true }));
+          await vi.waitFor(() => expect(call.mock.calls.map(([c]) => c)).toContain("guest_own_agent_start"));
+          return (call.mock.calls.find(([c]) => c === "guest_own_agent_start")![1] as { account?: string }).account;
+        },
+      };
+    };
+    beforeEach(() => void vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] }));
+    afterEach(() => {
+      adding.remove();
+      vi.useRealTimers();
+      accounts = [];
+      signinNext = { state: "idle" };
+    });
+
+    it.each([["this Mac's own login", [mac(5)], undefined], ["a saved account", [mac(5, { logged_in: false }), other], "acc-other"]] as const)("can still start on %s after a sign-in was cancelled or timed out", async (_, list, account) => {
+      accounts = list;
+      signinNext = { state: "starting", provider: "claude" };
+      const f = await open();
+      await f.another();
+      expect(f.start.disabled).toBe(true);
+      withText(f.form.querySelector(".signin")!, "Cancel")!.click();
+      expect(f.start.disabled).toBe(false);
+      await f.another();
+      signinNext = { state: "failed", provider: "claude", message: "It timed out." };
+      await f.poll();
+      expect(f.form.querySelector(".signin")!.textContent).toBe("It timed out.Try again");
+      expect([f.start.disabled, f.help.hidden]).toEqual([false, true]);
+      expect(await f.starts()).toBe(account);
+    });
+
+    it("starts on the saved account it names, when this Mac's login is signed in to it too", async () => {
+      accounts = twins;
+      const f = await open();
+      expect([...f.pick.options].map((o) => o.textContent)).toEqual(["sam@example.com · 60% used"]);
+      expect(await f.starts()).toBe("acc-sam");
+    });
+
+    it("picks the account just signed in to, not the one with more room, and waits until it is listed", async () => {
+      accounts = [mac(60), other];
+      signinNext = { state: "starting", provider: "claude" };
+      const f = await open();
+      expect(f.pick.value).toBe("acc-other");
+      await f.another();
+      let listed!: (all: unknown) => void;
+      accounts = new Promise((done) => (listed = done));
+      signinNext = { state: "saved", account: { id: "acc-sam", provider: "claude", label: "sam@example.com" } };
+      await f.poll();
+      expect(f.form.querySelector(".signin")!.textContent).toContain("Saved sam@example.com.");
+      expect(f.start.disabled).toBe(true);
+      listed([...twins, other]);
+      await flush();
+      expect([f.pick.value, f.pick.selectedOptions[0].textContent, f.start.disabled]).toEqual(["acc-sam", "sam@example.com · 60% used", false]);
+      expect(await f.starts()).toBe("acc-sam");
+    });
+
+    it("never puts another account in place of one just signed in to that can't be used", async () => {
+      accounts = [mac(60), other];
+      signinNext = { state: "starting", provider: "claude" };
+      const f = await open();
+      await f.another();
+      accounts = [mac(60), other, saved("acc-new", "new@example.com", 1, { logged_in: false })];
+      signinNext = { state: "saved", account: { id: "acc-new", provider: "claude", label: "new@example.com" } };
+      await f.poll();
+      expect([f.pick.value, f.start.disabled, f.help.hidden]).toEqual(["acc-new", true, false]);
+      // Theirs to change.
+      f.pick.value = "acc-other";
+      f.pick.dispatchEvent(new Event("change"));
+      expect([f.start.disabled, f.help.hidden]).toEqual([false, true]);
+      expect(await f.starts()).toBe("acc-other");
+    });
+
+    it("starts nothing and says why when this Mac's accounts can't be read", async () => {
+      accounts = new Error("accounts.json is damaged");
+      const f = await open();
+      expect([f.start.disabled, f.help.hidden]).toEqual([true, false]);
+      expect(f.help.textContent).toBe("Couldn't read the accounts on this Mac, so your agent can't start. Close Add agents and open it again to retry. What went wrong: accounts.json is damaged");
+      f.form.dispatchEvent(new Event("submit", { cancelable: true }));
+      expect(call.mock.calls.map(([c]) => c)).not.toContain("guest_own_agent_start");
+    });
   });
 
   it.each([["collaborator", false], ["viewer", false], ["owner", false], ["collaborator", true], ["owner", true]] as const)("gives a Mac that only joined, as %s (removed %s), Add project for a project of its own", async (access, removed) => {

@@ -68,3 +68,16 @@ it("a press on an item doesn't take focus from the menu, which would close it be
   expect([...menu.querySelectorAll("button.item")].map(press)).toEqual([false, false, false]);
   expect(press(menu.querySelector("summary")!)).toBe(true);
 });
+
+it("keeps the channel list when the menu's toggle event comes after Move to channel was pressed, and starts over at the next opening", () => {
+  const menu = msgMenu(() => "Text", undefined, null, null, { to: () => [{ id: "c1", name: "design" }], run: vi.fn() }) as HTMLDetailsElement;
+  const toggled = () => menu.dispatchEvent(new Event("toggle"));
+  const channels = () => menu.querySelectorAll(".choosing .move-channel").length;
+  menu.open = true; toggled();
+  menu.querySelector<HTMLButtonElement>(".move-message")!.click();
+  toggled();
+  expect(channels()).toBe(1);
+  menu.open = false;
+  menu.querySelector("summary")!.click();
+  expect(channels()).toBe(0);
+});

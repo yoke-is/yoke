@@ -146,10 +146,9 @@ pub trait Kitchens: Send + Sync {
     fn list(&self, host: &str) -> Result<Vec<KitchenInfo>, BridgeError>;
     /// `kitchen suspend` on kitchen `id` of `host`, within `SUSPEND_TIMEOUT`.
     fn suspend(&self, host: &str, id: &str) -> Result<(), BridgeError>;
-    /// A provider without safe recovery refuses here; test providers may model an immediate start.
+    /// Start `k` at once, in the kitchen turn, for a provider whose `brings_back` says no.
     fn reopen(&self, k: &KitchenRef, id: Option<&str>) -> Result<(), BridgeError>;
-    /// Whether the Kitchen on `host` can bring the same agents back or change nothing. Where it
-    /// can, that is `bring_back`'s, and `reopen` is only for a Kitchen that can't.
+    /// Whether `bring_back` is to start the agents on `host`, and not `reopen`.
     fn brings_back(&self, _host: &str) -> Result<bool, BridgeError> {
         Ok(false)
     }
@@ -494,8 +493,7 @@ impl Stop {
                 // One that runs may still have its Concierge to start or its work to hand out,
                 // which `bring_back` sees to.
                 _ => match k.brings_back(&e.host) {
-                    // Synchronous providers can confirm their completed start this way. The
-                    // app's provider rejects an unsupported engine rather than returning false.
+                    // Synchronous providers can confirm their completed start this way.
                     Ok(false) if running => Ok(false),
                     Ok(false) => k.reopen(&e.kitchen(), e.id.as_deref()).map(|()| false),
                     safely => {
@@ -1488,8 +1486,10 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("orphan_take_down", "take a preview down"),
     ("page_preview_share", "share a preview"),
     ("person_photo", "load people's photos"),
+    ("product_link_close", "close a product's link"),
     ("product_link_email", "invite people to a product"),
     ("product_link_make", "add people to a product"),
+    ("product_link_person_remove", "take someone off a link"),
     ("product_link_remove", "remove a product's link"),
     ("product_links", "read a product's links"),
     ("room_canvas_send_for", "send a canvas to agents"),
@@ -1645,6 +1645,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "channel_remove",
     "channels_latest",
     "channels_list",
+    "thread_move",
     "thread_rename",
     // How long people's messages waited, read from files on this Mac.
     "message_timing_read",
@@ -1809,6 +1810,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "audit_download",
     "audit_log",
     "audit_message",
+    "audit_page",
     "bead_activity",
     "bead_blocked_comments",
     "bead_comments",
@@ -1900,6 +1902,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "log_link_delete",
     "log_links",
     "log_ui",
+    "memories_last",
     "memories_list",
     "memory_feedback",
     "memory_forget",
@@ -1972,6 +1975,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // The host's own name; it reads config and starts nothing.
     "chat_attach",
     "drawing_save",
+    "dropped_paths",
     "guest_dismiss",
     "guest_leave",
     "guest_view",
@@ -4283,6 +4287,8 @@ esac"#).unwrap();
         }
         for cmd in [
             "product_links",
+            "product_link_close",
+            "product_link_person_remove",
             "product_link_email",
             "product_link_make",
             "product_link_remove",

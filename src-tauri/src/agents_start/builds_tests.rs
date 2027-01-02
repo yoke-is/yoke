@@ -27,7 +27,10 @@ case "$1" in
     cwd=$(cat "$home/cwd" 2>/dev/null) || cwd=/work/chef
     also=; [ -e "$home/cwd" ] && also="{\"id\":\"i0\",\"name\":\"old\",\"cwd\":\"$cwd\",\"running\":false},"
     echo "{\"formats\":{\"request\":8,\"state\":$reads},\"operations\":[$ops],\"kitchens\":[$also{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"$cwd\",\"running\":$running,\"state_format\":$format,\"supervisor\":$said}]}" ;;
-  resume-only)
+  resume-only|recover-change)
+    case " $* " in *" --check "*) echo '{"code":"supported"}'; exit ;; esac
+    if [ "$1" = resume-only ] && [ -e "$home/unfinished-$v" ]; then echo '{"code":"binding_unknown"}'; exit; fi
+    [ "$1" != recover-change ] || rm -f "$home/unfinished-$v"
     if [ -n "$up" ]; then own; echo '{"code":"already_running","text":"t","attempt":"a1"}'; exit; fi
     if [ "$format" -gt "$reads" ]; then echo '{"code":"version_unsupported","text":"newer"}'; exit; fi
     if [ -e "$home/refuse-$v" ]; then
@@ -39,6 +42,7 @@ case "$1" in
     echo '{"code":"resumed","text":"t","attempt":"a1"}' ;;
   status) [ -n "$up" ] || { echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" >&2; exit 1; }
     own; echo '{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","ready":true,"alive":true}],"delivery":{"awaiting_release":null}}' ;;
+  open) [ -z "$up" ] || own; echo "$v" > "$home/up" ;;
   start-delivery) own; echo '{"code":"released"}' ;;
   suspend) own; rm -f "$home/up" ;;
   *) own ;;
@@ -203,6 +207,26 @@ fn a_kitchen_changes_to_the_newer_build_when_yoke_starts_it() {
         f.set("refuse-40", "binding_unknown");
         assert_eq!(code(&f.press()), "binding_unknown", "{host}");
         assert_eq!(f.asked("resume-only"), ["40", "40"], "{host}");
+    }
+}
+
+#[test]
+fn a_kitchen_kept_on_a_build_without_resume_only_is_opened_again_with_that_build() {
+    for host in HOSTS {
+        let f = Fake::on(host);
+        f.build("39", 8, r#""open""#);
+        // What the newer build reads can't be told, so the kitchen stays on the older one.
+        f.set("no-format", "");
+        let k = &f.project.kitchen;
+        assert_eq!(f.press(), Started::Unsupported, "{host}");
+        assert_eq!(
+            bring_back(&f.b, &f.stop, k, Some("i1")),
+            Started::Up { attempt: None },
+            "{host}"
+        );
+        assert_eq!(f.asked("open"), ["39"], "{host}");
+        assert!(f.asked("resume-only").is_empty(), "{host}");
+        assert_eq!(f.up().as_deref(), Some("39"), "{host}");
     }
 }
 
@@ -405,5 +429,57 @@ fn a_terminal_line_and_a_scheduled_check_use_the_build_that_serves_the_kitchen()
             !asked.is_empty() && asked.iter().all(|v| v == "39"),
             "{host}: {asked:?}"
         );
+    }
+}
+
+#[test]
+fn recovery_uses_the_selected_builds_capabilities_and_keeps_its_conversation() {
+    let recovery = format!("{OPS},\"recover-change\"");
+    for host in HOSTS {
+        for (selected, supports, running) in [
+            ("40", true, false),
+            ("40", false, false),
+            ("39", true, false),
+            ("39", true, true),
+        ] {
+            let f = Fake::on(host);
+            let other = if selected == "40" { "39" } else { "40" };
+            f.build(
+                selected,
+                if selected == "40" { 17 } else { 8 },
+                if supports { &recovery } else { OPS },
+            );
+            f.build(
+                other,
+                if other == "40" { 17 } else { 8 },
+                if supports { OPS } else { &recovery },
+            );
+            if running {
+                f.set("up", selected);
+            } else if selected == "39" {
+                // Without the saved format, main keeps the serving build rather than migrating.
+                f.set("no-format", "");
+            }
+            f.set(&format!("unfinished-{selected}"), "");
+            if running {
+                assert!(can_recover_change(&f.b, &f.project.kitchen).unwrap());
+            }
+            let before = f.state();
+            let started = f.press();
+            if supports {
+                assert_eq!(started, up(), "{host} {selected}");
+                assert_eq!(
+                    f.asked("recover-change"),
+                    vec![selected; if running { 2 } else { 1 }],
+                    "{host} {selected}"
+                );
+                assert_eq!(f.up().as_deref(), Some(selected));
+            } else {
+                assert_eq!(code(&started), "binding_unknown", "{host} {selected}");
+                assert!(f.asked("recover-change").is_empty());
+                assert_eq!(f.state(), before);
+            }
+            assert_eq!(f.asked("open"), Vec::<String>::new());
+        }
     }
 }

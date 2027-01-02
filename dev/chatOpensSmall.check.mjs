@@ -12,7 +12,8 @@ const ID = '01SEEDLOCAL';
 const TURNS = 250;
 const UP = 1500;
 const events = Array.from({ length: TURNS }, (_, i) => [
-  { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}\n\nAnswer ${i}.\n\n${'A long paragraph of the answer. '.repeat(20)}` },
+  // Questions, since plain news from an agent folds under one line.
+  { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}?\n\nAnswer ${i}.\n\n${'A long paragraph of the answer. '.repeat(20)}` },
 ]).flat();
 
 for (const engine of [chromium, webkit].filter((e) => !process.env.ENGINE || e.name() === process.env.ENGINE)) {

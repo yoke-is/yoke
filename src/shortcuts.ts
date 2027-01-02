@@ -1,3 +1,4 @@
+import { appModals } from "./components/modal";
 import { listen } from "@tauri-apps/api/event";
 import { select, selectedProject, setMode, setView, render, state, type Mode } from "./app";
 import type { View } from "./context";
@@ -108,12 +109,6 @@ const ACTIONS: Record<string, () => boolean> = {
   },
   "add-agent": () => dialog("bots"),
   invite: () => dialog("invite"),
-  // The visible Speak mute control owns this shortcut.
-  "read-aloud": () => {
-    const toggle = document.querySelector<HTMLButtonElement>(".vc-mute:not([hidden])");
-    toggle?.click();
-    return !!toggle;
-  },
   screenshot: captureAnywhere,
   "emergency-stop": () => {
     if (!stop.state || stop.state.stopped) return false;
@@ -145,7 +140,7 @@ function step(by: 1 | -1): boolean {
 const REPEATABLE = new Set(["previous-project", "next-project"]);
 /** Shortcuts that still work while a modal is up: Settings and the stop answer to anything, and ⌘/ closes its own sheet. */
 const OVER_MODALS = new Set(["settings", "emergency-stop", "shortcuts"]);
-const modalOpen = () => !!document.querySelector('[aria-modal="true"], dialog[open]');
+const modalOpen = () => appModals('[aria-modal="true"], dialog[open]').length > 0;
 
 /** A key press and the native menu item it also triggers arrive as two events: whichever comes
  *  second within 400 ms is the same press. Two presses from one source always both count. */
@@ -168,14 +163,16 @@ const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isCon
  *  menus wait with `hidden`; neither is open. The Update ready prompt is a corner notice that can
  *  stay up for hours, so it doesn't count. */
 const POPUPS = "[role=dialog]:not(.update-prompt), [role=menu]";
-const shownPopup = (popups = POPUPS) => [...document.querySelectorAll(popups)].some((el) => !el.closest("[hidden], details:not([open])"));
+const shownPopup = (target: EventTarget | null = null, popups = POPUPS) =>
+  (target instanceof Element && !!target.closest('.canvas-host [role="dialog"], .canvas-host [role="menu"]'))
+  || appModals(popups).some((el) => !el.closest("[hidden], details:not([open])"));
 
 /** Whether something on screen may want a plain letter: what has the keyboard (a text box, the
  *  terminal, a list that jumps to what is typed), a dialog, a menu or a question to confirm, or a drawing, whose
  *  tools are letters wherever the keyboard is. */
 function takesLetters(e: KeyboardEvent): boolean {
   const at = [e.composedPath()[0] ?? e.target, document.activeElement];
-  return at.some((t) => editable(t) || (t instanceof Element && !!t.closest("[role=textbox], [role=searchbox], [role=combobox], [role=listbox]"))) || shownPopup(`${POPUPS}, [role=alertdialog]`) || !!document.querySelector(".canvas-host");
+  return at.some((t) => editable(t) || (t instanceof Element && !!t.closest("[role=textbox], [role=searchbox], [role=combobox], [role=listbox]"))) || shownPopup(null, `${POPUPS}, [role=alertdialog]`) || !!document.querySelector(".canvas-host");
 }
 
 /** The Escape press that found a dialog or menu up when it began. Its own handler may close it and
@@ -195,7 +192,7 @@ function closePanel(e: KeyboardEvent): boolean {
     return true;
   }
   if (escapeReport() || escapeCopyLogs() || escapeShortClip() || escapeWhatsNew() || escapeProfile() || escapeAccountMenu()) return true;
-  if (e.defaultPrevented || editable(e.target) || shownPopup() || escapeOverPopup === e) return false;
+  if (e.defaultPrevented || editable(e.target) || shownPopup(e.target) || escapeOverPopup === e) return false;
   // Escape in the drawing surface cancels the current tool or selection.
   if ((e.target as Element | null)?.closest?.(".canvas-panel .canvas-host")) return false;
   if (closeSidePanel()) return true;
@@ -211,11 +208,11 @@ export function installShortcuts(): () => void {
   const keydown = (e: KeyboardEvent) => {
     if (e.isComposing) return;
     const s = shortcutFor(e);
-    if (s?.id === "close-panel") escapeOverPopup = shownPopup() ? e : null;
+    if (s?.id === "close-panel") escapeOverPopup = shownPopup(e.target) ? e : null;
     if (!s || s.id === "close-panel") return;
     // In a field or the terminal, ⌘← moves the caret to the start of the line; behind a dialog or
     // menu, nothing should move.
-    if (s.id === "back" && (editable(e.target) || shownPopup())) return;
+    if (s.id === "back" && (editable(e.target) || (e.target instanceof Element && !!e.target.closest(".canvas-host")) || shownPopup(e.target))) return;
     if (s.id === "settings-search") {
       // A sketch has a find of its own, for while the keyboard is in it. Left open, that listens on
       // the window and would take the keyboard from anywhere else, Find included.

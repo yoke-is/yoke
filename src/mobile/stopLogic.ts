@@ -50,7 +50,7 @@ export interface StopReport extends Waits {
 
 export type CommandState =
   | { state: Phase }
-  | { state: "acked"; ack: { status: string; error?: string }; report?: StopReport };
+  | { state: "acked"; ack: { status: string; error?: string; events?: unknown[] }; report?: StopReport };
 
 /** The Mac reports within 10 s of acking; past this the phone stops waiting for it. */
 export const REPORT_WAIT_MS = 20_000;

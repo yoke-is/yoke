@@ -4,7 +4,7 @@ import { chromium } from 'playwright-core';
 import { mkdirSync } from 'node:fs';
 const out=process.env.VOICE_SHOTS;
 assert(out); mkdirSync(out,{recursive:true});
-const controls=['.vc-text','.vc-send','[data-mode="speak"]','.vc-mute'];
+const controls=['.vc-text','.vc-send','[data-mode="speak"]'];
 const browser=await chromium.launch({headless:true});
 try {
  for(const width of [760,1000,1440]) for(const [name,key,value,words] of [['no-credits','yoke-mock-credit-units','0','no credits left'],['ai-off','yoke-mock-ai','off','AI Enabled is off']]) {
@@ -12,7 +12,7 @@ try {
   await page.goto(process.env.YOKE_MOCK_URL+'?hooli=1&signedin=1&silent=1&update=none&voice');
   await page.locator('html[data-mock-ready]').waitFor();
   await page.locator('[data-mode="speak"]').click();
-  await page.locator('.vc-mute').waitFor();
+  await page.locator('[data-mode="speak"][aria-pressed="true"]').waitFor();
   await page.evaluate(async ({key,value})=>{
    localStorage.setItem(key,value);
    const {AI_STATUS_EVENT}=await import('/src/aiSettings.ts');
