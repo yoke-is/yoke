@@ -42,7 +42,7 @@ import { beadsLabel, kitchenLabel, peopleOnly, type KitchenStatus, type Project,
 import { environments } from "../registryLogic";
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
-import { isYokeNote, notStarted, noteOutcome, noteRecipient, cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, withoutStatusLine, waitState, waitingSince, retriesRanOut, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, mentionSource, namesBead } from "../thread";
+import { forSeveral, isYokeNote, notStarted, noteOutcome, noteRecipient, cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, withoutStatusLine, waitState, waitingSince, retriesRanOut, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, mentionSource, namesBead } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -1436,7 +1436,7 @@ function imessageNote({ text, quotesImessage }: Turn): HTMLElement | null {
 function noteScreen(p: Project, e: AgentChat): (() => void) | null {
   const to = noteRecipient(chat.threads.get(p.id) ?? [], e);
   // One note for several agents has no one screen to open.
-  if (!to || roleIn(p.id) !== "host" || /^\d+ agents need checking/.test(stripMarkers(e.text))) return null;
+  if (!to || roleIn(p.id) !== "host" || forSeveral(e.text)) return null;
   const agent = rosterOf(p).find((a) => (to.cook ? a.name === to.cook : a.role === "sous"));
   return agent ? () => {
     // openLive closes a view already open for this agent.

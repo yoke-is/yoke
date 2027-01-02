@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { inboxOf } from "./inboxLogic";
-import { noteOutcome, noteRecipient, notStarted, type ChatEvent } from "./thread";
+import { waitingAsks, noteOutcome, noteRecipient, notStarted, type ChatEvent } from "./thread";
 import { askTitle, waitCard } from "./yokeNoteCard";
 
 const P = "p";
@@ -52,6 +52,17 @@ it("names whom the message went to, and the lead by role", () => {
     expect(noteRecipient([sent("m1", 1, "basil")], note(`${MARK}\nNot picked up: basil-2 ${says}`))).toEqual({ label: "basil-2", cook: "basil-2" });
   // A ticket cut short is told without "Not picked up".
   expect(noteRecipient([sent("m1", 1, "basil")], note(`${MARK}\nbasil-2 is paused on a usage limit, so it isn't working on your message “Fix it”.`, "cut-short-m1"))?.cook).toBe("basil-2");
+});
+
+it("reads no agent's name out of one note for several agents", () => {
+  const limited = (cook: string) => `${MARK}\nNot picked up: ${cook} is paused on a usage limit, so it isn't working on your message “Fix it”.`;
+  const to = (id: string, cook: string) => ({ ...sent(id, 1, cook), label: cook, group_id: "g" }) as ChatEvent;
+  const about = (id: string, cook: string) => ({ ...note(limited(cook), `not-picked-up-${id}`), reply_to: id }) as ChatEvent;
+  const events = [to("m1", "AP"), to("m2", "basil"), about("m1", "AP"), about("m2", "basil")];
+  const [ask, ...rest] = waitingAsks(events, HOST as never, new Set(["AP", "basil"]));
+  expect(rest).toEqual([]);
+  expect("text" in ask && ask.text).toContain("2 agents need checking: AP, basil. Not picked up: basil is paused on a usage limit");
+  expect(noteRecipient(events, ask)).toEqual({ label: "basil", cook: "basil" });
 });
 
 it("never gives the app as the one who asks in the Inbox", () => {

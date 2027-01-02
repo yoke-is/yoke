@@ -1213,6 +1213,9 @@ export function notStarted(id: string, text: string): { agent: string; message: 
   return m && { agent: m[1], message: m[2], look: `${m[1]}'s ${m[3]}` };
 }
 
+/** Whether a note's text stands for several agents' notes (`oncePerMessage`), so no one agent is its own. */
+export const forSeveral = (text: string) => /^\d+ agents need checking: /.test(stripMarkers(text).trim());
+
 /** The agent a note of Yoke's names, in the two shapes pickup.rs writes. */
 const NAMED = [/[.”] Check ([^“”]+?)'s (?:live screen|session)\.$/, /^(?:Not picked up: )?([^“”]+?) (?:is paused on a usage limit|has left the swarm|was disconnected)/];
 
@@ -1222,7 +1225,7 @@ export function noteRecipient(events: readonly ChatEvent[], e: ChatEvent): { lab
   const about = yokeLineOn(e);
   if (about === undefined || !isYokeNote(e.id)) return null;
   const sent = events.find((x) => x.id === about && agentSent(x) !== undefined);
-  const named = "text" in e ? NAMED.map((r) => r.exec(stripMarkers(e.text ?? "").trim())?.[1]).find(Boolean) : undefined;
+  const named = "text" in e && !forSeveral(e.text ?? "") ? NAMED.map((r) => r.exec(stripMarkers(e.text ?? "").trim())?.[1]).find(Boolean) : undefined;
   const to = sent?.type === "sent" ? sent.label : sent?.type === "agent_chat" ? sent.to.name : undefined;
   if (named && to !== undefined && named !== to) return { label: named, cook: named };
   if (sent?.type === "sent") return { label: sent.label, ...(sent.cook ? { cook: sent.cook } : {}) };

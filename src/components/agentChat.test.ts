@@ -603,6 +603,15 @@ it("offers the live screen on Yoke's own note only to the host of an agent in th
     app.state.status.set("p", { agents: [{ name: "basil", role: "cook", state: "busy", backend: "claude" }] });
     expect(row(busy)).toEqual(["Not started yet", "Open live screen", null]);
     expect(row(paused)).toEqual(["Needs you", "Open live screen", null]);
+    // One note for two agents has no one screen.
+    const both = ["m1", "m2"].flatMap((id) => [
+      { type: "sent", id, at: 1, to: "p", label: "basil", cook: "basil", group_id: "g", text: "Ship it" },
+      { type: "agent_chat", id: `not-picked-up-${id}`, at: 2, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: id, is_final: false, text: `${NEEDS_ANSWER_MARKER}\nNot picked up: basil ${busy} your message “Ship it”. Check basil's live screen.` },
+    ]);
+    chat.threads.set("p", both.sort((x, y) => x.at - y.at) as never);
+    const grouped = chatView(p as never).querySelector(".agent-needs-you")!;
+    expect(grouped.textContent).toContain("2 agents need checking");
+    expect(grouped.querySelector(".agent-needs-card")?.textContent).toBe("Open card");
     app.state.status.set("p", { agents: [] });
     expect(row(busy)).toEqual(["Not started yet", "Open card", null]);
   } finally {
