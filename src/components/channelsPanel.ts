@@ -230,12 +230,21 @@ export function watchChannels() {
 /** Whether the project moved to its server, where a private channel can't be opened to everyone again. */
 const moved = (project: string) => views.get(project)?.moved === true;
 
+/** A joined project's channels with its own steers placed, kept while neither changes: the Inbox
+ *  works its lists out again for a new view. */
+const withSteered = new Map<string, { view: ChannelsView; mine: Record<string, string>; both: ChannelsView }>();
+
 /** What is known of the project's channels without asking for them. */
 function known(project: string): ChannelsView | undefined {
   if (!isGuestIn(project)) return views.get(project);
   const view = guestShared(project)?.view ?? ONLY_GENERAL;
   const mine = steered.get(project);
-  return mine ? { ...view, placed: { ...mine, ...view.placed } } : view;
+  if (!mine) return view;
+  const last = withSteered.get(project);
+  if (last?.view === view && last.mine === mine) return last.both;
+  const both = { ...view, placed: { ...mine, ...view.placed } };
+  withSteered.set(project, { view, mine, both });
+  return both;
 }
 
 /** The project's groups, as far as its channels were read: asking for them here would redraw a box

@@ -711,6 +711,18 @@ describe("an invited person's Channels panel", () => {
     expect(panel.channelTurns("r", [{ id: "s1" }])).toHaveLength(1);
   });
 
+  it("gives the same view after a steer until something in it changes", () => {
+    app.state.joined = [joined(shared)];
+    panel.placeSent("r", "s1", launch.id);
+    const view = panel.channelsOf("r");
+    expect(view.placed.s1).toBe(launch.id);
+    expect(panel.channelsOf("r")).toBe(view);
+    panel.placeSent("r", "s2", launch.id);
+    expect(panel.channelsOf("r").placed).toMatchObject({ s1: launch.id, s2: launch.id });
+    app.state.joined = [joined({ ...shared, channels: [general] })];
+    expect(panel.channelsOf("r").channels).toEqual([general]);
+  });
+
   it("stays on a channel taken from them, showing nothing of General there, until they choose another", () => {
     app.state.joined = [joined({ ...shared, channels: [general] })];
     expect(panel.currentChannel("r")).toBe(launch.id);
