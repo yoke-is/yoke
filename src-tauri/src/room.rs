@@ -751,8 +751,9 @@ pub struct Room {
     /// `HostRoom::channel_keys`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     channel_keys: BTreeMap<String, ChannelKeys>,
-    /// Lines of the thread shared while their private channel was no longer for some of those they
-    /// were written for, by place, and who those are: each goes again once they may read it.
+    /// Lines of the thread shared while their private channel wasn't for some of those they were
+    /// written for (everyone, for one from while it was open), by place, and who those are: each
+    /// goes again once they may read it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     missed: BTreeMap<usize, BTreeSet<String>>,
     /// What each member was last handed of those keys and of the channels, and when.
@@ -8031,9 +8032,15 @@ impl HostRoom {
                     if let Some(key) = crate::front_facts::key_of(&e) {
                         note_heard(&mut self.room.heard, &spell.channel.id, &readers, key);
                     }
-                    let missed: BTreeSet<String> = (spell.meant.iter())
-                        .filter(|m| self.owed(m) && !readers.contains(**m))
-                        .map(|m| m.to_string())
+                    // Written while its channel was open, it is for everyone, those waiting for
+                    // Admit included: once let in, they are sent the last day's open lines too.
+                    let all = (self.room.members.iter())
+                        .filter(|_| spell.was_open)
+                        .map(|m| m.id.as_str());
+                    let missed: BTreeSet<String> = (spell.meant.iter().copied())
+                        .chain(all)
+                        .filter(|m| self.owed(m) && !readers.contains(*m))
+                        .map(String::from)
                         .collect();
                     if !missed.is_empty() {
                         self.room.missed.insert(from + i, missed);

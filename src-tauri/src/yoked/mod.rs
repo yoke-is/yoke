@@ -24,6 +24,7 @@ pub mod kitchen;
 pub mod log;
 pub mod pairing;
 pub mod quarantine;
+mod raise;
 pub mod server;
 pub mod tree;
 pub mod uplink;
@@ -420,11 +421,7 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
         return Err(format!("{} isn't running.", a.name));
     }
     if Some(to) > a.autonomy {
-        shared.confirm.confirm(&format!(
-            "let {} act at {} in its project, with less asking you first",
-            a.name,
-            to.name()
-        ))?;
+        raise::ask(&*shared.confirm, shared.accounts.dir(), &a, to)?;
     }
     // The prompt can stay open a long time: read again what it asked about before changing it.
     let mut s = shared.lock();

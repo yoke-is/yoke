@@ -19,7 +19,7 @@ import { sourceAt } from "../replySources";
 import { chiefLabel, deliveryDetail, turns } from "../thread";
 import { HOST_ONLY, hostOnlyIds, hostOnlyMark, sendingHostOnly } from "../imessageLogic";
 import { encodeReply } from "../replyLogic";
-import { button, h } from "../dom";
+import { button, focusAgain, h } from "../dom";
 import { withSettingsLinks } from "../settingsLink";
 import { askCard, approvalMessage, citedMessages, mergePrs, stepPlace, taskCard, type InboxCard } from "../inboxCardLogic";
 import { isUnconfirmed, kitchenLabel, peopleOnly, type Project, type UiError } from "../logic";
@@ -246,7 +246,8 @@ export function closeInboxCard() {
   render();
   const focus = opener;
   opener = null;
-  queueMicrotask(() => focus?.isConnected && focus.focus({ preventScroll: true }));
+  // A redraw replaced the item it opened from.
+  queueMicrotask(() => focus && focusAgain(focus));
 }
 
 /** Where a send from the card goes: a question's own channel, since its words may be for the people
