@@ -1,9 +1,10 @@
-// Settings > Read aloud: the voice and speed every agent's replies are read with, and where to
+// Settings > Read aloud: whether Speak reads replies, the voice and speed every one is read with, and where to
 // get better Mac voices. Shown only while AI Enabled is on.
 import { settingsHelp } from "./settingsDetails";
 import { AI_STATUS_EVENT, type AiStatus } from "./aiSettings";
 import type { Call } from "./settings";
 import { NATURAL_PREFERENCE_EVENT } from "./speech/naturalSpeaker";
+import { setSpokenReplies, spokenReplies } from "./speech/playback";
 import { groupVoices, hasAgentChoices, pickableVoices, resolveSpeed, SOURCE, SPEEDS, speedLabel, type MacVoice, type VoiceChoices } from "./voiceLogic";
 import { VOICE_PREVIEW_CHANGED, voicePreview, voices } from "./voices";
 
@@ -82,8 +83,13 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
     naturalVoice.checked = natural === true;
     naturalVoice.disabled = savingNatural;
     naturalVoice.onchange = () => void saveNatural(naturalVoice.checked);
+    const speakReplies = h("input", { type: "checkbox", role: "switch", "aria-describedby": "read-aloud-speak-help" });
+    speakReplies.checked = spokenReplies();
+    speakReplies.onchange = () => setSpokenReplies(speakReplies.checked);
     const header = [
       h("h2", {}, "Read aloud"),
+      h("label", { class: "check" }, speakReplies, "Read replies aloud in Speak"),
+      h("p", { class: "help", id: "read-aloud-speak-help" }, "Each reply read aloud uses credits. When this is off, replies arrive as text, and Listen still reads one when you press it."),
       ...(natural === null ? [] : [
         h("label", { class: "check" }, naturalVoice, "Use Google natural voice"),
         h("p", { class: "help", id: "read-aloud-natural-help" }, "Uses credits. Yoke sends the prepared reply text to Google to make audio. It removes code blocks, masks likely secrets and shortens recognized web addresses to the site name."),

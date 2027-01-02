@@ -1,3 +1,4 @@
+import { threadLinkStopped } from "./threadLinkState";
 import { agentName } from "./agentLogic";
 import { agents } from "./agents";
 import { call, showNotice, state } from "./app";
@@ -41,7 +42,7 @@ function headersIn(text: string): string {
 
 /** The names the project answers to now, for the link's page to draw its @-mentions as pills, and
  *  the full names of its people other than this Mac's, for a message's card to hide. */
-function mentionTable(project: string): { who: ShareMention[]; names: string[] } {
+export function mentionTable(project: string): { who: ShareMention[]; names: string[] } {
   const p = state.projects.find((x) => x.id === project);
   if (!p) return { who: [], names: [] };
   const status = state.status.get(project);
@@ -117,7 +118,7 @@ export const itemSharePublisher = {
           const { who, names } = mentionTable(project);
           return { title, text, who, people: names, ...(kind === "message" ? { author: author ?? "" } : {}) };
         };
-        openSecretShare({ title, ...copies, ...(kind === "message" && threadLinked(id) !== null ? { thread: true } : {}), link: link ?? undefined, membersApart }, {
+        openSecretShare({ title, ...copies, ...(kind === "message" && threadLinked(id) !== null ? { thread: true, stopped: threadLinkStopped(project, id) } : {}), link: link ?? undefined, membersApart }, {
           addressLink: (visibility, hide, signal) =>
             change<SecretShareLink>("item_share_create", signal, { ...words(), visibility, hide, address: true }),
           createLink: (visibility, hide, signal) =>
@@ -128,7 +129,7 @@ export const itemSharePublisher = {
           revokeLink: (_link, signal) => change<void>("item_share_revoke", signal),
         // Only the click's own attempt makes a link, or makes one again. After a sign-in the person may
         // have moved on, so the dialog waits for them to press Create link or Make link again.
-        }, !fromClick || !signedInAtPress ? {} : clip ? { create: true, made: clip.give, copied: clip.copied } : { again });
+        }, { from: opener, ...(!fromClick || !signedInAtPress ? {} : clip ? { create: true, made: clip.give, copied: clip.copied } : { again }) });
         return true;
       } catch (e) {
         if (!sameAccount() || !openingIsCurrent()) return false;

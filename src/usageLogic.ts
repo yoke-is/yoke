@@ -23,7 +23,7 @@ const FEATURES: Readonly<Record<string, string>> = {
   library_add_attachment: "library_item_added",
   library_add_sketch: "sketch_attached",
   memory_save: "memory_saved",
-  room_create: "project_shared",
+  room_invite: "person_invited",
   room_invite_email: "person_invited",
   room_link: "person_invited",
   guest_invite: "person_invited",
@@ -40,7 +40,7 @@ const HAPPENED: Readonly<Record<string, (result: unknown) => boolean>> = {
   library_add_sketch: Boolean,
   agent_hire: (r) => field(r, "state") === "hired",
   // Otherwise it waits for the project's owner.
-  guest_hire: (r) => field(r, "state") === "added",
+  guest_hire: (r) => field(r, "state") === "added" || field(r, "state") === "starting",
   site_deploy: (r) => field(r, "ok") === true,
   accountable_set: (r) => field(r, "changed") !== false,
   // A role that has a live link gets the same one again, with no count of who joined.
@@ -54,24 +54,29 @@ export function featureOf(cmd: string, result: unknown): string | null {
   return Object.hasOwn(FEATURES, cmd) ? FEATURES[cmd] : null;
 }
 
-/** The page on screen, or none while adding a project. */
-export function pageOf(mode: Mode, view: View): Page | null {
-  if (mode.kind === "view") return view;
+/** The page on screen, or none while adding a project, or where a project's page would be and
+ *  there is no project (`hasProject`). */
+export function pageOf(mode: Mode, view: View, hasProject: boolean): Page | null {
+  // A project is renamed in the sidebar, beside the page that is open.
+  if (mode.kind === "view" || mode.kind === "rename") return hasProject ? view : null;
   if (mode.kind === "inbox" || (mode.kind === "people" && mode.inbox)) return "inbox";
   return mode.kind === "people" || mode.kind === "settings" ? mode.kind : null;
 }
 
 const KINDS = ["claude", "codex", "gemini", "antigravity", "grok"];
 
-/** How many agents the projects list, and which of the known kinds run them. */
-export function agentsSeen(statuses: Iterable<unknown>): { agents: number; agentKinds: string[] } {
+/** How many agents the projects list, and which of the known kinds run them. Each status comes with
+ *  the Mac its swarm is on: projects that share a swarm each list the same agents, counted once. */
+export function agentsSeen(statuses: Iterable<readonly [host: string | undefined, status: unknown]>): { agents: number; agentKinds: string[] } {
   const kinds = new Set<string>();
-  let agents = 0;
-  for (const s of statuses) {
-    const list = (s as { agents?: { backend?: string | null }[] } | null)?.agents;
-    if (!Array.isArray(list)) continue;
-    agents += list.length;
-    for (const a of list) if (a.backend && KINDS.includes(a.backend)) kinds.add(a.backend);
+  const agents = new Set<string>();
+  for (const [host, s] of statuses) {
+    const swarm = s as { kitchen_id?: string; agents?: { name: string; backend?: string | null }[] } | null;
+    if (!Array.isArray(swarm?.agents)) continue;
+    for (const a of swarm.agents) {
+      agents.add(JSON.stringify([host, swarm.kitchen_id, a.name]));
+      if (a.backend && KINDS.includes(a.backend)) kinds.add(a.backend);
+    }
   }
-  return { agents, agentKinds: [...kinds].sort() };
+  return { agents: agents.size, agentKinds: [...kinds].sort() };
 }

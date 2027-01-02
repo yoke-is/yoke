@@ -1,0 +1,8 @@
+.repair-ask { margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 12px; width: min(420px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; color: var(--ink); background: var(--white); box-shadow: 0 20px 80px rgb(var(--shade) / 0.19); }
+.repair-ask::backdrop { background: rgb(var(--shade) / 0.27); }
+.repair-ask-card { position: relative; padding: 22px 26px 24px; }
+.repair-ask h2 { font-size: 18px; margin: 0 28px 8px 0; overflow-wrap: anywhere; }
+.repair-ask p { margin: 0 0 18px; color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
+.repair-ask-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
+.repair-ask-actions button { font: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 8px 16px; background: var(--white); color: var(--ink); }
+.repair-ask-actions .repair-ask-yes { color: var(--white); background: var(--ink); border-color: var(--ink); font-weight: 600; }

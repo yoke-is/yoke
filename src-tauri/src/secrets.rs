@@ -1,7 +1,9 @@
 //! Best-effort outbound screen: prefer hiding a suspicious word (including
 //! hashes/paths) to leaking a key. This cannot recognize every secret. Keep the
-//! policy in sync with secretRedaction.ts and the shared fixtures.
+//! policy in sync with secretRedaction.ts and the shared fixtures; only this side
+//! looks past a terminal's codes so far.
 
+use crate::redact::{terminal_codes, CODE_READ_AS};
 use regex::Regex;
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -100,16 +102,16 @@ const STRICT_PREFIXES: &[&str] = &[
 ];
 
 fn strict_prefixed(word: &str) -> bool {
+    let telling = |b: &u8| b.is_ascii_uppercase() || b.is_ascii_digit();
+    let last = word.as_bytes().iter().rposition(telling);
     STRICT_PREFIXES.iter().any(|prefix| {
         word.match_indices(prefix).any(|(at, _)| {
-            let tail = &word[at + prefix.len()..];
+            let tail = at + prefix.len();
             (at == 0
                 || !(word.as_bytes()[at - 1].is_ascii_alphanumeric()
                     || word.as_bytes()[at - 1] == b'_'))
-                && tail.len() >= 8
-                && tail
-                    .bytes()
-                    .any(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                && word.len() - tail >= 8
+                && last.is_some_and(|last| last >= tail)
         })
     })
 }
@@ -137,6 +139,126 @@ static PEM: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"-----BEGIN [A-Z0-9 ]*-----(?s:.*?)(?:-----END [A-Z0-9 ]*-----|\z)").expect("valid")
 });
 
+/// The shortest tail a key is taken to have: each kind above has at least this.
+const KEY_TAIL: usize = 16;
+
+/// Byte ranges of the keys of a known kind in `text`, and of private keys, in order. For text that is
+/// refused when it has one, so it leaves out what the screen hides only for looking random, such as a
+/// hash, and a prefix before ordinary words (`sk-folding-cube`).
+pub fn known_keys(text: &str) -> Vec<Range<usize>> {
+    let mut all = past_codes(text, keys_as_written);
+    all.sort_by_key(|r| (r.start, r.end));
+    all.dedup();
+    all
+}
+
+fn keys_as_written(text: &str) -> Vec<Range<usize>> {
+    static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
+        let all: Vec<String> = (PREFIXES.iter().chain(STRICT_PREFIXES))
+            .map(|p| regex::escape(p))
+            .collect();
+        Regex::new(&all.join("|")).expect("valid")
+    });
+    static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----").expect("valid")
+    });
+    let bytes = text.as_bytes();
+    let mut out: Vec<Range<usize>> = Vec::new();
+    let mut from = 0;
+    while let Some(m) = PREFIX.find_at(text, from) {
+        from = m.start() + 1;
+        let prefix = m.as_str();
+        // The `n` of a line break written out isn't part of the word after it.
+        let escape = m.start() > 1
+            && bytes[m.start() - 2] == b'\\'
+            && matches!(bytes[m.start() - 1], b'n' | b'r' | b't');
+        let before = m.start().checked_sub(1).map(|i| bytes[i]);
+        let inside = before.is_some_and(|b| {
+            b.is_ascii_alphanumeric() || (b == b'_' && STRICT_PREFIXES.contains(&prefix))
+        });
+        if inside && !escape {
+            continue;
+        }
+        // A web token's parts are joined by dots, and its first is the same in most of them.
+        let more: &[u8] = if prefix == "eyJ" { b"_-.+/=" } else { b"_-" };
+        let aws = matches!(prefix, "AKIA" | "ASIA");
+        let is_key = |b: &&u8| match aws {
+            true => b.is_ascii_uppercase() || b.is_ascii_digit(),
+            false => b.is_ascii_alphanumeric() || more.contains(b),
+        };
+        let tail = &bytes[m.end()..];
+        // Enough of it to judge by, so a long run of near misses isn't read over and over. A web
+        // token's first part can be long, and what tells it comes after that.
+        let enough = if prefix == "eyJ" { 8192 } else { 200 };
+        let start = tail.iter().take(enough).take_while(is_key);
+        let (mut len, mut telling) = (0, false);
+        for b in start {
+            len += 1;
+            telling |= b.is_ascii_uppercase() || b.is_ascii_digit();
+        }
+        if len < KEY_TAIL || !telling || !like_a_key(prefix, &text[m.end()..m.end() + len]) {
+            continue;
+        }
+        from = m.end() + tail.iter().take_while(is_key).count();
+        // OpenSSH names its kinds of security key this way.
+        if text[from..].starts_with("@openssh.com") {
+            continue;
+        }
+        out.push(m.start()..from);
+    }
+    for m in PRIVATE.find_iter(text) {
+        if let Some(len) = private_key(&text[m.end()..]) {
+            out.push(m.start()..m.end() + len);
+        }
+    }
+    out
+}
+
+/// Whether `tail` is what follows `prefix` in a key of that kind, and not in a name that starts alike,
+/// as a database's `pk_OrderLineItems_OrderId` does.
+fn like_a_key(prefix: &str, tail: &str) -> bool {
+    static PARTS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new("[A-Z][a-z]+|[a-z]+|[A-Z]+").expect("valid"));
+    match prefix {
+        // Other data in base64 starts alike. Only a web token has a dot and more after it.
+        "eyJ" => tail
+            .split_once('.')
+            .is_some_and(|(_, more)| more.len() >= 8),
+        "sk_" | "rk_" | "pk_" | "npm_" | "shpat_" => tail.split(['_', '-']).any(|run| {
+            // Letters by chance change case more often than words do.
+            let short = || PARTS.find_iter(run).count() * 10 >= run.len() * 3;
+            run.len() >= KEY_TAIL && (run.bytes().any(|b| b.is_ascii_digit()) || short())
+        }),
+        _ => true,
+    }
+}
+
+/// How much of `rest`, which follows a private key's BEGIN line, is that key, or `None` when none is,
+/// as where code only names the line.
+fn private_key(rest: &str) -> Option<usize> {
+    let marked = rest.find("-----");
+    let end = marked.unwrap_or(rest.len());
+    let in_key = |b: &u8| b.is_ascii_alphanumeric() || b"+/=".contains(b);
+    let mut at = 0;
+    for run in rest.as_bytes()[..end].split(|b| !in_key(b)) {
+        // Settings of an encrypted key come first, and take a line or two.
+        if at > 300 {
+            return None;
+        }
+        let random = run.iter().any(u8::is_ascii_uppercase)
+            && run.iter().any(u8::is_ascii_lowercase)
+            && run.iter().any(|b| b.is_ascii_digit() || b"+/=".contains(b));
+        if run.len() >= 32 && random {
+            // With no END line it goes on for as long as a key could, line breaks in code included.
+            let broken = |b: &u8| !(in_key(b) || b.is_ascii_whitespace() || b"\\\"',".contains(b));
+            let on = || rest.as_bytes()[at..].iter().position(broken);
+            return marked.or_else(|| Some(on().map_or(end, |n| at + n)));
+        }
+        at += run.len() + 1;
+    }
+    None
+}
+
 /// Byte ranges of `text` the screen hides. `strict` is the screen for text that
 /// leaves the project: no public-link exemption, more prefixes, JWTs whole
 /// (dots joined into the word), every long hex run, UUIDs and PEM blocks.
@@ -147,20 +269,18 @@ pub fn spans(text: &str, strict: bool) -> Vec<Range<usize>> {
     } else {
         Vec::new()
     };
+    // Each is dropped as it is passed.
+    let mut pem = pem.into_iter().peekable();
     let is_word = |c: char| c.is_ascii_alphanumeric() || "_+/=-".contains(c);
     let mut at = 0;
     while let Some(c) = text[at..].chars().next() {
-        if let Some(block) = pem.iter().find(|r| r.start == at) {
-            out.push(block.clone());
+        if let Some(block) = pem.next_if(|r| r.start == at) {
             at = block.end;
+            out.push(block);
             continue;
         }
         let rest = &text[at..];
-        let stop = pem
-            .iter()
-            .find(|r| r.start > at)
-            .map_or(text.len(), |r| r.start)
-            - at;
+        let stop = pem.peek().map_or(text.len(), |r| r.start) - at;
         let (len, hide) = match public_link(rest).filter(|_| !strict) {
             Some((link, id)) => (link.len(), prefixed(id)),
             None if is_word(c) => {
@@ -189,16 +309,78 @@ pub fn spans(text: &str, strict: bool) -> Vec<Range<usize>> {
     out
 }
 
-pub fn redact(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    for span in spans(text, false) {
-        out.push_str(&text[at..span.start]);
-        out.push_str(MARKER);
-        at = span.end;
+/// The most codes after one that a stretch of text read from it goes on past, within its line, so what
+/// reading a line of many colours costs stays bounded.
+const CODES_READ: usize = 8;
+
+/// What `find` finds in `text`, however a terminal's codes in it are read, as byte ranges of it, not
+/// sorted. A colour's code ends in a letter, which joins a key after it, and one inside a key splits
+/// it. So the text is read as written, with each code as the end of a word, and with the codes left
+/// out: whole, and from each code between two parts of a word on, for a key with one on both sides.
+pub(crate) fn past_codes(
+    text: &str,
+    find: impl Fn(&str) -> Vec<Range<usize>>,
+) -> Vec<Range<usize>> {
+    let mut hits = find(text);
+    let Some((coded, map)) = terminal_codes(text) else {
+        return hits;
+    };
+    let original = |r: Range<usize>| map[r.start].start..map[r.end - 1].end;
+    hits.extend(find(&coded).into_iter().map(original));
+    let mut without = |stretch: Range<usize>| {
+        let mut left = String::with_capacity(stretch.len());
+        let mut went = Vec::with_capacity(stretch.len());
+        for (at, c) in coded[stretch.clone()].char_indices() {
+            if c != CODE_READ_AS {
+                left.push(c);
+                went.extend((0..c.len_utf8()).map(|b| stretch.start + at + b));
+            }
+        }
+        let found = find(&left).into_iter();
+        hits.extend(found.map(|r| original(went[r.start]..went[r.end - 1] + 1)));
+    };
+    without(0..coded.len());
+    let mut before = false;
+    for (at, c) in coded.char_indices() {
+        if c != CODE_READ_AS {
+            before = c.is_ascii_alphanumeric() || c == '_';
+            continue;
+        }
+        let from = at + c.len_utf8();
+        if before && !coded[from..].starts_with(CODE_READ_AS) {
+            let mut codes = 0;
+            let end = coded[from..].find(|c: char| {
+                codes += usize::from(c == CODE_READ_AS);
+                c == '\n' || codes > CODES_READ
+            });
+            without(from..end.map_or(coded.len(), |len| from + len));
+        }
     }
-    out.push_str(&text[at..]);
+    hits
+}
+
+/// `text` with each of `hide`, byte ranges of it in any order, as one `mark`. A part of what
+/// another one hid adds no second marker.
+pub(crate) fn marked(text: &str, mut hide: Vec<Range<usize>>, mark: &str) -> String {
+    hide.sort_by_key(|r| r.start);
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for r in hide {
+        if r.end <= done {
+            continue;
+        }
+        if r.start >= done {
+            out.push_str(&text[done..r.start]);
+            out.push_str(mark);
+        }
+        done = r.end;
+    }
+    out.push_str(&text[done..]);
     out
+}
+
+pub fn redact(text: &str) -> String {
+    marked(text, past_codes(text, |t| spans(t, false)), MARKER)
 }
 
 /// The groups a shape in [`LABELLED`] names its value with; `o` follows an option, and
@@ -413,22 +595,7 @@ pub fn redact_for_memory(text: &str) -> String {
         }
         at += len;
     }
-    hide.sort_by_key(|r| r.start);
-    let mut out = String::with_capacity(text.len());
-    let mut done = 0;
-    for r in hide {
-        if r.end <= done {
-            continue;
-        }
-        // A part of what the last one hid adds no second marker.
-        if r.start >= done {
-            out.push_str(&text[done..r.start]);
-            out.push_str(MARKER);
-        }
-        done = r.end;
-    }
-    out.push_str(&text[done..]);
-    out
+    marked(text, hide, MARKER)
 }
 
 /// `lines` with each secret-looking word replaced by [`MARKER`], a word a terminal wrapped onto
@@ -461,32 +628,20 @@ pub fn redact_lines_glued(lines: &[&str], part: impl Fn(&str) -> &str) -> Vec<St
             (start..start + core.len(), at)
         })
         .collect();
-    let across = spans(&glued, false);
+    let across = past_codes(&glued, |t| spans(t, false));
     lines
         .iter()
         .zip(&cores)
         .map(|(l, (core, at))| {
             let end = at + core.len();
-            let mut hide = spans(l, false);
+            let mut hide = past_codes(l, |t| spans(t, false));
             hide.extend(
                 across
                     .iter()
                     .filter(|s| s.start < end && s.end > *at)
                     .map(|s| core.start + s.start.max(*at) - at..core.start + s.end.min(end) - at),
             );
-            hide.sort_by_key(|r| r.start);
-            let mut out = String::with_capacity(l.len());
-            let mut done = 0;
-            for r in hide {
-                if r.end <= done {
-                    continue;
-                }
-                out.push_str(&l[done..r.start.max(done)]);
-                out.push_str(MARKER);
-                done = r.end;
-            }
-            out.push_str(&l[done..]);
-            out
+            marked(l, hide, MARKER)
         })
         .collect()
 }
@@ -494,6 +649,58 @@ pub fn redact_lines_glued(lines: &[&str], part: impl Fn(&str) -> &str) -> Vec<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_push_is_stopped_by_keys_of_a_known_kind_and_not_by_what_only_looks_like_one() {
+        let tail = "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+        let key = |prefix: [&str; 2]| format!("{}{tail}", prefix.concat());
+        let token = key(["gh", "p_"]);
+        let long = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7";
+        let (begin, end) = (["-----BEGIN PRI", "VATE KEY-----"].concat(), "-----END");
+        let aws = ["AKI", "A1B2C3D4E5F6G7H8J"].concat();
+        let web = ["eyJhbGciOiJIUzI1NiJ9", ".eyJzdWIiOiIxMjM0In0.abc_DEF-123"].concat();
+        let long_web = ["eyJ", &tail.repeat(100), ".eyJzdWIiOiIxMjM0In0.abc_DEF"].concat();
+        for (text, found) in [
+            (format!("TOKEN={token}\n"), token.clone()),
+            (format!("\"a\\n{token}\""), token.clone()),
+            (format!("\u{1b}[32m{token}\u{1b}[0m"), token.clone()),
+            (format!("https://me:{token}@host/x"), token.clone()),
+            (key(["sk-an", "t-"]), key(["sk-an", "t-"])),
+            (key(["glp", "at-"]), key(["glp", "at-"])),
+            (format!("id: {aws};"), aws.clone()),
+            (format!("'{web}'"), web.clone()),
+            (format!("'{long_web}'"), long_web.clone()),
+            (key(["sk_li", "ve_"]), key(["sk_li", "ve_"])),
+            (key(["np", "m_"]), key(["np", "m_"])),
+            (
+                format!("x{begin}\n{long}\n{end}"),
+                format!("{begin}\n{long}\n"),
+            ),
+            (
+                format!("{begin}\\n{long}\");é"),
+                format!("{begin}\\n{long}\""),
+            ),
+        ] {
+            let all: Vec<&str> = known_keys(&text).into_iter().map(|r| &text[r]).collect();
+            assert_eq!(all, [found.as_str()], "{text:?}");
+        }
+        for text in [
+            "0123456789abcdef0123456789abcdef01234567".into(),
+            "sk-folding-cube-spinner { } .task-A1b2C3d4E5f6G7h8I9j0 {}".into(),
+            "i18n/sk-SK/LC_MESSAGES/strings-2024.po npm_config_registry_url".into(),
+            format!(
+                "if text.contains(\"{begin}\") {{ return aFunctionWithAVeryLongNameIndeedYes() }}"
+            ),
+            format!("{}{long}\n{end}", begin.replace("PRIVATE", "PUBLIC")),
+            tail.to_string(),
+            "CONSTRAINT pk_OrderLineItems_OrderId npm_package_devDependencies_typescript".into(),
+            "pk_OrganizationMembershipInvitations".into(),
+            "data:application/json;base64,eyJ2ZXJzaW9uIjozLCJzb3VyY2VzIjpbXX0=".into(),
+            "sk-ecdsa-sha2-nistp256@openssh.com,sk-ssh-ed25519-cert-v01@openssh.com".into(),
+        ] {
+            assert!(known_keys(&text).is_empty(), "{text:?}");
+        }
+    }
 
     #[test]
     fn memory_hides_passwords_keys_and_invite_links() {
@@ -726,6 +933,121 @@ mod tests {
             ["x [REDACTED SECRET] y", "plain words here"]
         );
         assert!(redact_lines(&[]).is_empty());
+    }
+
+    /// The ways a text is screened here past a terminal's codes: whole, and its lines glued trimmed or whole.
+    fn screens(text: &str) -> [(&'static str, String); 3] {
+        let lines: Vec<&str> = text.split('\n').collect();
+        fn whole(line: &str) -> &str {
+            line
+        }
+        [
+            ("redact", redact(text)),
+            ("redact_lines", redact_lines(&lines).join("\n")),
+            ("whole lines", redact_lines_glued(&lines, whole).join("\n")),
+        ]
+    }
+
+    #[test]
+    fn a_key_beside_a_terminal_code_or_split_by_one_is_hidden_on_every_screen() {
+        for code in crate::redact::tests::CODES {
+            for (a, b) in [
+                ("ghp_ABCDEF", "GHIJKLMNOPQRSTUVWX"),
+                ("AKIAABCD", "EFGHIJKLMNOP"),
+            ] {
+                for (screen, out) in screens(&format!("see {code}{a}{b}\u{1b}[0m done")) {
+                    assert_eq!(
+                        out,
+                        format!("see {code}{MARKER}\u{1b}[0m done"),
+                        "{screen} {code:?}"
+                    );
+                }
+                for text in [
+                    format!("see {a}{code}{b} done"),
+                    format!("so{code}{a}{b}{code}more"),
+                    format!("so{code}{a}\u{1b}[7m{b}{code}more"),
+                ] {
+                    for (screen, out) in screens(&text) {
+                        assert!(
+                            !out.contains(a) && !out.contains(b),
+                            "{screen} {text:?}: {out:?}"
+                        );
+                        assert!(out.ends_with("done") || out.ends_with(MARKER), "{out:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_coloured_key_wrapped_onto_the_next_line_is_hidden_on_both() {
+        for code in crate::redact::tests::CODES {
+            for text in [
+                format!("see {code}AKIAABCD\nEFGHIJKLMNOP{code} done"),
+                format!("see AKIAABCD{code}\n{code}EFGHIJKLMNOP done"),
+            ] {
+                // Only these two glue lines.
+                for (screen, out) in &screens(&text)[1..] {
+                    assert!(
+                        !out.contains("ABCD") && !out.contains("EFGH"),
+                        "{screen} {text:?}: {out:?}"
+                    );
+                    assert!(out.starts_with("see ") && out.ends_with(" done"), "{out:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_coloured_key_that_starts_a_line_is_hidden_though_the_line_before_ends_in_a_word() {
+        for code in crate::redact::tests::CODES {
+            let text = format!("and so\nAKIAABCD{code}EFGHIJKLMNOP done");
+            for (screen, out) in screens(&text) {
+                assert_eq!(out, format!("and so\n{MARKER} done"), "{screen} {code:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_whose_first_letter_could_end_a_code_is_hidden_on_every_screen() {
+        for cut in ["\u{1b}[", "\u{1b}("] {
+            for (screen, out) in screens(&format!("{cut}AKIAABCDEFGHIJKLMNOP done")) {
+                assert_eq!(out, format!("{cut}{MARKER} done"), "{screen}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_in_a_line_of_many_colours_is_hidden_and_the_rest_stays() {
+        let line =
+            "\u{1b}[34msrc\u{1b}[0m/\u{1b}[1mmain\u{1b}[0m.\u{1b}[33mrs\u{1b}[0m ".repeat(12);
+        let key = "so\u{1b}[31mghp_ABCDEF\u{1b}[1mGHIJKLMNOPQRSTUVWX\u{1b}[0m";
+        for (screen, out) in screens(&format!("{line}{key} ok")) {
+            assert_eq!(
+                out,
+                format!("{line}so\u{1b}[31m{MARKER}\u{1b}[0m ok"),
+                "{screen}"
+            );
+        }
+    }
+
+    #[test]
+    fn coloured_text_with_no_key_is_unchanged_on_every_screen() {
+        let listing =
+            "\u{1b}[34msrc\u{1b}[0m/\u{1b}[1mmain\u{1b}[0m.\u{1b}[33mrs\u{1b}[0m ".repeat(20);
+        for said in [
+            listing.as_str(),
+            "\u{1b}[1m\u{1b}[32m    Finished\u{1b}[0m `dev` profile in 3.20s",
+            "test redact::tests::x ... \u{1b}[32mok\u{1b}(B\u{1b}[m",
+            "\u{1b}[31m-old\u{1b}[m\n\u{1b}[32m+new\u{1b}[m",
+            "rate(http_requests_total[5m]) > 3, left[mid:hi] and a[m[K]",
+            "cut short \u{1b}[31",
+            "\u{1b}[31",
+        ] {
+            for (screen, out) in screens(said) {
+                assert_eq!(out, said, "{screen}");
+            }
+        }
     }
 
     #[test]

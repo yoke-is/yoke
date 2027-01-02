@@ -257,6 +257,7 @@ pub fn read(
     Ok(lookup(repo, number, destination_only, github_state))
 }
 
+pub(crate) mod out;
 pub mod ship_board;
 
 /// How far a pull request has shipped: its GitHub state and, once merged, where it is live.
@@ -330,6 +331,15 @@ fn is_sha(s: &str) -> bool {
 /// alone keeps a run of staging deployments from pushing it out of the 30.
 const DEPLOYMENTS: &str = r#"query($owner:String!,$name:String!){repository(owner:$owner,name:$name){any:deployments{totalCount} production:deployments(environments:["production"],first:30,orderBy:{field:CREATED_AT,direction:DESC}){nodes{commitOid latestStatus{state}}}}}"#;
 
+/// Of deployments listed newest first, the place and commit of the newest that works.
+fn live_deployment(deployments: &[serde_json::Value]) -> Option<(usize, &str)> {
+    let live = deployments
+        .iter()
+        .position(|d| d["latestStatus"]["state"] == "SUCCESS")?;
+    let sha = deployments[live]["commitOid"].as_str()?;
+    is_sha(sha).then_some((live, sha))
+}
+
 /// What a repository shipped last: its newest production deployment that GitHub still marks a
 /// success, since a failed or unfinished one leaves the one before it live, and one that was
 /// replaced or rolled back is marked inactive. Only a repository with no deployment anywhere is
@@ -353,15 +363,12 @@ fn shipped_point(repo: &str, gh: Gh) -> Option<Point> {
     let found = &answer["data"]["repository"];
     let production = found["production"]["nodes"].as_array()?;
     if found["any"]["totalCount"].as_u64()? > 0 {
-        let live = production
-            .iter()
-            .position(|d| d["latestStatus"]["state"] == "SUCCESS")?;
-        let sha = production[live]["commitOid"].as_str()?;
+        let (live, sha) = live_deployment(production)?;
         let words = match live {
             0 => "the latest production deployment",
             _ => "the latest successful production deployment",
         };
-        return is_sha(sha).then(|| Point {
+        return Some(Point {
             at: sha.into(),
             words: words.into(),
         });
