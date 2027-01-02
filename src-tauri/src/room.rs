@@ -1395,6 +1395,16 @@ pub trait Sous {
     fn hire_then(&self, name: &str, backend: &str, _permit: HirePermit, done: HireDone) {
         done(self.hire(name, backend))
     }
+    /// Read or change the project's GitHub merge queue for `by`, answered at once with what is
+    /// known. Whether they may is the room's check, made before this.
+    fn merge_queue(
+        &self,
+        _act: crate::merge_queue::Act,
+        _by: &crate::merge_queue::Asker,
+    ) -> Result<crate::merge_queue::View, String> {
+        Err("This project's Yoke can't show its merge queue right now".into())
+    }
+
     /// Whether the Mac that runs the project's agents has room for one more, told to `done`: off
     /// the room's thread where this sous can.
     fn room_then(&self, done: RoomDone) {
@@ -4735,7 +4745,9 @@ impl HostRoom {
                 _ => {}
             }
             let lr::Ask::Pictures { have } = ask else {
-                return self.library_answer(member, ask, payload, members).map(Some);
+                return self
+                    .library_answer(member, ask, payload, sous, members)
+                    .map(Some);
             };
             let read = self.read_pictures(member, have, sous, members)?;
             self.pictures.push(PicturesAsk {
@@ -4954,10 +4966,21 @@ impl HostRoom {
         member: &str,
         ask: crate::library_room::Ask,
         payload: Vec<u8>,
+        sous: &dyn Sous,
         members: &dyn Members,
     ) -> Result<(crate::library_room::Reply, Vec<u8>), String> {
         use crate::library::{Kind, Library, NewItem};
         use crate::library_room::{Ask, Reply};
+        use crate::merge_queue::Act;
+        let queue = match &ask {
+            Ask::Queue {} => Some(Act::Look),
+            Ask::QueueJump { number } => Some(Act::Jump(*number)),
+            Ask::QueueUndo { number } => Some(Act::Undo(*number)),
+            _ => None,
+        };
+        if let Some(act) = queue {
+            return self.queue_answer(member, act, sous, members);
+        }
         // From a budget of its own, and whether or not the Library can be read.
         if let Ask::Channel { channel, join } = ask {
             return self.channel_answer(member, channel, join, members);
@@ -4975,6 +4998,8 @@ impl HostRoom {
             Ask::Add { .. } | Ask::Edit { .. } => payload.len() as u64,
             Ask::Remove { .. } | Ask::Restore { .. } | Ask::Channel { .. } => 0,
             Ask::Memory {} | Ask::Pictures { .. } => crate::library_room::LIST_COST,
+            // Answered above.
+            Ask::Queue {} | Ask::QueueJump { .. } | Ask::QueueUndo { .. } => 0,
             // `on_library` answers these.
             Ask::CheckIn {} | Ask::CheckIns {} => {
                 return Err(crate::library_room::OTHER_REPLY.into())
@@ -5030,6 +5055,9 @@ impl HostRoom {
                 let moments = crate::library_room::memory_for_guest(&dir, project, &hidden);
                 Ok((Reply::Memory { moments }, Vec::new()))
             }
+            Ask::Queue {} | Ask::QueueJump { .. } | Ask::QueueUndo { .. } => {
+                Err(crate::library_room::NOT_AN_ASK.into())
+            }
             Ask::List {} => Ok((
                 Reply::Items {
                     items: lib.list().map_err(guest_library_error)?,
@@ -5045,6 +5073,7 @@ impl HostRoom {
                 title,
                 mime,
                 url,
+                card,
                 follows,
             } => {
                 self.confirm_role(
@@ -5062,6 +5091,7 @@ impl HostRoom {
                     title,
                     mime,
                     url,
+                    card,
                     follows,
                     ..NewItem::default()
                 };
@@ -5187,6 +5217,36 @@ impl HostRoom {
             )),
             _ => Err(CHANNEL_JOIN_FAILED.into()),
         }
+    }
+
+    /// The project's merge queue for `member`, who is let in; only an Owner may change it.
+    fn queue_answer(
+        &mut self,
+        member: &str,
+        act: crate::merge_queue::Act,
+        sous: &dyn Sous,
+        members: &dyn Members,
+    ) -> Result<(crate::library_room::Reply, Vec<u8>), String> {
+        let spent = self
+            .library_budget
+            .entry(member.to_string())
+            .or_default()
+            .spend(std::time::Instant::now(), 0);
+        if !spent {
+            return Err("That's a lot at once; try again in a little while".into());
+        }
+        if act != crate::merge_queue::Act::Look {
+            let refusal = crate::merge_queue::OWNERS_ONLY;
+            self.confirm_role(member, members, |r| r == RoomRole::Owner, refusal)?;
+        }
+        let by = crate::merge_queue::Asker {
+            name: self
+                .member(member)
+                .map_or_else(String::new, |m| m.name.clone()),
+            member: Some(member.into()),
+        };
+        let view = sous.merge_queue(act, &by)?.for_members();
+        Ok((crate::library_room::Reply::Queue { view }, Vec::new()))
     }
 
     /// Whether `member` may ask for something only some roles may: by the host's own record
@@ -7841,7 +7901,7 @@ impl HostRoom {
         // Read after `events`: a message sent in a channel is recorded there before it is
         // written to the thread (`chat_send`), so each of `events` is placed by now.
         // Without knowing which messages are private, none is shared; the next round tries again.
-        let view = match crate::channels::view(&self.store_dir, &self.room.project) {
+        let mut view = match crate::channels::view(&self.store_dir, &self.room.project) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!(
@@ -7867,6 +7927,15 @@ impl HostRoom {
             self.room.placed_before = Some(before);
         }
         let since = (*self.room.shared_from.get_or_insert(from)).min(events.len());
+        let private = crate::chat::private_ids(events);
+        let stays =
+            |e: &Event| crate::chat::stays_on_this_mac(e) || crate::chat::host_only(e, &private);
+        // Of the messages moved to another channel, those the room was sent, or is about to be.
+        let sent: BTreeSet<&str> = (events[since..].iter())
+            .filter(|e| !stays(e))
+            .filter_map(crate::channels::shown_by)
+            .collect();
+        view.moves.retain(|m, _| sent.contains(m.as_str()));
         // Which of the new events were written in private, or are for a message that was, and for
         // whom.
         let mut written = match crate::channels::written(&self.store_dir, &self.room.project) {
@@ -7935,10 +8004,9 @@ impl HostRoom {
         }
         self.room.missed.retain(|_, who| !who.is_empty());
         let mut shown = events.len();
-        let private = crate::chat::private_ids(events);
         let let_in = self.all_let_in();
         for (i, e) in events[from..].iter().enumerate() {
-            if crate::chat::stays_on_this_mac(e) || crate::chat::host_only(e, &private) {
+            if stays(e) {
                 continue;
             }
             let Some(e) = fit_event(names.named(from + i)) else {
@@ -8171,7 +8239,9 @@ impl HostRoom {
             if !shared.threads.is_empty() || !shared.placed.is_empty() {
                 let hidden = hidden_messages(view, written, events, &member);
                 shared.threads.retain(|root, _| !hidden.contains(root));
-                shared.placed.retain(|message, _| !hidden.contains(message));
+                // A moved one was everyone's when it moved, and left out it would show in General.
+                let moved = &shared.moved;
+                (shared.placed).retain(|m, _| !hidden.contains(m) || moved.contains(m));
             }
             let handed = crate::dm::Sealed::Channels {
                 from: me.clone(),
@@ -8227,15 +8297,24 @@ impl HostRoom {
         let channels = crate::channels::shared_with(view, member, |p| self.let_in(p));
         let people = channels.iter().flat_map(|c| c.people.iter().flatten());
         let names = people.map(|p| (p.clone(), self.name_of(p))).collect();
-        let placed = (self.room.placed_before.iter().flatten())
-            .filter(|(_, channel)| channels.iter().any(|c| &c.id == *channel))
+        let reads = |channel: &String| channels.iter().any(|c| &c.id == channel);
+        let mut placed: BTreeMap<String, String> = (self.room.placed_before.iter().flatten())
+            .filter(|(message, channel)| reads(channel) && !view.moves.contains_key(*message))
             .map(|(message, channel)| (message.clone(), channel.clone()))
             .collect();
+        for message in view.moves.keys() {
+            if let Some(channel) = view.placed.get(message) {
+                // One they can't read now isn't named, only that it is none of theirs.
+                let said = if reads(channel) { channel } else { "-" };
+                placed.insert(message.clone(), said.into());
+            }
+        }
         crate::dm::SharedChannels {
             threads: crate::channels::threads_shared(view, written, &channels, member),
             channels,
             names,
             placed,
+            moved: view.moves.keys().cloned().collect(),
         }
     }
 
@@ -9110,6 +9189,19 @@ impl Sous for AppSous<'_> {
                 }
             })
     }
+    fn merge_queue(
+        &self,
+        act: crate::merge_queue::Act,
+        by: &crate::merge_queue::Asker,
+    ) -> Result<crate::merge_queue::View, String> {
+        let bridge = (self.shared.as_ref())
+            .ok_or("This project's Yoke can't show its merge queue right now")?;
+        let project = self.project().map_err(|e| {
+            eprintln!("yoke: the merge queue's project: {e}");
+            "This project's Yoke can't show its merge queue right now".to_string()
+        })?;
+        crate::deploy::merge_queue(bridge, &project, act, by)
+    }
     fn hire_then(&self, name: &str, backend: &str, permit: HirePermit, done: HireDone) {
         let Some(bridge) = self.shared.clone() else {
             return done(hire_on(self.bridge, &self.project, name, backend, permit));
@@ -9439,7 +9531,7 @@ struct Spent {
 }
 
 /// Whether `name` holds an email address, which goes to no one the host shares a project with.
-fn holds_address(name: &str) -> bool {
+pub(crate) fn holds_address(name: &str) -> bool {
     name.split_whitespace().any(|w| {
         let parts: Vec<&str> = w.split('@').collect();
         parts
@@ -9726,6 +9818,31 @@ pub(crate) mod tests {
         );
     }
 
+    fn let_in_as(member: &str, role: RoomRole) -> FakeMembers {
+        FakeMembers(vec![Member {
+            id: member.into(),
+            name: member.into(),
+            admitted: true,
+            role,
+            ..Default::default()
+        }])
+    }
+
+    /// `project`'s room in `dir`, open, its one member an Owner the host let in.
+    pub(crate) fn room_of_an_owner(dir: &Path, project: &str, member: &str) -> HostRoom {
+        let mut room = new_room(project, "https://relay.invalid", "r1", "org", 0);
+        let members = let_in_as(member, RoomRole::Owner);
+        room.members = members.0.clone();
+        let mut h = HostRoom::new(dir, room).unwrap();
+        h.refresh(&members).unwrap();
+        h
+    }
+
+    pub(crate) fn make_collaborator(h: &mut HostRoom, member: &str) {
+        h.refresh(&let_in_as(member, RoomRole::Collaborator))
+            .unwrap();
+    }
+
     #[test]
     fn an_owner_counts_only_while_the_saved_record_is_known_to_be_current() {
         let d = tempfile::tempdir().unwrap();
@@ -9901,6 +10018,9 @@ pub(crate) mod tests {
         pub roster: RefCell<Option<Vec<String>>>,
         /// How many times what runs an agent was read.
         pub backend_reads: std::cell::Cell<usize>,
+        /// What was asked of the merge queue, with the asker's name and member id.
+        #[allow(clippy::type_complexity)]
+        pub queue_acts: RefCell<Vec<(crate::merge_queue::Act, Option<(String, String)>)>>,
         /// How many more times the project is said to have no agents.
         pub agentless_for: std::cell::Cell<usize>,
         /// What `send_to_people` got in a project without agents.
@@ -9912,6 +10032,18 @@ pub(crate) mod tests {
     }
 
     impl Sous for FakeSous {
+        fn merge_queue(
+            &self,
+            act: crate::merge_queue::Act,
+            by: &crate::merge_queue::Asker,
+        ) -> Result<crate::merge_queue::View, String> {
+            let who = by.member.clone().map(|m| (by.name.clone(), m));
+            self.queue_acts.borrow_mut().push((act, who));
+            Ok(crate::merge_queue::View {
+                repository: Some("team/private".into()),
+                ..Default::default()
+            })
+        }
         fn without_agents(&self) -> bool {
             let left = self.agentless_for.get();
             self.agentless_for.set(left.saturating_sub(1));
@@ -13945,7 +14077,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(index.parent().unwrap()).unwrap();
         std::fs::write(&index, b"{ not json").unwrap();
         let error = h
-            .library_answer("m1", Ask::List {}, Vec::new(), &sam())
+            .library_answer("m1", Ask::List {}, Vec::new(), &FakeSous::default(), &sam())
             .unwrap_err();
         assert!(!error.contains("items.json"), "{error}");
         assert!(
@@ -13971,8 +14103,17 @@ pub(crate) mod tests {
         ask: Frame,
         members: &FakeMembers,
     ) -> Option<crate::library_room::Reply> {
+        answer_by(h, ask, &FakeSous::default(), members)
+    }
+
+    fn answer_by(
+        h: &mut HostRoom,
+        ask: Frame,
+        sous: &FakeSous,
+        members: &FakeMembers,
+    ) -> Option<crate::library_room::Reply> {
         use crate::library_room::{open, Assembler, REPLY_KIND};
-        let frames = h.on_frame(ask, &FakeSous::default(), members);
+        let frames = h.on_frame(ask, sous, members);
         if frames.is_empty() {
             return None;
         }
@@ -14432,6 +14573,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_add_with_a_field_the_host_cant_read_is_refused_and_keeps_nothing() {
+        use crate::library_room::{seal, Reply, NOT_AN_ASK};
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = admitted(dir.path(), &FakeSous::default());
+        crate::store::keep_test_project(dir.path(), &h.room.project);
+        // A field this host doesn't know, as `card` is to a host from before it.
+        let add = serde_json::json!({ "op": "add", "kind": "text", "card_from_later": "yoke-t1" });
+        let parts = seal(&h.key, Sender::Guest, "r1", "q1", &add, b"words").unwrap();
+        let ask = Frame {
+            from: Some("m1".into()),
+            ..parts.into_iter().next().unwrap()
+        };
+        let Some(Reply::Refused { error }) = answer_to(&mut h, ask, &sam()) else {
+            panic!("an add with an unknown field is refused");
+        };
+        assert!(error.starts_with(NOT_AN_ASK), "{error}");
+        let lib = crate::library::Library::of(dir.path(), &h.room.project).unwrap();
+        assert!(lib.list().unwrap().is_empty());
+    }
+
+    #[test]
     fn only_an_admitted_owner_reads_the_hosts_memory_finds() {
         use crate::library_room::{Reply, OWNERS_MEMORY};
         let dir = tempfile::tempdir().unwrap();
@@ -14476,6 +14638,73 @@ pub(crate) mod tests {
         let owner = as_role(&mut h, RoomRole::Owner);
         h.room.revoked.push("m1".into());
         assert_eq!(memory_answer(&mut h, &owner), None);
+    }
+
+    #[test]
+    fn everyone_let_in_sees_the_merge_queue_and_only_an_admitted_owner_changes_it() {
+        use crate::library_room::{Ask, Reply, NOT_AN_ASK};
+        use crate::merge_queue::{refusal, Act, NEEDS_UPDATE, OWNERS_ONLY};
+        let dir = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(dir.path(), &sous);
+        let as_role = |h: &mut HostRoom, role: RoomRole| {
+            h.room.members[0].role = role;
+            let mut relay = sam();
+            relay.0[0].role = role;
+            relay
+        };
+        let ask = |h: &mut HostRoom, ask: Ask, relay: &FakeMembers| {
+            let frame = library_ask(h, "m1", &ask);
+            answer_by(h, frame, &sous, relay)
+        };
+        for role in [RoomRole::Viewer, RoomRole::Collaborator, RoomRole::Lead] {
+            let relay = as_role(&mut h, role);
+            let Some(Reply::Queue { view }) = ask(&mut h, Ask::Queue {}, &relay) else {
+                panic!("{role:?} sees the queue");
+            };
+            assert_eq!(view.repository, None, "the repository isn't sent");
+            for change in [Ask::QueueJump { number: 3 }, Ask::QueueUndo { number: 3 }] {
+                let error = OWNERS_ONLY.to_string();
+                assert_eq!(
+                    ask(&mut h, change, &relay),
+                    Some(Reply::Refused { error }),
+                    "{role:?}"
+                );
+            }
+        }
+        // An Owner here, but the relay says they were made a Collaborator since.
+        as_role(&mut h, RoomRole::Owner);
+        let mut demoted = sam();
+        demoted.0[0].role = RoomRole::Collaborator;
+        let refused = ask(&mut h, Ask::QueueJump { number: 3 }, &demoted);
+        assert!(matches!(refused, Some(Reply::Refused { .. })));
+        assert!(sous
+            .queue_acts
+            .borrow()
+            .iter()
+            .all(|(a, _)| *a == Act::Look));
+
+        let owner = as_role(&mut h, RoomRole::Owner);
+        for change in [Ask::QueueJump { number: 3 }, Ask::QueueUndo { number: 3 }] {
+            assert!(matches!(
+                ask(&mut h, change, &owner),
+                Some(Reply::Queue { .. })
+            ));
+        }
+        let name = h.member("m1").unwrap().name.clone();
+        let acts = sous.queue_acts.borrow().clone();
+        assert_eq!(
+            acts[acts.len() - 2..],
+            [
+                (Act::Jump(3), Some((name.clone(), "m1".to_string()))),
+                (Act::Undo(3), Some((name, "m1".to_string())))
+            ]
+        );
+
+        h.room.revoked.push("m1".into());
+        assert_eq!(ask(&mut h, Ask::Queue {}, &owner), None);
+        assert_eq!(refusal(format!("{NOT_AN_ASK}: x")), NEEDS_UPDATE);
+        assert_eq!(refusal("Offline".into()), "Offline");
     }
 
     #[test]
@@ -14774,9 +15003,11 @@ pub(crate) mod tests {
                     title: "Room note".into(),
                     mime: String::new(),
                     url: None,
+                    card: None,
                     follows: None,
                 },
                 b"Collaborator meeting minutes".to_vec(),
+                &FakeSous::default(),
                 &sam(),
             )
             .unwrap()
@@ -14804,6 +15035,7 @@ pub(crate) mod tests {
                     expected: Default::default(),
                 },
                 b"Owner meeting minutes".to_vec(),
+                &FakeSous::default(),
                 &owner,
             )
             .unwrap()

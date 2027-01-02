@@ -109,6 +109,14 @@ export function mergeAsks(waiting: readonly Waiting[]): MergeAsk[] {
   });
 }
 
+/** A waiting task with its comments as last read; null until they are. */
+export function waitingNote(project: string, id: string) {
+  const comments = reads.get(project)?.comments.get(id);
+  const all = byId(project);
+  const bead = all.get(id);
+  return comments && bead ? { bead, all, comments } : null;
+}
+
 const byId = (project: string) => new Map(notedBeads(project).map((b) => [b.id, b]));
 
 /** GitHub's owner/name for a repository an agent wrote in short, or left out, by project; null

@@ -363,6 +363,8 @@ pub(crate) fn channel_of(view: &View, e: &Event) -> String {
 #[derive(Debug, Clone, Default)]
 struct Chat {
     cursor: Option<u64>,
+    /// The last move of messages to another channel it was read after (`View::moves`).
+    moved: Option<u64>,
     by_channel: BTreeMap<String, VecDeque<Said>>,
     /// People's messages with no answer yet, each with its channel, by id.
     unanswered: BTreeMap<String, (String, Said)>,
@@ -1021,7 +1023,11 @@ impl Facts {
             return Ok(());
         };
         let at = now_ms();
-        let last = kept.chat.map(|c| c.what);
+        // Read again whole once messages were moved, so each is under the channel it is in.
+        let view = channels::view(self.bridge.store().dir(), &project.id)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let moved = view.moves.values().max().copied();
+        let last = (kept.chat.map(|c| c.what)).filter(|c| c.moved == moved);
         let since = last.as_ref().and_then(|c| c.cursor);
         let (events, cursor, full) = self.threads.read_since(&project.id, since)?;
         let open: HashSet<String> = (self.threads.open_messages(&project.id)?.into_iter())
@@ -1041,6 +1047,7 @@ impl Facts {
                 events.iter().for_each(|e| chat.add(&view, e, &lead));
                 chat.settle(open, at);
                 chat.cursor = Some(cursor);
+                chat.moved = moved;
                 Arc::new(chat)
             }
         };
@@ -1584,6 +1591,25 @@ mod tests {
         for hidden in ["Is the login", "lead note", "running note", "before Sam"] {
             assert!(!text.contains(hidden), "{hidden:?} in {text}");
         }
+    }
+
+    #[test]
+    fn a_moved_threads_words_leave_the_facts_of_the_channel_it_was_in() {
+        let d = tempfile::tempdir().unwrap();
+        let facts = facts_in(d.path());
+        kept(&facts, json!([]), json!([]), &[]);
+        let (launch, _) = channels::add(d.path(), "P", "Launch", None, None, "Dan").unwrap();
+        record(d.path(), "P", &[recent("s1", "Is it ready?")]);
+        let has = |channel: &str| {
+            facts.look_at_chat(&project(&facts)).unwrap();
+            let host = host();
+            let s = facts.snapshot(&asked(channel, &host, "hi")).unwrap();
+            whole(&s).contains("Is it ready?")
+        };
+        assert_eq!([has(GENERAL), has(&launch.id)], [true, false]);
+        let threads = crate::chat::Threads::new(d.path());
+        (threads.move_thread("P", "s1", &launch.id, "Dan", &[])).unwrap();
+        assert_eq!([has(GENERAL), has(&launch.id)], [false, true]);
     }
 
     #[test]

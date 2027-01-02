@@ -9,6 +9,7 @@ use std::io;
 use std::path::Path;
 
 use super::files::{Files, Place};
+use super::follow_up::{Ahead, Told};
 use super::record::{Choice, DecisionState, Locked, Record, Records, State, Target, Why};
 use super::said::{hear, Heard, Roster};
 use super::scope::{
@@ -16,7 +17,7 @@ use super::scope::{
 };
 use super::session::{AccountId, Session};
 use super::steps::{
-    Hands, Line, Outcome, Seat, Sent, Turn, LEAD_ANSWER, MAX_ATTEMPTS, TAKEN_QUIET,
+    Hands, LeadTicket, Line, Outcome, Seat, Sent, Turn, LEAD_ANSWER, MAX_ATTEMPTS, TAKEN_QUIET,
 };
 use crate::audit::Approval;
 use State::*;
@@ -96,6 +97,19 @@ struct World {
     stops: Vec<(String, u32)>,
     counts: BTreeSet<(String, String)>,
     thread: Vec<String>,
+
+    /// The agent the lead passed it on to.
+    passed_to: Option<String>,
+    /// The researchers with nothing to do.
+    free: Vec<Target>,
+    ahead: Ahead,
+    note: Option<(u64, String)>,
+    /// The attempts the lead was told of, and those whose agent was asked for an update.
+    told_lead: Vec<u32>,
+    updates: Vec<u32>,
+    /// The lead's turn on the findings hasn't started.
+    lead_ticket: LeadTicket,
+    moved_up: u32,
 }
 
 fn stop_here() -> io::Error {
@@ -162,6 +176,14 @@ impl World {
             stops: Vec::new(),
             counts: BTreeSet::new(),
             thread: Vec::new(),
+            passed_to: None,
+            free: Vec::new(),
+            ahead: Ahead::Nothing,
+            note: None,
+            told_lead: Vec::new(),
+            updates: Vec::new(),
+            lead_ticket: LeadTicket::Queued,
+            moved_up: 0,
         }
     }
 
@@ -251,6 +273,23 @@ impl World {
 
     fn restart(&mut self) {
         self.attempt(&|r, w| r.restart(w));
+    }
+
+    /// `ms` later, Yoke looks at it and follows it up.
+    fn later(&mut self, ms: u64) {
+        self.now += ms;
+        self.follow_up();
+    }
+
+    fn follow_up(&mut self) {
+        while !self.attempt(&|r, w| {
+            r.tick(w)?;
+            r.follow_up(w)
+        }) {}
+    }
+
+    fn says(&self) -> Option<String> {
+        self.record().follow.and_then(|f| f.line)
     }
 
     fn record(&self) -> Record {
@@ -606,12 +645,69 @@ impl Hands for World {
         Sent::Ticket("stop".into())
     }
 
-    fn type_take(&mut self, _: &str, _: &str, n: u32) {
+    fn type_take(&mut self, _: &str, _: &str, n: u32) -> Told {
         self.typed.push(n);
+        Told::Yes
     }
 
     fn lead_can_be_steered(&mut self) -> bool {
         true
+    }
+
+    fn passed_to(&mut self) -> io::Result<Option<String>> {
+        Ok(self.passed_to.clone())
+    }
+
+    fn has_it(&mut self, to: &str) -> String {
+        to.into()
+    }
+
+    fn is_stopped(&mut self) -> bool {
+        self.stopped
+    }
+
+    fn name(&mut self, agent: &str) -> String {
+        match agent {
+            LEAD => "Dragon".into(),
+            _ => agent.into(),
+        }
+    }
+
+    fn free_researcher(&mut self, not: &[String]) -> Option<Target> {
+        (self.free.iter()).find(|t| !not.contains(&t.name)).cloned()
+    }
+
+    fn ahead(&mut self, _: &str) -> Ahead {
+        self.ahead
+    }
+
+    fn lead_ticket(&mut self, _: &Record) -> LeadTicket {
+        self.lead_ticket
+    }
+
+    fn move_up(&mut self, _: &Record) -> bool {
+        self.moved_up += 1;
+        true
+    }
+
+    fn tell_lead(&mut self, record: &Record) -> Told {
+        if !self.swarm_up {
+            return Told::No;
+        }
+        self.told_lead.push(record.handoff.as_ref().unwrap().n);
+        Told::Yes
+    }
+
+    fn ask_update(&mut self, record: &Record) -> Told {
+        if !self.swarm_up {
+            return Told::No;
+        }
+        self.updates.push(record.handoff.as_ref().unwrap().n);
+        Told::Yes
+    }
+
+    fn latest_note(&mut self, _: &Record) -> Option<(u64, String)> {
+        self.note.clone()
     }
 }
 
@@ -2237,4 +2333,467 @@ fn a_held_message_is_asked_of_no_model() {
     let r = w.record();
     assert_eq!(r.decision.state, DecisionState::Held);
     assert!(!r.reached);
+}
+
+// ---- Following up (section 7.3)
+
+const MINUTE: u64 = 60_000;
+
+/// `to`'s handoff has just gone, in a world Yoke isn't stopped in.
+fn waiting_on(to: &str) -> (tempfile::TempDir, World) {
+    let d = tempfile::tempdir().unwrap();
+    let mut w = World::new(d.path(), None);
+    w.target = agent(to);
+    w.hand_over();
+    w.follow_up();
+    (d, w)
+}
+
+#[test]
+fn a_question_not_taken_in_a_minute_goes_to_a_free_researcher_and_to_one_agent_only() {
+    let path = [
+        sent(1),
+        then(1, &[Withdrawn]),
+        sent(2),
+        then(2, &[Taken, FindingsIn, Answered]),
+    ]
+    .concat();
+    example(&path, |w| {
+        w.target = agent("researcher-1");
+        w.free = vec![agent("researcher-2")];
+        w.hand_over();
+        w.later(MINUTE - 1);
+        assert!(!w.tickets.iter().any(|t| t.0 == "researcher-2"), "early");
+        w.later(MINUTE);
+        assert_eq!(w.to(), "researcher-2");
+        w.takes();
+        for n in 1..w.n() {
+            w.old_ticket_runs(n);
+        }
+        assert_eq!(w.prints.len(), 1, "two agents have it: {:?}", w.prints);
+        assert_eq!(w.prints[0].0, "researcher-2");
+        w.posts(Outcome::Findings);
+        w.lead_answers();
+        w.ends(Answered);
+    });
+}
+
+#[test]
+fn a_question_moves_once_and_says_where_from() {
+    let (_d, mut w) = waiting_on("researcher-1");
+    assert_eq!(w.says(), None, "it has only just gone");
+    w.free = vec![agent("researcher-2")];
+    w.later(MINUTE);
+    w.free = vec![agent("researcher-3")];
+    w.later(MINUTE);
+    assert_eq!((w.to(), w.n()), ("researcher-2".into(), 2));
+    let from = "Yoke moved it from researcher-1, which hadn't started it.";
+    let line = format!("researcher-2 hasn't picked this up yet. {from}");
+    assert_eq!(w.says(), Some(line));
+}
+
+#[test]
+fn nothing_moves_unless_the_first_copy_is_known_to_be_withdrawn() {
+    // Its Mac doesn't say.
+    let (_d, mut w) = waiting_on("researcher-1");
+    w.free = vec![agent("researcher-2")];
+    w.reachable = false;
+    w.later(MINUTE);
+    w.later(20 * MINUTE);
+    assert_eq!((w.to(), w.n(), w.tickets()), ("researcher-1".into(), 1, 1));
+    w.reachable = true;
+    w.later(1);
+    assert_eq!((w.to(), w.tickets()), ("researcher-2".into(), 2));
+    assert!(!w.files.take("researcher-1", ID, 1).unwrap().is_some());
+
+    // The researcher takes it just before.
+    let (_d, mut w) = waiting_on("researcher-1");
+    w.free = vec![agent("researcher-2")];
+    assert!(w.command("researcher-1", 1));
+    w.now += MINUTE;
+    // Looked at between the check and the withdrawal: the file is already gone.
+    w.attempt(&|r, w| r.follow_up(w));
+    assert_eq!((w.state(), w.to()), (Some(Taken), "researcher-1".into()));
+    assert_eq!(w.tickets(), 1);
+    assert_eq!(w.says(), Some("researcher-1 has this.".into()));
+}
+
+#[test]
+fn only_a_question_the_front_line_gave_a_researcher_is_moved() {
+    let stays = |change: &dyn Fn(&mut World)| {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = World::new(d.path(), None);
+        w.target = agent("researcher-1");
+        w.free = vec![agent("researcher-2")];
+        change(&mut w);
+        w.hand_over();
+        w.later(2 * MINUTE);
+        assert_eq!((w.n(), w.tickets()), (1, 1));
+    };
+    stays(&|w| w.settled = true);
+    stays(&|w| w.free.clear());
+    stays(&|w| w.target = with_words("researcher-1"));
+    stays(&|w| w.target = agent("eng1"));
+    stays(&|w| w.target = agent(LEAD));
+    stays(&|w| {
+        w.not_in_channel.insert("researcher-2".into());
+    });
+    stays(&|w| {
+        w.author = sam();
+        w.settled = true;
+    });
+}
+
+#[test]
+fn a_free_researcher_the_channel_doesn_t_hold_is_passed_over() {
+    let (_d, mut w) = waiting_on("researcher-1");
+    w.free = vec![agent("researcher-2"), agent("researcher-3")];
+    w.not_in_channel.insert("researcher-2".into());
+    w.later(MINUTE);
+    assert_eq!((w.to(), w.n()), ("researcher-3".into(), 2));
+}
+
+#[test]
+fn an_agent_with_the_words_in_its_ticket_isn_t_said_to_have_left_it() {
+    let d = tempfile::tempdir().unwrap();
+    let mut w = World::new(d.path(), None);
+    w.target = with_words("eng1");
+    w.hand_over();
+    w.later(MINUTE);
+    let line = "Yoke can't tell whether eng1 has started on this.";
+    assert_eq!(w.says().unwrap(), line);
+    w.later(14 * MINUTE);
+    assert!(w.record().needs_attention());
+    assert!(w.told_lead.is_empty(), "it may have it");
+    w.note = Some((w.now, "Reading it.".into()));
+    w.later(1);
+    assert_eq!(w.says().unwrap(), "eng1 has this.");
+    assert!(!w.record().needs_attention());
+    assert_eq!(w.record().follow.unwrap().since, w.now - 1);
+}
+
+#[test]
+fn an_agent_with_the_words_that_stopped_after_a_note_needs_a_person() {
+    for (turn, quiet) in [(Turn::Unknown, TAKEN_QUIET), (Turn::Over, 0)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = World::new(d.path(), None);
+        w.target = with_words("eng1");
+        w.hand_over();
+        w.note = Some((w.now, "Reading it.".into()));
+        w.turns.insert(1, Turn::Running);
+        w.later(MINUTE);
+        w.later(TAKEN_QUIET);
+        assert!(!w.record().needs_attention(), "it is still at it");
+        w.note = Some((w.now, "Found it.".into()));
+        w.turns.insert(1, turn);
+        if quiet > 0 {
+            w.later(quiet - 1);
+            assert!(!w.record().needs_attention());
+        }
+        w.later(1);
+        assert!(w.record().needs_attention(), "{turn:?}");
+        let line = "Yoke can't tell whether eng1 is still on this. Ask again or cancel it.";
+        assert_eq!(w.says().unwrap(), line);
+        // A newer note shows it is on it after all.
+        w.turns.insert(1, Turn::Unknown);
+        w.note = Some((w.now, "Nearly done.".into()));
+        w.later(1);
+        assert!(!w.record().needs_attention());
+    }
+}
+
+#[test]
+fn one_the_lead_passed_on_waits_on_the_agent_that_has_it_now() {
+    let (_d, mut w) = waiting_on(LEAD);
+    w.takes();
+    w.turns.insert(1, Turn::Running);
+    w.later(14 * MINUTE);
+    assert_eq!(w.says().unwrap(), "Dragon has this.");
+    w.passed_to = Some("researcher-1".into());
+    w.later(MINUTE);
+    assert_eq!(w.says().unwrap(), "Dragon passed this to researcher-1.");
+    w.later(14 * MINUTE);
+    assert!(w.updates.is_empty(), "it hasn't had it for 15 minutes");
+    w.later(MINUTE);
+    assert_eq!(w.updates, [1]);
+    let asked = "Dragon passed this to researcher-1. Yoke asked for an update.";
+    assert_eq!(w.says().unwrap(), asked);
+    w.later(30 * MINUTE);
+    assert_eq!(w.updates, [1], "once");
+    // It came back, and the lead gets its own 15 minutes.
+    w.passed_to = None;
+    w.later(1);
+    assert_eq!(w.says().unwrap(), "Dragon has this.");
+    assert_eq!(w.updates, [1]);
+    w.later(15 * MINUTE);
+    assert_eq!(w.updates, [1, 1]);
+}
+
+#[test]
+fn one_passed_on_is_in_hand_even_with_the_words_in_its_ticket() {
+    let d = tempfile::tempdir().unwrap();
+    let mut w = World::new(d.path(), None);
+    w.target = with_words(LEAD);
+    w.hand_over();
+    w.passed_to = Some("researcher-1".into());
+    w.later(MINUTE);
+    assert_eq!(w.says().unwrap(), "Dragon passed this to researcher-1.");
+}
+
+#[test]
+fn findings_a_lead_s_turn_ended_without_answering_say_so() {
+    let (_d, mut w) = waiting_on("researcher-1");
+    w.takes();
+    w.posts(Outcome::Findings);
+    w.lead_ticket = LeadTicket::Taken;
+    w.lead_turn = Turn::Over;
+    w.later(LEAD_ANSWER);
+    assert!(w.record().needs_attention());
+    let line = "Findings are in, but Dragon hasn't answered. Ask again or cancel it.";
+    assert_eq!(w.says().unwrap(), line);
+}
+
+#[test]
+fn a_handoff_nobody_takes_says_what_is_ahead_and_then_needs_attention() {
+    let (_d, mut w) = waiting_on("researcher-1");
+    w.ahead = Ahead::Busy(3);
+    w.later(MINUTE - 1);
+    assert_eq!(w.says(), None);
+    w.later(1);
+    let first = "researcher-1 hasn't picked this up yet.";
+    assert_eq!(w.says().unwrap(), first);
+    w.later(4 * MINUTE - 1);
+    assert_eq!(w.says().unwrap(), first);
+    w.later(1);
+    let ahead = format!("{first} researcher-1 is busy, with 3 other tickets waiting.");
+    assert_eq!(w.says().unwrap(), ahead);
+    w.later(10 * MINUTE - 1);
+    assert!(!w.record().needs_attention() && w.told_lead.is_empty());
+    w.later(1);
+    assert!(w.record().needs_attention());
+    assert_eq!(w.says().unwrap(), format!("{ahead} Yoke told Dragon."));
+    w.later(30 * MINUTE);
+    assert_eq!(w.told_lead, [1], "told once");
+    assert_eq!((w.n(), w.tickets()), (1, 1));
+    // Picked up after all, it needs no one.
+    w.takes();
+    w.follow_up();
+    assert!(!w.record().needs_attention());
+    assert_eq!(w.says().unwrap(), "researcher-1 has this.");
+}
+
+#[test]
+fn a_handoff_the_lead_leaves_says_what_yoke_did_and_tells_it_nothing_more() {
+    let (_d, mut w) = waiting_on(LEAD);
+    w.now += MINUTE;
+    w.steer();
+    w.follow_up();
+    let line = "Dragon hasn't picked this up yet.";
+    let did = "Yoke asked Dragon to take it now.";
+    assert_eq!(w.says().unwrap(), format!("{line} {did}"));
+    w.ahead = Ahead::Paused;
+    w.later(14 * MINUTE);
+    assert_eq!(w.says().unwrap(), format!("{line} Dragon is paused. {did}"));
+    assert!(w.record().needs_attention());
+    assert!(w.told_lead.is_empty(), "its ticket says it already");
+}
+
+#[test]
+fn an_agent_that_has_it_shows_its_last_note_and_is_asked_once_for_an_update() {
+    let (_d, mut w) = waiting_on("eng1");
+    w.later(3 * MINUTE);
+    w.takes();
+    let taken = w.record().handoff.unwrap().taken_at.unwrap();
+    w.later(MINUTE);
+    let follow = w.record().follow.unwrap();
+    assert_eq!(follow.since, taken, "since it was picked up");
+    assert_eq!(follow.line.unwrap(), "eng1 has this.");
+    w.note = Some((w.now, "Reading\nthe sidebar code.".into()));
+    w.later(4 * MINUTE - 1);
+    assert_eq!(w.says().unwrap(), "eng1 has this.");
+    w.later(1);
+    let noted = "eng1 has this. Latest note: “Reading the sidebar code.”";
+    assert_eq!(w.says().unwrap(), noted);
+    w.later(10 * MINUTE - 1);
+    assert!(w.updates.is_empty());
+    w.later(1);
+    let asked = format!("{noted} Yoke asked for an update.");
+    assert_eq!(w.says().unwrap(), asked);
+    w.later(30 * MINUTE);
+    assert_eq!(w.updates, [1], "asked once");
+    assert!(!w.record().needs_attention(), "it is at work");
+    w.note = Some((w.now, "It was the badge. ".repeat(20)));
+    w.later(1);
+    let line = w.says().unwrap();
+    assert!(line.ends_with("…”"), "{line}");
+    assert!(line.chars().count() < 250);
+}
+
+#[test]
+fn a_note_from_an_agent_gone_quiet_shows_it_is_still_on_it() {
+    let (_d, mut w) = waiting_on(LEAD);
+    w.takes();
+    w.turns.insert(1, Turn::Unknown);
+    w.later(15 * MINUTE);
+    assert!(w.record().needs_attention());
+    let line = "Yoke can't tell whether Dragon is still on this. Ask again or cancel it.";
+    assert_eq!(w.says().unwrap(), line);
+    assert_eq!(w.updates, [1]);
+    w.note = Some((w.now + 1, "Nearly there.".into()));
+    w.later(MINUTE);
+    assert!(!w.record().needs_attention());
+    let line = "Dragon has this. Latest note: “Nearly there.”";
+    assert_eq!(w.says().unwrap(), line);
+    w.later(15 * MINUTE);
+    assert!(w.record().needs_attention(), "quiet again");
+}
+
+#[test]
+fn findings_the_lead_leaves_go_ahead_of_its_other_tickets_and_to_no_one_else() {
+    let (_d, mut w) = waiting_on("researcher-1");
+    w.free = vec![agent("researcher-2")];
+    w.takes();
+    w.posts(Outcome::Findings);
+    w.follow_up();
+    let waits = "Findings are in, waiting for Dragon.";
+    assert_eq!(w.says().unwrap(), waits);
+    w.later(MINUTE - 1);
+    assert_eq!(w.moved_up, 0);
+    w.ahead = Ahead::Busy(1);
+    w.later(1);
+    let up = "Yoke put them ahead of its other tickets.";
+    assert_eq!(w.says().unwrap(), format!("{waits} {up}"));
+    w.later(4 * MINUTE);
+    let ahead = "Dragon is busy, with 1 other ticket waiting.";
+    assert_eq!(w.says().unwrap(), format!("{waits} {ahead} {up}"));
+    assert!(!w.record().needs_attention());
+    w.later(10 * MINUTE);
+    assert!(w.record().needs_attention());
+    assert_eq!((w.moved_up, w.lead_asks, w.tickets()), (1, 1, 1));
+    w.lead_ticket = LeadTicket::Running;
+    w.later(1);
+    assert_eq!(w.says().unwrap(), "Dragon is finishing the answer.");
+    w.lead_answers();
+    w.follow_up();
+    w.ends(Answered);
+    assert_eq!(w.record().follow, None, "nothing left to follow up");
+}
+
+#[test]
+fn stopped_at_any_save_of_a_follow_up_no_one_is_told_or_asked_twice() {
+    example(&[sent(1), then(1, &[Taken, Answered])].concat(), |w| {
+        w.target = agent("eng1");
+        w.hand_over();
+        w.later(15 * MINUTE);
+        w.later(MINUTE);
+        w.takes();
+        w.later(15 * MINUTE);
+        w.later(MINUTE);
+        let once = |all: &[u32]| {
+            let set: BTreeSet<_> = all.iter().collect();
+            set.len() == all.len()
+        };
+        assert!(once(&w.told_lead) && once(&w.updates), "{:?}", w.told_lead);
+        if !w.crashed {
+            assert_eq!((w.told_lead.len(), w.updates.len()), (1, 1));
+        }
+        w.posts(Outcome::Answer);
+        w.ends(Answered);
+    });
+}
+
+#[test]
+fn a_notice_that_didn_t_go_is_sent_once_the_swarm_is_back() {
+    let (_d, mut w) = waiting_on("eng1");
+    w.swarm_up = false;
+    w.later(15 * MINUTE);
+    assert_eq!(w.says().unwrap().matches("Yoke told").count(), 0);
+    w.swarm_up = true;
+    w.later(1);
+    assert_eq!(w.told_lead, [1]);
+}
+
+#[test]
+fn time_under_stop_doesn_t_count_and_nothing_is_done_in_it() {
+    let (_d, mut w) = waiting_on("researcher-1");
+    w.free = vec![agent("researcher-2")];
+    w.later(MINUTE / 2);
+    w.stopped = true;
+    w.follow_up();
+    w.later(60 * MINUTE);
+    assert_eq!((w.n(), w.says()), (1, None));
+    w.stopped = false;
+    w.follow_up();
+    w.later(MINUTE / 2 - 1);
+    assert_eq!((w.n(), w.says()), (1, None), "just short of a minute");
+    w.later(1);
+    assert_eq!(w.n(), 2);
+    assert!(!w.record().needs_attention());
+}
+
+#[test]
+fn asking_again_starts_the_wait_over() {
+    let (_d, mut w) = waiting_on(LEAD);
+    w.later(15 * MINUTE);
+    assert!(w.record().needs_attention());
+    w.person(&|r, w| r.ask_again(w).map(|_| ()));
+    w.follow_up();
+    assert!(!w.record().needs_attention());
+    assert_eq!(w.says(), None);
+}
+
+#[test]
+fn one_that_can_t_be_sent_says_so_and_one_held_for_the_host_chases_no_one() {
+    let d = tempfile::tempdir().unwrap();
+    let mut w = World::new(d.path(), None);
+    w.swarm_up = false;
+    w.hand_over();
+    w.later(MINUTE);
+    let line = "Yoke hasn't been able to send this to Dragon yet. It keeps trying.";
+    assert_eq!(w.says().unwrap(), line);
+    w.later(14 * MINUTE);
+    assert!(w.record().needs_attention());
+    assert!(w.told_lead.is_empty());
+
+    let d = tempfile::tempdir().unwrap();
+    let mut w = World::new(d.path(), None);
+    w.author = sam();
+    w.swarm_up = false;
+    w.hand_over();
+    w.lets_through = false;
+    w.later(1);
+    assert_eq!(w.state(), Some(Held));
+    w.later(60 * MINUTE);
+    assert_eq!((w.says(), w.record().needs_attention()), (None, false));
+    // Let through, it starts its wait then.
+    w.lets_through = true;
+    w.later(1);
+    assert_eq!((w.says(), w.record().needs_attention()), (None, false));
+}
+
+#[test]
+fn a_mac_that_doesn_t_answer_is_said_to_and_needs_attention_after_fifteen_minutes() {
+    let (_d, mut w) = waiting_on("researcher-1");
+    let look = |w: &mut World, ms: u64| {
+        w.now += ms;
+        let locked = w.records.lock(ID).unwrap();
+        let mut r = locked.read().unwrap().unwrap();
+        w.locked = Some(locked);
+        r.out_of_reach(w).unwrap();
+        w.locked = None;
+    };
+    look(&mut w, MINUTE);
+    let line = "Yoke can't reach the Mac researcher-1 runs on. It keeps trying.";
+    assert_eq!(w.says().unwrap(), line);
+    assert!(!w.record().needs_attention());
+    look(&mut w, 14 * MINUTE);
+    assert!(w.record().needs_attention());
+    assert!(w.told_lead.is_empty());
+    // An agent that had it isn't known to be on it either.
+    let (_d, mut w) = waiting_on("eng1");
+    w.takes();
+    look(&mut w, 15 * MINUTE);
+    assert!(w.record().needs_attention());
+    w.follow_up();
+    assert!(!w.record().needs_attention(), "its Mac answers again");
 }
