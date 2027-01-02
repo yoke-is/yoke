@@ -115,10 +115,15 @@ def asked(ref):
 
 def excluded():
     """Git's form of roborev's exclude_patterns, as roborev makes it: a plain name matches in any folder, and a folder takes all in it."""
-    got = subprocess.run([ROBOREV, "config", "get", "exclude_patterns"], capture_output=True, text=True, timeout=60)
+    def get(*scope):
+        return subprocess.run([ROBOREV, "config", "get", *scope, "exclude_patterns"], capture_output=True, text=True, timeout=60)
+
+    got = get()
     if got.returncode:
         raise OSError(f"couldn't read roborev's exclude_patterns: {got.stderr.strip()[:300]}")
-    paths = [p if "/" in p else "**/" + p for p in (x.strip().rstrip("/") for x in got.stdout.split(",")) if p]
+    # A review applies the repo's list and the Mac's; that answer is the repo's alone when it has one. --global fails when the Mac has none.
+    said = got.stdout + "," + get("--global").stdout
+    paths = [p if "/" in p else "**/" + p for p in (x.strip().rstrip("/") for x in said.split(",")) if p]
     return [f":(exclude,glob){p.lstrip('/')}{end}" for p in paths for end in ("", "/**")]
 
 

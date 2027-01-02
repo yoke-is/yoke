@@ -61,9 +61,15 @@ class Unread(unittest.TestCase):
         self.git("init", "-q", "-b", "main")
         self.commit("start", {"AGENTS.md": "one\ntwo\nthree\n", "docs/a.md": "a\n", "app.ts": "1\n2\n3\n"})
 
-    def excludes(self, patterns):
+    def excludes(self, patterns, repo=None):
+        """roborev 0.79.0 answers with the repo's list when it has one, else the Mac's; --global gives the Mac's, or fails when it has none."""
         program = self.root / "roborev"
-        program.write_text(f"#!/bin/sh\necho '{patterns}'\n")
+        program.write_text(f"""#!/bin/sh
+case "$*" in
+  *--global*) [ -n '{patterns}' ] || exit 1; echo '{patterns}' ;;
+  *) echo '{patterns if repo is None else repo}' ;;
+esac
+""")
         program.chmod(0o755)
 
     def git(self, *args, ok=True):
@@ -157,6 +163,17 @@ class Unread(unittest.TestCase):
                 self.assertIn(f"Files: {name}\n", body["review_prompt"])
                 [body] = self.after(self.commit("both", {name: "newer rule\n", "app.ts": "5\n"}), "done")
                 self.assertIn(f"Files: {name}\n", body["review_prompt"])
+
+    def test_the_macs_exclusions_still_count_when_the_repo_has_its_own(self):
+        self.excludes("**/*.md", repo="vendor/")
+        self.assertEqual(len(self.after(self.commit("both", {"AGENTS.md": "one\n", "app.ts": "5\n"}), "done")), 1)
+        self.excludes("", repo="**/*.md")
+        self.assertEqual(len(self.after(self.commit("again", {"AGENTS.md": "two\n", "app.ts": "6\n"}), "done")), 1)
+
+    def test_a_skipped_commit_sends_its_markdown_whatever_the_patterns_say(self):
+        for patterns in ("vendor/", ""):
+            self.excludes(patterns)
+            self.assertEqual(len(self.after(self.commit("rule", {"AGENTS.md": f"rule {patterns}\n"}))), 1)
 
     def test_where_markdown_is_not_excluded_it_was_read_already(self):
         self.excludes("vendor/")
