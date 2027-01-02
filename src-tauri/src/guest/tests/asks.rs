@@ -845,7 +845,9 @@ fn a_message_over_while_the_node_is_asked_isnt_sent() {
             }
         };
         step(&t.g, &Meanwhile(&node, &ends), &|| true);
-        (0..2).for_each(|_| drop(t.step(&node)));
+        for _ in 0..2 {
+            t.step(&node);
+        }
         assert_eq!(node.words().len(), before, "{how} {tried}: not sent");
         // The node may have had it from the first try.
         assert_eq!(node.stopped.borrow().len(), usize::from(tried), "{how}");
@@ -860,14 +862,20 @@ fn a_greeting_on_an_open_connection_starts_the_wait_too() {
         let now = usize::from(!private);
         // The relay greets again when Sam's role changes.
         t.g.lock().unwrap().hello(true, Some("host-1"), Some(Owner));
-        (0..3).for_each(|_| drop(t.step(&node)));
+        for _ in 0..3 {
+            t.step(&node);
+        }
         assert_eq!(node.words().len() - 1, now, "{private}: greeted");
         t.g.lock().unwrap().disconnected();
-        (0..3).for_each(|_| drop(t.step(&node)));
+        for _ in 0..3 {
+            t.step(&node);
+        }
         assert_eq!(node.words().len() - 1, now, "{private}: dropped");
         t.g.lock().unwrap().hello(true, Some("host-1"), Some(Owner));
         t.gets(&[], true);
-        (0..3).for_each(|_| drop(t.step(&node)));
+        for _ in 0..3 {
+            t.step(&node);
+        }
         assert_eq!(node.words().len() - 1, 1, "{private}: caught up");
     }
 }
