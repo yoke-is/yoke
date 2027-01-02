@@ -189,8 +189,9 @@ refused, slowed, charged or sent for it (`src/fairUse.ts`).
   size at most once an hour. So the last part of an hour before a room goes quiet can be missed. A
   deleted room's hours stay until the month ends. The owner's video links are in the same `Directory`.
 - **Off unless both are set:** `FAIR_USE_HOURS` (1,000 a month on yoke.is) and `FAIR_USE_BYTES` (1 GB),
-  the fair use of one person's projects added up, as positive integers in `wrangler.toml`. A server you
-  run yourself takes neither, so it counts nothing.
+  the fair use of one person's projects added up, as positive integers in `wrangler.toml`. Setting them
+  only turns counting on: nothing compares use with them yet. A server you run yourself takes neither, so
+  it counts nothing.
 
 Deleting the account deletes these counts.
 

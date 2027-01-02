@@ -1,7 +1,7 @@
 // Fair use of yoke.is: sharing projects is free, so what each person's projects use is counted, and
 // nothing else: nothing is refused, slowed, charged or sent. Each project room counts the time it was
 // awake and tells its owner's Directory, which keeps it beside what the room holds. A relay without
-// both limits set counts nothing.
+// both limits set counts nothing. Setting them only turns counting on: nothing compares use with them yet.
 
 export interface FairUseEnv {
   /** Hours a month one person's project rooms may be awake, added up, and still be fair use. */
