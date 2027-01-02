@@ -15,7 +15,7 @@ vi.mock("./settings", () => ({ focusSettingsSection: routes.focusSettingsSection
 const chat = vi.hoisted(() => ({ threads: new Map<string, any[]>(), viewer: { name: "", role: "host" } }));
 vi.mock("./chat", () => ({ chat }));
 const channels = vi.hoisted(() => ({ choose: vi.fn(), list: [{ id: "general", name: "General", at: 0 }, { id: "c2", name: "Design review", at: 0 }] }));
-vi.mock("./components/channelsPanel", () => ({ hasChannels: () => true, channelsOf: () => ({ channels: channels.list, placed: {} }), showChannel: channels.choose, onLeaving: () => {}, onOpened: () => {} }));
+vi.mock("./components/channelsPanel", () => ({ hasChannels: () => true, channelsOf: () => ({ channels: channels.list, placed: {} }), showChannel: channels.choose, onLeaving: () => {}, onOpened: () => {}, onPutBack: () => {} }));
 const people = vi.hoisted(() => ({ known: [] as any[] }));
 vi.mock("./components/chatView", () => ({ showInChat: routes.showInChat, knownMentions: () => people.known, ownHandles: () => ["Dan"], selfHandles: () => ["Dan"] }));
 const talk = vi.hoisted(() => ({ projects: new Set<string>(), unread: 0, open: vi.fn() }));

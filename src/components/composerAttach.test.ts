@@ -854,7 +854,7 @@ it("Send to chat sends nothing when the box moved to a thread while the sketch w
   await send("Move the logo");
   setThread("p","root");draw();await flush();
   go();await flush();await flush();
-  expect(sent).toEqual([]);expect(at.messageFor(parked("p",""),"").sent).toHaveLength(2);
+  expect(sent).toEqual([]);expect(at.messageFor(parked("p","#general"),"").sent).toHaveLength(2);
   expect(document.querySelector(".toast")?.textContent).toContain("Your sketch is waiting in its message box.");
  }finally{at.resetAttachments();resetThreads();draw();await flush();}
 });

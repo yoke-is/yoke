@@ -15,7 +15,7 @@ import type { ChatEvent } from "../thread";
 import { decodeReply } from "../replyLogic";
 import { HOST_ONLY } from "../imessageLogic";
 import { Settings, Lock, Hash, Pin, SquarePen, Users } from "lucide";
-import { closeThreadList, dropThread, heldAt, listThreads, newChatShown, openThread, setThread, threadsListed } from "../threadOpen";
+import { closeThreadList, dropThread, listThreads, newChatShown, openThread, setThread, threadsListed } from "../threadOpen";
 import { icon, ThreadIcon } from "./icons";
 import { sidePanel } from "./sidePanel";
 import { dmLists, dmName, dmOpen, openDm } from "../dm";
@@ -42,6 +42,9 @@ export const onLeaving = (f: (project: string) => void) => void (leaving = f);
 /** Told once a channel is opened from its row, so the message box can take the caret. */
 let opened: (project: string) => void = () => {};
 export const onOpened = (f: (project: string) => void) => void (opened = f);
+/** Told once a removed channel is added back, under a new id. `stays`: the chat doesn't go there. */
+let putBackAs: (project: string, was: string, now: string, stays: boolean) => void = () => {};
+export const onPutBack = (f: typeof putBackAs) => void (putBackAs = f);
 const loading = new Set<string>();
 /** When each project's channels were last asked for, so a failed read is tried again at most every half minute. */
 const asked = new Map<string, number>();
@@ -295,6 +298,9 @@ export const currentChannel = (project: string): string => chosen.get(project) ?
 export const channelGone = (project: string, channel: string): boolean =>
   !(known(project) ?? ONLY_GENERAL).channels.some((c) => c.id === channel);
 
+/** Whether the project's channels were read, so one that isn't among them is gone. */
+export const channelsRead = (project: string): boolean => (isGuestIn(project) ? guestShared(project) !== null : views.has(project));
+
 /** The name of the channel on screen, by what was read already: none for someone whose panel lists no channels. */
 export const channelHere = (project: string): string | undefined =>
   hasChannels(project) ? (known(project) ?? ONLY_GENERAL).channels.find((c) => c.id === currentChannel(project))?.name : undefined;
@@ -346,6 +352,9 @@ export const isWritten = (project: string) => written.has(project);
 
 /** The channels what the message box holds was written in. */
 export const channelsWritten = (project: string): readonly string[] => written.get(project) ?? [];
+
+/** Whether what is kept under `key` still needs the person to say where it goes, for the box in `channel`. */
+export const undecided = (key: string, channel: string) => channelsWritten(key).some((c) => c !== channel) || unplaced.attached(key);
 
 /** The message box holds nothing: what is written next is for the channel on screen. */
 export const boxEmptied = (project: string) => void written.delete(project);
@@ -510,15 +519,19 @@ export function showChannel(project: string, channel: string) {
   render();
 }
 
-/** The person chose `channel`: the chat shows it, and the words kept under `words`, by default what
- *  the message box holds, go there. */
-export function choose(project: string, channel: string, words = project) {
+/** The person chose `channel` for what the message box holds. */
+export function chooseFor(project: string, channel: string) {
+  if (written.has(project) || unplaced.attached(project)) written.set(project, [channel]);
+  unplaced.place(project, channel);
+  choose(project, channel);
+}
+
+/** The person went to `channel`: the chat shows it, and what they were writing stays for its own. */
+export function choose(project: string, channel: string) {
   if (channel !== currentChannel(project) || waitingWords(project)) leaving(project);
   closeThreadList();
   backWithout.delete(project);
   chosen.set(project, channel);
-  if (written.has(words) || (words === project && unplaced.attached(project))) written.set(words, [channel]);
-  if (words === project) unplaced.place(project, channel);
   if (settings?.project === project && settings.channel !== channel) shutSettings();
   render();
 }
@@ -649,10 +662,12 @@ async function putBack(project: string, was: Channel) {
     const r = await call<{ channel: Channel; view: unknown; left?: string[] }>("channel_add", { id: project, name: was.name, ...(was.agents ? { agents: was.agents } : {}), ...(was.people ? { people: was.people } : {}), back: was.joined ? { joined: was.joined } : {} });
     settle(project, readChannels(r.view));
     for (const [box, words] of written) if (box === project || box.startsWith(parked(project, ""))) written.set(box, words.map((c) => (c === was.id ? r.channel.id : c)));
+    // Moving there closes another channel's settings, with what was chosen in them and not saved.
+    const stays = settings?.project === project;
+    putBackAs(project, was.id, r.channel.id, stays);
     lastSeen.delete(was.id);
     if (r.left?.length) backWithout.set(project, `${was.name} is back without ${andList(r.left)}, who left the project.`);
-    // Moving there closes another channel's settings, with what was chosen in them and not saved.
-    if (settings?.project !== project) moveTo(project, r.channel.id);
+    if (!stays) moveTo(project, r.channel.id);
   } catch (e) {
     keepRemoved(project, was);
     problems.set(project, (e as UiError | null)?.message ?? "Couldn't add it back.");
@@ -872,8 +887,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
       () => {
         // The message box is the open thread's while there is one: a click here is to write in the channel.
         dropThread();
-        // The channel's own words go along. A reply being written in the thread stays with the thread.
-        choose(p.id, c.id, heldAt(p.id, ""));
+        choose(p.id, c.id);
         opened(p.id);
       },
       c.id === current ? "channel-row current" : "channel-row",

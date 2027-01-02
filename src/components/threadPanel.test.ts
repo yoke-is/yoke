@@ -941,7 +941,7 @@ describe("the thread panel", () => {
     await vi.waitFor(() => expect(box().value).toBe("Half a reply"));
   });
 
-  it("a click on another channel leaves a reply being written with its thread, and takes the channel's own words along", async () => {
+  it("a click on another channel leaves a reply being written with its thread, and the channel's own words with the channel", async () => {
     const usual = call.getMockImplementation()!;
     call.mockImplementation(async (cmd, a) => cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "launch", at: 1 }], placed: {} } : cmd === "chat_send" ? null : usual(cmd, a));
     try {
@@ -954,8 +954,9 @@ describe("the thread panel", () => {
       write("Half a reply");
       row("c1").click();
       await flush();
-      expect([box().value, box().placeholder.split(" — ")[0], asks()]).toEqual(["For everyone", "Message AD in #launch", ""]);
+      expect([box().value, box().placeholder.split(" — ")[0], asks()]).toEqual(["", "Message AD in #launch", ""]);
       row("general").click();
+      await vi.waitFor(() => expect(box().value).toBe("For everyone"));
       await to("a");
       await vi.waitFor(() => expect(box().value).toBe("Half a reply"));
       expect(asks()).toBe("");

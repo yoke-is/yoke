@@ -3,7 +3,7 @@
 // project keeps its own, like its draft.
 import { used } from "../called";
 import { open } from "@tauri-apps/plugin-dialog";
-import { heldAt, placeOf } from "../threadOpen";
+import { channelSpot, heldIn, placeOf } from "../threadOpen";
 import { Paperclip, SquareDashed, X } from "lucide";
 import { loadAdapter, type CanvasAdapter } from "../canvas/adapter";
 import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type RemovedSketch, type SketchDraft, type SketchHistoryItem } from "./inlineSketch";
@@ -33,6 +33,10 @@ interface Note {
   text: string;
 }
 const notes = new Map<string, Note>();
+/** What a restart took out of each box, by name: said until each is attached there again, the
+ *  message goes or the person dismisses it, whatever a note says meanwhile.
+ *  One object per file, so two of the same name stay two. */
+const lost = new Map<string, { name: string }[]>();
 const why = (e: unknown) => plainWords(call, e, { from: "the project's Mac", failed: "something went wrong." });
 const DENIED = "Turn on Screen Recording for Yoke, then reopen Yoke.";
 
@@ -61,7 +65,7 @@ export function inMessageBox(id: string, path: string): boolean {
 /** What `id`'s next message carries: the words, then what's attached, and the attachments it took. */
 export function messageFor(id: string, text: string, exclude: readonly DraftAttachment[] = []): Outgoing {
   const sent = attached(id).filter((f) => !exclude.includes(f));
-  return { message: withAttachments(text, sent), sent, note: notes.get(id) };
+  return { message: withAttachments(text, sent), sent, note: notes.get(id), lost: lost.get(id) };
 }
 
 /** A Viewer in a joined project only views it. */
@@ -72,10 +76,13 @@ export interface Outgoing {
   sent: DraftAttachment[];
   /** The note showing when the message was built; one raised since stays. */
   note?: Note;
+  /** What was said to be lost by then. */
+  lost?: { name: string }[];
 }
 
 /** The message went: what it carried is no longer pending; anything attached since stays. */
-export function sentWith(id: string, { sent, note }: Outgoing) {
+export function sentWith(id: string, { sent, note, lost: said }: Outgoing) {
+  if (said) lost.set(id, (lost.get(id) ?? []).filter((f) => !said.includes(f)));
   if (note && notes.get(id) === note) notes.delete(id);
   const gone = new Set(sent.map(first));
   const left = attached(id).filter((f) => !gone.has(first(f)));
@@ -83,26 +90,40 @@ export function sentWith(id: string, { sent, note }: Outgoing) {
   else files.delete(id);
 }
 
-/** For the message box, which has attachments of its own in each thread. */
+/** After a restart: what was attached in `id`'s box has to be attached again. */
+export const noteLost = (id: string, names: string[]) => void lost.set(id, names.map((name) => ({ name })));
+export const lostIn = (id: string): readonly string[] => (lost.get(id) ?? []).map((f) => f.name);
+function attachedAgain(id: string, now: DraftAttachment[]) {
+  for (const { name } of now) {
+    const had = lost.get(id) ?? [];
+    const it = had.find((f) => f.name === name);
+    if (it) lost.set(id, had.filter((f) => f !== it));
+  }
+}
+
+/** For the message box, which has attachments of its own in each channel and thread. */
 export function swapAttachments(swap: <T>(map: Map<string, T>) => void) {
   swap(files);
   swap(notes);
+  swap(lost);
 }
 
 export function dropAttachments(keep: Set<string>) {
   dropSketches(keep);
   for (const id of files.keys()) if (!keep.has(id.split("\0")[0])) files.delete(id);
   for (const id of notes.keys()) if (!keep.has(id.split("\0")[0])) notes.delete(id);
+  for (const id of lost.keys()) if (!keep.has(id.split("\0")[0])) lost.delete(id);
 }
 
 /** The channel on screen, and the thread the box writes in, when the person asked for something:
  *  attaching takes a while, and the chat can show another by then. A sketch whose channel nobody
  *  knows has `UNPLACED` for one. */
-interface Spot { channel: string; thread: string }
+interface Spot { channel: string; thread: string; /** The channel whose box takes it, when not the one it is for. */ box?: string }
+const heldFor = (p: Project, to: Spot) => heldIn(p.id, to.thread, to.box ?? to.channel);
 const here = (p: Project): Spot => ({ channel: currentChannel(p.id), thread: placeOf(p.id) });
 /** Where the box at `to` keeps what is attached, which is about to change. */
 function holding(p: Project, to: Spot): string {
-  const id = heldAt(p.id, to.thread);
+  const id = heldFor(p, to);
   // One that nobody knows says nothing of where the message was written: Send asks about it.
   if (to.channel !== UNPLACED) wroteIn(id, to.channel);
   return id;
@@ -134,12 +155,13 @@ async function keepInRoom(p: Project, a: Pick<Attachment, "image">, name: string
 function keepAttachment(p: Project, attachment: DraftAttachment, to: Spot) {
   const id = holding(p, to);
   files.set(id, adding(attached(id), attachment));
+  attachedAgain(id, [attachment]);
   notes.delete(id);
   render();
 }
 
 function attachError(p: Project, error: unknown, to: Spot) {
-  notes.set(heldAt(p.id, to.thread), { kind: "error", text: `Couldn't attach that: ${why(error)}` });
+  notes.set(heldFor(p, to), { kind: "error", text: `Couldn't attach that: ${why(error)}` });
   render();
 }
 
@@ -209,7 +231,7 @@ export async function attachDropped(p: Project, dropped: File[]) {
   const guest = isGuestIn(p.id);
   // Asked at once: the paths are kept only for a moment.
   const asked = others.length && !guest ? call<(string | null)[]>("dropped_paths", { id: p.id, names: others.map((f) => f.name) }).catch(() => []) : [];
-  notes.delete(heldAt(p.id, to.thread));
+  notes.delete(heldFor(p, to));
   const failed: string[] = [];
   const refuse = (f: File, e: unknown) => void failed.push(`Couldn't attach ${f.name}: ${why(e)}`);
   // One at a time, so each that is refused is named.
@@ -229,14 +251,14 @@ export async function attachDropped(p: Project, dropped: File[]) {
     }
   }
   const text = failed.join(" ");
-  if (text) notes.set(heldAt(p.id, to.thread), { kind: "error", text });
+  if (text) notes.set(heldFor(p, to), { kind: "error", text });
   render();
 }
 
 /** Every picture goes in the one room message, so all of an invited member's, kept and `added`,
  *  are fitted again to their share of it, once per paste. Past ROOM_PICTURES the rest are refused. */
 async function keepRoomPictures(p: Project, added: RoomPicture[], stillInProject: () => boolean, to: Spot) {
-  const kept = attached(heldAt(p.id, to.thread)).filter((f): f is RoomPicture => f.path === undefined);
+  const kept = attached(heldFor(p, to)).filter((f): f is RoomPicture => f.path === undefined);
   const taken = added.slice(0, Math.max(0, ROOM_PICTURES - kept.length));
   const pictures = [...kept, ...taken];
   if (taken.length) {
@@ -250,6 +272,7 @@ async function keepRoomPictures(p: Project, added: RoomPicture[], stillInProject
     const id = holding(p, to);
     // One removed while fitting stays removed.
     files.set(id, [...attached(id).map((f) => (f.path === undefined && refit.get(f)) || f), ...taken.map((f) => refit.get(f)!)]);
+    attachedAgain(id, taken);
     notes.delete(id);
     render();
   }
@@ -280,7 +303,7 @@ export async function screenshot(p: Project) {
     if (access !== "not_granted") return await capture(p, to);
     const asked = await call<string>("screenshot_request_access").catch(() => "not_granted");
     if (asked !== "not_granted") return await capture(p, to);
-    notes.set(heldAt(p.id, to.thread), { kind: "denied", text: DENIED });
+    notes.set(heldFor(p, to), { kind: "denied", text: DENIED });
     render();
   } finally {
     capturing = false;
@@ -297,7 +320,7 @@ async function capture(p: Project, to: Spot) {
     const err = e as UiError;
     // Without the permission macOS hands back the desktop picture; the backend threw it away.
     notes.set(
-      heldAt(p.id, to.thread),
+      heldFor(p, to),
       err.kind === "screen-denied" ? { kind: "denied", text: DENIED } : { kind: "error", text: err.kind === "stopped" ? err.message : `Couldn't take a screenshot: ${why(err)}` },
     );
     render();
@@ -319,9 +342,12 @@ export function moveSketch(id: string, thread: string) {
   if (!at) return;
   sketchedIn.set(id, { ...at, thread });
   // An error already noted there isn't this sketch's, which would show it as its own.
-  const box = heldAt(id, thread);
+  const box = heldIn(id, thread, currentChannel(id));
   if (notes.get(box)?.kind === "error") notes.delete(box);
 }
+/** The box that takes a sketch drawn in `from`: its thread's or its own channel's, or the one on screen
+ *  when that channel is gone or nobody knows it, which asks where the sketch goes. */
+const boxFor = (p: Project, from: Spot): Spot => ({ ...from, box: channelGone(p.id, from.channel) ? currentChannel(p.id) : from.channel });
 /** What a sketch is called, attached or kept in the Library. */
 const sketchName = (draft: SketchDraft) => draft.note.trim() || UNNAMED;
 
@@ -331,18 +357,24 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
   canvasAdapter = a;
 }
 
+/** Where each of project `id`'s boxes, one per channel and thread, keeps what is attached. */
+const boxesOf = (id: string) => [...files.keys()].filter((key) => key.split("\0")[0] === id);
+/** Whether a message on its way carries `f`, which comes back with it if it isn't sent. */
+let onItsWay = (_: DraftAttachment) => false;
+export const trackSending = (carried: typeof onItsWay) => void (onItsWay = carried);
 /** Whether `f` is the picture or the drawing of sketch `sketch`. */
 const isSketch = (f: DraftAttachment, sketch: string) => !!f.path?.includes(`Sketch-${sketch}.`);
 
 /** Open the attached sketch `sketch` in the editor again, with its drawing and its note (`name`).
- *  Attaching the new version takes the place of the old one when that is still in the composer. */
-export async function editSketch(p: Project, sketch: string, name: string) {
+ *  Attaching the new version takes the place of the old one when that is still in the composer.
+ *  `file` is the attached one it was pressed on, which may have been sent by the time it opens. */
+export async function editSketch(p: Project, sketch: string, name: string, file?: DraftAttachment) {
   const { channel, thread } = here(p);
   try {
     const scene = await call<string>("sketch_scene", { id: p.id, sketch });
-    await draw(p, scene, channel, { sketch, note: name === UNNAMED ? "" : name, thread });
+    await draw(p, scene, channel, { sketch, note: name === UNNAMED ? "" : name, thread, file });
   } catch (e) {
-    notes.set(heldAt(p.id, thread), { kind: "error", text: `Couldn't open that sketch: ${why(e)}` });
+    notes.set(heldFor(p, { channel, thread }), { kind: "error", text: `Couldn't open that sketch: ${why(e)}` });
     render();
   }
 }
@@ -352,7 +384,7 @@ export async function editSketch(p: Project, sketch: string, name: string) {
  *  already under way is kept and shown instead. True when the canvas is opening on `start` (the inline
  *  sketch reports a later failure to load in its own status line). `from`: the attached sketch
  *  `start` is the drawing of, its note, and the thread whose box it was opened in. */
-export async function draw(p: Project, start?: string, channel = currentChannel(p.id), from?: { sketch: string; note: string; thread: string }): Promise<boolean> {
+export async function draw(p: Project, start?: string, channel = currentChannel(p.id), from?: { sketch: string; note: string; thread: string; file?: DraftAttachment }): Promise<boolean> {
   // The list of threads has no message box to draw over: the channel behind it does.
   const unboxed = !document.querySelector(".composer-wrap");
   const to = { channel, thread: from?.thread ?? (unboxed ? "" : placeOf(p.id)) };
@@ -363,7 +395,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
   }
   if (unboxed) showChannel(p.id, channel);
   // The sketch shows an error noted while it is open, not one from before it.
-  const box = heldAt(p.id, to.thread);
+  const box = heldFor(p, to);
   if (notes.get(box)?.kind === "error") notes.delete(box);
   // `image` is kept once attached, so a retry after the editable half failed attaches only that half.
   let frozen: { key: string; path: string; image?: Attachment } | null = null;
@@ -385,11 +417,11 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
     // Asked again after the read: the open sketch may have been drawn on meanwhile.
     const kept = sketchInProgress(p.id) || await load().then(draftInProgress).catch(() => true) || sketchInProgress(p.id);
     if (!kept) discardSketch(p.id);
-    if (kept) notes.set(heldAt(p.id, to.thread), { kind: "error", text: `Send the sketch you started first, or clear it and its note, then ${from ? "edit this one" : "sketch on the image"}.` });
+    if (kept) notes.set(heldFor(p, to), { kind: "error", text: `Send the sketch you started first, or clear it and its note, then ${from ? "edit this one" : "sketch on the image"}.` });
     else seed = { scene: start, note: from?.note ?? "" };
     // A new version of an attached sketch is for the same channel, wherever the chat is now, or for
     // one nobody knows.
-    const old = seed && from && attached(heldAt(p.id, to.thread)).find((f) => isSketch(f, from.sketch));
+    const old = seed && from && (from.file ?? boxesOf(p.id).flatMap(attached).find((f) => isSketch(f, from.sketch)));
     const was = old ? sketchChannels.get(first(old)) : undefined;
     if (was !== undefined) drewIn(p.id, was);
   }
@@ -423,15 +455,15 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
     changed: render,
     // Back to where the sketch was started, though the chat may show another channel by now.
     // Not from a thread: the picture is in its box, which another channel would close.
-    attached: (draft) => {
+    attached: async (draft) => {
       const from = sketchedIn.get(p.id) ?? to;
       if (!from.thread && from.channel !== currentChannel(p.id) && !channelGone(p.id, from.channel)) showChannel(p.id, from.channel);
-      const box = heldAt(p.id, from.thread);
+      const at = boxFor(p, from);
       // One whose channel nobody knows waits in the message box while that asks where it goes.
-      if (unplacedTracker.attached(box) && waitingWords(p.id)) return;
+      if (unplacedTracker.attached(heldFor(p, at)) && waitingWords(p.id)) return;
       // A sketch is a picture and its drawing, or the picture alone in a joined project.
-      const alone = attached(box).length === (isGuestIn(p.id) ? 1 : 2);
-      if (!alone || !sendBox(p.id, from.thread, draft.note.trim())) toast("Your sketch is waiting in its message box. Press Send there when it's ready.");
+      const alone = () => attached(heldFor(p, at)).length === (isGuestIn(p.id) ? 1 : 2);
+      if (!await sendBox(p.id, at.thread || channelSpot(at.box!), draft.note.trim(), alone)) toast("Your sketch is waiting in its message box. Press Send there when it's ready.");
     },
     dm: {
       people: () => dmPeople(p),
@@ -446,7 +478,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       return channelGone(p.id, at) ? null : `${from.thread ? "a thread in " : ""}#${channelName(p.id, at)}`;
     },
     problem: () => {
-      const note = notes.get(p.id);
+      const note = notes.get(heldFor(p, here(p)));
       return note?.kind === "error" ? note.text : null;
     },
     closed: () => document.querySelector<HTMLElement>(".composer-wrap .vc-text")?.focus(),
@@ -459,7 +491,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       // A joined project takes the picture alone, inside the message; the editable sketch stays on this Mac.
       const drawnIn = sketchedIn.get(p.id) ?? to;
       if (isGuestIn(p.id)) {
-        await attach(p, frozen.path, drawnIn, sketchName(draft));
+        await attach(p, frozen.path, boxFor(p, drawnIn), sketchName(draft));
         used("sketch_attached");
         return;
       }
@@ -469,11 +501,14 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       image.name = sketchName(draft);
       image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
       [image, editable].forEach((f) => sketchChannels.set(f, drawnIn.channel));
-      const id = holding(p, { ...drawnIn, thread: sketchPlace(p.id) });
-      const old = (f: DraftAttachment) => !!replaces && isSketch(f, replaces);
+      const id = holding(p, boxFor(p, { ...drawnIn, thread: sketchPlace(p.id) }));
+      const old = (f: DraftAttachment) => !!replaces && isSketch(f, replaces) && !onItsWay(f);
       const at = attached(id).findIndex(old);
       const kept = attached(id).filter((f) => !old(f));
       files.set(id, at < 0 ? adding(adding(kept, image), editable) : [...kept.slice(0, at), image, editable, ...kept.slice(at)]);
+      // It can be another box than the one the old version is in.
+      for (const box of boxesOf(p.id)) if (box !== id && attached(box).some(old)) files.set(box, attached(box).filter((f) => !old(f)));
+      attachedAgain(id, [image]);
       notes.delete(id);
       render();
       if (image.sketch) keepAttachedSketch(p.id, image.sketch, image.name);
@@ -506,7 +541,7 @@ export function attachmentChips(p: Project): HTMLElement | null {
       render();
     }, "attach-x");
     const sketch = f.path === undefined ? undefined : f.sketch;
-    if (f.thumb) return attachmentTile({ project: p.id, name: f.name, picture: f.thumb, large: f.image, pdf: !!f.path && /\.pdf$/i.test(f.path), path: f.path, remove, edit: sketch ? () => void editSketch(p, sketch, f.name) : undefined });
+    if (f.thumb) return attachmentTile({ project: p.id, name: f.name, picture: f.thumb, large: f.image, pdf: !!f.path && /\.pdf$/i.test(f.path), path: f.path, remove, edit: sketch ? () => void editSketch(p, sketch, f.name, f) : undefined });
     return h("span", { class: "attach-chip", title: f.path ?? f.name }, h("span", { class: "attach-name" }, f.name), remove);
   });
   return h("div", { class: "attach-strip" }, ...chips);
@@ -530,9 +565,18 @@ export function attachmentNote(p: Project): HTMLElement | null {
   return noteEl;
 }
 
+/** What a restart took out of the box, to attach again. */
+export function lostNote(p: Project): HTMLElement | null {
+  const names = lostIn(p.id);
+  return names.length
+    ? h("p", { class: "attach-note error", role: "status" }, `Yoke restarted, and attachments aren't kept. Attach again: ${names.join(", ")}`, iconButton(X, "Dismiss", () => (lost.delete(p.id), render()), "attach-x"))
+    : null;
+}
+
 /** Test hook: forget everything attached. */
 export function resetAttachments() {
   dropSketches(new Set());
   files.clear();
   notes.clear();
+  lost.clear();
 }

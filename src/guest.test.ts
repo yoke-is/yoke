@@ -499,7 +499,9 @@ describe("the sidebar's Leave", () => {
     app.call.mockResolvedValue(null);
     guestLeaveButton(rocket as never)!.click();
     expect(document.querySelector("dialog")).toBeNull();
+    const { forgetBox } = await import("./boxDrafts");
     await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("guest_leave", { id: "r" }));
+    await vi.waitFor(() => expect(forgetBox).toHaveBeenCalledWith("r"));
   });
   it("takes the project's unsent words with it once left, and not when leaving fails", async () => {
     const { guestLeaveButton } = await import("./guest");

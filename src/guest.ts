@@ -20,6 +20,7 @@ import { channelGone, channelName, channelTurns } from "./components/channelsPan
 import { dropScrollers, showInChat, time } from "./components/chatView";
 import { ownSpeaker } from "./components/messageFace";
 import { dropComposers, editAgain } from "./components/composer";
+import { forgetBox } from "./boxDrafts";
 import { sendingBubble } from "./components/sendingTurns";
 import { openJobs } from "./components/dialogs";
 import { callOwner, admittedOwner, isGuestIn, joinedIn, onServer, shutOut, shutOutWhy, viewerIn, viewerOf } from "./role";
@@ -1104,6 +1105,7 @@ async function leaveRoom(room: string, sayFailed: (why: string) => void = toast)
   render();
   try {
     await call("guest_leave", { id: room });
+    forgetBox(room);
     forgetCardDrafts(room);
     forgetProjectDrafts(room);
     if (browserGuest || (state.role === "guest" && state.joined.length === 1)) {

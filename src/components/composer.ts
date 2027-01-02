@@ -22,7 +22,7 @@ import type { Look, Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { DRAFT_REPLACED } from "../voice/draftReplaced";
-import { attachDropped, attachIcons, attachPngFiles, isPng, attachmentChips, attachmentNote, dropAttachments, isUnplaced, messageFor, sentWith, sketchPlace, swapAttachments } from "./attachments";
+import { attachDropped, attachIcons, attachPngFiles, isPng, attachmentChips, attachmentNote, dropAttachments, isUnplaced, lostIn, lostNote, messageFor, noteLost, sentWith, sketchPlace, swapAttachments, trackSending } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { plusMenu } from "./projectLinks";
 import { beadChip } from "./beadChip";
@@ -30,8 +30,9 @@ import { iconButton } from "./icons";
 import { X } from "lucide";
 import { isBareHelp, leadsWithHelp } from "../help";
 import { addressedCook } from "../thread";
-import { chooseReply, clearReply, dropReplies, hasReplies, replyFor, swapReplies } from "../replyDrafts";
-import { dropThread, heldAt, openThread, parked, placeOf, places } from "../threadOpen";
+import { chooseReply, clearReply, dropReplies, replyFor, swapReplies } from "../replyDrafts";
+import { dropBoxes, onDisk, saveBox, savedBox, type Kept } from "../boxDrafts";
+import { channelSpot, dropThread, heldAt, heldIn, openThread, parked, placeOf, places, spotOf } from "../threadOpen";
 import { encodeReply, type ReplyReference } from "../replyLogic";
 import { threadTurns } from "../chat";
 import type { DraftAttachment } from "../attachLogic";
@@ -47,7 +48,7 @@ import { kindIcon } from "./kindIcon";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { withLibraryRef } from "../libraryRefLogic";
 import { sendsWith } from "../sketchSend";
-import { boxEmptied, channelHere, channelName, channelsOf, channelsWritten, choose, currentChannel, isWritten, onLeaving, onOpened, swapWritten, waitingWords, whereLine, wroteIn } from "./channelsPanel";
+import { boxEmptied, channelGone, channelHere, channelName, channelsOf, channelsRead, channelsWritten, chooseFor, currentChannel, isWritten, onLeaving, onOpened, onPutBack, swapWritten, undecided, waitingWords, whereLine, wroteIn } from "./channelsPanel";
 import { emojiMenu } from "./emojiMenu";
 import { mentionMenu } from "./mentionMenu";
 import { pastedPill } from "./pastedPill";
@@ -110,7 +111,12 @@ export function hasComposerDrafts(): boolean {
   // A Viewer's composer shows no draft, so none holds anything up.
   if (state.role === "guest" && !!state.joined?.length && state.joined.every((v) => v.access === "viewer")) return false;
   // A message sent before the box was lent out is still only in its send until it goes or comes back.
-  return hasSketchDrafts() || hasReplies() || switching || lettingGo || waitingSends > 0 || going.size > 0 || [...pastes.values()].some((list) => list.length > 0) || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
+  if (hasSketchDrafts() || switching || lettingGo || waitingSends > 0 || going.size > 0 || built?.text.value.trim() || (current && holds(current.id))) return true;
+  // What waits elsewhere is there after a restart, once saved, except what is attached.
+  keepBoxes();
+  const keys = new Set<string>();
+  eachMap((map) => map.forEach((_, key) => keys.add(key)));
+  return [...keys].some((key) => holds(key) && (!onDisk(key.split("\0")[0]) || messageFor(key, "").sent.length > 0));
 }
 
 /** A message being sent: what it carries is still listed until it has gone. */
@@ -123,14 +129,16 @@ interface Going {
   /** It came back, and its words aren't in the box again yet. */
   returning: boolean;
   over: Promise<void>;
+  /** Ends the wait for it. */
+  end: () => void;
 }
-/** The thread the message box is asked to write in. */
+/** The channel or thread the message box is asked to write in. */
 let shownPlace = "";
 
 /** Move what project `id`'s box holds to where it was written, and take up what `to` holds. The
  *  box's own words are in its draft by now. */
 function swapPlace(id: string, to: string) {
-  const from = placeOf(id);
+  const from = spotOf(id);
   if (from === to) return;
   const swap = <T>(map: Map<string, T>) => {
     const was = map.get(id);
@@ -140,23 +148,178 @@ function swapPlace(id: string, to: string) {
     if (was !== undefined) map.set(parked(id, from), was);
     if (now !== undefined) map.set(id, now);
   };
-  for (const map of [drafts, refs, taskMentions, pastes, retries] as Map<string, unknown>[]) swap(map);
-  swapReplies(swap);
-  swapAttachments(swap);
-  swapWritten(swap);
-  if (to) places.set(id, to);
-  else places.delete(id);
+  eachMap(swap);
+  places.set(id, to);
 }
 
-/** Back to the channel's own words at once, for something that writes there. */
-function toChannel(p: Project) {
+/** Every map with something of the box's in each place. */
+function eachMap(f: <T>(map: Map<string, T>) => void) {
+  for (const map of [drafts, refs, taskMentions, pastes, retries] as Map<string, unknown>[]) f(map);
+  swapReplies(f);
+  swapAttachments(f);
+  swapWritten(f);
+}
+
+/** Whether what is kept under `key` is more than an emptied box. */
+const holds = (key: string) => !!drafts.get(key)?.trim() || refs.has(key) || !!taskMentions.get(key)?.length || !!pastes.get(key)?.length || !!replyFor(key) || messageFor(key, "").sent.length > 0;
+
+/** The places in project `id`, other than the box's own, where something waits to be sent or attached again. */
+function waitingSpots(id: string): string[] {
+  const all = new Set<string>();
+  eachMap((map) => {
+    for (const key of map.keys()) if (key.startsWith(parked(id, "")) && (holds(key) || lostIn(key).length)) all.add(key.slice(id.length + 1));
+  });
+  return [...all];
+}
+
+/** Add what is kept under `there` to what is under `id`, ahead of it, which keeps its own task and quote. */
+function fold(there: string, id: string) {
+  const about = refs.get(there);
+  if (about && refs.has(id)) taskMentions.set(there, [about, ...(taskMentions.get(there) ?? [])]);
+  const text = [drafts.get(there), drafts.get(id)].filter((x) => x?.trim()).join("\n");
+  eachMap(<T>(map: Map<string, T>) => {
+    const [had, own] = [map.get(there), map.get(id)];
+    map.delete(there);
+    if (had === undefined) return;
+    if (own === undefined) map.set(id, had);
+    else if (Array.isArray(had) && Array.isArray(own)) map.set(id, [...new Set([...had, ...own])] as T);
+  });
+  drafts.set(id, text);
+}
+
+/** The person chose `channel` for what the box holds: it goes there, with what waited there. What
+ *  waits there for a choice of its own changes places with it instead: this choice wasn't for that. */
+function carryTo(p: Project, channel: string) {
+  const to = channelSpot(channel);
+  // A thread's words stay in the thread.
+  if (!placeOf(p.id) && spotOf(p.id) !== to) {
+    const live = built && current?.id === p.id ? built : null;
+    if (live) drafts.set(p.id, live.text.value);
+    const [there, from] = [parked(p.id, to), parked(p.id, spotOf(p.id))];
+    if (undecided(there, channel)) {
+      eachMap((map) => {
+        const had = map.get(there);
+        map.delete(there);
+        if (had !== undefined) map.set(from, had);
+      });
+    } else fold(there, p.id);
+    places.set(p.id, to);
+    if (live) take(live, p, to);
+  }
+  chooseFor(p.id, channel);
+}
+
+/** A removed channel is back under another id: its box goes with it, and so does what another channel's
+ *  box took up from it, on screen or not, unless something in there is for another channel. While the
+ *  chat stays where it is, so does what its box holds, and Send asks where that goes. */
+onPutBack((id, was, now, stays) => {
+  const [from, to] = [channelSpot(was), channelSpot(now)];
+  eachMap((map) => {
+    const had = map.get(parked(id, from));
+    map.delete(parked(id, from));
+    if (had !== undefined) map.set(parked(id, to), had);
+  });
+  if (places.get(id) === from) places.set(id, to);
+  else for (const spot of waitingSpots(id)) {
+    const key = parked(id, spot);
+    if (spot.startsWith("#") && spot !== to && isWritten(key) && !undecided(key, now)) fold(key, parked(id, to));
+  }
+  const p = state.projects.find((x) => x.id === id);
+  if (p && !stays && !switching && !going.has(id) && isWritten(id) && !undecided(id, now)) carryTo(p, now);
+});
+
+/** What waits in a channel that is gone can't be reached there: an empty box takes it up, and Send
+ *  asks where it goes. */
+function takeUpLost(b: Built, p: Project) {
+  if (switching || going.has(p.id) || placeOf(p.id) || !channelsRead(p.id) || b.text.value.trim() || carries(p.id)) return;
+  const lost = waitingSpots(p.id).find((spot) => spot.startsWith("#") && channelGone(p.id, spot.slice(1)));
+  if (!lost) return;
+  fold(parked(p.id, lost), p.id);
+  // A sketch whose channel nobody knows was written in none.
+  if (!isWritten(p.id) && (drafts.get(p.id)?.trim() || carries(p.id, true))) wroteIn(p.id, lost.slice(1));
+  take(b, p, spotOf(p.id));
+}
+
+/** Projects whose saved words were taken up since Yoke opened. */
+const restored = new Set<string>();
+/** How often each project has gone from the window. Words still on their way when it went are never
+ *  put back, though it may be listed again by then. */
+const drops = new Map<string, number>();
+const dropsOf = (id: string) => drops.get(id) ?? 0;
+/** `drops` of the box's project when the box took its words. */
+let tookAt = 0;
+
+function restore(id: string) {
+  if (restored.has(id)) return;
+  restored.add(id);
+  for (const [spot, kept] of Object.entries(savedBox(id))) {
+    const key = heldAt(id, spot);
+    if (kept.text) drafts.set(key, kept.text);
+    if (kept.about) refs.set(key, kept.about);
+    if (kept.mentions) taskMentions.set(key, kept.mentions);
+    if (kept.pastes) pastes.set(key, kept.pastes.map((text) => ({ text })));
+    if (kept.reply) chooseReply(key, kept.reply);
+    if (kept.written) swapWritten((map) => map.set(key, kept.written!));
+    if (kept.files) noteLost(key, kept.files);
+  }
+}
+
+/** What the box holds under `key`, without what a message on its way took. */
+function keptUnder(key: string): Kept | null {
+  const g = going.get(key);
+  const mine = g && !g.returning ? g : null;
+  const live = built && current?.id === key ? built.text.value : "";
+  const reply = replyFor(key);
+  const about = refs.get(key);
+  const some = <T>(list: T[] | undefined) => (list?.length ? list : undefined);
+  const { sent } = messageFor(key, "");
+  // A sketch is attached as its picture and its drawing: one thing to attach again.
+  const drawn = sent.some((x) => "sketch" in x && x.sketch);
+  const kept: Kept = {
+    text: [drafts.get(key), live].filter((x) => x?.trim()).join(" ") || undefined,
+    about: about === mine?.about ? undefined : about,
+    mentions: some(taskMentions.get(key)?.filter((x) => !mine?.mentions.includes(x))),
+    pastes: some(pastes.get(key)?.filter((x) => !mine?.pasted.includes(x)).map((x) => x.text)),
+    reply: reply === mine?.reply ? undefined : reply,
+    files: some([...lostIn(key), ...sent.filter((x) => !mine?.sent.includes(x) && !(drawn && x.name.endsWith(".excalidraw"))).map((x) => x.name)]),
+  };
+  if (Object.values(kept).every((x) => x === undefined)) return null;
+  return { ...kept, written: some([...channelsWritten(key)]) };
+}
+
+/** Save what every project's box holds. Not while words are moving between the box and the drafts, or
+ *  wait for an earlier message with only their send holding them: what was saved before has them. */
+function keepBoxes() {
+  if (switching || lettingGo || waitingSends > 0) return;
+  for (const id of restored) {
+    if (!state.projects.some((p) => p.id === id)) continue;
+    const own = keptUnder(id);
+    const all: [string, Kept][] = waitingSpots(id).map((spot) => [spot, keptUnder(parked(id, spot))!]);
+    saveBox(id, Object.fromEntries(own ? [[spotOf(id), own], ...all] : all));
+  }
+}
+const KEEP_MS = 300;
+let keeping: ReturnType<typeof setTimeout> | undefined;
+/** Soon, not on every key: a long paste is written out whole each time. */
+const keepSoon = () => void (keeping ??= setTimeout(() => {
+  keeping = undefined;
+  keepBoxes();
+}, KEEP_MS));
+addEventListener("pagehide", () => keepBoxes());
+
+/** Back to the channel's own words at once, for something that writes there. Gives where they are
+ *  kept: apart from the box while it waits elsewhere for a message on its way. */
+function toChannel(p: Project): string {
+  restore(p.id);
   dropThread();
-  shownPlace = "";
-  if (!placeOf(p.id) || going.has(p.id)) return;
+  const to = channelSpot(currentChannel(p.id));
+  shownPlace = to;
+  if (spotOf(p.id) === to || going.has(p.id)) return heldAt(p.id, to);
   const live = built && current?.id === p.id ? built : null;
   if (live) drafts.set(p.id, live.text.value);
-  swapPlace(p.id, "");
-  if (live) take(live, p, "");
+  swapPlace(p.id, to);
+  if (live) take(live, p, to);
+  return p.id;
 }
 
 /** The one on its way from each project. */
@@ -226,7 +389,7 @@ function whereFor(p: Project, words: boolean): HTMLElement | null {
   // With no words to send, only a channel that is gone needs another.
   if (!words && was?.channel !== currentChannel(p.id)) return null;
   return was && whereLine(p.id, was, words, (channel) => {
-    choose(p.id, channel);
+    carryTo(p, channel);
     built?.text.focus();
   }, placeOf(p.id) ? currentChannel(p.id) : undefined);
 }
@@ -256,28 +419,32 @@ export function composer(p: Project, place = ""): HTMLElement {
     return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the thread. ", back)));
   }
   built ??= build();
-  const moved = shown?.id !== p.id || shownPlace !== place;
+  restore(p.id);
+  const spot = place || channelSpot(currentChannel(p.id));
+  const moved = shown?.id !== p.id || shownPlace !== spot;
   shown = p;
-  shownPlace = place;
+  shownPlace = spot;
   if (moved) movedOn();
   syncTerminalIcon(built.terminal, p);
   built.plus?.(p);
   showRef(built);
   built.vc.refresh();
-  if (!current) take(built, p, landing(p.id, place));
+  if (!current) take(built, p, landing(p.id, spot));
   if (current?.id === p.id) {
     // Each draw: switching channels can change who the box writes to.
     label(built, (current = p));
     showAttached(built, p);
+    if (spotOf(p.id) === spot) takeUpLost(built, p);
   }
-  if ((current?.id !== p.id || placeOf(p.id) !== place) && !switching) void switchTo(built);
+  if ((current?.id !== p.id || spotOf(p.id) !== spot) && !switching) void switchTo(built);
+  keepSoon();
   return built.wrap;
 }
 
 /** What is attached to the message, why something couldn't be, and the open sketch. */
 function showAttached(b: Built, p: Project) {
   b.strip.replaceChildren(...[attachmentChips(p)].filter((x) => x !== null));
-  b.attachNote.replaceChildren(...[attachmentNote(p)].filter((x) => x !== null));
+  b.attachNote.replaceChildren(...[lostNote(p), attachmentNote(p)].filter((x) => x !== null));
   // Anyone who may write can sketch; draw() refuses a Viewer.
   const sketch = placeOf(p.id) === sketchPlace(p.id) ? inlineSketch(p.id) : null;
   b.sketch.replaceChildren(...(sketch ? [sketch] : []));
@@ -289,10 +456,11 @@ function showAttached(b: Built, p: Project) {
 let movedOn = () => {};
 /** Where project `id`'s box can go now to get to `place`: a message on its way may still come back to
  *  the words it was sent from, so until it is sent the box stays with those. */
-const landing = (id: string, place: string) => (going.has(id) ? placeOf(id) : place);
+const landing = (id: string, spot: string) => (going.has(id) ? spotOf(id) : spot);
 
 function take(b: Built, p: Project, place: string) {
   current = p;
+  tookAt = dropsOf(p.id);
   wordsOf = p.id;
   swapPlace(p.id, place);
   // Before the draft goes in: words put in the box can start Auto-send's countdown.
@@ -310,26 +478,30 @@ function take(b: Built, p: Project, place: string) {
 function showPastes(b: Built) {
   const p = current;
   const list = (p && pastes.get(p.id)) ?? [];
+  const spot = p ? spotOf(p.id) : "";
+  /** Where they are kept by now: the box may have moved while a paste's dialog was open. */
+  const held = () => heldAt(p!.id, spot);
+  const since = p ? dropsOf(p.id) : 0;
   const without = (paste: { text: string }) => {
     if (!p) return;
-    const left = (pastes.get(p.id) ?? []).filter((x) => x !== paste);
-    if (left.length) pastes.set(p.id, left);
-    else pastes.delete(p.id);
+    const left = (pastes.get(held()) ?? []).filter((x) => x !== paste);
+    if (left.length) pastes.set(held(), left);
+    else pastes.delete(held());
     showPastes(b);
     b.vc.refresh();
   };
   b.pasted.replaceChildren(
     ...(list.length ? [h("div", { class: "paste-strip" }, ...list.map((paste, i) => pastedPill(paste.text, i + 1, {
       asText: () => {
-        // The box may have moved to another project while the dialog was open.
-        const here = current?.id === p?.id;
+        if (p && dropsOf(p.id) !== since) return;
+        const here = !!p && current?.id === p.id && held() === p.id;
         // Still written where it was pasted.
         puttingBack(() => {
           without(paste);
           if (here) insertAtCaret(b, paste.text);
         });
         if (here) showTo(b);
-        else if (p && state.projects.some((x) => x.id === p.id)) drafts.set(p.id, [drafts.get(p.id) ?? "", paste.text].filter(Boolean).join("\n"));
+        else if (p && state.projects.some((x) => x.id === p.id)) drafts.set(held(), [drafts.get(held()) ?? "", paste.text].filter(Boolean).join("\n"));
       },
       remove: () => {
         without(paste);
@@ -425,6 +597,7 @@ function showWhere(b: Built) {
 function showTo(b: Built) {
   noteBox();
   showWhere(b);
+  keepSoon();
   nameRecipients(b);
 }
 
@@ -508,7 +681,8 @@ async function switchTo(b: Built) {
   switching = true;
   b.vc.setDisabled(true);
   try {
-    while (current && shown && (current.id !== shown.id || placeOf(current.id) !== shownPlace)) {
+    // A project that went meanwhile, though it is back by now: the box still lets go of what it had.
+    while (current && shown && (current.id !== shown.id || spotOf(current.id) !== shownPlace || dropsOf(current.id) !== tookAt)) {
       const old = current;
       // The person can move on while the box lets go; the next time round takes them there.
       const [to, place] = [shown, landing(shown.id, shownPlace)];
@@ -522,7 +696,7 @@ async function switchTo(b: Built) {
       b.note.textContent = `Finishing what you said${old.id === to.id ? "" : ` to ${old.name}`}…`;
       b.note.hidden = false;
       const words = await b.vc.controller.handOff();
-      keepDraft(old.id, words);
+      keepDraft(old.id, words, tookAt);
       take(b, to, place);
     }
   } finally {
@@ -530,6 +704,8 @@ async function switchTo(b: Built) {
     b.note.hidden = true;
     b.vc.setDisabled(false);
     aimBox(b);
+    if (built === b && current && current.id === shown?.id) takeUpLost(b, current);
+    keepSoon();
   }
 }
 
@@ -546,6 +722,7 @@ const mic = handover({
     const b = built;
     built = null;
     const p = current;
+    const since = tookAt;
     current = null;
     handedOff += 1;
     lettingGo = !!b;
@@ -556,7 +733,7 @@ const mic = handover({
       if (b) {
         try {
           const words = await b.vc.controller.release();
-          if (p) keepDraft(p.id, words);
+          if (p) keepDraft(p.id, words, since);
         } finally {
           lettingGo = false;
           b.vc.destroy();
@@ -574,19 +751,39 @@ export function composerShown() {
   built?.vc.refreshFront();
 }
 
-/** Keep `words` as a project's draft, after any sent earlier that came back meanwhile. */
-function keepDraft(id: string, words: string) {
-  if (state.projects.some((x) => x.id === id)) drafts.set(id, [drafts.get(id) ?? "", words].filter(Boolean).join(" "));
+/** Keep `words` as a project's draft, after any sent earlier that came back meanwhile, unless it has
+ *  gone from the window `since`. */
+function keepDraft(id: string, words: string, since: number) {
+  if (dropsOf(id) === since && state.projects.some((x) => x.id === id)) drafts.set(id, [drafts.get(id) ?? "", words].filter(Boolean).join(" "));
 }
 
-/** Forget drafts of projects that are gone. */
+/** Forget what the boxes of projects that are gone hold, the one on screen and any on its way included. */
 export function dropComposers(keep: Set<string>) {
   const gone = (id: string) => !keep.has(id.split("\0")[0]);
   for (const id of places.keys()) if (gone(id)) places.delete(id);
-  for (const id of drafts.keys()) if (gone(id)) drafts.delete(id);
-  for (const id of refs.keys()) if (gone(id)) refs.delete(id);
-  for (const id of taskMentions.keys()) if (gone(id)) taskMentions.delete(id);
-  for (const id of pastes.keys()) if (gone(id)) pastes.delete(id);
+  eachMap((map) => {
+    for (const id of map.keys()) if (gone(id)) map.delete(id);
+  });
+  for (const id of restored) if (gone(id)) {
+    restored.delete(id);
+    drops.set(id, dropsOf(id) + 1);
+    going.get(id)?.end();
+    going.delete(id);
+  }
+  if (built && current && gone(current.id)) {
+    const b = built;
+    // A press of Send queued behind one on its way would still send what it holds.
+    b.vc.controller.holdSend();
+    // A box already moving may be on the page for another project by now, so it stays: `switchTo`
+    // drops the words still being heard.
+    if (switching) puttingBack(() => setDraft(b, ""));
+    else {
+      built = current = shown = null;
+      handedOff += 1;
+      b.vc.destroy();
+    }
+  }
+  dropBoxes(gone);
   dropAttachments(keep);
   dropReplies(keep);
 }
@@ -597,23 +794,23 @@ export function dropComposers(keep: Set<string>) {
  * the start of the words.
  */
 export function referTo(p: Project, id: string) {
-  toChannel(p);
-  const live = built && current?.id === p.id ? built : null;
-  const before = live ? live.text.value : (drafts.get(p.id) ?? "");
+  const key = toChannel(p);
+  const live = built && current?.id === key ? built : null;
+  const before = live ? live.text.value : (drafts.get(key) ?? "");
   // "re: <one of the project's tasks> " typed at the start gives way to the pill.
   const earlier = /^re: (\S+) /.exec(before);
   const task = earlier && (earlier[1] === id || chat.beadIds.get(p.id)?.has(earlier[1]));
   const text = (task ? before.slice(earlier[0].length) : before).trimStart();
-  refs.set(p.id, id);
-  applyDraft(p, text);
+  refs.set(key, id);
+  applyDraft(p, key, text);
 }
 
 /** Puts a reference to a Library item at the end of `p`'s draft and shows the chat, caret after it. */
 export function addLibraryRef(p: Project, ref: string) {
-  toChannel(p);
-  const live = built && current?.id === p.id ? built : null;
-  const text = withLibraryRef(live ? live.text.value : (drafts.get(p.id) ?? ""), ref);
-  applyDraft(p, text, text.length);
+  const key = toChannel(p);
+  const live = built && current?.id === key ? built : null;
+  const text = withLibraryRef(live ? live.text.value : (drafts.get(key) ?? ""), ref);
+  applyDraft(p, key, text, text.length);
 }
 
 /** Words chosen from a message, as a Markdown quote: one `>` line for each of their lines. */
@@ -630,12 +827,12 @@ export function replyQuoting(p: Project, selected: string, key = "") {
 /** Rewrite what is drafted in the thread of the message shown as `key`, or in the channel for one with
  *  no thread, and go there. A draft about an agent's own words answers that agent. */
 function draftFor(p: Project, key: string, edit: (draft: string) => string) {
+  restore(p.id);
   const id = key.split("#")[0];
   const root = id && openThreadOf(p, id) ? openThread(p.id)!.root : "";
-  if (!root) toChannel(p);
+  const held = root ? heldIn(p.id, root, "") : toChannel(p);
   if (key) {
     const about = sourceAt(chat.threads.get(p.id) ?? [], key);
-    const held = root ? heldAt(p.id, root) : p.id;
     if (about && !about.source.startsWith("message|")) chooseReply(held, about);
     // As a press of Reply does, this replaces what an earlier one left chosen there.
     else clearReply(held);
@@ -643,15 +840,15 @@ function draftFor(p: Project, key: string, edit: (draft: string) => string) {
   }
   if (root && placeOf(p.id) !== root) {
     // The box takes these words up as it moves there.
-    drafts.set(parked(p.id, root), edit(drafts.get(parked(p.id, root)) ?? ""));
+    drafts.set(held, edit(drafts.get(held) ?? ""));
     aim = { project: p.id, at: Infinity };
     setView("chat");
     if (built) aimBox(built);
     return;
   }
-  const live = built && current?.id === p.id ? built : null;
-  const text = edit(live ? live.text.value : drafts.get(p.id) ?? "");
-  applyDraft(p, text, text.length);
+  const live = built && current?.id === held ? built : null;
+  const text = edit(live ? live.text.value : drafts.get(held) ?? "");
+  applyDraft(p, held, text, text.length);
 }
 
 /** Put `text`, a message that didn't go, back in the box of `p`'s channel to edit. Changes nothing and
@@ -659,8 +856,10 @@ function draftFor(p: Project, key: string, edit: (draft: string) => string) {
 export function editAgain(p: Project, text: string): string | null {
   // Until a thread's reply has gone, the box stays with the thread's words.
   if (placeOf(p.id) && going.has(p.id)) return "Your reply in the thread is still sending. Press Edit again once it has gone.";
-  const live = built && current?.id === p.id && !placeOf(p.id) ? built : null;
-  if ((live ? live.text.value : (drafts.get(heldAt(p.id, "")) ?? "")).trim()) return "Send or clear what's in the channel's message box first, then press Edit.";
+  restore(p.id);
+  const key = heldAt(p.id, channelSpot(currentChannel(p.id)));
+  const live = built && current?.id === key ? built : null;
+  if ((live ? live.text.value : (drafts.get(key) ?? "")).trim()) return "Send or clear what's in the channel's message box first, then press Edit.";
   draftFor(p, "", () => text);
   return null;
 }
@@ -681,15 +880,16 @@ export function writeDecisionChange(p: Project, key: string, summary: string) {
   draftFor(p, key, (before) => `${before}${before ? "\n\n" : ""}Change the decision in msg-${key}: ${summary}\nMy choice: `);
 }
 
-function applyDraft(p: Project, text: string, at = 0) {
-  const live = built && current?.id === p.id ? built : null;
+/** Make `text` the draft kept under `key`, on screen or not, and go to it. */
+function applyDraft(p: Project, key: string, text: string, at = 0) {
+  const live = built && current?.id === key ? built : null;
   if (live) {
     setDraft(live, text);
-    wroteIn(p.id);
+    wroteIn(key);
     showRef(live);
   } else {
-    drafts.set(p.id, text);
-    wroteIn(p.id);
+    drafts.set(key, text);
+    wroteIn(key, currentChannel(p.id));
   }
   aim = { project: p.id, at };
   setView("chat");
@@ -703,10 +903,11 @@ function applyDraft(p: Project, text: string, at = 0) {
  *  answers whoever else it names. A message with no thread is quoted in the channel, whose words already
  *  drafted stay. */
 export function replyTo(p: Project, ref: ReplyReference, channel = currentChannel(p.id)) {
+  restore(p.id);
   const from = openThread(p.id)?.root;
   if (openThreadOf(p, ref.id)) {
     const root = openThread(p.id)!.root;
-    const held = heldAt(p.id, root);
+    const held = heldIn(p.id, root, "");
     if (ref.image !== undefined || from === root || !ref.source.startsWith("message|")) chooseReply(held, ref);
     // The press replaces what an earlier one left chosen there.
     else clearReply(held);
@@ -716,11 +917,11 @@ export function replyTo(p: Project, ref: ReplyReference, channel = currentChanne
     if (built) aimBox(built);
     return;
   }
-  toChannel(p);
-  chooseReply(p.id, ref);
-  wroteIn(p.id, channel);
-  const end = built && current?.id === p.id ? built.text.value.length : (drafts.get(p.id)?.length ?? 0);
-  if (built && current?.id === p.id) showRef(built);
+  const key = toChannel(p);
+  chooseReply(key, ref);
+  wroteIn(key, channel);
+  const end = built && current?.id === key ? built.text.value.length : (drafts.get(key)?.length ?? 0);
+  if (built && current?.id === key) showRef(built);
   aim = { project: p.id, at: end };
   setView("chat");
   if (built) aimBox(built);
@@ -760,9 +961,20 @@ function setDraft(b: Built, text: string) {
 }
 
 // A sketch sent from its canvas goes as one written here would: same recipients, thread and Stop.
-sendsWith((id, thread, words) => {
+sendsWith(async (id, spot, words, alone) => {
+  // The box may be moving there from another channel. One that waits for a message on its way could
+  // take long, and the sketch would go when nobody expects it.
+  const moving = switching || spotOf(id) !== spot;
+  while (switching && !going.has(id)) await new Promise((r) => setTimeout(r, 50));
   const b = built;
-  if (!b || current?.id !== id || placeOf(id) !== thread || switching || going.has(id) || b.text.value.trim() || pastes.get(id)?.length || taskMentions.get(id)?.length) return false;
+  if (!b || switching || going.has(id) || current?.id !== id || shown?.id !== id || spotOf(id) !== spot || shownPlace !== spot) return false;
+  if (moving) {
+    // The canvas closed while the box couldn't take the caret.
+    if (!document.activeElement || document.activeElement === document.body) b.text.focus();
+    // A task or quote left there wasn't on screen when Send was pressed.
+    if (refs.has(id) || replyFor(id)) return false;
+  }
+  if (b.text.value.trim() || pastes.get(id)?.length || taskMentions.get(id)?.length || !alone()) return false;
   setDraft(b, words);
   b.vc.controller.sendNow();
   return true;
@@ -872,6 +1084,7 @@ export function quoted(runs: Run[], quotes: { start: number; end: number; kind: 
 }
 
 function build(): Built {
+  trackSending((f) => [...going.values()].some((g) => g.sent.includes(f)));
   // The project shown, not `current`: the drawer belongs to the chat on screen.
   const terminal = terminalIcon(() => shown);
   const attach = browserGuest ? [] : attachIcons(() => shown);
@@ -918,6 +1131,7 @@ function build(): Built {
       const p = current;
       if (!p || !state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
       const at = handedOff;
+      const since = dropsOf(p.id);
       /** A redraw here can't change how the send ended: by then the message went out or was kept
        *  back with its reason, and a throw would hand back sent words or replace that reason. */
       const redraw = (draw = render) => {
@@ -952,15 +1166,16 @@ function build(): Built {
       // its way, with what it carries.
       if (going.has(p.id)) {
         const from = currentChannel(p.id);
-        const fromPlace = placeOf(p.id);
+        const fromPlace = spotOf(p.id);
         wroteIn(p.id);
         waitingSends += 1;
         try {
-          while (going.has(p.id)) await going.get(p.id)!.over;
+          while (dropsOf(p.id) === since && going.has(p.id)) await going.get(p.id)!.over;
         } finally {
           waitingSends -= 1;
         }
-        if (current?.id !== p.id || currentChannel(p.id) !== from || placeOf(p.id) !== fromPlace || waitingWords(p.id)) {
+        if (dropsOf(p.id) !== since) return;
+        if (current?.id !== p.id || currentChannel(p.id) !== from || spotOf(p.id) !== fromPlace || waitingWords(p.id)) {
           wroteIn(p.id, from);
           const message = "The chat moved while your last message was being sent. Check where this one goes, then press Send.";
           if (at === handedOff) {
@@ -995,7 +1210,7 @@ function build(): Built {
       const chosen = replyFor(p.id);
       const place = placeOf(p.id);
       const reply = answering(p);
-      mine = { pasted, mentions: mentions ?? [], about, reply: chosen, sent: outgoing.sent, returning: false, over: new Promise((done) => (over = done)) };
+      mine = { pasted, mentions: mentions ?? [], about, reply: chosen, sent: outgoing.sent, returning: false, over: new Promise((done) => (over = done)), end: () => over() };
       going.set(p.id, mine);
       // What is written while it goes is the next message's, unless it was already there: an earlier
       // message this one waited for may have come back to the box.
@@ -1024,6 +1239,7 @@ function build(): Built {
       } catch (error) {
         failed = { error };
       }
+      if (dropsOf(p.id) !== since) return settled();
       // The same send pressed again soon after a failure is a retry of this press: it keeps its id,
       // so a send that went out after all isn't sent twice.
       if (ok) retries.delete(p.id);
@@ -1078,8 +1294,15 @@ function build(): Built {
       const message = reply && problem.startsWith("A selection goes to a Concierge")
         ? place ? "Threads reach this project's Concierge and agents. Message a Plow bot from the channel." : "Quoted replies go to a Concierge or project agent. Remove the quote to message a Plow bot."
         : problem;
+      /** The person went to another channel or thread meanwhile: its box shows no banner, so the chat
+       *  says that this one is still unsent. */
+      const saidInChat = (problem: string) => {
+        if (shown?.id !== p.id || shownPlace === spotOf(p.id)) return false;
+        chat.sendError.set(p.id, `Your message in ${channelName(p.id, channel)}${place ? "'s thread" : ""} wasn't sent. It's still in the message box there. ${problem}`);
+        return true;
+      };
       // The composer's banner says it; don't say it twice.
-      chat.sendError.delete(p.id);
+      if (!saidInChat(message)) chat.sendError.delete(p.id);
       redraw();
       back();
       throw { kind: "send", message };
