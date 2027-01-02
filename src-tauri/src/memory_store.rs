@@ -122,6 +122,7 @@ fn remove_person(store: &Path, user: &str) -> Result<Result<(), PathBuf>, String
 /// Forget one project's kept Memory for everyone on this Mac (when it is opted out or
 /// removed): the project's switch is this Mac's, not one person's.
 pub fn forget_everywhere(store: &Path, project: &str) {
+    crate::saved_last::forget(store, project);
     crate::sparkle::forget(store, project);
     let Ok(people) = std::fs::read_dir(store.join(PEOPLE)) else {
         return;
@@ -143,17 +144,28 @@ pub fn others(store: &Path, me: Option<&str>) -> Vec<String> {
     if me.is_none() {
         return Vec::new();
     }
-    let Ok(people) = std::fs::read_dir(store.join(PEOPLE)) else {
-        return Vec::new();
-    };
-    let mut found: Vec<String> = people
-        .flatten()
-        .filter(|p| p.path().is_dir())
-        .filter_map(|p| p.file_name().to_str().map(String::from))
-        .filter(|u| safe(u) && Some(u.as_str()) != me)
-        .collect();
-    found.sort();
+    let mut found = people(store).unwrap_or_default();
+    found.retain(|u| Some(u.as_str()) != me);
     found
+}
+
+/// Every account with a Memory folder on this Mac, sorted.
+pub fn people(store: &Path) -> std::io::Result<Vec<String>> {
+    let entries = match std::fs::read_dir(store.join(PEOPLE)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.path().is_dir() {
+            found.extend(entry.file_name().to_str().map(String::from));
+        }
+    }
+    found.retain(|u| safe(u));
+    found.sort();
+    Ok(found)
 }
 
 /// Move the Memory folders of `users` to `trash`, inside a new `Yoke Memory <at>` folder

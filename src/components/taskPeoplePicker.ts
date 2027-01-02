@@ -2,6 +2,7 @@ import { focusKeyed, h } from "../dom";
 import { initials } from "../memberAvatarsLogic";
 import { spelled } from "../spelledName";
 import { memberAvatar, photoAt } from "../photos";
+import { pointTo } from "./activeOption";
 
 /** Who a pill shows: their plain name (for their initials), the words drawn beside their face, and
  *  where their photo is when they have one. */
@@ -150,10 +151,8 @@ export function taskPeoplePicker({ key, label, inputClass, names, faces, choices
     if (options[active]) options[active].setAttribute("aria-selected", "false");
     active = next;
     const option = options[active];
-    if (option) {
-      option.setAttribute("aria-selected", "true");
-      input.setAttribute("aria-activedescendant", option.id);
-    } else input.removeAttribute("aria-activedescendant");
+    option?.setAttribute("aria-selected", "true");
+    pointTo(input, option);
   };
   const hide = () => {
     list.hidden = true;

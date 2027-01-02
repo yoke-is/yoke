@@ -1,6 +1,7 @@
 // python3 scripts/check-ui.py -- node dev/newChat.check.mjs OUT_DIR
 // Groups: made under Threads with a name and people, and offered by @. New chat, above Threads:
-// writes to a group, and to two people as a direct message each. In a narrow window too.
+// a page with a To field: writes to a group, to one person under what they said before, and to two
+// people in one conversation. In a narrow window too.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -49,33 +50,65 @@ try {
     await page.keyboard.press('Escape');
     await box.fill('');
 
-    const dialog = page.getByRole('dialog', { name: 'New chat' });
+    const chat = page.getByRole('region', { name: 'New chat' });
+    const to = chat.getByRole('combobox', { name: 'To' });
+    const message = chat.getByRole('textbox', { name: 'Message' });
+    const send = chat.getByRole('button', { name: 'Send', exact: true });
+    // On screen, in the page's own column, with nothing of it cut off or pushed below the window.
+    const fits = async (what) => {
+      const bad = await chat.evaluate((el) => [...el.querySelectorAll('.new-chat-to, .new-chat-name:not([hidden]), textarea, .btn')].filter((x) => {
+        const r = x.getBoundingClientRect();
+        const page = el.getBoundingClientRect();
+        return !r.width || r.top < page.top || r.bottom > innerHeight || r.left < page.left || r.right > page.right;
+      }).map((x) => x.className || x.tagName));
+      assert.deepEqual(bad, [], `${name}: ${what} doesn't fit`);
+    };
     await compose.click();
-    await dialog.waitFor();
-    await dialog.getByLabel('Engineering', { exact: true }).check();
-    await dialog.getByRole('textbox', { name: 'Message' }).fill('Hi @engineering, standup moves to 10');
+    assert.equal(await page.getByRole('dialog').count(), 0, `${name}: New chat is a page, not a dialog`);
+    await page.keyboard.type('eng');
+    await chat.getByRole('option', { name: 'Engineering' }).waitFor();
+    await shot('typing');
+    await page.keyboard.press('Enter');
+    await message.fill('Hi @engineering, standup moves to 10');
+    await fits('to a group');
     await shot('to-group');
-    await dialog.getByRole('button', { name: 'Send', exact: true }).click();
-    await dialog.waitFor({ state: 'detached' });
+    await send.click();
+    await chat.waitFor({ state: 'detached' });
     await page.locator('.msg .mention', { hasText: '@engineering' }).first().waitFor();
     await shot('group-sent');
 
+    const unread = nav.locator('.dm-row', { hasText: 'Sam Ortiz' }).getByLabel(/unread/);
+    await unread.waitFor({ timeout: 3000 });
     await compose.click();
-    for (const who of ['Sam Ortiz', 'Priya Nair']) await dialog.getByLabel(who, { exact: true }).check();
-    await dialog.getByRole('textbox', { name: 'Message' }).fill('Lunch at noon?');
-    await dialog.getByText('Each person gets their own direct message.').waitFor();
-    const fits = await dialog.evaluate((d) => { const r = d.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && d.scrollWidth <= d.clientWidth; });
-    assert.ok(fits, `${name}: the dialog fits the window`);
+    await page.keyboard.type('sam');
+    await page.keyboard.press('Enter');
+    await chat.getByText('can you look at the onboarding copy?').waitFor();
+    await fits('to one person');
+    await shot('to-person');
+    // What it shows counts as read, as in the conversation itself.
+    await unread.waitFor({ state: 'detached', timeout: 3000 });
+    // The app draws again every few seconds: what is typed, and the caret, stay.
+    await page.keyboard.type('pr');
+    await page.waitForTimeout(6000);
+    assert.equal(await to.inputValue(), 'pr', `${name}: a redraw lost what was typed`);
+    await page.keyboard.type('i');
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await chat.locator('.new-chat-tag').evaluateAll((all) => all.map((t) => t.lastChild.previousSibling.textContent)), ['Sam Ortiz', 'Priya Nair']);
+    await message.fill('Lunch at noon?');
+    await chat.getByText('the group you already have with them').waitFor();
+    await chat.getByRole('textbox', { name: 'Name the conversation' }).fill('Lunch');
+    await chat.getByText('Starts a group with them.').waitFor();
+    await fits('to two people');
     await shot('to-people');
-    await dialog.getByRole('button', { name: 'Send', exact: true }).click();
-    await dialog.waitFor({ state: 'detached' });
-    const direct = nav.getByRole('region', { name: 'Direct messages' });
-    for (const who of ['Sam Ortiz', 'Priya Nair']) await direct.getByText(who).waitFor();
+    await send.click();
+    await chat.waitFor({ state: 'detached' });
+    await nav.locator('.group-list .channel-row.current', { hasText: 'Lunch' }).waitFor();
+    await page.locator('.msg', { hasText: 'Lunch at noon?' }).first().waitFor();
     await shot('people-sent');
     assert.deepEqual(errors, [], `${name}: page errors`);
     await page.close();
   }
-  console.log('ok: a group is made, mentioned and written to, and New chat reaches two people at once');
+  console.log('ok: a group is made, mentioned and written to, and New chat writes to it, to one person and to two in one conversation');
 } finally {
   await browser.close();
 }

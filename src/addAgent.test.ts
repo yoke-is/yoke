@@ -146,8 +146,13 @@ describe("Add agent's account picker", () => {
 
   it("starts on the usable account with the most headroom, never a signed-out one", () => {
     const choices = accountChoices(accounts, "claude", now);
-    expect(preselect(choices, accounts, now)).toBe("home");
-    expect(preselect(choices.filter((c) => c.id !== "home"), accounts, now)).toBe("work");
+    // Stale's only window has reset, so it has room, as an account never read does.
+    expect(preselect(choices, accounts, now)).toBe("stale");
+    expect(preselect(choices.filter((c) => c.id !== "stale"), accounts, now)).toBe("home");
+    expect(preselect(choices.filter((c) => c.id !== "stale" && c.id !== "home"), accounts, now)).toBe("work");
+    // An account never read counts as empty, ahead of one in use.
+    const fresh = [acc("claude-default", "claude", { meter: meter([20, 2000]) }), acc("unused", "claude")];
+    expect(preselect(accountChoices(fresh, "claude", now), fresh, now)).toBe("unused");
     // Nothing known: this Mac's own login.
     expect(preselect(accountChoices([acc("x", "claude")], "claude", now), [acc("x", "claude")], now)).toBe("claude-default");
     // This Mac's login known and busier: a saved account with more headroom, but never a signed-out one.
@@ -192,6 +197,12 @@ describe("Add agent's account picker", () => {
       { id: "work", text: "Work · 50% used", disabled: null },
     ]);
     expect(preselect(choices, linked, now)).toBe("claude-default");
+    // For an agent on this Mac's node it is the saved account itself, which the agent keeps.
+    const node = (list: PickableAccount[]) => accountChoices(list, "claude", now, undefined, true)[0];
+    expect(node(linked)).toEqual({ id: "personal", text: "Personal (p@x.com) · 30% used", disabled: null });
+    // One on no saved account says whose it is there.
+    const alone = [acc("claude-default", "claude", { label: "This Mac's Claude login", email: "p@x.com" })];
+    expect(node(alone)).toEqual({ id: "claude-default", text: "This Mac's Claude login (p@x.com)", disabled: null });
     // While the saved account reads signed out, Settings shows both cards, and so does the picker.
     const lapsed = linked.map((a) => (a.id === "personal" ? { ...a, sign_in: "out" as const } : a));
     expect(accountChoices(lapsed, "claude", now).map((c) => [c.id, c.text])).toEqual([
@@ -289,11 +300,14 @@ describe("an Owner guest's new agent", () => {
   it("says whether it started or waits for the host's approval", () => {
     expect(guestHireText({ state: "added", name: "eng2" })).toBe("Added eng2 on the owner's Mac. It shows under Agents when it's ready.");
     expect(guestHireText({ state: "waiting", name: "eng2" })).toContain("Nothing starts until they approve it");
+    expect(guestHireText({ state: "starting", name: "eng2" })).toBe("eng2 starts by itself on the owner's Mac. How it went shows here.");
+    expect(heldHireText({ id: "a", name: "eng2", state: "starting" })).toBe("eng2 starts on the owner's Mac when it's its turn.");
   });
 
   it("says how the host answered one they kept for approval", () => {
     expect(heldHireText({ id: "a", name: "eng2", state: "waiting" })).toBe("eng2 waits for the owner's approval.");
-    expect(heldHireText({ id: "a", name: "eng2", state: "added" })).toContain("The owner approved eng2");
+    expect(heldHireText({ id: "a", name: "eng2", state: "room" })).toBe("eng2 waits for room on the owner's Mac and starts by itself.");
+    expect(heldHireText({ id: "a", name: "eng2", state: "added" })).toBe("Added eng2 on the owner's Mac. It shows under Agents when it's ready.");
     expect(heldHireText({ id: "a", name: "eng2", state: "refused", error: "the owner declined it." })).toBe("eng2 wasn't added: the owner declined it.");
   });
 });

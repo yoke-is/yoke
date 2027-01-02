@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { Person } from "../signin";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
@@ -179,6 +179,54 @@ it("renders lifecycle and ticket/report labels with both Mac names in the log wi
   expect(rows[0].querySelector('.agent-chat-direction')?.textContent).toBe("ADstoppedAP");
   expect(rows[3].querySelector('.agent-chat-mac')?.getAttribute('title')).toBe("MacBook Pro → Pool House iMac");
   expect(view.querySelector('[data-msg="person"]')?.className).toBe("msg spoken me");
+});
+
+it.each([
+  ["a question in the chat", 'main [data-msg="ask"]'],
+  ["the agent log's copy of it", '.agent-chat-log [data-msg="ask"]'],
+  ["an opened line of the log", '.agent-chat-log [data-msg="said"] .agent-chat-body'],
+])("keeps focus on a task pill in %s across a redraw", async (_, place) => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./threadTestHelpers");
+  const { keepingFocus } = await import("../dom");
+  const { NEEDS_ANSWER_MARKER } = await import("../thread");
+  const agentChatLogPanel = await logPanel();
+  const line = (id: string, at: number, text: string) => ({ type: "agent_chat" as const, id, at, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text });
+  const said = "Should srch-44 go first, or should srch-44 wait? See https://github.com/yoke-is/yoke/pull/12";
+  chat.beadIds.set("p", new Set(["srch-44"]));
+  onTestFinished(() => void (chat.beadIds.delete("p"), chat.beadColumns.delete("p")));
+  chat.threads.set("p", [line("ask", 1, `${NEEDS_ANSWER_MARKER}\n${said}`), line("said", 2, said)]);
+  const main = document.createElement("main");
+  const draw = () => {
+    main.replaceChildren(chatView(p as never));
+    document.body.replaceChildren(main, agentChatLogPanel(p as never));
+  };
+  draw();
+  // Opened, the row draws its own body.
+  const row = document.querySelector<HTMLDetailsElement>('details[data-msg="said"]')!;
+  row.open = true;
+  row.dispatchEvent(new Event("toggle"));
+  // A pull request's pill, first focused once its state is read, and the More menu keep focus too.
+  const link = () => document.querySelector<HTMLElement>(`${place} .pr-pill`)!;
+  await vi.waitFor(() => expect(link().textContent).toContain("state unavailable"));
+  for (const control of [link, () => document.querySelector<HTMLElement>(`${place} .msg-menu > summary`)!]) {
+    const was = control();
+    was.focus();
+    keepingFocus(draw);
+    expect(was.isConnected).toBe(false);
+    expect(document.activeElement).toBe(control());
+  }
+  const pills = () => [...document.querySelectorAll<HTMLElement>(`${place} [data-bead-id] .pill-open`)];
+  expect(pills()).toHaveLength(2);
+  for (const i of [0, 1]) {
+    const was = pills()[i];
+    was.focus();
+    // Its task moves on, which changes what the pill says.
+    chat.beadColumns.set("p", new Map([["srch-44", i ? "done" : "in_progress"]]) as never);
+    keepingFocus(draw);
+    expect(was.isConnected).toBe(false);
+    expect(document.activeElement).toBe(pills()[i]);
+  }
 });
 
 it("clears red needs-you state when the viewer answers, leaving the line collapsed in the log", async () => {
@@ -538,6 +586,49 @@ it("addresses a needs-you agent line to the person and opens its Inbox card, and
   app.state.mode = { kind: "view" };
 });
 
+it("offers the live screen on Yoke's own note only to the host of an agent in the roster, and names no sender", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./threadTestHelpers");
+  const { NEEDS_ANSWER_MARKER } = await import("../thread");
+  const row = (says: string) => {
+    chat.threads.set("p", [
+      { type: "sent", id: "m1", at: 1, to: "p", label: "basil", cook: "basil", text: "Ship it" },
+      { type: "agent_chat", id: "not-picked-up-m1", at: 2, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false, text: `${NEEDS_ANSWER_MARKER}\nNot picked up: basil ${says} your message “Ship it”. Check basil's live screen.` },
+    ]);
+    const el = chatView(p as never).querySelector('[data-msg="not-picked-up-m1"]')!;
+    return [el.querySelector("b")?.textContent, el.querySelector(".agent-needs-card")?.textContent, el.querySelector(".agent-chat-direction")];
+  };
+  const busy = "is busy and hasn't started on", paused = "is paused, so it isn't working on";
+  try {
+    app.state.status.set("p", { agents: [{ name: "basil", role: "cook", state: "busy", backend: "claude" }] });
+    expect(row(busy)).toEqual(["Not started yet", "Open live screen", null]);
+    expect(row(paused)).toEqual(["Needs you", "Open live screen", null]);
+    // One note for two agents has no one screen.
+    const both = ["m1", "m2"].flatMap((id) => [
+      { type: "sent", id, at: 1, to: "p", label: "basil", cook: "basil", group_id: "g", text: "Ship it" },
+      { type: "agent_chat", id: `not-picked-up-${id}`, at: 2, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: id, is_final: false, text: `${NEEDS_ANSWER_MARKER}\nNot picked up: basil ${busy} your message “Ship it”. Check basil's live screen.` },
+    ]);
+    chat.threads.set("p", both.sort((x, y) => x.at - y.at) as never);
+    const grouped = chatView(p as never).querySelector(".agent-needs-you")!;
+    expect(grouped.textContent).toContain("2 agents need checking");
+    expect(grouped.querySelector(".agent-needs-card")?.textContent).toBe("Open card");
+    app.state.status.set("p", { agents: [] });
+    expect(row(busy)).toEqual(["Not started yet", "Open card", null]);
+    // The card it opens names whom the message went to, not the app.
+    expect(row(paused)).toEqual(["Needs you", "Open card", null]);
+    const { inboxCardOverlay, closeInboxCard } = await import("./inboxCard");
+    chatView(p as never).querySelector<HTMLButtonElement>('[data-msg="not-picked-up-m1"] .agent-needs-card')!.click();
+    await vi.waitFor(() => expect(app.setMode).toHaveBeenCalledWith({ kind: "inbox" }));
+    app.state.mode = { kind: "inbox" };
+    expect(inboxCardOverlay()?.querySelector("h2")?.textContent).toBe("Message to basil");
+    closeInboxCard();
+  } finally {
+    app.state.mode = { kind: "view" };
+    app.state.status.delete("p");
+    chat.threads.delete("p");
+  }
+});
+
 it("says above the chat that the project's agents aren't running, with Kitchen's own words only under Details", async () => {
   const { chatView } = await import("./threadTestHelpers");
   const { observeStop } = await import("../stopSignal");
@@ -550,9 +641,10 @@ it("says above the chat that the project's agents aren't running, with Kitchen's
     return note?.textContent ?? null;
   };
   try {
-    expect(said("not_running")).toBe("This project's agents aren't running.This version of Yoke can't restart them safely yet.File a ticketTroubleshoot in Claude Code");
+    await vi.waitFor(() => expect(said("not_running")).toContain("restart them safely from here"));
+    expect(said("not_running")).toBe("This project's agents aren't running.Their Mac can't restart them safely from here yet. File a ticket for help bringing them back.File a ticketTroubleshoot in Claude Code");
     expect(said("kitchen_closed")).toBe("This project's agents aren't running.");
-    expect(said("restart_failed")).toBe("Yoke couldn't start this project's agents again.This version of Yoke can't restart them safely yet.File a ticketTroubleshoot in Claude Code");
+    expect(said("restart_failed")).toBe("Yoke couldn't start this project's agents again.Their Mac can't restart them safely from here yet. File a ticket for help bringing them back.File a ticketTroubleshoot in Claude Code");
     expect(said("restarting")).toBe("This project's agents are starting again.");
     app.state.status.set("p", { kind: "not_running", message: raw });
     const details = chatView(p as never).querySelector<HTMLDetailsElement>(".restart-chat details")!;

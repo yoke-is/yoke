@@ -20,6 +20,7 @@ vi.mock("../app", () => app);
 
 const { libraryView } = await import("./libraryView");
 const { keepingFocus } = await import("../dom");
+const { startsAsk } = await import("../drag/selection");
 const project = { id: "p1", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p1" } } as never;
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const show = () => {
@@ -52,6 +53,15 @@ describe("Library file items", () => {
     [...show().querySelectorAll<HTMLElement>(".lib-name")].find((b) => b.textContent === "deck.pdf")!.click();
     await flush();
     expect(calls("library_open")).toEqual([{ id: "p1", item: "f1" }]);
+  });
+
+  it("are dragged by their head, icon and name included, and only ⌥ draws the capture box there", () => {
+    const head = show().querySelector<HTMLElement>(".lib-item-head")!;
+    expect(head.getAttribute("draggable")).toBe("true");
+    for (const part of [head, head.querySelector("svg")!, head.querySelector(".lib-name")!]) {
+      expect(startsAsk(part, false)).toBe(false);
+      expect(startsAsk(part, true)).toBe(true);
+    }
   });
 
   it("keeps keyboard focus on Open, Download or the name across the redraw that follows", async () => {

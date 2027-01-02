@@ -60,7 +60,7 @@ function namesIn(p: Project, text: string, roster: readonly AgentState[], aliase
 
 /** Resolve prose names against this project's current roster, never a global alias list. `had`: the
  *  agents it has ever had. One no longer here is named only with its @, in any case, and its pill
- *  opens nothing. */
+ *  opens nothing. A name `isPerson` knows stays text: the chat never shows a person as an agent. */
 export function agentReferences(
   p: Project,
   text: string,
@@ -68,6 +68,7 @@ export function agentReferences(
   aliases: Record<string, string> | undefined,
   open: (project: Project, cook: string) => void,
   had: readonly string[] = [],
+  isPerson: (name: string) => boolean = () => false,
 ): (Node | string)[] {
   const { candidates, named } = namesIn(p, text, roster, aliases, had);
   if (!candidates.length) return [text];
@@ -79,7 +80,7 @@ export function agentReferences(
     const index = match.index!;
     if (index > start) runs.push(text.slice(start, index));
     const { agent, said } = named(match[0]);
-    runs.push(agent ? agentPill(p, agent, said, open) : leftPill(said));
+    runs.push(isPerson(match[0].replace(/^@/, "")) ? match[0] : agent ? agentPill(p, agent, said, open) : leftPill(said));
     start = index + match[0].length;
   }
   if (start < text.length) runs.push(text.slice(start));

@@ -2,13 +2,13 @@
 //! it is bound to.
 
 use std::collections::BTreeMap;
-use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
 use super::scope::{Epoch, Epochs, Scope, Writer};
 use crate::account_launch;
 use crate::accounts::{self, Account};
+use crate::adapters;
 use crate::store::Store;
 
 /// Whose words and view a session has: the host, or one invited person by member id.
@@ -52,7 +52,7 @@ impl Bound {
 }
 
 /// The id of the account a session runs on: never empty, so a session can't be made without one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct AccountId(String);
 
@@ -168,6 +168,22 @@ fn chooses_a_login(name: &str) -> bool {
         || name == "YOKE_ACCOUNT_LAUNCHED"
 }
 
+/// Every variable this process has that could choose a login.
+fn login_variables() -> Vec<String> {
+    std::env::vars_os()
+        .filter_map(|(name, _)| name.into_string().ok())
+        .filter(|name| chooses_a_login(name))
+        .collect()
+}
+
+/// This Mac's own login, whatever other one this process was started on.
+pub fn this_macs_own() -> adapters::Login {
+    adapters::Login {
+        clear: login_variables(),
+        ..Default::default()
+    }
+}
+
 /// The login of account `id`. An account that is unknown or signed out is an error: it never
 /// means this Mac's own login, which has an id of its own and is used only by it.
 pub fn login(store: &Store, id: &AccountId) -> Result<Login, NoLogin> {
@@ -181,6 +197,34 @@ pub fn login(store: &Store, id: &AccountId) -> Result<Login, NoLogin> {
         account_launch::install_launcher(store).map_err(|_| NoLogin::SignedOut)?;
     }
     login_of(store, &acc, ready)
+}
+
+/// The login of saved account `id` for an agent on `runtime`: [`login`], or a Codex account's own
+/// folder. An account of another vendor is no account for it.
+pub fn agent_login(
+    store: &Store,
+    id: &AccountId,
+    runtime: &str,
+) -> Result<adapters::Login, NoLogin> {
+    let acc = accounts::find(store, id.as_str()).map_err(|_| NoLogin::Unknown)?;
+    if acc.provider != runtime {
+        return Err(NoLogin::Unknown);
+    }
+    if runtime != "codex" {
+        return login(store, id).map(|l| l.as_wanted());
+    }
+    if acc.dir.is_empty() || !accounts::signed_in(&acc) {
+        return Err(NoLogin::SignedOut);
+    }
+    let chooses = |k: &String| k.starts_with("OPENAI_") || k.starts_with("CODEX_");
+    Ok(adapters::Login {
+        command: Vec::new(),
+        set: [("CODEX_HOME".to_string(), acc.dir)].into(),
+        clear: std::env::vars_os()
+            .filter_map(|(k, _)| k.into_string().ok())
+            .filter(chooses)
+            .collect(),
+    })
 }
 
 fn login_of(store: &Store, acc: &Account, ready: bool) -> Result<Login, NoLogin> {
@@ -218,30 +262,21 @@ fn login_of(store: &Store, acc: &Account, ready: bool) -> Result<Login, NoLogin>
 }
 
 impl Login {
-    /// The command that runs `program` on this account. Every inherited variable that could
-    /// choose another login is taken out first, for each kind of account.
-    pub fn start(&self, program: &str) -> Command {
-        let mut command = match self.command.split_first() {
-            Some((first, rest)) => {
-                let mut c = Command::new(first);
-                c.args(rest).arg(program);
-                c
-            }
-            None => Command::new(program),
-        };
-        for (name, _) in std::env::vars_os() {
-            if name.to_str().is_some_and(chooses_a_login) {
-                command.env_remove(name);
-            }
+    /// The login as the runtime's adapter takes it. Every variable this process has that could
+    /// choose another login is cleared, for each kind of account.
+    pub fn as_wanted(&self) -> adapters::Login {
+        adapters::Login {
+            command: self.command.clone(),
+            set: self.set.clone(),
+            clear: login_variables(),
         }
-        command.envs(&self.set);
-        command
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn scope(channel: &str, author: Writer, epoch: Epoch) -> Scope {
         Scope {
@@ -390,7 +425,12 @@ mod tests {
             ),
         ] {
             let login = login_of(&store, &acc, true).unwrap();
-            let out = login.start("/usr/bin/env").output().unwrap();
+            let program = adapters::Launch {
+                program: "/usr/bin/env".into(),
+                ..Default::default()
+            };
+            let on = program.on(Some(&login.as_wanted()));
+            let out = on.command().output().unwrap();
             assert!(out.status.success());
             for line in String::from_utf8(out.stdout).unwrap().lines() {
                 println!("SAW {kind} {line}");

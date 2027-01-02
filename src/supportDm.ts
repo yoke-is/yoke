@@ -9,7 +9,8 @@ import { provideHelpOffer } from "./help";
 import { provideSupportMention } from "./supportTeam";
 import { plainSentence } from "./logic";
 import { SOON } from "./renderSoon";
-import { founderOf, mergePage, unreadSupport, type SupportConversation, type SupportInboxItem, type SupportMember, type SupportPage } from "./supportDmLogic";
+import { spelled } from "./spelledName";
+import { blockedPeople, founderOf, mergePage, unreadSupport, type BlockedPerson, type SupportConversation, type SupportInboxItem, type SupportMember, type SupportPage } from "./supportDmLogic";
 
 const POLL_MS = 30_000;
 const READ_KEY = "yoke.support-dm.read";
@@ -18,6 +19,8 @@ let conversations: SupportConversation[] = [];
 let last = 0;
 /** This person's handle when they are in the group. */
 let member: string | null = null;
+/** Every handle this person has had: a team lookup from before they left the group can still list one. */
+const handles = new Set<string>();
 /** Whether this account's messages were read at all: until then `member` isn't known. */
 let everRead = false;
 /** The group as last looked up for Send DM. */
@@ -38,6 +41,8 @@ export interface SupportOpen {
   /** Why the last read or send failed, shown in the panel. */
   error: string | null;
   sending: boolean;
+  /** The conversation this one replaced, which yoke.is had deleted: the panel stays the same one. */
+  replaced?: number;
   /** Picked in a message box: the caret goes to this one at the next draw. */
   toBox?: boolean;
 }
@@ -76,6 +81,7 @@ function sameAccount(): string | null {
     conversations = [];
     last = 0;
     member = null;
+    handles.clear();
     everRead = false;
     team = [];
     readError = null;
@@ -114,6 +120,13 @@ export function unreadSupportMessages(): SupportInboxItem[] {
   return unreadSupport(conversations, reads());
 }
 
+/** The people this member of the group blocked; no one once they have left it, though what was read
+ *  before is still in memory. */
+export function blockedSupport(): BlockedPerson[] {
+  sameAccount();
+  return member ? blockedPeople(conversations) : [];
+}
+
 /** Mark conversation `id` read up to its newest message. */
 export function markSupportRead(id: number): void {
   if (!owner) return;
@@ -136,7 +149,7 @@ function leaveGroup(): void {
   const shown = gone.find((c) => c.id === open?.conversation);
   if (!shown) return;
   open = null;
-  toast(`You're no longer on the Yoke team, so your conversation with ${shown.with.name} closed.`, { plain: true });
+  toast(`You're no longer on the Yoke team, so your conversation with ${spelled(shown.with.name)} closed.`, { plain: true });
 }
 
 /** Read what came since the last read. Resolves with an error sentence, or null. */
@@ -152,6 +165,7 @@ export async function refreshSupport(): Promise<string | null> {
       if (!page || sameAccount() !== me) return null;
       const joined = member === null && page.member !== null && last > 0;
       member = page.member;
+      if (member) handles.add(member);
       everRead = true;
       conversations = mergePage(conversations, page.conversations);
       if (!member) leaveGroup();
@@ -222,7 +236,7 @@ export function startSupportPolling(account: () => string | null): void {
 }
 
 /** The Yoke team as Send DM last found it, without this person. */
-export const supportTeammates = (): SupportMember[] => (sameAccount() ? team.filter((m) => m.handle !== member) : []);
+export const supportTeammates = (): SupportMember[] => (sameAccount() ? team.filter((m) => !handles.has(m.handle)) : []);
 
 /** Whether this person is the founder, whose Send DM opens their own notes. */
 export const isFounder = (): boolean => !!sameAccount() && member !== null && founderOf(team)?.handle === member;
@@ -288,8 +302,8 @@ export async function writeToFounder(prefill: string): Promise<void> {
       finding.error = unread;
       return render();
     }
-    const to = founderOf(team);
-    if (to && to.handle === member) {
+    const to = founderOf(supportTeammates());
+    if (isFounder()) {
       sendDmAt(TO_SELF);
       writeToSelf();
     } else if (to) {
@@ -329,8 +343,17 @@ export async function sendSupport(text: string): Promise<string | null> {
   if (!me) return (o.error = SIGN_IN);
   o.sending = true;
   o.error = null;
+  const was = o.conversation;
+  // Who to write to if yoke.is has deleted the conversation: a member, never someone who wrote to one.
+  const c = openConversation();
+  const to = c?.as === "user" && c.with.handle ? { handle: c.with.handle, name: c.with.name } : o.to;
   try {
-    const sent = await call<{ conversation: number }>("support_dm_send", { expectedUser: me, to: o.to?.handle ?? null, conversation: o.conversation, message: text });
+    const sent = await call<{ conversation: number }>("support_dm_send", { expectedUser: me, to: to?.handle ?? null, conversation: was, message: text });
+    if (was !== null && sent.conversation !== was && sameAccount() === me) {
+      conversations = conversations.filter((x) => x.id !== was);
+      // The panel may have been closed and opened again on it meanwhile.
+      if (open?.conversation === was) Object.assign(open, { conversation: sent.conversation, to, replaced: was });
+    }
     if (open === o) o.conversation = sent.conversation;
   } catch (e) {
     o.sending = false;

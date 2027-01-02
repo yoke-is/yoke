@@ -24,7 +24,7 @@ it("holds one read-only text, what is wrong and the report form's diagnostics, a
   await vi.waitFor(() => expect(copy().disabled).toBe(false));
   expect(call.mock.calls).toEqual([["report_preview"]]);
   const text = dialog()!.querySelector("pre")!.textContent!;
-  expect(text).toContain("My project's agents aren't running, and this version of Yoke can't restart them safely yet.");
+  expect(text).toContain("My project's agents aren't running, and their Mac can't restart them safely from Yoke yet.");
   expect(text).toContain("starting these agents again can replace a saved one with a new one.");
   expect(text.endsWith(`\n${diagnostics}`)).toBe(true);
   expect(dialog()!.querySelectorAll("input, textarea")).toHaveLength(0);
@@ -41,6 +41,15 @@ it.each([
   await vi.waitFor(() => expect(dialog()!.querySelector("pre")!.textContent).toContain(says));
   expect(dialog()!.querySelector("pre")!.textContent).toContain(o.otherMac ? "Diagnostics from Yoke, which I run on another Mac:" : "Diagnostics from Yoke on this Mac:");
   expect(dialog()!.querySelector(".help")!.textContent!.endsWith("folder on the Mac those agents are on.")).toBe(o.otherMac);
+});
+
+it.each([
+  [null, "My project's agents aren't running.\n"],
+  ["The disk is full.", "My project's agents aren't running. I pressed Start agents, and Yoke said: \"The disk is full.\"\n"],
+])("where Yoke can start them, says what the last press came to: %s", async (tried, says) => {
+  openTroubleshoot({ failed: false, otherMac: false, tried });
+  await vi.waitFor(() => expect(dialog()!.querySelector("pre")!.textContent).toContain(says));
+  expect(dialog()!.querySelector("pre")!.textContent).not.toContain("restart them safely");
 });
 
 it("still gives the words when the diagnostics can't be collected", async () => {

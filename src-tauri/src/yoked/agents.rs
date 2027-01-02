@@ -13,6 +13,7 @@ use super::contract::{self, Message};
 use super::log::now_secs;
 use super::tree;
 use crate::adapters::{self, Launch};
+use crate::instant::session::AccountId;
 use crate::risk::{Autonomy, Level};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -22,7 +23,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -163,11 +164,19 @@ pub struct Agent {
     pub boot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
+    /// Its last Stop failed and left something of it, perhaps suspended. Its `life` stays `running`,
+    /// which an older node or app can read: a word it doesn't know would cost it the whole roster.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unstopped: bool,
     /// The model and effort it was started with, for a message that wakes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Yoke's id of the saved account it runs on, for a message that wakes it too. None: this Mac's
+    /// own login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountId>,
     /// Its conversation, as its runtime names it, which a message that wakes it goes on with.
     /// One started before this was kept, or that never began its first turn, has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -246,6 +255,9 @@ pub struct Start {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    /// The saved account to run it on; none for this Mac's own login.
+    #[serde(default)]
+    pub account: Option<AccountId>,
     #[serde(default)]
     pub role: Role,
     #[serde(default)]
@@ -254,7 +266,7 @@ pub struct Start {
 
 /// A model or effort as runtimes and providers write them (`opus[1m]`, `provider/model`, a
 /// Bedrock id ending `:0`): 1 to 128 of letters, digits and `._-:/[]@`, not starting like a flag.
-fn runtime_word(v: &str) -> bool {
+pub(super) fn runtime_word(v: &str) -> bool {
     let allowed = |b: u8| b.is_ascii_alphanumeric() || b"._-:/[]@".contains(&b);
     (1..=128).contains(&v.len()) && !v.starts_with('-') && v.bytes().all(allowed)
 }
@@ -284,6 +296,7 @@ impl Wake {
             prompt: self.text,
             model: a.model.clone(),
             effort: a.effort.clone(),
+            account: a.account.clone(),
             role: a.role,
             autonomy: self.autonomy,
         }
@@ -345,7 +358,46 @@ impl Start {
             bare: false,
             system: None,
             partial: false,
+            unsaved: false,
+            login: None,
         }
+    }
+}
+
+/// A folder as it was when a start asked for it.
+pub struct Place {
+    /// Its real path, with no link in it.
+    pub path: String,
+    /// Its device and inode, which another folder put at that path doesn't have.
+    id: (u64, u64),
+}
+
+/// The folder at `folder` by its real path: what the person is asked about is then where the agent
+/// works. An agent that may write near it could put a link or another folder there meanwhile.
+pub fn real_folder(folder: &str) -> Result<Place, String> {
+    use std::os::unix::fs::MetadataExt;
+    fs::canonicalize(folder)
+        .and_then(|f| Ok((fs::symlink_metadata(&f)?, f)))
+        .ok()
+        .filter(|(m, _)| m.is_dir())
+        .and_then(|(m, f)| {
+            Some(Place {
+                path: f.into_os_string().into_string().ok()?,
+                id: (m.dev(), m.ino()),
+            })
+        })
+        .ok_or_else(|| format!("{folder} isn't a folder on this Mac."))
+}
+
+/// Why a start fails whose folder was swapped for a link or another folder after it was asked for.
+pub const FOLDER_MOVED: &str =
+    "The agent's folder changed while it was starting, so it wasn't started. Start it again.";
+
+/// Whether the folder at `place`'s path is still that one.
+pub fn folder_stays(place: &Place) -> Result<(), String> {
+    match real_folder(&place.path) {
+        Ok(now) if now.path == place.path && now.id == place.id => Ok(()),
+        _ => Err(FOLDER_MOVED.into()),
     }
 }
 
@@ -408,6 +460,7 @@ impl Agents {
                 && !a.leader_may_run()
             {
                 a.life = Life::Exited;
+                a.unstopped = false;
             }
         }
         let a = Agents { dir, by_id, listed };
@@ -661,17 +714,19 @@ impl Agents {
                 started: None,
                 boot: None,
                 code: None,
+                unstopped: false,
                 model: s.model.clone(),
                 effort: s.effort.clone(),
+                account: s.account.clone(),
                 session: from.and_then(|from| from.session.clone()),
                 was,
                 at: now_secs(),
             },
         );
         if let Err(e) = self.save() {
-            // Nothing is started then, so the run before keeps its place.
+            // Nothing is started then, so it has no row, and the run before keeps its place.
+            self.by_id.remove(id);
             if let Some(before) = before {
-                self.by_id.remove(id);
                 self.by_id.insert(before.id.clone(), before);
             }
             return Err(e);
@@ -702,6 +757,15 @@ impl Agents {
         self.save()
     }
 
+    /// Take `id`, of which nothing runs, out of the roster with all its files.
+    pub(super) fn forget(&mut self, id: &str) -> io::Result<()> {
+        if self.by_id.remove(id).is_none() {
+            return Ok(());
+        }
+        let _ = fs::remove_dir_all(self.dir.join(id));
+        self.save()
+    }
+
     /// Set agent `id`'s autonomy.
     pub fn set_autonomy(&mut self, id: &str, autonomy: Autonomy) -> io::Result<()> {
         if let Some(a) = self.by_id.get_mut(id) {
@@ -709,6 +773,18 @@ impl Agents {
             a.at = now_secs();
         }
         self.save()
+    }
+
+    /// Mark that a Stop of agent `id` left something of it; the caller's [`Agents::set`] saves it.
+    /// Whether the Stop before it hadn't.
+    pub fn mark_unstopped(&mut self, id: &str) -> bool {
+        (self.by_id.get_mut(id)).is_some_and(|a| !std::mem::replace(&mut a.unstopped, true))
+    }
+
+    /// Whether what a failed Stop left of agent `id` may still run, now that its own process ended.
+    pub fn left_by_stop(&self, id: &str) -> bool {
+        (self.by_id.get(id))
+            .is_some_and(|a| a.unstopped && (self.listed)().is_none_or(|procs| a.runs(&procs)))
     }
 
     pub fn set(
@@ -723,6 +799,7 @@ impl Agents {
             if a.life == Life::Stopped && life == Life::Exited {
                 a.code = code;
             } else {
+                a.unstopped &= matches!(life, Life::Running | Life::Unconfirmed);
                 a.life = life;
                 if let Some(p) = pid {
                     a.pid = Some(p);
@@ -859,13 +936,8 @@ pub fn spawn(
         use std::os::fd::AsRawFd;
         agent_end.as_raw_fd()
     };
-    let mut cmd = Command::new(&launch.program);
-    for var in &launch.env_remove {
-        cmd.env_remove(var);
-    }
-    cmd.args(&launch.args)
-        .envs(&launch.env)
-        .current_dir(folder)
+    let mut cmd = launch.command();
+    cmd.current_dir(folder)
         .env("PATH", path)
         .env("YOKE_NODE_FD", AGENT_FD.to_string())
         .env(tree::AGENT_VAR, tag)
@@ -1282,6 +1354,11 @@ pub const UNLISTED: &str =
 pub const UNREAD: &str =
     "Stop ended nothing: the node couldn't tell whether the agent's own process is still running. Try Stop again.";
 
+/// Why a Stop fails when a running agent's own process has ended, and some process that runs can't
+/// be read for its tag.
+pub const UNREAD_LEFT: &str =
+    "Stop ended nothing: the node couldn't tell whether something the agent started is still running. Try Stop again.";
+
 /// End `a`'s whole process tree: its four-way outcome, and whether nothing of it runs after.
 /// An agent that already exited may have left processes in its session; those end too.
 /// Errs, ending nothing, when this Mac's processes can't be listed.
@@ -1301,7 +1378,8 @@ pub(super) fn stop_listing(
 
 /// [`stop_listing`], with what the listing skipped read from `info`: the agent's own process, or
 /// any, for one that may not have started. Errs too, ending nothing, when nothing of the agent is
-/// found but its own process may still run ([`UNREAD`]).
+/// found but its own process may still run ([`UNREAD`]), or something a running one started may
+/// ([`UNREAD_LEFT`]).
 pub(super) fn stop_reading(
     a: Option<&Agent>,
     grace: Duration,
@@ -1334,7 +1412,7 @@ pub(super) fn stop_reading(
         }
     }
     if a.life == Life::Running && a.leads(&procs) {
-        return Ok((Outcome::Cancelled, tree::end(pid, Some(a.tag()), grace)));
+        return Ok((Outcome::Cancelled, tree::end_own(pid, Some(a.tag()), grace)));
     }
     // The kernel never gives out a pid still in use as a session's id, so while anything of
     // the session runs it is still this agent's; a pid given out since is told by its start.
@@ -1345,6 +1423,17 @@ pub(super) fn stop_reading(
     } else {
         tagged_root(&procs, a.tag()).map(|p| p.pid)
     };
+    // The listing may have skipped what the agent left. With no start saved, a session with the old
+    // pid read only now may be another program's, so only the tag tells then.
+    let mut all_read = true;
+    let root = root.or_else(|| {
+        all_read = tree::fill_in(&mut procs, &info);
+        if a.started.is_some() && a.session_runs(&procs) {
+            Some(pid)
+        } else {
+            tagged_root(&procs, a.tag()).map(|p| p.pid)
+        }
+    });
     // Its own process may run, yet nothing shows that the pid is still this agent's, so it isn't
     // signalled, and the agent isn't said to have ended.
     let unsure =
@@ -1352,6 +1441,8 @@ pub(super) fn stop_reading(
     let Some(root) = root else {
         return if unsure {
             Err(UNREAD)
+        } else if a.life == Life::Running && !all_read {
+            Err(UNREAD_LEFT)
         } else {
             Ok((Outcome::AlreadyFinished, true))
         };

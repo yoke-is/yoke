@@ -1,0 +1,23 @@
+{
+  "about": "Where the chat draws each answer to a message, by its reply file: the n of the id#n its Secret link uses.",
+  "events": [
+    { "type": "sent", "id": "a", "at": 1, "text": "How did it go?", "to": "P", "label": "AD", "author": { "name": "Pat", "role": "host" } },
+    { "type": "sent", "id": "b", "at": 1, "text": "And the docs?", "to": "P", "label": "AD", "author": { "name": "Pat", "role": "host" } },
+    { "type": "reply", "id": "a", "at": 2, "file": "a.1.md", "seq": 1, "is_final": false, "text": "Reading the log." },
+    { "type": "reply", "id": "b", "at": 3, "file": "b.md", "seq": null, "is_final": true, "text": "The docs are up." },
+    { "type": "reply", "id": "a", "at": 9, "file": "a.md", "seq": null, "is_final": true, "text": "It went well." },
+    { "type": "reply", "id": "a", "at": 9, "file": "a.md", "seq": null, "is_final": true, "text": "It went well." },
+    { "type": "reply", "id": "a", "at": 7, "file": "a.3.md", "seq": 3, "is_final": false, "text": "Nearly there." },
+    { "type": "reply", "id": "a", "at": 5, "file": "a.2.md", "seq": 2, "is_final": false, "text": "A key slipped in here." },
+    { "type": "cancelled", "id": "a/a.2.md", "at": 10, "deleted": true },
+    { "type": "reply", "id": "b", "at": 11, "file": "b.1.md", "seq": 1, "is_final": false, "text": "Checking them once more." }
+  ],
+  "places": {
+    "a.1.md": "a#0",
+    "a.3.md": "a#1",
+    "a.md": "a#2",
+    "b.1.md": "b#0",
+    "b.md": "b#1"
+  },
+  "deleted": ["a.2.md"]
+}

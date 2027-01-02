@@ -1,3 +1,4 @@
+import { appModals } from "../components/modal";
 // The chat composer with voice: listening bar (which carries the send countdown), text box,
 // Send / Push to talk / Speak, Auto-send and Send button. Amber on a mode button means the mic is live: Speak whenever it's
 // the mode, Push to talk while held (the talk key or the button itself); red means the mic failed. Self-contained: give it a `send` callback and mount `el`.
@@ -10,9 +11,9 @@ import { cmdReturn, cmdReturnSends, sendKeyHint, sendsNow } from "../sendKey";
 import "./voice.css";
 import { DRAFT_REPLACED } from "./draftReplaced";
 import { replyAudioNotice } from "../components/replyAudioNotice";
-import { createElement as createIcon, Volume2, VolumeX } from "lucide";
+import { createElement as createIcon } from "lucide";
 import { onStop } from "../stopSignal";
-import { onSpeechOutput, onRepliesMuted, repliesMuted, setRepliesMuted, setSpeakMode, setSpeakPolicy, speakPicked, type SpeechOutput } from "../speech/playback";
+import { onSpeechOutput, setSpeakMode, setSpeakPolicy, speakPicked, type SpeechOutput } from "../speech/playback";
 import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
 import { BACKGROUND, ELSEWHERE, OUTPUT_PAUSED, SPEAK_TIP, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
@@ -20,7 +21,10 @@ import { bindPushToTalk } from "./pushToTalk";
 import { dropVoice, hearsVoice, onVoiceHolder, takeVoice, whereToTell } from "./holder";
 import { withSettingsLinks } from "../settingsLink";
 import { bridgeFnKey, holdFnFor, talkKeyShort, TALK_KEY_CHANGED } from "./talkKey";
-import { runNodes, textBox, type AgentIcon, type Run } from "./textBox";
+import { followEnds, formatsAt, nextItem, press, spaceAt, tidied, toSend, typedOnFence, unpaired, type Ends, type Followed, type Format } from "./formatLogic";
+import { glyphs, sameKey } from "../shortcutsLogic";
+import { Bold, Code, Italic, List, ListOrdered, SquareCode, Strikethrough, type IconNode } from "lucide";
+import { onMac, runNodes, textBox, type AgentIcon, type Run } from "./textBox";
 
 const activeControllers = new Set<VoiceController>();
 const shortcutRoots = new Set<HTMLElement>();
@@ -49,6 +53,10 @@ export interface VoiceComposerOptions {
   canSendEmpty?: () => boolean;
   /** Whether Send waits for the person to choose where the words go. */
   waits?: () => boolean;
+  /** A send was asked for: it goes now, or once the one before it has. */
+  onSend?: () => void;
+  /** A send that was asked for won't run. */
+  onSendDropped?: () => void;
   /** Where words are being said, and told when words said there reach the draft. */
   place?: () => string | undefined;
   onWords?: (place: string) => void;
@@ -61,8 +69,13 @@ export interface VoiceComposerOptions {
   standsBy?: boolean;
   /** The draft split into runs, drawn over the words: `pill` ones as pills (the chat's @-mentions),
    *  `code` and `tick` ones as code and its dimmed backticks, `quote` ones (with their `>` marked)
-   *  as a quote. The runs' texts must join back into the draft. */
+   *  as a quote, and each run's `looks` as formatting. The runs' texts must join back into the draft. */
   marks?: (draft: string) => Run[];
+  /** Whether a row of format buttons sits over the words, with their keys. For a box whose words are
+   *  sent as Markdown and whose `marks` draw it. */
+  format?: boolean;
+  /** Who a draft would go to, beyond its @-mentions, so that no words are moved on sending where that would change it. */
+  goesTo?: (draft: string) => string;
   /** The icon an agent's pill in the draft shows for what runs it. */
   agentIcon?: AgentIcon;
 }
@@ -91,6 +104,17 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", attrs: Reco
 
 /** A press on the Push to talk button shorter than this is a click, not talk. */
 const MIN_HOLD_MS = 300;
+
+/** The format buttons in order, a gap before each new group, and the keys each has. */
+const FORMATS: { format: Format; name: string; glyph: IconNode; accel?: string; gap?: boolean }[] = [
+  { format: "strong", name: "Bold", glyph: Bold, accel: "Cmd+B" },
+  { format: "em", name: "Italic", glyph: Italic, accel: "Cmd+I" },
+  { format: "del", name: "Strikethrough", glyph: Strikethrough, accel: "Cmd+Shift+X" },
+  { format: "ol", name: "Numbered list", glyph: ListOrdered, accel: "Cmd+Shift+7", gap: true },
+  { format: "ul", name: "Bulleted list", glyph: List, accel: "Cmd+Shift+8" },
+  { format: "code", name: "Code", glyph: Code, accel: "Cmd+E", gap: true },
+  { format: "fence", name: "Code block", glyph: SquareCode },
+];
 
 /** Keys that move the caret or selection without typing: they pause the countdown like typing. */
 const CARET_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
@@ -124,7 +148,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   root.addEventListener("focusin", () => { shortcutRoots.delete(root); shortcutRoots.add(root); takeVoice(root); });
   // WebKit doesn't focus a button that is pressed, and the mode buttons are how voice is started.
   root.addEventListener("pointerdown", () => takeVoice(root), true);
-  let output: SpeechOutput = { active: false, muted: false, levels: [] };
+  let output: SpeechOutput = { active: false, levels: [] };
 
   const listen = el("div", "vc-listen", { "aria-live": "polite" });
   const level = el("div", "vc-level", { "aria-hidden": "true" });
@@ -141,9 +165,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   };
   const returnKey = el("kbd", "kbd-pill");
   void stateDot;
-  const muteBtn = el("button", "vc-mute", { type: "button" });
-  muteBtn.addEventListener("click", () => setRepliesMuted(!(output.active ? output.muted : repliesMuted())));
-  listen.append(level, stateEl, hintEl, muteBtn);
+  listen.append(level, stateEl, hintEl);
 
   const bannerEl = el("div", "vc-banner", { role: "status" });
   const bannerText = bannerEl.appendChild(el("span"));
@@ -174,7 +196,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     // After a mic failure, a click on Speak tries the mic again; Push to talk tries it when held.
     b.addEventListener("click", () => {
       if (m === "speak" && b.dataset.mic === "error") controller.retry();
-      else controller.setMode(m);
+      else controller.pickMode(m);
       if (m === "speak" && controller.view().mode === "speak") speakPicked();
     });
     return b;
@@ -196,6 +218,30 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const ghostDraft = ghost.appendChild(el("span", "vc-ghost-draft"));
   const liveEl = ghost.appendChild(el("span", "vc-interim"));
   field.append(text, ghost);
+  const formatRow = el("div", "vc-format", { role: "toolbar", "aria-label": "Formatting" });
+  const mac = onMac();
+  const formatBtns = FORMATS.map((f) => {
+    const b = el("button", f.gap ? "vc-tool vc-gap" : "vc-tool", { type: "button", "aria-label": f.name, "aria-pressed": "false" });
+    b.title = f.accel ? `${f.name} (${mac ? glyphs(f.accel) : f.accel.replace("Cmd", "Ctrl")})` : f.name;
+    // One Tab stop for the row; the arrow keys go along it.
+    b.tabIndex = f === FORMATS[0] ? 0 : -1;
+    b.append(createIcon(f.glyph, { width: 15, height: 15, "aria-hidden": "true" }));
+    // The box keeps its caret and selection.
+    b.addEventListener("mousedown", (e) => e.preventDefault());
+    b.addEventListener("click", () => format(f.format));
+    return b;
+  });
+  formatRow.append(...formatBtns);
+  formatRow.addEventListener("keydown", (e) => {
+    const at = formatBtns.indexOf(e.target as HTMLButtonElement);
+    const last = formatBtns.length - 1;
+    const to = e.key === "ArrowRight" ? (at === last ? 0 : at + 1) : e.key === "ArrowLeft" ? (at === 0 ? last : at - 1) : e.key === "Home" ? 0 : e.key === "End" ? last : -1;
+    if (at < 0 || to < 0 || e.metaKey || e.ctrlKey || e.altKey) return;
+    e.preventDefault();
+    formatBtns.forEach((b, i) => (b.tabIndex = i === to ? 0 : -1));
+    formatBtns[to].focus();
+  });
+  if (opts.format) box.append(formatRow);
   box.append(...(opts.above ? [opts.above] : []), field, row);
   const replyNotice = replyAudioNotice();
   root.append(listen, bannerEl, heldEl, replyNotice.el, box, sendKeyHint());
@@ -203,12 +249,16 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   let disabled = false;
 
   const autosize = () => {
+    // Held while the text is measured: given the room for a moment, the chat above would move up.
+    root.style.minHeight = `${root.offsetHeight}px`;
     text.style.height = "auto";
     text.style.paddingBottom = ghost.style.paddingBottom = "";
     // Room under the draft for live words that wrap past it, so the box grows and scrolls to them.
     const extra = Math.max(0, ghost.scrollHeight - text.scrollHeight);
     if (extra) text.style.paddingBottom = ghost.style.paddingBottom = `calc(6px + ${extra}px)`;
     text.style.height = `${Math.min(text.scrollHeight, 200)}px`;
+    void root.offsetHeight; // WebKit lets go early unless it is laid out first.
+    root.style.minHeight = "";
     field.dataset.scrollManaged = String(Boolean(liveEl.textContent));
     if (liveEl.textContent) text.scrollTop = text.scrollHeight;
     ghost.scrollTop = text.scrollTop;
@@ -224,6 +274,46 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     drawnMarks = key;
     ghostDraft.replaceChildren(...runNodes(runs, opts.agentIcon));
   };
+
+  // Where the formats turned on here end, followed through whatever changes the draft.
+  let ends: Ends = [];
+  let followed = "";
+  // They are kept with the box's steps of Undo, which bring back words whose ends a comparison of
+  // the drafts can't find again.
+  const follow = (event?: Event) => {
+    const stepped = /^history/.test((event as InputEvent | undefined)?.inputType ?? "");
+    ends = (stepped && (text.kept as Ends | undefined)) || followEnds(ends, followed, text.value, event && text.selectionEnd);
+    text.kept = ends;
+    followed = text.value;
+  };
+  const apply = ({ edit, ends: left }: Followed, join = false) => {
+    // Moving the caret alone is no step of Undo.
+    if (edit.start === edit.end && !edit.insert) text.setSelectionRange(edit.from, edit.to);
+    else text.put(edit, join);
+    followed = text.value;
+    ends = left;
+    text.kept = ends;
+    showFormats();
+  };
+  const format = (f: Format) => {
+    if (disabled) return;
+    // Like a key in the box, it holds the send countdown even where it changes nothing.
+    controller.gesture();
+    text.focus();
+    follow();
+    const edit = press(text.value, text.selectionStart, text.selectionEnd, f, ends, opts.goesTo);
+    if (edit) apply(edit);
+  };
+  /** Each button says whether its format is on where the caret is. */
+  const showFormats = () => {
+    if (!opts.format) return;
+    const on = formatsAt(text.value, text.selectionStart, text.selectionEnd);
+    formatBtns.forEach((b, i) => b.setAttribute("aria-pressed", String(on.has(FORMATS[i].format))));
+  };
+  const onCaret = () => {
+    if (document.activeElement === text) showFormats();
+  };
+  if (opts.format) document.addEventListener("selectionchange", onCaret);
 
   /** Backspace with the caret just after a pill, or inside it, takes the whole name away. */
   const takePill = (): boolean => {
@@ -251,9 +341,16 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     inFront,
     backend: opts.backend ?? tauriVoiceBackend(),
     send: opts.send,
+    asSent: (draft, to) => {
+      follow();
+      if (draft !== text.value) return draft;
+      return opts.format && to === "send" ? toSend(draft, ends, opts.goesTo) : tidied(draft, ends);
+    },
     thread: opts.thread,
     canSendEmpty: opts.canSendEmpty,
     waits: opts.waits,
+    onSend: opts.onSend,
+    onSendDropped: opts.onSendDropped,
     place: opts.place,
     onWords: opts.onWords,
     roomReplies,
@@ -266,11 +363,14 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     },
     onChange: (v) => render(v),
     onDraftReplaced: (draft) => {
+      follow();
       text.value = draft;
+      follow();
       text.setSelectionRange(draft.length, draft.length);
       autosize();
       // No input event comes with it: this tells whoever reads the box's words that they changed.
       text.dispatchEvent(new Event(DRAFT_REPLACED));
+      showFormats();
     },
   });
   // Everything stopped: voice turns off, so the mic closes and a countdown doesn't send. The
@@ -286,7 +386,6 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     controller.setPlayback(state.active);
     render(controller.view());
   });
-  const unmute = onRepliesMuted(() => render(controller.view()));
   const unstop = onStop(() => controller.setMode("send"));
 
   function publishSpeakMode(v: VoiceView) {
@@ -299,21 +398,10 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
 
   function render(v: VoiceView) {
     publishSpeakMode(v);
-    const shownBar = barState(v, output.muted);
+    const shownBar = barState(v);
     // Yoke is in front, but the person is using another message box.
     const elsewhere = shownBar.caption === BACKGROUND && !document.hidden && document.hasFocus() && !hears();
     const bar = elsewhere ? { ...shownBar, caption: ELSEWHERE } : shownBar;
-    const muted = output.active ? output.muted : repliesMuted();
-    muteBtn.hidden = v.mode !== "speak" || !v.available;
-    // One toggle: its name stays and its pressed state says whether it's on. Muted replies are
-    // still made and charged, only silent, so the tooltip says so.
-    if (muteBtn.getAttribute("aria-pressed") !== String(muted)) {
-      const glyph = createIcon(muted ? VolumeX : Volume2, { width: 14, height: 14, "aria-hidden": "true" });
-      muteBtn.replaceChildren(glyph);
-      muteBtn.setAttribute("aria-label", "Mute reply audio");
-      muteBtn.setAttribute("aria-pressed", String(muted));
-      muteBtn.title = muted ? "Reply audio is muted. Replies still play silently and use credits as usual." : "Mute reply audio. Muted replies still play silently and use credits as usual.";
-    }
     listen.hidden = !bar.visible;
     listen.dataset.tone = bar.tone;
     listen.toggleAttribute("data-notice", bar.caption === v.notice);
@@ -390,12 +478,30 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
 
     sendBtn.disabled = disabled || !!opts.waits?.() || (!v.draft.trim() && !opts.canSendEmpty?.());
     text.disabled = disabled;
+    for (const b of formatBtns) b.disabled = disabled;
   }
 
   text.addEventListener("scroll", () => (ghost.scrollTop = text.scrollTop));
-  text.addEventListener("input", () => {
+  let composedOn = "";
+  text.addEventListener("compositionstart", () => (composedOn = followed));
+  text.addEventListener("input", (e) => {
+    const [was, before] = [followed, ends];
+    follow(e);
+    const { inputType = "", isComposing } = e as InputEvent;
+    // Deleting into a mark takes the rest of its format's marks along, in the same step of Undo.
+    if (opts.format && before.length && !isComposing && /^(delete|insert(?!Replacement|Composition))/.test(inputType)) {
+      const rest = unpaired(before, was, text.value, text.selectionEnd);
+      if (rest) apply(rest, true);
+    }
+    // The chat draws no words on a code block's fences, so they get a line of their own.
+    // An input method's words are judged once it is done, as put in at once.
+    if (opts.format && !isComposing && /^insert(?!Replacement)/.test(inputType) && text.selectionStart === text.selectionEnd) {
+      const off = typedOnFence(inputType === "insertCompositionText" ? composedOn : was, text.value, text.selectionEnd, ends);
+      if (off) apply(off, true);
+    }
     drawDraft();
     autosize();
+    showFormats();
     controller.typed(text.value);
   });
   text.addEventListener("pointerdown", () => controller.gesture());
@@ -404,6 +510,34 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     if (e.key === "Backspace" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.isComposing && takePill()) {
       e.preventDefault();
       return;
+    }
+    // On a Mac, Control's keys move the caret (⌃E, ⌃B).
+    if (opts.format && !e.isComposing && !e.altKey && (mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) {
+      const f = FORMATS.find((x) => x.accel && sameKey(x.accel, e));
+      if (f) {
+        e.preventDefault();
+        format(f.format);
+        return;
+      }
+    }
+    // The key that adds a line: Shift+Return, and Return by itself where ⌘Return sends.
+    if (opts.format && e.key === "Enter" && !sendsNow(e) && !e.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      follow();
+      const edit = nextItem(text.value, text.selectionStart, text.selectionEnd, ends);
+      if (edit) {
+        e.preventDefault();
+        apply(edit);
+        return;
+      }
+    }
+    if (opts.format && e.key === " " && !e.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      follow();
+      const edit = spaceAt(text.value, text.selectionStart, text.selectionEnd, ends);
+      if (edit) {
+        e.preventDefault();
+        apply(edit);
+        return;
+      }
     }
     if (CARET_KEYS.has(e.key) || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a")) controller.gesture();
     if (!sendsNow(e)) return;
@@ -441,7 +575,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     const target = e.target instanceof Element ? e.target : null;
     const modeButton = modeBtns.includes(target as HTMLButtonElement);
     const page = !target || target === document.body || target === document.documentElement || target === root;
-    if ((!modeButton && !page) || !visibleForReturn(root) || document.querySelector('dialog[open], [aria-modal="true"]')) return;
+    if ((!modeButton && !page) || !visibleForReturn(root) || appModals('dialog[open], [aria-modal="true"]').length) return;
     if (!modeButton && [...shortcutRoots].filter(el => visibleForReturn(el) && el.dataset.sendNow === "true").at(-1) !== root) return;
     e.preventDefault();
     controller.sendNow();
@@ -504,12 +638,12 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibility);
       document.removeEventListener(TALK_KEY_CHANGED, onTalkKey);
+      document.removeEventListener("selectionchange", onCaret);
       holdFnFor(controller, false);
       unbindPtt();
       keyTarget.removeEventListener("keydown", onReturn);
       unstop();
       unplayback();
-      unmute();
       replyNotice.destroy();
       attachment.disconnect();
       setSpeakMode(false, controller);

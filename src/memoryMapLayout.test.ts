@@ -11,20 +11,21 @@ it("starts with a named project and preserves unclassified facts in Memories", (
     { id: "open", title: "Open task", status: "open", issue_type: "task" },
     { id: "closed", title: "Done task", status: "closed", issue_type: "task" },
   ] as Bead[], [], [], "Search");
-  const layout = plexLayout(graph, { focus: "project", contextOnly: false });
+  const layout = plexLayout(graph, { focus: "project" });
   expect(layout.nodes[0].node.title).toBe("Search");
   expect(graph.nodes.get("item:mem:prefer-short-copy")?.group).toBe("preferences");
   expect(graph.nodes.get("item:mem:privacy-rule")?.group).toBe("rules");
   expect(graph.nodes.get("item:mem:news-age")?.group).toBe("knowledge");
-  expect(graph.nodes.get("bead:closed")?.group).toBe("knowledge");
   expect(layout.nodes.filter((n) => n.node.kind === "person").map((n) => n.node.title)).toEqual(["Pat"]);
-  expect(layout.nodes.some((n) => n.node.id === "bead:open")).toBe(true);
+  // Tasks are the Board's: open or closed, none is drawn.
+  expect([...graph.nodes.values()].some((n) => /task/i.test(n.title))).toBe(false);
+  expect(layout.nodes.filter((n) => n.role === "group").map((n) => n.node.title)).toEqual(["Rules", "Decisions", "Preferences", "People", "Memories"]);
   expect(layout.edges.every((e) => e.from === "project")).toBe(true);
 });
 
 it("makes every overflow thought reachable through group pages", () => {
   const graph = many();
-  const nav: MemoryNavigation = { focus: "project", contextOnly: false };
+  const nav: MemoryNavigation = { focus: "project" };
   const overview = plexLayout(graph, nav);
   expect(overview.more.find((m) => m.group === "group:rules")?.count).toBe(36);
   visit(nav, "group:rules");
@@ -43,7 +44,7 @@ it("makes every overflow thought reachable through group pages", () => {
 
 it("clamps a stale page after data shrinks and keeps full text behind compact labels", () => {
   const graph = many();
-  const layout = plexLayout(graph, { focus: "group:people", contextOnly: false, pages: { "group:people": 99 } });
+  const layout = plexLayout(graph, { focus: "group:people", pages: { "group:people": 99 } });
   expect(layout.page).toBe(0);
   const node = graph.nodes.get("item:mem:rule-0")!;
   node.item = undefined;
@@ -64,41 +65,25 @@ it("keeps every group text color above WCAG AA on canvas and tag backgrounds", a
     return values[0] * .2126 + values[1] * .7152 + values[2] * .0722;
   };
   const colors = [...css.matchAll(/\.mem-tone-[\w]+ \{ --thought-color: (#[\da-f]{6}); --thought-tint: (#[\da-f]{6});/g)];
-  expect(colors).toHaveLength(6);
+  expect(colors).toHaveLength(5);
   for (const [, ink, tint] of colors) for (const paper of ["#fafaf8", tint]) {
     expect((luminance(paper) + .05) / (luminance(ink) + .05)).toBeGreaterThanOrEqual(4.5);
   }
 });
 
 
-it("keeps factual design/content mentions out of Preferences and shows task statuses", () => {
+it("keeps factual design/content mentions out of Preferences", () => {
   const graph = mapGraph(savedItems([
     saved("design-doc", "Database design doc lives in the wiki"),
     saved("content-crawl", "Content crawl is capped"),
     saved("news", "News changes often; other pages don't"),
-  ], new Set()), ["open", "in_progress", "blocked", "deferred", "closed"].map((status) => ({ id: status, title: status, status, issue_type: "task" })) as Bead[], [], []);
+  ], new Set()), [], [], []);
   for (const key of ["design-doc", "content-crawl", "news"]) expect(graph.nodes.get(`item:mem:${key}`)?.group).toBe("knowledge");
-  for (const status of ["open", "in_progress", "blocked", "deferred", "closed"]) expect(graph.nodes.get(`bead:${status}`)?.status).toBe(status);
-  const person = plexLayout(graph, { focus: "person:Pat", contextOnly: false });
+  const person = plexLayout(graph, { focus: "person:Pat" });
   expect(person.nodes.filter((n) => n.node.item)).toHaveLength(3);
-  const item = plexLayout(graph, { focus: "item:mem:news", contextOnly: false });
+  const item = plexLayout(graph, { focus: "item:mem:news" });
   expect(item.nodes.map((n) => n.node.id)).toEqual(expect.arrayContaining(["group:knowledge", "person:Pat"]));
 });
-
-it("lets closure override stale blocked labels and ranks active work ahead of chat suggestions", () => {
-  const graph = mapGraph(savedItems([saved("news", "News updates hourly")], new Set()), [
-    { id: "done", title: "Done", status: "closed", labels: ["blocked"], issue_type: "task" },
-    { id: "later", title: "A later task", status: "deferred", issue_type: "task" },
-    { id: "active", title: "Z active", status: "in_progress", issue_type: "task" },
-    { id: "blocked", title: "Z blocked", status: "open", labels: ["blocked"], issue_type: "task" },
-    { id: "ready", title: "A ready", status: "open", issue_type: "task" },
-  ] as Bead[], [], []);
-  expect(graph.nodes.get("bead:done")?.status).toBe("closed");
-  expect(graph.nodes.get("bead:done")?.group).toBe("knowledge");
-  const work = plexLayout(graph, { focus: "group:work", contextOnly: false });
-  expect(work.nodes.filter((n) => n.role === "leaf").map((n) => n.node.id)).toEqual(["bead:blocked", "bead:active", "bead:ready", "bead:later"]);
-});
-
 
 it("routes upper links in measured gutters on both sides, including a narrow gap", () => {
   const source = { left: 300, right: 380, top: 300, bottom: 324 };

@@ -15,18 +15,25 @@ export interface SigninPanelOptions {
   backend: HireBackend;
   /** The saved account to file a token for; a new account when absent. */
   account?: string;
+  /** Another of the person's Macs to sign in on, instead of this one. */
+  host?: string;
   /** What a state says, in place of Add agent's words. */
   text?: (s: Signin) => string;
   /** The sign-in started (true) or ended (false). */
   onActive?: (active: boolean) => void;
   onSaved?: (s: Extract<Signin, { state: "saved" }>) => void;
+  onSavedThere?: () => void;
 }
 
-/** The backend runs one sign-in at a time; this is the panel it belongs to now. */
-let owner: object | null = null;
+
+/** Each backend, this Mac's and the other Macs', runs one sign-in at a time; the panel each belongs to now. */
+const owners: { account: object | null; remote: object | null } = { account: null, remote: null };
 
 export function signinPanel(o: SigninPanelOptions): { el: HTMLElement; begin: () => void; cancel: () => void; active: () => boolean } {
   const { call, backend } = o;
+  /** This Mac's sign-in command `name`, or the other Mac's. */
+  const on = o.host ? "remote" : "account";
+  const cmd = (name: "start" | "poll" | "code" | "cancel") => `${on}_signin_${name}`;
   const panel = h("div", { class: "signin", role: "status" });
   const say = o.text ?? signinText;
   // One sign-in at a time; `gen` tells a late answer from an earlier one apart from the current.
@@ -39,24 +46,26 @@ export function signinPanel(o: SigninPanelOptions): { el: HTMLElement; begin: ()
   const MAX_MISSES = 5;
   const me = {};
   const settle = () => {
-    if (owner === me) owner = null;
-    if (active) o.onActive?.(false);
+    if (owners[on] === me) owners[on] = null;
+    const was = active;
     active = false;
     window.clearInterval(timer);
     timer = undefined;
+    // Last, so what hears it finds `active()` already false.
+    if (was) o.onActive?.(false);
   };
   /** Run a sign-in command and draw its answer, unless a newer sign-in or a cancel came since.
    * With `transient`, an error is skipped (the next poll asks again) instead of ending it. */
-  const act = async (cmd: string, args: Record<string, unknown> = {}, transient = false) => {
+  const act = async (command: string, args: Record<string, unknown> = {}, transient = false) => {
     const mine = gen;
     let s: Signin;
     try {
-      s = await call<Signin>(cmd, args);
+      s = await call<Signin>(command, args);
       if (transient) misses = 0;
     } catch (e) {
       if (transient && ++misses < MAX_MISSES) return;
       // Told it ended, so it must end: stop a backend session that may still be running.
-      if (transient && mine === gen && owner === me) void call("account_signin_cancel").catch(() => {});
+      if (transient && mine === gen && owners[on] === me) void call(cmd("cancel")).catch(() => {});
       s = { state: "failed", provider: backend, message: (e as UiError).message };
     }
     if (mine === gen && active && s && typeof s === "object" && "state" in s) draw(s);
@@ -67,15 +76,15 @@ export function signinPanel(o: SigninPanelOptions): { el: HTMLElement; begin: ()
     // panel's sign-in is left alone.
     if (!panel.isConnected) {
       gen++;
-      const mine = owner === me;
+      const mine = owners[on] === me;
       settle();
-      if (mine) void call("account_signin_cancel").catch(() => {});
+      if (mine) void call(cmd("cancel")).catch(() => {});
       return;
     }
     // One poll at a time, so an older answer can't land after a newer one.
     if (polling) return;
     polling = true;
-    void act("account_signin_poll", {}, true).finally(() => (polling = false));
+    void act(cmd("poll"), {}, true).finally(() => (polling = false));
   };
   function begin() {
     gen++;
@@ -83,12 +92,12 @@ export function signinPanel(o: SigninPanelOptions): { el: HTMLElement; begin: ()
     const mine = gen;
     active = true;
     o.onActive?.(true);
-    owner = me;
+    owners[on] = me;
     misses = 0;
     shown = "";
     // Polling starts once the backend has the session, and only for this sign-in; a panel
     // removed while it started stops it at once.
-    void act("account_signin_start", { provider: backend, ...(o.account ? { account: o.account } : {}) }).then(() => {
+    void act(cmd("start"), o.host ? { host: o.host } : { provider: backend, ...(o.account ? { account: o.account } : {}) }).then(() => {
       if (mine !== gen || !active) return;
       if (!panel.isConnected) return poll();
       timer = window.setInterval(poll, 1000);
@@ -96,9 +105,9 @@ export function signinPanel(o: SigninPanelOptions): { el: HTMLElement; begin: ()
   }
   const cancel = () => {
     gen++;
-    const mine = owner === me;
+    const mine = owners[on] === me;
     settle();
-    if (mine) void call("account_signin_cancel").catch(() => {});
+    if (mine) void call(cmd("cancel")).catch(() => {});
     shown = "";
     panel.replaceChildren();
   };
@@ -128,11 +137,11 @@ export function signinPanel(o: SigninPanelOptions): { el: HTMLElement; begin: ()
         if (s.code) parts.push(h("p", { class: "device-code", "aria-label": "One-time code" }, s.code));
         parts.push(h("div", { class: "row" }, open, copy, cancelBtn));
         if (s.provider === "claude") {
-          const code = h("input", { name: "signin-code", "aria-label": "Code from the sign-in page", autocomplete: "off", spellcheck: "false", placeholder: "Code, if the page shows one" });
+          const code = h("input", { name: "signin-code", "aria-label": "Code from the sign-in page", autocomplete: "off", spellcheck: "false", placeholder: o.host ? "Code from the sign-in page" : "Code, if the page shows one" });
           const send = button("Send code", () => {
             if (!code.value.trim()) return code.focus();
             const mine = gen;
-            void call("account_signin_code", { code: code.value }).then(
+            void call(cmd("code"), { code: code.value }).then(
               () => {
                 send.textContent = "Code sent";
                 if (mine === gen && active) poll();
@@ -153,6 +162,10 @@ export function signinPanel(o: SigninPanelOptions): { el: HTMLElement; begin: ()
       case "saved":
         settle();
         o.onSaved?.(s);
+        return panel.replaceChildren(note);
+      case "saved_there":
+        settle();
+        o.onSavedThere?.();
         return panel.replaceChildren(note);
       case "failed":
         settle();

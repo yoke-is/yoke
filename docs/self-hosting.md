@@ -14,11 +14,29 @@ on your Mac. A server is for sharing a project with other people and for signing
 
 ## Install
 
-Build the server tarball from a checkout of this repository. You need Rust with the
-`wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`), since the build compiles the
-redactor to WebAssembly first. In `relay/`, run `npm ci` once, then `npm run package:selfhost`. It writes `relay/dist-selfhost/yoke-server-<version>.tar.gz`. Releases will
-carry the tarball as a download of its own later. Unpack it on the server, install its one dependency (workerd, the open-source Workers runtime),
-and copy the example settings:
+Each [release](https://github.com/yoke-is/yoke/releases) carries the server as
+`yoke-server-<version>.tar.gz`, with its SHA-256 in `yoke-server-<version>.tar.gz.sha256`. GitHub
+builds both from the release's tag a few minutes after the release is published. A release whose
+page doesn't list them is older than this download: take a newer one, or build it yourself as below.
+Put the release's number, without the `v`, in the first line, then download both and check the tarball:
+
+```sh
+VERSION=1.2.3
+curl -fLO "https://github.com/yoke-is/yoke/releases/download/v$VERSION/yoke-server-$VERSION.tar.gz"
+curl -fLO "https://github.com/yoke-is/yoke/releases/download/v$VERSION/yoke-server-$VERSION.tar.gz.sha256"
+shasum -a 256 -c "yoke-server-$VERSION.tar.gz.sha256"
+```
+
+The last line prints the tarball's name and `OK`. The checksum shows that the download arrived
+whole and matches what the release lists. It doesn't show who built it: both files come from the
+same release page.
+
+To build the tarball yourself instead, from a checkout of this repository: install Rust with the
+`wasm32-unknown-unknown` target, run `npm ci` once in `relay/`, then `npm run package:selfhost`. It
+writes `relay/dist-selfhost/yoke-server-<version>.tar.gz`.
+
+Unpack it on the server, install its one dependency (workerd, the open-source Workers runtime), and
+copy the example settings:
 
 ```sh
 tar -xzf yoke-server-*.tar.gz && cd yoke-server
@@ -109,7 +127,7 @@ Rate-limit counts are kept in memory and start over when the server restarts.
 
 ## Point the Yoke app at your server
 
-There is no Settings choice for this yet. Do this on each Mac that uses your server, the host's and
+There is no Settings choice for this yet. Do this on each Mac that uses your server, the Owner's and
 every invited person's alike.
 
 Before you switch servers, in either direction:
@@ -156,7 +174,7 @@ Some of what yoke.is offers depends on accounts only Yoke holds. On your own ser
 |---|---|---|
 | Credits | Each person who signs in starts with the 100 credits every new account gets. Your server can't add more. | Their balance as usual. Read-aloud stops once their credits run out. |
 | Memory | Yoke's server can't hand out Memory keys. | Memory uses a Sparkle key that person saved in an earlier version. Without one, it says "Memory is paused. Check your credits and try again shortly." |
-| Email invites | Off, unless you set `RESEND_API_KEY` to your own [Resend](https://resend.com) key and `INVITE_FROM` to a sender on a domain verified there. | With no key, Email invite says it couldn't email the invite and offers Copy invite link, which the host sends. |
+| Email invites | Off, unless you set `RESEND_API_KEY` to your own [Resend](https://resend.com) key and `INVITE_FROM` to a sender on a domain verified there. | With no key, Email invite says it couldn't email the invite and offers Copy invite link, which the Owner sends. |
 | Sharing with an email domain | Off, unless you set `CLERK_DOMAIN_ISSUERS` to your `CLERK_ISSUER`, once that is a production Clerk instance. | The Share dialog says "Sharing with a domain isn't set up on this server. Invite people by email instead." |
 | Preview deploys | Off. They publish to Yoke's Cloudflare account. | Deploy preview says "Deploys are open to invited people only for now." |
 | Google natural voice | Off. It uses Yoke's Google account. | Read-aloud uses the Mac's own voice, as when the option is off. |
@@ -197,9 +215,21 @@ The call server sees each person's network address, when they joined and for how
 that is new for each call. It never sees a Yoke account's id or name, or the key a call is encrypted with. In a
 project kept on your Yoke server, that server makes the key, so whoever runs both servers could open a call.
 
-Before you change `LIVEKIT_URL`, end any calls that are on. Yoke can't delete a room on a server it no longer uses.
+Some things take a while to reach a call:
+
+- Removing someone in Yoke moves the call at once. Someone who is out of the team, or whose account is gone
+  from Clerk, is noticed after about 5 to 6 minutes, and not while Clerk is down.
+- A pass lets someone in for about 3 minutes: the 2 it is made for, and 60 seconds more that LiveKit allows.
+  Whoever holds it can use it again in that time, until the call moves to a new room.
+- Signing out, or a sign-in that runs out, doesn't end a call someone is already in.
+- If LiveKit can't delete a call's old room, that room stays open to old passes until it can. Yoke keeps
+  trying, and it is gone up to 5 minutes after LiveKit recovers.
+
+Before you change or blank `LIVEKIT_URL`, `LIVEKIT_API_KEY` or `LIVEKIT_API_SECRET`, end any calls that are on.
+While one is blank Yoke can't delete a room, so someone you remove can stay in the call. It deletes the room up to
+5 minutes after all three are set again. It can never delete a room on a server it no longer uses.
 
 ## Updating
 
-Build or download the new tarball as in Install, unpack it over the old folder (your `yoke-server.env` and `data/` stay), run
+Download and check the new release's tarball, or build it, as in Install, unpack it over the old folder (your `yoke-server.env` and `data/` stay), run
 `npm install` again, and restart the server. Back up `data/` first.
