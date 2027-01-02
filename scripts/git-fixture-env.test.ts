@@ -36,7 +36,7 @@ it("never signs a fixture's commits or tags, and keeps the config the caller pas
   const { dir, repo } = signingRepo();
   const env = gitFixtureEnv({
     ...identity,
-    GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/dev/null",
+    GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "fixture.marker", GIT_CONFIG_VALUE_0: "kept",
   });
   const git = (...args: string[]) => spawnSync("git", args, { cwd: repo, encoding: "utf8", env });
   const commit = git("commit", "-q", "--allow-empty", "-m", "fixture");
@@ -46,7 +46,7 @@ it("never signs a fixture's commits or tags, and keeps the config the caller pas
   expect(git("cat-file", "-p", "HEAD").stdout).not.toContain("gpgsig");
   expect(git("cat-file", "-p", "v1").stdout).not.toContain("-----BEGIN");
   expect(existsSync(join(dir, "gpg-ran"))).toBe(false);
-  expect(git("config", "--get", "core.hooksPath").stdout.trim()).toBe("/dev/null");
+  expect(git("config", "--get", "fixture.marker").stdout.trim()).toBe("kept");
 });
 
 it("never signs when the caller passes no config of its own", () => {
@@ -58,7 +58,7 @@ it("never signs when the caller passes no config of its own", () => {
   expect(existsSync(join(dir, "gpg-ran"))).toBe(false);
 });
 
-it("runs none of the person's own git hooks, only ones the caller names", () => {
+it("runs none of the person's or the repo's own git hooks, only ones the caller names", () => {
   const { dir, repo } = signingRepo();
   const hooks = (name: string) => {
     mkdirSync(join(dir, name));
@@ -73,6 +73,9 @@ it("runs none of the person's own git hooks, only ones the caller names", () => 
   };
   commit({});
   expect(existsSync(join(dir, "global-ran"))).toBe(false);
+  execFileSync("git", ["config", "--local", "core.hooksPath", hooks("local")], { cwd: repo, env: gitFixtureEnv() });
+  commit({});
+  expect(existsSync(join(dir, "local-ran"))).toBe(false);
   commit({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: hooks("own") });
   expect(existsSync(join(dir, "own-ran"))).toBe(true);
 });

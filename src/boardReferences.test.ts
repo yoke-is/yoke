@@ -72,6 +72,7 @@ describe("message references in task text", () => {
     expect(pills).toHaveLength(2);
     for (const pill of pills) {
       expect(pill.textContent).toBe("msg-BT3DPGM");
+      expect(pill.dataset.cites).toBe(id);
       expect(pill.querySelector("svg")).not.toBeNull();
       pill.click();
     }
