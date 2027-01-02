@@ -202,3 +202,67 @@ it("shows a guest or a Viewer the words with no way to approve", async () => {
     app.state.role = "host";
   }
 });
+
+/** The task's real card, opened and read while the Inbox lists the item. */
+async function card() {
+  const real = await vi.importActual<typeof import("./inboxCard")>("./inboxCard");
+  real.openInboxCard({ kind: "task", news: { project: "p", id: "t-1", title: "Launch the site" }, discuss: vi.fn() });
+  await settle();
+  return { press: () => named("Approve", real.inboxCardOverlay()!)?.click(), text: () => real.inboxCardOverlay()!.textContent };
+}
+/** Saves wait until let go: kept on the task, or refused. */
+function slowSaves() {
+  const real = app.call.getMockImplementation()!;
+  const held: ((saved: boolean) => void)[] = [];
+  app.call.mockImplementation((cmd: string, a: never) => (cmd !== "bead_write" ? real(cmd, a)
+    : new Promise((done, fail) => held.push((saved) => (saved ? done(real(cmd, a)) : fail({ kind: "failed", message: "x" }))))));
+  return async (saved: boolean) => {
+    held.shift()!(saved);
+    await settle(); await settle();
+  };
+}
+
+it.each(["while it saves", "once it is saved", "both"])("posts one approval when the card, opened while the item's is saving, is pressed %s", async (when) => {
+  const answer = slowSaves();
+  const draw = await inbox();
+  named("Approve")!.click();
+  await settle();
+  const c = await card();
+  await draw();
+  if (when !== "once it is saved") { c.press(); c.press(); await settle(); }
+  await answer(true);
+  if (when !== "while it saves") { c.press(); await settle(); }
+  await draw();
+  expect([app.call.mock.calls.filter(([cmd]) => cmd === "bead_write").length, tellConcierge.mock.calls.length, status()]).toEqual([1, 1, "Approved on the task."]);
+  expect(c.text()).toContain("Approved. Posted on the task.");
+});
+
+it("says on both that a save they share failed, and either can try again", async () => {
+  const answer = slowSaves();
+  const draw = await inbox();
+  named("Approve")!.click();
+  await settle();
+  const c = await card();
+  c.press();
+  await answer(false);
+  await draw();
+  expect([status(), c.text()]).toEqual(["The approval wasn't saved. Try again.", expect.stringContaining("The approval wasn't saved. Try again.")]);
+  c.press();
+  await settle();
+  await answer(true);
+  expect([written().length, c.text()]).toEqual([2, expect.stringContaining("Approved. Posted on the task.")]);
+});
+
+it.each([
+  ["was approved in another window", [said("Approved. Go ahead.")], 0, "Approved. Posted on the task."],
+  ["got a reply", [said("Not now, maybe tomorrow.")], 1, "Approved. Posted on the task."],
+  ["was approved and taken back", [said("Approved. Go ahead."), said("Approval withdrawn. Don't go ahead.")], 1, "Approved. Posted on the task."],
+  ["asks something else", [said("Unblock: approve buying orchard.example for $900.", "2026-12-18T10:00:00Z")], 0, "What it asks has changed, so nothing was approved. Read it again first."],
+])("the card reads the task again before it approves one that %s since", async (_, since, posts, words) => {
+  await inbox();
+  const c = await card();
+  world.comments["p t-1"].push(...since);
+  c.press();
+  await settle(); await settle();
+  expect([written().length, c.text()]).toEqual([posts, expect.stringContaining(words)]);
+});

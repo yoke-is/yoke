@@ -203,6 +203,24 @@ it("an approval that finishes after its card was closed doesn't mark the card op
   closeInboxCard();
 });
 
+it.each([[true, "Approved. Sent to vale.", true], [false, "The approval wasn't sent. Try again", false]])("a question's card opened again while its approval is sent says how that ended (sent: %s)", async (ok, words, gone) => {
+  const { openInboxCard, closeInboxCard, approve } = await import("./inboxCard");
+  let finish!: (ok: boolean) => void;
+  chat.sendMessage.mockImplementationOnce(() => new Promise<boolean>((r) => (finish = r)));
+  const source = { kind: "ask" as const, item: { project: "p", projectName: "Yoke", key: "again", at: 1, who: "vale", asker: "vale", text: "Shall I merge now?" }, discuss: vi.fn() };
+  openInboxCard(source);
+  const sent = approve(source);
+  closeInboxCard();
+  openInboxCard({ ...source });
+  await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalled());
+  finish(ok);
+  await sent;
+  const el = await shown();
+  expect(el.textContent).toContain(words);
+  expect(!buttonNamed(el, "Approve")).toBe(gone);
+  closeInboxCard();
+});
+
 it("a card is forgotten once the Inbox is left, and a task that can't be read says so", async () => {
   const { openInboxCard, inboxCardOverlay } = await import("./inboxCard");
   app.call.mockRejectedValueOnce(new Error("bd timed out"));

@@ -35,7 +35,7 @@ import { leaveInboxFor } from "./inboxArrival";
 import { askTitle, waitCard } from "../yokeNoteCard";
 import { messageReferences } from "./messageReference";
 import { prPill, prText } from "./prPill";
-import { approveTask } from "./taskApproval";
+import { approveTask, noteKey } from "./taskApproval";
 
 /** `approved` runs once Approve has recorded the approval, even if the card was closed by then.
  *  `card` is set on a question asked inside another card's conversation: it opens that one. */
@@ -297,7 +297,7 @@ export async function approve(source: CardSource): Promise<boolean> {
       reached = ok = channel !== null && await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), quote, false, undefined, [], channel);
       if (!ok) note = "The approval wasn't sent. Try again, or answer in the chat.";
     } else if (bead) {
-      ({ ok, reached, note } = await approveTask(p, bead, task && typeof task !== "string" ? task.detail.comments : []));
+      ({ ok, reached, note } = await approveTask(p, bead.id, noteKey(p.id, bead.id, task && typeof task !== "string" ? task.detail.comments : [])));
     }
   } catch (e) {
     note = isUnconfirmed(e)
@@ -307,8 +307,8 @@ export async function approve(source: CardSource): Promise<boolean> {
   posting = null;
   // Until the agent can know, the item stays listed: a failure on a card since closed shows there.
   if (reached) source.approved?.();
-  // A card closed or replaced meanwhile keeps its own state.
-  if (at === opening) {
+  // A card closed or replaced meanwhile keeps its own state; the same question opened again is told.
+  if (at === opening || (source.kind === "ask" && open && cardKey(open) === cardKey(source))) {
     problem = note;
     if (ok) done = source.kind === "ask" ? `Approved. Sent to ${source.item.asker ?? source.item.who}.` : "Approved. Posted on the task.";
   }
