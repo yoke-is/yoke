@@ -197,7 +197,7 @@ export const SCENES = {
       await box.click();
       await page.keyboard.type('Here is everything for the open day');
       await page.evaluate(() => {
-        window.__dropped = ['/Users/ana/Garden/Planting plan.pdf', '/Users/ana/Garden/Price list.csv', '/Users/ana/Garden/Welcome talk.m4a'];
+        window.__dropped = ['/Users/ana/Garden/Planting plan.pdf', '/Users/ana/Garden/Price list.csv', '/Users/ana/Garden/Welcome talk.pptx'];
         const files = new DataTransfer();
         for (const path of window.__dropped) files.items.add(new File(['garden'], path.split('/').pop()));
         const on = (type) => document.querySelector('.composer-wrap .vc').dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: files }));
