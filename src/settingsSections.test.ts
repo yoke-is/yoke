@@ -8,6 +8,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 vi.mock("./platform", async (real) => ({ ...(await real<object>()), get browserGuest() { return platform.browserGuest; } }));
 import { call, state } from "./app";
 import { closeCommandPalette, openCommandPalette } from "./commandPalette";
+import { answeredOn } from "./components/projectLinks";
 import { closeSettings, settingsView } from "./settings";
 import { resetUsage, startUsage } from "./usage";
 
@@ -16,6 +17,7 @@ let has: { ai: boolean; voice: boolean; bots: boolean; links: boolean; readable:
 beforeEach(async () => {
   has = { ai: true, voice: true, bots: true, links: true, readable: true };
   Object.assign(state, { role: "host", selected: "own", joined: [{ room: "theirs", access: "viewer" }], projects: ["own", "theirs", "away"].map((id) => ({ id, name: id, folder: "", kitchen: { host: id === "own" ? "local" : "mini", name: id } })) });
+  invoke.mockClear();
   invoke.mockImplementation(async (cmd: string) => {
     if (cmd.startsWith("voice_") && !has.voice) throw { kind: "unknown", message: "no voice" };
     if (cmd === "get_settings") return { bots: { aliases: has.bots ? { grok: "x" } : {} }, tools: {}, guidelines: "", instructions: "" };
@@ -29,7 +31,7 @@ beforeEach(async () => {
   });
   await startUsage();
 });
-afterEach(() => { closeCommandPalette(false); closeSettings(); resetUsage(); platform.browserGuest = false; document.body.replaceChildren(); });
+afterEach(() => { answeredOn.clear(); closeCommandPalette(false); closeSettings(); resetUsage(); platform.browserGuest = false; document.body.replaceChildren(); });
 
 const settled = () => new Promise((r) => setTimeout(r, 50));
 async function offered() {
@@ -62,6 +64,16 @@ it.each([
   const { shown } = await drawn();
   expect(SOMETIMES.filter((s) => !shown.includes(s))).toEqual(gone);
   expect(await offered()).toEqual(shown);
+});
+it("offers an Admin of someone else's project its Sharing section once the Owner's Yoke has answered, without asking it", async () => {
+  Object.assign(state, { selected: "theirs", joined: [{ room: "theirs", access: "owner", admitted: true, connected: true, host_online: true }] });
+  // Settings may already say that it is asking; the palette offers only what is known to be there.
+  expect(await offered()).not.toContain("Sharing");
+  answeredOn.add("theirs");
+  expect(await offered()).toContain("Sharing");
+  expect(invoke.mock.calls.map(([cmd]) => cmd)).not.toContain("project_links");
+  const { shown } = await drawn();
+  expect(shown).toContain("Sharing");
 });
 it.each([["collaborator", false], ["viewer", false], ["collaborator", true], ["viewer", true]] as const)("offers an invited %s no section, as they have no Settings (web app: %s)", async (access, web) => {
   Object.assign(state, { role: "guest", selected: "theirs", joined: [{ room: "theirs", access }] });
