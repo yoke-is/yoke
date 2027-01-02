@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 4
+          fetch-depth: 0
       - uses: ./.github/actions/rust
         with:
           components: clippy, rustfmt
@@ -32,6 +32,8 @@ jobs:
       - if: steps.tmux.outputs.cache-hit != 'true'
         run: scripts/build-tmux.sh
       - run: git fetch --no-tags origin c74e2a4512ca2c5271ebfe1e36c2424ee87f0bef
+      - name: Verify source ancestry
+        run: git merge-base c74e2a4512ca2c5271ebfe1e36c2424ee87f0bef HEAD
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -54,6 +56,8 @@ jobs:
           tar -xzf "$dir/$asset" -C "$dir"
           echo "$dir" >> "$GITHUB_PATH"
           "$dir/bd" version
+      - name: List affected tests
+        run: npm run test:affected -- --base c74e2a4512ca2c5271ebfe1e36c2424ee87f0bef --list
       - name: Affected UI
         timeout-minutes: 10
         shell: bash
