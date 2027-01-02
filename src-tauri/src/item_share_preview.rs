@@ -83,7 +83,7 @@ fn plain(
     people: &People,
     ids: impl Fn(&str) -> Vec<(Range<usize>, String)>,
 ) -> String {
-    let (seen, at) = without_unseen(text);
+    let (seen, at) = without(text, &UNSEEN);
     let spans = |text: &str| {
         redact::spans(text, level, people)
             .into_iter()
@@ -94,14 +94,23 @@ fn plain(
         hits.extend(spans(text).map(|(r, mask)| (at[r.start]..at[r.end], mask)));
     }
     hits.extend(ids(&seen));
-    let dropped = at.windows(2).filter(|w| w[0] == w[1]).map(|w| w[0]);
-    let mut edges: Vec<usize> = [0].into_iter().chain(dropped).chain([seen.len()]).collect();
+    // Ids are read for without the ignorable characters the card keeps, too.
+    let (bare, to_bare) = without(text, &IGNORABLE);
+    // A keycap emoji, such as 1️⃣, isn't split.
+    let splits = |i: &usize| !text[*i..].starts_with("\u{FE0F}\u{20E3}");
+    let dropped = IGNORABLE.find_iter(text).map(|m| m.start()).filter(splits);
+    let mut edges = vec![0];
+    edges.extend(dropped.map(|i| to_bare[i]).chain([bare.len()]));
     edges.dedup();
     for (i, &from) in edges.iter().enumerate() {
-        // Up to 8 pieces, so long text stays quick.
-        for &to in edges[i + 1..].iter().take(8) {
-            let found = ids(&seen[from..to]).into_iter();
-            hits.extend(found.map(|(r, mask)| (from + r.start..from + r.end, mask)));
+        // Up to 8 pieces, so long text stays quick, and the whole once.
+        let whole = edges.last().filter(|_| i == 0);
+        for &to in edges[i + 1..].iter().take(8).chain(whole) {
+            for (r, mask) in ids(&bare[from..to]) {
+                let start = to_bare.partition_point(|&b| b <= from + r.start) - 1;
+                let end = to_bare.partition_point(|&b| b < from + r.end);
+                hits.push((at[start]..at[end], mask));
+            }
         }
     }
     // Spans that overlap are hidden as one, under the mask of the first.
@@ -119,11 +128,16 @@ fn plain(
     shown.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// `text` without its control, format and private-use characters, other than whitespace, and for
-/// each byte offset of `text`, its end included, the offset in what is left.
-fn without_unseen(text: &str) -> (String, Vec<usize>) {
-    static UNSEEN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"[[\p{Cc}\p{Cf}\p{Co}]--\s]").unwrap());
+/// Control, format and private-use characters, other than whitespace: the card drops them.
+static UNSEEN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[[\p{Cc}\p{Cf}\p{Co}]--\s]").unwrap());
+/// Those and the rest of Unicode's Default_Ignorable_Code_Point, which emoji and some scripts need.
+static IGNORABLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[[\p{Cc}\p{Cf}\p{Co}\p{DI}]--\s]").unwrap());
+
+/// `text` without the characters `drop` matches, and for each byte offset of `text`, its end
+/// included, the offset in what is left.
+fn without(text: &str, drop: &Regex) -> (String, Vec<usize>) {
     let mut seen = String::with_capacity(text.len());
     let mut at = Vec::with_capacity(text.len() + 1);
     let mut from = 0;
@@ -132,7 +146,7 @@ fn without_unseen(text: &str) -> (String, Vec<usize>) {
         seen.push_str(&text[kept]);
         at.extend(std::iter::repeat_n(seen.len(), dropped));
     };
-    for unseen in UNSEEN.find_iter(text) {
+    for unseen in drop.find_iter(text) {
         keep(from..unseen.start(), unseen.len());
         from = unseen.end();
     }
@@ -290,6 +304,39 @@ mod tests {
     }
 
     #[test]
+    fn no_part_of_a_key_beside_or_split_by_a_terminal_code_shows() {
+        for code in [
+            "\u{1b}[31m",
+            "\u{1b}[0m",
+            "\u{1b}[1;38;2;255;178;0m",
+            "\u{1b}[2K",
+            "\u{1b}[K",
+            "\u{1b}(B",
+            "\u{9b}32m",
+        ] {
+            for (a, b) in [
+                ("ghp_ABCDEF", "GHIJKLMNOPQRSTUVWX"),
+                ("AKIAABCD", "EFGHIJKLMNOP"),
+            ] {
+                for text in [
+                    format!("so{code}{a}{b} done"),
+                    format!("so {a}{code}{b} done"),
+                    format!("so{code}{a}{code}{b} done"),
+                ] {
+                    let Preview { name, text: shown } =
+                        build(&text, &text, people(), &no_ids()).unwrap();
+                    let key = format!("{a}{b}");
+                    for card in [name, shown] {
+                        let part = (4..=key.len()).find(|&end| card.contains(&key[end - 4..end]));
+                        assert_eq!(part, None, "{text:?}: {card:?}");
+                        assert!(card.ends_with("[hidden] done"), "{card:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_secret_just_after_an_unseen_character_is_still_hidden() {
         // Short keys: a pattern that needs no word boundary before it finds a long one anyway.
         let secrets = [
@@ -367,6 +414,7 @@ mod tests {
             ("é~task-0c~ajl.1~é PR #19~79~ok", "étask-•••é PR #•••ok"),
             ("PR #1~2~3~4~5~6~7~8~9", "PR #•••"),
             ("see yoke-max~7k", "see task-•••"),
+            ("#1979#34~ok, a/b#1/c#2~ok", "#•••#•••ok, a/b#•••/c#•••ok"),
             ("👩~💻 می~خواهم re-~use", "👩💻 میخواهم re-use"),
         ] {
             for unseen in ["\u{200b}", "\u{F8FF}", "\u{1}"] {
@@ -375,6 +423,29 @@ mod tests {
                 assert_eq!(preview.text, shown, "{text:?}");
             }
         }
+    }
+
+    #[test]
+    fn an_ignorable_character_the_card_keeps_hides_no_id_and_stays_in_words() {
+        let ids = Ids::new(["yoke-0cajl.1"], []);
+        for kept in ['\u{34F}', '\u{3164}', '\u{FE0F}', '\u{E0100}'] {
+            let long = "123456789".replace("", &kept.to_string());
+            let text = format!("task-0c{kept}ajl.1, PR #{long}, é{kept}PR 12{kept}é");
+            let preview = build("AP", &text, people(), &ids).unwrap();
+            let shown = format!("task-•••, PR #{kept}•••{kept}, é{kept}PR •••{kept}é");
+            assert_eq!(preview.text, shown, "{kept:?}");
+        }
+        for text in [
+            "❤️ PR 1️⃣ and #️⃣ 👍🏽 🇯🇵 ☎️-abc",
+            "می‌خواهم हिन्दी क्‍ष 한국어ㅤ회의 日本語 葛󠄀城",
+        ] {
+            let preview = build("AP", text, people(), &ids).unwrap();
+            assert_eq!(preview.text, text.replace(['\u{200c}', '\u{200d}'], ""));
+        }
+        // What only the reading with them in finds is hidden too.
+        let any = Ids::new([], []).or_any(true);
+        let preview = build("AP", "\u{3164}5521\u{115F}re-use", people(), &any).unwrap();
+        assert_eq!(preview.text, "task-•••");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import "./catchUp.css";
 import { ArrowLeft } from "lucide";
 import { render, setView, state } from "../app";
+import { NEEDS_ANSWER } from "../attention";
 import { landOn } from "../board";
 import { conciergeName } from "../agentLogic";
 import { updatesIn, unsentBy, waitingOnOthers, type Update } from "../catchUpLogic";
@@ -127,7 +128,7 @@ function lists(p: Project, at: Place, events: ChatEvent[]): Child[] {
   const asked = new Set(asks.map((i) => answerKey(i, byId.get(i.key))));
   const go = (key: string) => () => showInChat(p.id, key);
   const ask = (i: InboxItem): Row => ({
-    key: `ask:${i.key}|${i.at}`, at: i.at, where: i.agent ? "Agents" : channel(i.key), who: i.who, text: line(i.text), unread: unread(i.key), message: i.key,
+    key: `ask:${i.key}|${i.at}`, at: i.at, where: i.agent ? "Agents" : channel(i.key), who: i.who, text: line(i.text) || NEEDS_ANSWER, unread: unread(i.key), message: i.key,
     // Asked inside an Inbox card, which the chat leaves out: that card opens over this page.
     open: () => {
       const card = cardOf(i, events);

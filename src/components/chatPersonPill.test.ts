@@ -43,6 +43,9 @@ vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, se
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
+/** Where the pointer has moved to: a card opens only for one that moves. */
+let x = 0;
+
 describe("a person's name on a kept message", () => {
   beforeEach(async () => {
     vi.resetModules();
@@ -99,7 +102,7 @@ describe("a person's name on a kept message", () => {
     }
     const msg = () => document.querySelector(".msg .who .person-pill")!;
     const first = msg();
-    first.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+    first.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse", clientX: ++x }));
     await new Promise((r) => setTimeout(r, CARD_OPEN_MS + 50));
     expect(document.querySelector(".person-card")).not.toBeNull();
     // A changed roster draws every message again.
@@ -187,7 +190,7 @@ describe("a person's name on a kept message", () => {
     const name = () => document.querySelector<HTMLElement>(".msg .who .person-pill")!;
     first = name();
     if (keys) first.focus();
-    else first.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+    else first.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse", clientX: ++x }));
     await new Promise((r) => setTimeout(r, CARD_OPEN_MS + 50));
     const card = document.querySelector(".person-card");
     expect(card).not.toBeNull();

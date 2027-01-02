@@ -228,6 +228,25 @@ it("stays with a details control focused from out of view, though the page hasn'
   el.remove();
 });
 
+it("follows new messages after a taller window moves the focused status row into the details", async () => {
+  let place = () => {}, width = 619;
+  vi.stubGlobal("ResizeObserver", class { constructor(private told: () => void) {} observe(el: Element) { if (el.matches(".drawer")) place = this.told; } disconnect() {} });
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => width);
+  const shown = [...lines];
+  const { el, scroller, redraw } = await measured({ discussion: () => [...shown] }, "demo-ep.1");
+  const pill = el.querySelector<HTMLElement>(".drawer .task-top .task-from .pill-open")!;
+  pill.focus();
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) { return new DOMRect(0, this === pill ? -200 : 0, 10, 10); });
+  width = 620;
+  place();
+  expect([pill.closest(".task-side") !== null, document.activeElement === pill]).toEqual([true, true]);
+  shown.push({ ...lines[1], key: "later" });
+  redraw();
+  expect(scroller.scrollTop).toBe(700);
+  el.remove();
+  vi.unstubAllGlobals();
+});
+
 it("opens a card pressed in another's details at its newest message, however tall its details are", async () => {
   const { el, scroller } = await measured({ discussion: () => lines });
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(() => el.querySelector<HTMLElement>(".drawer")?.dataset.card === "demo-2" ? 900 : 400);
@@ -664,4 +683,25 @@ it("marks a message on its way as the host's own when it quotes a line only the 
   expect([...el.querySelectorAll<HTMLElement>(".discussion-line")].map((li) => li.dataset.hostOnly)).toEqual(["", undefined]);
   chat.threads.delete(room.id);
   chat.sending.delete(room.id);
+});
+
+it("draws names and pull requests in one line as pills, whoever wrote it", async () => {
+  const at = Date.parse("2026-12-17T10:00:00Z");
+  const own: DiscussionLine = { key: MSG, turn: MSG, who: "Owner", at, text: "Is the PR @Dragon opened #42?", reply: false };
+  const reply: DiscussionLine = { key: `${MSG}#0`, turn: MSG, who: "Otter", at, text: "Yes, @Dragon opened #415.", reply: true };
+  const withMentions: ChatLinks["withMentions"] = (text, plain) => text.split(/(@Dragon)/).flatMap((run) => {
+    if (run !== "@Dragon") return plain(run);
+    const pill = document.createElement("i");
+    pill.textContent = run;
+    return [pill];
+  });
+  const { el, call, ready } = open({ discussion: () => [own, reply], discuss: async () => null, withMentions });
+  call.mockImplementation((async (cmd: string, args: { number?: number }) => {
+    if (cmd === "beads_list") return list;
+    if (cmd === "bead_show") return { bead: epic, comments: [] };
+    return cmd === "pull_request" ? { url: `https://github.com/yoke-is/yoke/pull/${args.number}`, repo: "yoke-is/yoke", state: "open" } : [];
+  }) as never);
+  await ready;
+  const pills = () => [...el.querySelectorAll(".drawer .discussion-line .text")].map((l) => [...l.querySelectorAll("i, .pr-pill .pr-label")].map((x) => x.textContent));
+  await vi.waitFor(() => expect(pills()).toEqual([["@Dragon", "#42"], ["@Dragon", "#415"]]));
 });

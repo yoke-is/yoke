@@ -198,11 +198,11 @@ try {
       const link = await share(header).boundingBox();
       assert.ok(bounds && link && link.x >= bounds.x - 1 && link.x + link.width <= bounds.x + bounds.width + 1,
         'The Secret link stays visible within the compact header');
-      await header.getByRole('button', { name: 'Canvas', exact: true }).click();
+      await header.getByRole('button', { name: 'Sketch', exact: true }).click();
       const canvas = page.locator('.canvas-panel .drawer-head');
       await canvas.waitFor();
       assert.equal(await share(canvas).count(), 0, 'The link belongs to task details');
-      await canvas.getByRole('button', { name: 'Canvas', exact: true }).click();
+      await canvas.getByRole('button', { name: 'Sketch', exact: true }).click();
       await canvas.waitFor({ state: 'hidden' });
     }
     await drawer.getByRole('button', { name: 'Close', exact: true }).click();

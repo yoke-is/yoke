@@ -14,6 +14,7 @@ import { reloadCi, starterCi } from "./starterCi";
 import { COST } from "../knightwatchSettings";
 import { knightwatchAsk, reloadAsk, type Ask, type Pull } from "./knightwatchAsk";
 import { pullRequestSection, reloadPullCount, type OpenPull } from "./deployPulls";
+import { mergeQueueSection, queuedNumbers } from "./mergeQueue";
 import { reloadShipping, shippingSection } from "./shippingStats";
 
 export interface DeployDiscovery {
@@ -113,7 +114,7 @@ function askNotes(ask: Ask): (HTMLElement | null)[] {
     ask.pulls.length ? null : h("p", {}, "No open pull requests."),
   ];
 }
-type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sending: boolean; sent: boolean; sendError?: string; watching?: ReturnType<typeof setInterval>; draft?: string; saving?: boolean; saveError?: string;
+type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sending: boolean; sent: boolean; sendError?: string; watching?: ReturnType<typeof setInterval>; draft?: string; saving?: "Saving…" | "Saved"; saveError?: string;
   /** Whether "Or write it yourself" is open, once it was opened or closed. */ writing?: boolean;
   /** The saved note open for editing, as typed so far. */ editing?: string; changing?: boolean; changeError?: string;
   /** The last edit or clear: the note before it, which Undo puts back, and the note it left (null when cleared). */ undo?: { was: string; left: string | null } };
@@ -146,24 +147,24 @@ function watchNote(p: Project, state: Loaded) {
 }
 
 /** The person writes the note themselves: how it ships, or a link to where that is written down. */
-function writeNote(p: Project, state: Loaded, refresh: () => void): HTMLElement {
+function writeNote(p: Project, state: Loaded, refresh: () => void | Promise<void>): HTMLElement {
   const box = h("textarea", { class: "deploy-note-text", rows: "4", "aria-label": "How this project ships", placeholder: "For example: this ships through the release workflow in GitHub Actions, with its link" }) as HTMLTextAreaElement;
   focusKeyed(box, "deploy-note-text", "deploy-note-write");
   box.value = state.draft ?? "";
   box.addEventListener("input", () => (state.draft = box.value));
   box.addEventListener("input", () => keepSettingsDraft(noteDraft(p.id), box.value || null));
-  // The form goes once the note is saved, and words typed meanwhile would go with it.
+  // The form goes once the saved note is read back, and words typed meanwhile would go with it.
   box.readOnly = !!state.saving;
-  const save = button(state.saving ? "Saving…" : "Save note", () => {
+  const save = button(state.saving ?? "Save note", () => {
     const text = box.value.trim();
     if (!text) return box.focus();
-    state.saving = true;
+    state.saving = "Saving…";
     state.saveError = undefined;
     render();
     call("deploy_note_save", { id: p.id, text }).then(
-      () => { state.draft = state.writing = undefined; refresh(); },
+      () => { keepSettingsDraft(noteDraft(p.id), null); state.saving = "Saved"; return refresh(); },
       (e) => { state.saveError = plainSentence(call, e, { from: "the project's Mac", failed: "Yoke couldn't save the note." }); },
-    ).finally(() => { if (!state.saveError) keepSettingsDraft(noteDraft(p.id), null); state.saving = false; render(); });
+    ).finally(() => { if (!state.saveError) state.writing = undefined; state.saving = undefined; render(); });
   }, "deploy-note-save");
   focusKeyed(save, "deploy-note-save", "deploy-note-text");
   save.disabled = !!state.saving;
@@ -172,7 +173,8 @@ function writeNote(p: Project, state: Loaded, refresh: () => void): HTMLElement 
     h("p", {}, "Saved as .yoke/deploy.md in the project. Nothing is deployed."),
     box, save,
     state.saveError ? h("p", { role: "alert" }, state.saveError) : null);
-  form.addEventListener("toggle", () => (state.writing = form.open));
+  // One drawn open says so a moment later, when it may have been replaced.
+  form.addEventListener("toggle", () => { if (form.isConnected) state.writing = form.open; });
   return form;
 }
 /** Each project's note and Concierge reply as last drawn. */
@@ -293,14 +295,14 @@ export function deployView(p: Project): HTMLElement {
     const current = state;
     queueMicrotask(() => void refresh(p, current));
   }
-  return discoveryView(p, state, () => void refresh(p, state!));
+  return discoveryView(p, state, () => refresh(p, state!));
 }
 
 /** Kept separate from loading so each visible state can be exercised without a backend. */
-export function discoveryView(p: Project, state: Loaded, refresh: () => void): HTMLElement {
+export function discoveryView(p: Project, state: Loaded, refresh: () => void | Promise<void>): HTMLElement {
   const value = state.value;
-  // As kept: from before a restart, or gone with a project that was left.
-  state.draft = settingsDraft(noteDraft(p.id));
+  // As kept: from before a restart, or gone with a project that was left. A note being saved stays as it was sent.
+  if (!state.saving) state.draft = settingsDraft(noteDraft(p.id));
   const reviews = knightwatchAsk(p, refresh);
   const retry = button(state.loading ? "Inspecting…" : "Refresh", refresh, "deploy-refresh");
   focusKeyed(retry, "deploy-refresh");
@@ -341,8 +343,11 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
     state.error && value ? h("p", {}, "Showing the previous inspection; it may be out of date.") : null,
     value ? h("div", {},
       ...value.warnings.map(w => h("p", { class: "deploy-warning" }, w)),
-      value.methods.length ? h("ul", { class: "deploy-methods" }, ...value.methods.map(m => h("li", {}, h("div", {}, h("strong", {}, m.name), m.candidate ? h("span", { class: "deploy-candidate" }, "Candidate") : null), h("p", {}, m.evidence)))) : h("p", {}, "No shipping method was identified in the recent GitHub sample."),
-      value.repository && value.open_pulls !== undefined ? pullRequestSection(p.id, value.repository, value.open_pulls) : null,
+      value.methods.length ? h("ul", { class: "deploy-methods" }, ...value.methods.map(m => h("li", {}, h("div", {}, h("strong", {}, m.name), m.candidate ? h("span", { class: "deploy-candidate" }, "Candidate") : null), h("p", {}, m.evidence))))
+        // Left out beside any warning: a read that failed may have held a method.
+        : value.repository && !value.warnings.length ? h("p", {}, "No shipping method was identified in the recent GitHub sample.") : null,
+      value.repository ? mergeQueueSection(p.id) : null,
+      value.repository && value.open_pulls !== undefined ? pullRequestSection(p.id, value.repository, value.open_pulls, queuedNumbers(p.id)) : null,
       knightwatchSection(value.knightwatch ?? [], reviews),
       undoNote(p, state, refresh, value.instructions),
       value.instructions ? savedNote(p, value.instructions, state, refresh) : null,

@@ -551,6 +551,9 @@ describe("a project waiting to let this person in", () => {
   it("tells someone who may write that a message can wait, only where the message box is", async () => {
     expect(await said({ access: "collaborator" })).toBe("Waiting to be let inYou've joined Rocket. The person who shared it still has to let you in. Its chat and Board show here once they do. You can write a message now: it goes once they let you in.");
     expect(await said({ access: "collaborator" }, "board")).toBe(words);
+    // The web app refuses to send until then, so it doesn't promise it.
+    platform.browser = true;
+    expect(await said({ access: "collaborator" })).toBe(words);
   });
   it("leaves what they already have, with the notice above it", async () => {
     const { chat } = await import("./chat");
@@ -568,6 +571,9 @@ describe("a project waiting to let this person in", () => {
       expect(waitingRoom(rocket, "board")?.textContent).toBe(words);
       expect(waitingRoom({ id: "in", name: "Apollo" } as never, "board")).toBeNull();
     }
+  });
+  it.each([{ connected: false }, { problem: "Expired" }, { removed: true }, { deleted: true }, { left_org: true }])("doesn't say the chat is loading for %o", async (over) => {
+    expect(await said({ admitted: true, ...over })).toBeNull();
   });
   it("keeps a lost connection's own notice", async () => {
     expect(await said({ connected: false })).toBe(words);
@@ -777,6 +783,8 @@ describe("joining with no name on the account", () => {
     expect(joins()).toEqual([]);
     const name = dialog.querySelector<HTMLInputElement>("input[name=name]")!;
     const form = dialog.querySelector("form")!;
+    expect(dialog.querySelector("p")!.textContent).toBe(
+      "Everyone in the project sees it, and so does everyone in the projects you are in, now or later. You can change it in Edit profile.");
     // An address is what the host would have seen as no name, so it isn't taken.
     name.value = "sam@example.com";
     form.dispatchEvent(new Event("submit", { cancelable: true }));
@@ -940,6 +948,23 @@ describe("opening a shared project with no name on the account", () => {
     await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).not.toBeNull());
   });
 
+  it.each([["Create", { mode: { kind: "add" } }], ["the Inbox", { mode: { kind: "inbox" } }], ["Settings", { mode: { kind: "settings" } }], ["People", { mode: { kind: "people" } }], ["setup", { setup: true }], ["a Create they signed in for", {}]])("waits while %s is on screen, then asks once in the project", async (page, over) => {
+    const askNameOnOpen = await signIn(nameless);
+    if (page === "a Create they signed in for") sessionStorage.setItem("yoke.web.createAfterSignIn", String(Date.now()));
+    Object.assign(app.state, over);
+    openedAgain(askNameOnOpen);
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    sessionStorage.clear();
+    // Its row can be open for a new name.
+    for (const mode of [{ kind: "rename", id: "r" }, { kind: "view" }]) {
+      Object.assign(app.state, { mode, setup: false });
+      void askNameOnOpen();
+      expect(!!document.querySelector("dialog.join-name"), mode.kind).toBe(mode.kind === "rename");
+      document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel")?.click();
+      await new Promise((r) => setTimeout(r));
+    }
+  });
+
   it("keeps the name they type on their account", async () => {
     const askNameOnOpen = await signIn(nameless);
     const saved = askNameOnOpen();
@@ -1082,8 +1107,32 @@ describe("welcome without the relay", () => {
     expect([...down.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Start a project"]);
     app.state.relayUp = true;
     const up = welcome(() => {});
-    expect(up.textContent).toContain("Join with a link");
-    expect(up.textContent).toContain("invite people");
+    expect(up.querySelector("label")!.textContent).toBe("Have an invite link?");
+    expect(up.querySelector(".first-run-say")!.textContent).toBe("Make a project and invite people to it, or join one you were invited to. You don't need agents to make one.");
+  });
+
+  it("joins on Return in the one-line link field", async () => {
+    Object.assign(app.state, { role: "fresh", relayUp: true });
+    const page = welcome(() => {});
+    document.body.append(page);
+    const sent = vi.fn((ev: Event) => (ev.preventDefault(), ev.stopPropagation()));
+    page.addEventListener("submit", sent, { capture: true });
+    const field = page.querySelector<HTMLTextAreaElement>("textarea[name=link]")!;
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    field.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(true); // no line break in the link
+    expect(sent).toHaveBeenCalledTimes(1);
+    page.remove();
+  });
+
+  it("links to the handbook and the docs, and says where a link goes when it can't open", async () => {
+    app.call.mockReset();
+    app.call.mockRejectedValue(new Error("no browser"));
+    const links = [...welcome(() => {}).querySelectorAll<HTMLAnchorElement>(".first-run-reading a")];
+    expect(links.map((a) => a.href)).toEqual(["https://yoke.is/handbook/", "https://yoke.is/docs"]);
+    links[1].click();
+    expect(app.call).toHaveBeenCalledWith("open_url", { url: "https://yoke.is/docs" });
+    await vi.waitFor(() => expect(links[1].textContent).toContain("Couldn't open it: yoke.is/docs"));
   });
 });
 
@@ -1632,6 +1681,74 @@ describe("pending turns", () => {
     expect(said).toContain("Written for secret, not for this channel. Not sent: That channel is gone.");
   });
 
+  const here = { id: "r", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } } as never;
+  const drawn = () => pendingTurns(here).map((el) => [el.querySelector(".working")!.textContent, el.classList.contains("saved")]);
+  const AWAY = (what: string) => `Saved. It goes to the owner when they're back. You can keep sending, or close ${what}. If they're away more than a day, open Yoke again so it still goes.`;
+  const CUT = (where: string) => `Saved ${where}. It goes once Yoke is open and can reach the project. You can keep sending.`;
+
+  it.each([
+    ["Yoke for Mac", false, "Yoke", "on this Mac"],
+    ["the web app", true, "this tab", "in this browser"],
+  ])("says in %s that a message waiting for the host or the project is saved, in full under the newest only", (_, browser, what, where) => {
+    platform.browser = browser;
+    app.state.role = "guest";
+    const outbox = [{ id: "o1", at: 1, text: "First" }, { id: "o2", at: 2, text: "Second", ack: null }];
+    app.state.joined = [view({ admitted: true, host_online: false, outbox })];
+    expect(drawn()).toEqual([["Saved", true], [AWAY(what), true]]);
+    app.state.joined = [view({ admitted: true, host_online: true, connected: false, outbox })];
+    expect(drawn()).toEqual([["Saved", true], [CUT(where), true]]);
+    // One the host refused stays marked as not sent, and the newest that waits still says it all.
+    app.state.joined = [view({ admitted: true, host_online: false, outbox: [...outbox, { id: "o3", at: 3, text: "Third", ack: { status: "refused", error: "no" } }] })];
+    expect(drawn()).toEqual([["Saved", true], [AWAY(what), true], ["Not sent: no · Dismiss", false]]);
+    platform.browser = false;
+  });
+
+  it("names the owner in what it says of a message that waits, once their name is known", () => {
+    app.state.role = "guest";
+    const outbox = [{ id: "o1", at: 1, text: "First" }];
+    const named = { admitted: true, host: { name: "Ada" }, outbox };
+    app.state.joined = [view({ ...named, host_online: false })];
+    expect(drawn()).toEqual([["Saved. It goes to Ada when they're back. You can keep sending, or close Yoke. If they're away more than a day, open Yoke again so it still goes.", true]]);
+    app.state.joined = [view({ ...named, removed: true })];
+    expect(drawn()).toEqual([["Ada may not have got this", false]]);
+    app.state.joined = [view({ ...named, admitted: false })];
+    expect(drawn()).toEqual([["Waiting for Ada to let you in", false]]);
+  });
+
+  it("doesn't call a message saved while it is being sent, waits for Admit, or on Yoke's server, which keeps none", () => {
+    app.state.role = "guest";
+    const outbox = [{ id: "o1", at: 1, text: "First" }];
+    app.state.joined = [view({ admitted: true, host_online: true, outbox })];
+    expect(drawn()).toEqual([["Sending…", false]]);
+    app.state.joined = [view({ admitted: false, host_online: false, outbox })];
+    expect(drawn()).toEqual([["Waiting for the owner to let you in", false]]);
+    app.state.joined = [view({ admitted: true, connected: false, host_online: false, server: { requests: [], mine: false, people: [], at: null }, outbox })];
+    expect(drawn()).toEqual([["Not sent yet: it goes when the project is reachable", false]]);
+  });
+
+  it.each([{ removed: true }, { removed: true, deleted: true }, { removed: true, left_org: true }])("promises nothing to someone shut out: %o", (out) => {
+    app.state.role = "guest";
+    app.state.joined = [view({ admitted: true, connected: false, ...out, outbox: [{ id: "o1", at: 1, text: "First" }] })];
+    expect(drawn()).toEqual([["The owner may not have got this", false]]);
+  });
+
+  it.each([{ other_account: true }, { not_let_in: true }])("doesn't say to keep sending while the project isn't letting this account in: %o", (out) => {
+    app.state.role = "guest";
+    app.state.joined = [view({ admitted: true, connected: false, ...out, outbox: [{ id: "o1", at: 1, text: "First" }] })];
+    expect(drawn()).toEqual([["Not sent yet: it goes when the project is reachable", false]]);
+  });
+
+  it("says a saved message goes after Resume while everything is stopped, when nothing more can be sent", async () => {
+    // The copy of the module this test's guest.ts reads.
+    const { observeStop } = await import("./stopSignal");
+    app.state.role = "guest";
+    app.state.joined = [view({ admitted: true, connected: false, outbox: [{ id: "o1", at: 1, text: "First" }] })];
+    observeStop(true);
+    expect(drawn()).toEqual([["Saved on this Mac. It goes after you press Resume.", true]]);
+    observeStop(false);
+    expect(drawn()).toEqual([[CUT("on this Mac"), true]]);
+  });
+
   it("says the owner declined a message, whichever words the answer came in", () => {
     app.state.role = "guest";
     const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
@@ -1861,9 +1978,9 @@ describe("a guest the host shut out leaves on their own", () => {
     app.state.selected = "r";
     app.call.mockImplementation(async (cmd: string) => (cmd === "guest_leave" ? null : null));
   });
-  // Only location: the file's localStorage stand-in stays.
-  const realLocation = window.location;
-  afterEach(() => void vi.stubGlobal("location", realLocation));
+  // The file's localStorage stand-in stays.
+  const { location: realLocation, sessionStorage: realSession } = window;
+  afterEach(() => void vi.stubGlobal("location", realLocation).stubGlobal("sessionStorage", realSession));
   const flush = () => new Promise((r) => setTimeout(r, 0));
 
   it("says that the agents they started for it here were stopped", async () => {
@@ -1927,6 +2044,35 @@ describe("a guest the host shut out leaves on their own", () => {
     await toastOver();
     tellShutOut();
     expect(toasts()).toEqual([]);
+  });
+
+  it("in the web app, tells them once in each tab that was in the project, however late, and in no other", async () => {
+    platform.browser = true;
+    const tabs = [new Map<string, string>(), new Map<string, string>()];
+    let tab = tabs[0], type = "reload";
+    vi.stubGlobal("sessionStorage", { getItem: (k: string) => tab.get(k) ?? null, setItem: (k: string, v: string) => void tab.set(k, v), removeItem: (k: string) => void tab.delete(k) });
+    const entries = vi.spyOn(performance, "getEntriesByType").mockImplementation(() => [{ type }] as never);
+    const opened = () => (vi.resetModules(), import("./guest"));
+    for (tab of tabs) {
+      app.state.joined = [view({ removed: true, revoked: true, host: { name: "DROdio" } })];
+      reload.mockReset();
+      (await opened()).watchGuest();
+      await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    }
+    app.state.joined = [];
+    const told = async (which: Map<string, string>, how = "reload") => {
+      [tab, type] = [which, how];
+      (await opened()).tellShutOut();
+      const said = toasts();
+      await toastOver();
+      return said;
+    };
+    const NOTE = ["DROdio removed you from Hooli."];
+    expect(await told(new Map(tabs[0]), "navigate"), "a copied or restored tab").toEqual([]);
+    expect(await told(new Map()), "a tab opened later").toEqual([]);
+    expect([await told(tabs[0]), await told(tabs[1])]).toEqual([NOTE, NOTE]);
+    expect([await told(tabs[0]), await told(tabs[1])]).toEqual([[], []]);
+    entries.mockRestore();
   });
 
   const arcanist = { id: "s", name: "Arcanist", path: "", remote: null };

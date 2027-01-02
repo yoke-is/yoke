@@ -5,16 +5,16 @@
 // the Board, as an Owner, a Collaborator and a Viewer. Opened again, it signs in by itself and lists the project.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
 import { collectErrors, noNetwork, webBuild } from './webBuild.mjs';
+import { screenshotFolder } from './screenshotFolder.mjs';
 
 const dist = webBuild(), proxy = await noNetwork();
-const out = process.argv[2] ?? 'evidence/web/phone';
-await mkdir(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
 const { relay, issuer } = WEB_ORIGINS.production;
 const app = 'https://app.yoke.is', host = 'phone-host', member = 'phone-member', room = 'e'.repeat(32), key = Buffer.alloc(32, 7);
 const person = { sub: 'phone-person', name: 'Sam Rivera' };
