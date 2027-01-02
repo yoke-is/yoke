@@ -684,7 +684,7 @@ jobs:
       - name: Private image on the real hdiutil
         if: matrix.rest
         working-directory: src-tauri
-        timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 48 || 8 }}
+        timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 25 || 8 }}
         env:
           YOKE_REAL_HDIUTIL: '1'
         run: |
@@ -696,7 +696,7 @@ jobs:
           cargo build --locked ${{ matrix.features }} --example power-loss
           target/debug/examples/power-loss ci "$RUNNER_TEMP/power-loss" 2>&1 | tee "$log"
           grep -qx 'PASS: killed at 10 steps' "$log" || { echo "expected power-loss to pass at all ten steps"; exit 1; }
-          # Ten stand-in power cuts take far longer than the limit above, so only a run started by hand has them.
+          # Ten stand-in power cuts take about nine minutes more, so only a run started by hand has them.
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             ../scripts/ci/power-cut.sh target/debug/examples/power-loss "$RUNNER_TEMP/power-cut"
           fi
