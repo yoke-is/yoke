@@ -768,15 +768,53 @@ fn after_a_drop_a_private_message_waits_until_caught_up_again_or_the_limit() {
     }
 }
 
+/// A node asked just as the connection drops.
+struct Drops<'a>(&'a FakeNode, &'a Mutex<GuestRoom>);
+
+impl OwnNode for Drops<'_> {
+    fn find(&self, pinned: &str) -> Option<Result<OwnRun, String>> {
+        self.0.find(pinned)
+    }
+    fn lets(&self, project: &str, name: &str, sender: &str) -> bool {
+        self.0.lets(project, name, sender)
+    }
+    fn level(&self, project: &str, name: &str) -> Result<Autonomy, String> {
+        self.1.lock().unwrap().disconnected();
+        self.0.level(project, name)
+    }
+    fn message(
+        &self,
+        run: &str,
+        agent: &str,
+        text: &str,
+        level: Autonomy,
+        go_on: &dyn Fn() -> bool,
+    ) -> Taken {
+        self.0.message(run, agent, text, level, go_on)
+    }
+    fn said(&self, run: &str) -> Option<Said> {
+        self.0.said(run)
+    }
+    fn stop(&self, run: &str) -> bool {
+        self.0.stop(run)
+    }
+}
+
 #[test]
-fn a_drop_in_the_middle_of_a_look_holds_a_private_message_too() {
-    let (t, node, _) = queued_while_connected(true, false);
-    t.step(&node);
-    step(&t.g, &node, &|| {
-        t.g.lock().unwrap().disconnected();
-        true
-    });
-    assert_eq!(node.words(), ["first"]);
+fn a_drop_while_the_node_is_asked_holds_a_private_message_too() {
+    for (private, tried) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (t, node, _) = queued_while_connected(private, false);
+        t.step(&node);
+        if tried {
+            *node.taken.borrow_mut() = Taken::Later;
+            t.step(&node);
+        }
+        let before = node.words().len();
+        assert_eq!(before, 1 + usize::from(tried));
+        step(&t.g, &Drops(&node, &t.g), &|| true);
+        let sent = node.words().len() - before;
+        assert_eq!(sent, usize::from(!private), "{private} {tried}");
+    }
 }
 
 #[test]

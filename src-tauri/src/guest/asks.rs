@@ -614,10 +614,6 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
             let Some(a) = r.j.asks.iter().find(|a| a.ask.id == id).cloned() else {
                 continue;
             };
-            // The connection can drop while the node is asked about the one before.
-            if !r.ready(&a) {
-                continue;
-            }
             let offer = (r.offer_at(&a.ask.agent).ok()).map(|at| r.j.offers[at].clone());
             let here = r.offered(&a.ask.agent);
             (a, here, offer, r.j.name.clone(), r.j.project.clone())
@@ -715,8 +711,15 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
             }
         };
         let sent = Step::Running { taken: false };
-        if at == Step::Queued && !lock().move_ask(&id, &at, sent.clone(), "start", None) {
-            continue;
+        {
+            let mut r = lock();
+            // The connection can drop while the node is asked, for this one or the one before.
+            if !r.ready(&a) {
+                continue;
+            }
+            if at == Step::Queued && !r.move_ask(&id, &at, sent.clone(), "start", None) {
+                continue;
+            }
         }
         done.changed |= at == Step::Queued;
         let taken = node.message(
