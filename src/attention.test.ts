@@ -101,11 +101,22 @@ describe("what one agent asks another", () => {
 });
 
 describe("firstLine", () => {
+  it("a banner for a question with no words of its own says what it needs", () => {
+    const a = new Attention();
+    a.observe("Y", [], HOST, { looking: false, inFront: false, now: 0 });
+    const ask = { type: "posted", id: "q", at: 1, file: "q.md", text: "<!-- yoke:needs-answer -->\n<!-- yoke:resolved msg-01MA7K4A30SQ542A3WYBX82W3A -->" } as ChatEvent;
+    expect(a.observe("Y", [ask], HOST, { looking: false, inFront: false, now: 1 })?.body).toBe("Needs an answer from you.");
+  });
+
   it("takes the first line or heading as plain text, cut to fit", () => {
     expect(firstLine("\n## **Done**: the board pages now\n\nMore.")).toBe("Done: the board pages now");
     expect(firstLine(`${ROOM_MARKER}\n- one\n- two`)).toBe("one");
     expect(firstLine("> ## **A. The agent** asks\nmore")).toBe("A. The agent asks");
     expect(firstLine("x".repeat(200), 10)).toBe(`${"x".repeat(9)}…`);
+    // A picture's code is never words: what is written beside it shows, else its name.
+    expect(firstLine("![Main_chat](yoke-image:p.3.0.900.40.20)\nWhich one?")).toBe("Which one?");
+    expect(firstLine("- ![Main_chat](data:image/png;base64,iVBORw0KGgo=)")).toBe("Picture: Main_chat");
+    expect(firstLine("data:image/png;base64,iVBORw0KGgo=")).toBe("Picture");
   });
   it("shows the words that start on the line after the task a message is about", () => {
     expect(firstLine("re: epic-ep1\n- check this")).toBe("check this");
@@ -712,4 +723,11 @@ it("urgent warnings override quiet without pretending to require a reply", async
   expect(isQuiet(text)).toBe(false); expect(isUrgent(text)).toBe(true); expect(needsAnswer(text)).toBe(false);
   expect(itemsIn([sent("warning"), reply("warning", text)], HOST)).toHaveLength(1);
   expect(itemsIn([{ type: "sent", id: "guest", at: 1, to: "Y", label: "AD", author: sam, text: "<!-- yoke:quiet -->\nA person's message." }], HOST)).toHaveLength(1);
+});
+
+it("a picture beside multiline formatted words keeps the parsed banner words", () => {
+  expect(firstLine("<!-- yoke:needs-answer -->\n![Totals](data:image/png;base64,iVBORw0KGgo=)\n**Ship the fix\nbefore Friday?**")).toBe("Ship the fix");
+});
+it("a picture boundary does not join formatting across paragraphs", () => {
+  expect(firstLine("**Ship the fix\n![Totals](data:image/png;base64,iVBORw0KGgo=)\nbefore Friday?**")).toBe("**Ship the fix");
 });

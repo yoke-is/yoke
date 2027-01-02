@@ -8,7 +8,7 @@ import { macRestartSays, restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, foundWaiting, retiresIn } from "../autoRetire";
 import { agentName, conciergeName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
-import { beadTitle, chat, ensureBeadIds, loadBeadIds, threadTurns } from "../chat";
+import { beadTitle, chat, ensureBeadIds, isBlockedBead, loadBeadIds, threadTurns } from "../chat";
 import { elapsed, oldestWaiting } from "../thread";
 import { resumeBox } from "./pausedThread";
 import { connectionsRunning } from "../stopSignal";
@@ -40,7 +40,7 @@ import { listedOwnerAgents, ownerAgentsGroup } from "./ownerAgents";
 import { ownerAgentCounts } from "../ownerAgentsLogic";
 import { liveCook, openLive } from "./liveView";
 import { openPictures } from "./agentPanel";
-import { trashButton } from "./trash";
+import { ask, isAsking, trashButton } from "./trash";
 import { markColor } from "./agentColor";
 import { setAgentsPanelCollapsed } from "./panes";
 import { atTip, leadAgents } from "../agentPrompts";
@@ -57,7 +57,7 @@ import { keptPaused, setKeptPaused } from "./limitBanner";
 import { spelled } from "../spelledName";
 import { withHelpAsk } from "./helpAsk";
 import { needsRestart, restartSays } from "../agentLogic";
-import { isRestarting, restartAgent } from "../agents";
+import { isRestarting, releasedRuns, restartAgent } from "../agents";
 
 /** Kitchen's own words for why it holds an agent, in the row's ⋯ menu. */
 function detailsNote(details: string): HTMLElement {
@@ -379,8 +379,9 @@ function needsPerson(p: Project, a: AgentState, remote = false, panel: string | 
   return (exitedConcierge(a) && !isGuestIn(p.id)) || agentMark(p, a, rowTaskOf(p, a, remote, panel).task).color === "red";
 }
 
-/** A Front desk an earlier version saved still takes the project's chat first: say so, with the way back
- *  to the Concierge, since the panel no longer offers the choice. One no longer in the swarm takes none:
+/** A Front desk an earlier version saved still gets first the messages that name no agent and that
+ *  instant replies don't take: say so, with the way back to the Concierge, since the panel no longer
+ *  offers the choice. One no longer in the swarm takes none:
  *  the lead gets its messages. */
 function savedFrontDesk(p: Project, st: ReturnType<typeof state.status.get>): HTMLElement | null {
   const desk = agents.frontDesks[p.id];
@@ -388,7 +389,7 @@ function savedFrontDesk(p: Project, st: ReturnType<typeof state.status.get>): HT
   if (!st || typeof st !== "object" || !("agents" in st) || !st.agents.some((a) => a.name === desk && a.role !== "sous")) return null;
   const back = button("Send them to the Concierge", () => void clearFrontDesk(p.id), "front-desk-clear");
   if (agents.clearingFrontDesk.has(p.id)) back.setAttribute("disabled", "");
-  return h("p", { class: "note front-desk-saved" }, `Messages that name no agent go to ${agentName(p, { name: desk }, agents.aliases[p.id])} first. `, back);
+  return h("p", { class: "note front-desk-saved" }, `Some messages that name no agent still go to ${agentName(p, { name: desk }, agents.aliases[p.id])} first. `, back);
 }
 
 /** A row for an agent on another Mac, under that Mac: a local row, live screen and ⋯ actions included.
@@ -402,16 +403,20 @@ function rowTaskOf(p: Project, a: AgentState, remote = false, panel: string | nu
   const tickets = agents.briefs.get(p.id)?.tickets;
   const first = a.active ? tickets?.[a.active] : undefined;
   const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
+  // A blocked task the agent only claimed gives way to one it works on from the panel's board.
+  const stuck = !!own && isBlockedBead(p.id, own) && !taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), undefined);
+  const sure = stuck ? null : own;
   const board = remote ? panel : null;
   // `remote` also covers this Mac's agents in a project that isn't open: only another Mac's sign after their Mac.
-  const claim = board && board !== p.id && !own && isRemote(p.kitchen.host) ? claimOn(board, p, a) : null;
-  const task = rowTask(own, first, p.id, board, chat.beadIds.get(board ?? "") ?? new Set(), claim?.bead);
+  const claim = board && board !== p.id && !sure && isRemote(p.kitchen.host) ? claimOn(board, p, a) : null;
+  const claimed = stuck && board && claim?.bead && isBlockedBead(board, claim.bead) ? null : claim?.bead;
+  const task = rowTask(sure, first, p.id, board, chat.beadIds.get(board ?? "") ?? new Set(), claimed) ?? rowTask(own, first, p.id, null, new Set());
   return { tickets, first, task, unsure: !task && !!claim?.unsure };
 }
 
 /** The task `a`, on another Mac `r`, claimed on `panel`'s board. */
 function claimOn(panel: string, r: Project, a: AgentState): ReturnType<typeof macClaim> {
-  return macClaim(a.name, macOf(r), chat.beadClaims.get(panel), otherAgents(panel, r, a));
+  return macClaim(a.name, macOf(r), chat.beadClaims.get(panel), otherAgents(panel, r, a), (bead) => isBlockedBead(panel, bead));
 }
 
 const macOf = (p: Project) => ({ host: p.kitchen.host, name: p.name });
@@ -541,8 +546,10 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
   // agent's question says what it loses, on a line of its own.
   const host = !guest && !sous;
-  const retire = !host ? null : hasWork(a) ? workingRetire(p, a, shown) : retireNow(p, a.name, shown);
+  const retire = !host ? null : hasWork(a) ? workingRetire(p, a, shown) : a.state === "idle" && isAsking(anywayKey(p, a.name)) ? retireAnyway(p, a.name, shown) : retireNow(p, a.name, shown);
   const asking = !!retire?.classList.contains("ask-del");
+  // A redraw keeps focus on the question's buttons; answered, it goes back to ⋯.
+  if (asking) retire!.querySelectorAll("button").forEach((b, i) => focusKeyed(b, `retire-ask:${p.id}:${a.name}:${i}`, `row-menu:${p.id}:${a.name}`));
   // Auto-retire: the time left, in the ⋯ menu only; hovering the row shows no countdown. A row
   // that shows work now shows none.
   const idle = host && a.state === "idle" && !hasWork(a) && !a.blocked;
@@ -649,7 +656,31 @@ function workingRetire(p: Project, a: AgentState, shown: string): HTMLElement {
 
 async function clockOut(p: Project, cook: string, shown: string, warned: boolean) {
   const err = await retireAgent(p.id, cook, warned);
-  if (err) showNotice(`Couldn't retire ${shown}: ${err.message}`);
+  if (!err) return;
+  // Refused as not idle (`invalid`) for a turn it was released from: the person may cut that off.
+  if (!warned && err.kind === "invalid" && (await releasedRuns(p.id, cook))) return askAnyway(p, cook);
+  showNotice(`Couldn't retire ${shown}: ${err.message}`);
+}
+
+const anywayKey = (p: Project, cook: string) => `retire-anyway:${p.id}:${cook}`;
+
+function retireAnyway(p: Project, cook: string, shown: string): HTMLElement {
+  const question = `Retire ${shown} anyway? A turn it was released from is still running, so work it is doing may be cut off.`;
+  return trashButton(anywayKey(p, cook), `Retire ${shown} anyway`, question, "Retire anyway", () => clockOut(p, cook, shown, true));
+}
+
+/** Asks on the row until answered, or until a look every 10 s no longer finds the turn running. */
+async function askAnyway(p: Project, cook: string) {
+  const key = anywayKey(p, cook);
+  const from = `row-menu:${p.id}:${cook}`;
+  // Focus still where Retire was pressed goes to Cancel.
+  const move = (document.activeElement as HTMLElement | null)?.dataset.focusKey === from;
+  ask(key);
+  if (move) document.querySelector<HTMLElement>(`[data-focus-key="retire-ask:${p.id}:${cook}:1"]`)?.focus();
+  while (isAsking(key)) {
+    await new Promise((r) => setTimeout(r, 10_000));
+    if (isAsking(key) && !(await releasedRuns(p.id, cook)) && isAsking(key)) ask(null);
+  }
 }
 
 async function restartHeld(p: Project, cook: string, shown: string) {

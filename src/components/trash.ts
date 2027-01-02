@@ -11,6 +11,13 @@ import { icon } from "./icons";
 
 let asking: string | null = null;
 
+export const isAsking = (key: string) => asking === key;
+/** Asks `key`'s question without a press on its button; null takes the open one away. */
+export function ask(key: string | null) {
+  asking = key;
+  render();
+}
+
 /** `key` identifies the target (unique across projects); `label` names it ("Retire app"). */
 export function trashButton(key: string, label: string, question: string, yes: string, act: () => void | Promise<void>, face?: string): HTMLElement {
   const answer = (go: boolean) => {

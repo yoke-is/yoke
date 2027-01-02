@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { founderOf, mergePage, unreadSupport, type SupportConversation } from "./supportDmLogic";
+import { blockedPeople, founderOf, mergePage, unreadSupport, type SupportConversation } from "./supportDmLogic";
 
 const msg = (id: number, from: "me" | "them", body = `m${id}`) => ({ id, from, body, created_at: `2026-12-21T10:00:0${id % 10}.000Z` });
 const conv = (id: number, messages: ReturnType<typeof msg>[], extra: Partial<SupportConversation> = {}): SupportConversation =>
@@ -37,6 +37,13 @@ describe("unreadSupport", () => {
 
   it("counts nothing this person wrote", () => {
     expect(unreadSupport([conv(1, [msg(1, "me")])], {})).toEqual([]);
+  });
+});
+
+describe("blockedPeople", () => {
+  it("names each person as the open conversation does", () => {
+    const from = conv(1, [msg(1, "them", "hello")], { as: "member", blocked: true, with: { name: "drodio" } });
+    expect(blockedPeople([from, conv(2, [msg(2, "them")])])).toEqual([{ conversation: 1, who: "DROdio", text: "hello" }]);
   });
 });
 

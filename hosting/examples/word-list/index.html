@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Word list</title>
+<style>
+  :root { font: 16px/1.5 system-ui, sans-serif; color-scheme: light dark; }
+  body { max-width: 34rem; margin: 0 auto; padding: 1.5rem 1rem; }
+  form { display: flex; flex-wrap: wrap; gap: .5rem; }
+  input { flex: 1 1 9rem; min-width: 0; }
+  input, button { font: inherit; padding: .5rem .75rem; }
+  ul { list-style: none; padding: 0; }
+  li { display: flex; align-items: center; gap: .75rem; padding: .5rem 0; border-top: 1px solid #8884; }
+  li span { flex: 1; overflow-wrap: anywhere; }
+</style>
+<h1>Word list</h1>
+<form>
+  <input name="word" aria-label="Word" placeholder="Word" required maxlength="80">
+  <input name="meaning" aria-label="Meaning" placeholder="Meaning" required maxlength="80">
+  <button>Add</button>
+</form>
+<p role="status">Loading…</p>
+<ul></ul>
+<script type="module">
+  // One JSON value, "words", kept by Yoke for whoever is signed in. This page has no sign-in code.
+  const DATA = "/__yoke/data/words";
+  const form = document.querySelector("form"), list = document.querySelector("ul"), status = document.querySelector("[role=status]");
+
+  const ask = (init) => fetch(DATA, init).catch(() => { throw Error("Yoke couldn't be reached. Try again."); });
+
+  async function read() {
+    const answer = await ask();
+    if (!answer.ok) {
+      const { error } = await answer.clone().json().catch(() => ({}));
+      if (error === "no_value") return { words: [], version: null };
+      throw await problem(answer);
+    }
+    return { words: await answer.json(), version: answer.headers.get("etag") };
+  }
+
+  // Changes the newest copy, so a word added on another device at the same moment isn't lost.
+  async function change(edit) {
+    for (let tries = 0; tries < 5; tries++) {
+      const { words, version } = await read();
+      const next = edit(words);
+      const answer = await ask({
+        method: "PUT", body: JSON.stringify(next),
+        headers: version ? { "if-match": version } : { "if-none-match": "*" },
+      });
+      if (answer.ok) return show(next);
+      if (answer.status !== 412) throw await problem(answer);
+    }
+    throw Error("Another device keeps changing the list. Try again.");
+  }
+
+  async function problem(answer) {
+    const { error } = await answer.json().catch(() => ({}));
+    if (error === "sign_in_required") return Object.assign(Error("Sign in with Yoke to see and save your words. "), { signIn: true });
+    return Error({
+      private_only: "Saving works only while this app is Private in Yoke.",
+      full: "Your list is full. Remove some words first.",
+      value_too_large: "Your list is full. Remove some words first.",
+    }[error] ?? "Yoke couldn't be reached. Try again.");
+  }
+
+  function show(words) {
+    status.textContent = words.length ? `${words.length} ${words.length === 1 ? "word" : "words"}` : "No words yet.";
+    list.replaceChildren(...words.map(({ id, word, meaning, known }) => {
+      const row = document.createElement("li"), text = document.createElement("span"), button = document.createElement("button");
+      text.textContent = `${word}: ${meaning}`;
+      button.textContent = known ? "Known ✓" : "Mark known";
+      button.setAttribute("aria-label", known ? `${word} is known. Mark as not known` : `Mark ${word} as known`);
+      button.onclick = () => run(() => change((all) => all.map((w) => w.id === id ? { ...w, known: !known } : w)));
+      row.append(text, button);
+      return row;
+    }));
+  }
+
+  function explain(error) {
+    status.textContent = error.message;
+    if (!error.signIn) return;
+    const link = document.createElement("a");
+    link.href = "/__yoke/sign-in?return=" + encodeURIComponent(location.pathname);
+    link.textContent = "Sign in";
+    status.append(link);
+  }
+
+  // One at a time, so a slow read can't put an older list back on screen after a change.
+  let last = Promise.resolve();
+  const run = (work) => last = last.then(work).catch(explain);
+  const refresh = () => run(async () => show((await read()).words));
+
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    const entry = { id: crypto.randomUUID(), ...Object.fromEntries(new FormData(form)), known: false };
+    run(async () => { await change((all) => [...all, entry]); form.reset(); form.word.focus(); });
+  };
+  // Coming back to this tab or app shows what another device changed.
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+  refresh();
+</script>
+</html>

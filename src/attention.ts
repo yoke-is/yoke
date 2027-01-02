@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { call, inboxShown, select, setMode, setView, showNotice, state } from "./app";
 import { speaksToAgent, type AgentNames } from "./addressedLogic";
 import { conciergeName } from "./agentLogic";
-import { previewWords } from "./markdown";
+import { previewWords, readImageLine } from "./markdown";
 import { GENERAL } from "./channelsLogic";
 import { toast } from "./components/toast";
 import { mentionsAny } from "./peopleMentionLogic";
@@ -13,7 +13,7 @@ import type { Project } from "./logic";
 import { drawnPlaces } from "./thread";
 import { readingMarker } from "./readingLogic";
 import { readOnce } from "./readOnce";
-import { asksPerson, authorName, eventAsks, eventKey, goneFrom, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent } from "./thread";
+import { asksPerson, asksUnmarked, authorName, eventAsks, eventKey, goneFrom, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent } from "./thread";
 
 export interface Item {
   key: string;
@@ -42,11 +42,6 @@ export interface Banner {
 const needsPerson = (text: string) => needsAnswer(text) || isUrgent(text) || readingMarker(text) !== undefined;
 
 const NO_AGENTS: AgentNames = { leads: [], agents: [], viewer: [] };
-
-/** Whether an agent's message asks a question outside code and quotes, for an ask its agent
- *  didn't mark. presence.rs decides the same for Away (test-fixtures/unasked-posts.json). */
-const asksUnmarked = (text: string) =>
-  markerLines(text).some((line) => !line.startsWith(">") && /[？؟]|\?(?:$|[^\p{L}\p{N}])/u.test(line.replace(/"[^"]*"|“[^“”]*”/g, "")));
 
 /** Another person's message, what the Concierge posted unasked when it needs the viewer or
  *  @-mentions them (its routine updates only show in the chat), and each answer to one of the
@@ -117,16 +112,27 @@ export const speaksToPerson = (text: string, mentionsThem: () => boolean) =>
 /** The "re: <id>" a message about a task opens with, when its words start on the very next line. */
 export const REF_LINE = /^(?:@\S+ )?re: [^\s-]+-\S+(?: re: [^\s-]+-\S+)*\n(?=.*\S)/;
 
+/** What a question left with no words of its own says it needs. */
+export const NEEDS_ANSWER = "Needs an answer from you.";
+
+const unprefixed = (line: string) => line.replace(/^\s*(?:(?:#+|[-*>]|\d+[.)])\s+)+/, "");
+/** Whether a line of a message is a picture's code, which is never words to read. */
+export const isPictureLine = (line: string) => readImageLine(unprefixed(line)) !== null;
+
 /** A message's nonempty plain lines, parsed together so formatting can span line breaks. */
 export function previewLines(text: string, max = 140): string[] {
-  return previewWords(stripMarkers(text).replace(REF_LINE, ""))
+  const words = stripMarkers(text).replace(REF_LINE, "").split("\n").map(l => isPictureLine(l) ? "" : l).join("\n");
+  return previewWords(words)
     .split("\n").map(l => l.trim()).filter(l => l && !l.startsWith("<!--"))
     .map(l => l.length > max ? `${l.slice(0, max - 1).trimEnd()}…` : l);
 }
 
-/** A message's first line or heading, as plain text short enough for a banner. */
+/** A message's first line or heading, as plain text short enough for a banner. One that is only
+ *  pictures is named by its first. */
 export function firstLine(text: string, max = 140): string {
-  return previewLines(text, max)[0] ?? "";
+  const picture = stripMarkers(text).replace(REF_LINE, "").split("\n").map(unprefixed).map(readImageLine).find(p => p);
+  const line = previewLines(text, max)[0] ?? (picture ? ("alt" in picture && picture.alt ? `Picture: ${picture.alt}` : "Picture") : "");
+  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
 }
 
 /** At most one banner per thread in this long; what arrives meanwhile still counts on the badge. */
@@ -195,7 +201,7 @@ export class Attention {
     this.bannerAt.set(thread, o.now);
     const last = ask ?? fresh[fresh.length - 1];
     const more = fresh.length > 1 ? ` (+${fresh.length - 1} more)` : "";
-    return { thread, title: `${last.who}${more}`, body: firstLine(last.text), ...(last.message ? { message: last.message } : {}) };
+    return { thread, title: `${last.who}${more}`, body: firstLine(last.text) || (ask ? NEEDS_ANSWER : ""), ...(last.message ? { message: last.message } : {}) };
   }
 
   /** The thread was looked at: what is new in it is read, but for a mention `onScreen` says
