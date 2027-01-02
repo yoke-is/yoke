@@ -5,7 +5,7 @@
 
 use crate::channels::{private_at, View, Written};
 use crate::chat::{about_message, host_only, line_break, private_ids, quote_of, Event};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// How the line starts, and how the mark does.
 const NAME: &str = "<!-- yoke:thread-name";
@@ -151,9 +151,13 @@ pub(crate) fn all_open(
     let mut lines = (events.iter().enumerate())
         .filter(|(_, e)| thread.root(id_of(e)) == root)
         .peekable();
-    let sure = |e: &Event| (view.placed.get(id_of(e))).is_none_or(|id| !unsure(id));
+    let mut channels = BTreeSet::new();
     lines.peek().is_some()
-        && lines.all(|(at, e)| private_at(view, written, at, e).is_none() && sure(e))
+        && lines.all(|(at, e)| {
+            channels.extend(view.placed.get(id_of(e)));
+            private_at(view, written, at, e).is_none()
+        })
+        && !channels.into_iter().any(|id| unsure(id))
 }
 
 /// The message a line is, or is about.

@@ -20,16 +20,19 @@ const answer = (id: string, at: number, text: string): ChatEvent => ({ type: "re
 const target = { kind: "message", id: "thread-a" };
 let followed: unknown[] = [];
 let refuse = false;
-const sends = () => app.call.mock.calls.filter(([cmd]) => cmd === "item_share_update").map(([, args]) => args as { id: string; target: unknown; text: string });
+let stands = "current";
+const sends = () => app.call.mock.calls.filter(([cmd]) => cmd === "item_share_update").map(([, args]) => args as { id: string; target: unknown; text: string; title: string });
 
 beforeEach(() => {
   followed = [["p", target]];
   refuse = false;
+  stands = "current";
   app.state.projects = [project];
   app.call.mockReset().mockImplementation(async (cmd: string) => {
     if (cmd === "item_shares_followed") return followed;
     if (cmd === "item_share_update" && refuse) throw new Error("away");
-    return null;
+    if (cmd === "thread_rename") return { view: { channels: [{ id: "general", name: "General", at: 0 }], placed: {}, threads: { a: "Summer menu" } } };
+    return cmd === "item_share_update" ? stands : null;
   });
 });
 
@@ -68,4 +71,46 @@ it("sends nothing for a project this Mac only joined, a chat not read yet or a t
   chat.threads.set("p", [sent("a", 1, "Which soup?")]);
   await refreshThreadLinks();
   expect(sends()).toEqual([]);
+});
+
+it("sends a thread again when its name or its people change, and until the Mac could take it", async () => {
+  const { chat } = await import("./chat");
+  const { renameThread } = await import("./components/channelsPanel");
+  const { refreshThreadLinks } = await import("./threadLinks");
+  chat.threads.set("p", [sent("a", 1, "Which soup?"), answer("a", 2, "Pea.")]);
+  stands = "later";
+  await refreshThreadLinks();
+  stands = "current";
+  await refreshThreadLinks();
+  await refreshThreadLinks();
+  expect(sends()).toHaveLength(2);
+  await renameThread("p", "a", "Summer menu", false);
+  await refreshThreadLinks();
+  await refreshThreadLinks();
+  expect(sends()).toHaveLength(3);
+  expect(sends()[2].title).toContain("Summer menu");
+  app.state.status.set("p", { agents: [{ name: "finch", role: "eng", state: "idle", backend: "codex" }] });
+  await refreshThreadLinks();
+  await refreshThreadLinks();
+  app.state.status.clear();
+  expect(sends()).toHaveLength(4);
+});
+
+it("keeps why a link takes in nothing more for its dialog, until it does again or is gone", async () => {
+  const { chat } = await import("./chat");
+  const { refreshThreadLinks } = await import("./threadLinks");
+  const { threadLinkStopped } = await import("./threadLinkState");
+  const pass = async (now: string) => {
+    stands = now;
+    chat.threads.set("p", [sent("a", 1, "Which soup?")]);
+    await refreshThreadLinks();
+    return threadLinkStopped("p", "thread-a");
+  };
+  expect(await pass("too_large")).toBe("too_large");
+  expect(await pass("private")).toBe("private");
+  expect(await pass("current")).toBeUndefined();
+  await pass("private");
+  followed = [];
+  await refreshThreadLinks();
+  expect(threadLinkStopped("p", "thread-a")).toBeUndefined();
 });

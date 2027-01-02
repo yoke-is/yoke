@@ -40,6 +40,8 @@ export type SecretShareItem = {
   link?: SecretShareLink;
   /** A whole reply thread, which goes on after its link is made. */
   thread?: boolean;
+  /** Why the thread's link takes in nothing more, if it doesn't. */
+  stopped?: keyof typeof THREAD_STOPPED;
   /** The project's links live in a room only its owner is in (its own room is on another relay,
    *  such as the test server), so a members-only link opens for the owner alone. */
   membersApart?: boolean;
@@ -69,7 +71,12 @@ export class KnownLink extends Error {
   }
 }
 
-const THREAD_FOLLOWED = "Shows the thread as it goes on: later messages are added while Yoke is open on this Mac. If any of the thread was written in a private channel, it stays as it was when the link was made.";
+const THREAD_FOLLOWED = "Shows the thread as it goes on: later messages are added while Yoke is open on this Mac. Once any of the thread is in a channel that is private, or may have been, nothing more is added.";
+/** Of a link that takes in nothing more. */
+const THREAD_STOPPED = {
+  private: "No longer takes in later messages: some of the thread is in a channel that is private, or may have been.",
+  too_large: "No longer takes in later messages: the thread is too long for one page.",
+};
 /** Of a link made before links took in later messages, whose host was told so. */
 const THREAD_FIXED = "Holds the messages in the thread when the link was made. To include later ones, revoke it and make a new link. Changing who can view it can include them too.";
 
@@ -349,7 +356,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     // A stream made for members holds the project as it is: opening it to anyone takes a new one.
     const membersStream = !!item.stream && !!link && !link.hide;
     anyoneOption.disabled = membersStream;
-    if (item.thread) opens.textContent = link && !link.follows ? THREAD_FIXED : THREAD_FOLLOWED;
+    if (item.thread) opens.textContent = link && !link.follows ? THREAD_FIXED : link && item.stopped ? THREAD_STOPPED[item.stopped] : THREAD_FOLLOWED;
     // Not offered to members, who see everything in the app already: not greyed, not there. A link
     // sealed before it existed says so in its place: that it shows the original text now is what the
     // host needs to know, and Revoke below stops it.

@@ -9322,8 +9322,22 @@ async fn item_shares_followed(
     on_rooms(r, move |_| shares.followed_threads()).await
 }
 
-/// Bring a thread's link up to date with the thread as the window shows it now, and say whether
-/// that changed what its page shows. Its address, who can open it and what it hides stay.
+/// Where a thread's link stands after `item_share_update`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ThreadLink {
+    /// Its page shows the thread as the window does.
+    Current,
+    /// Not brought up to date yet: everything was stopped, or a change of who can open it is on.
+    Later,
+    /// It takes in nothing more: some of the thread is, or may once have been, in private.
+    Private,
+    /// It takes in nothing more: the thread is too long for one page.
+    TooLarge,
+}
+
+/// Bring a thread's link up to date with the thread as the window shows it now. Its address, who
+/// can open it and what it hides stay.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn item_share_update(
@@ -9338,13 +9352,13 @@ async fn item_share_update(
     text: String,
     who: Vec<item_shares::Mention>,
     people: Vec<String>,
-) -> R<bool> {
+) -> R<ThreadLink> {
     let (shares, bridge) = (Arc::clone(shares.inner()), Arc::clone(b.inner()));
     let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
     on_rooms(r, move |r| {
         let may_send = || !stop.is_stopped() && guest.hosts(&id);
         if !may_send() {
-            return Err("Resume Yoke on the owner's Mac to share this item.".into());
+            return Ok(ThreadLink::Later);
         }
         let words = ItemShareWords {
             title,
@@ -9356,15 +9370,20 @@ async fn item_share_update(
         let snapshot = item_share_snapshot(&bridge, &id, &target, words)?;
         // Read after the window's words, so a line of theirs written in private is always seen.
         if !item_share_snapshots::thread_open(bridge.store().dir(), &id, &target)? {
-            return Ok(false);
+            return Ok(ThreadLink::Private);
         }
         let rooms = (r.item_share_room(&id, false, &may_send)?.into_iter())
             .chain(r.earlier_item_share_room(&id));
-        let mut changed = false;
         for (room, api) in rooms {
-            changed |= shares.refresh(&id, &target, &snapshot, &people, &room, &api, &may_send)?;
+            match shares.refresh(&id, &target, &snapshot, &people, &room, &api, &may_send) {
+                Err(e) if e == item_shares::TOO_LARGE => return Ok(ThreadLink::TooLarge),
+                sent => sent?,
+            };
+            if !may_send() || shares.changing(&id, &target, &room)? {
+                return Ok(ThreadLink::Later);
+            }
         }
-        Ok(changed)
+        Ok(ThreadLink::Current)
     })
     .await
 }

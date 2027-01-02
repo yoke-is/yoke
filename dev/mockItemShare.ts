@@ -48,8 +48,6 @@ export function itemShareMock(command: string, raw: unknown): SecretShareLink | 
       links.set(key, link);
       return link;
     }
-    case "item_share_update":
-      return;
     case "item_share_revoke":
       links.delete(key);
       return;

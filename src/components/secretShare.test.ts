@@ -870,3 +870,13 @@ it("says a link given out doesn't open yet when its item couldn't be sent, and s
   again.settle({ url, visibility: "members", hide: true });
   await vi.waitFor(() => expect(visibility(reopened).disabled).toBe(false));
 });
+
+it("says of a thread's link whether later messages are added, and why not", () => {
+  const says = (link: Partial<Link> | null, stopped?: "private" | "too_large") =>
+    open({ ...item, thread: true, stopped, link: link ? { url, visibility: "members", ...link } : undefined }, service()).textContent;
+  expect(says(null)).toContain("later messages are added");
+  expect(says({ follows: true })).toContain("later messages are added");
+  expect(says({})).toContain("when the link was made");
+  expect(says({ follows: true }, "private")).toMatch(/No longer takes in later messages.*private/);
+  expect(says({ follows: true }, "too_large")).toMatch(/No longer takes in later messages.*too long/);
+});

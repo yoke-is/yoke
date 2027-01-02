@@ -293,17 +293,19 @@ impl Saved {
 
     /// Takes in the names the project answers to now, and whether that changed anything. None are
     /// given for a task or an epic, whose refresh reads the tracker and not the window. A person's
-    /// name once known stays theirs, so an agent given it later doesn't show it.
+    /// name once known stays theirs, so an agent given it later doesn't show it. An agent that has
+    /// left stays known, for the messages that mention it.
     fn learn_who(&mut self, now: &[Mention]) -> bool {
         if now.is_empty() {
             return false;
         }
-        let mut who: Vec<Mention> = now.to_vec();
-        for person in self.who.iter().filter(|m| m.agent.is_none()) {
-            let name = person.name.to_lowercase();
-            if !(who.iter()).any(|m| m.agent.is_none() && m.name.to_lowercase() == name) {
-                who.retain(|m| m.name.to_lowercase() != name);
-                who.push(person.clone());
+        let mut who = self.who.clone();
+        for m in now {
+            let name = m.name.to_lowercase();
+            match who.iter_mut().find(|k| k.name.to_lowercase() == name) {
+                Some(known) if known.agent.is_none() && m.agent.is_some() => {}
+                Some(known) => *known = m.clone(),
+                None => who.push(m.clone()),
             }
         }
         let changed = self.who != who;
@@ -1368,6 +1370,15 @@ impl Shares {
             .collect())
     }
 
+    /// Whether the link to `target` has a change of who can open it that didn't finish, which a
+    /// refresh waits for.
+    pub fn changing(&self, project: &str, target: &Target, room: &Room) -> Result<bool, String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        let shares = self.load()?;
+        Ok(live_at(&shares, project, target, room)
+            .is_some_and(|at| shares[at].pending_visibility.is_some()))
+    }
+
     fn log(&self, share: &Saved, action: &str, undo: &str) {
         crate::rooms::log_link(
             &self.dir,
@@ -1520,10 +1531,13 @@ fn snapshot_bytes(
     };
     let bytes = serde_json::to_vec(&plain).map_err(|_| "Yoke couldn't prepare this item.")?;
     if bytes.len() > MAX_PLAIN {
-        return Err("This item is too large to share as a link.".into());
+        return Err(TOO_LARGE.into());
     }
     Ok((bytes, level))
 }
+
+/// Said of an item over `MAX_PLAIN`, and when the relay won't take one for its size.
+pub const TOO_LARGE: &str = "This item is too large to share as a link.";
 
 /// The card preview a link to `target` is created with: a message's, never a task's or an epic's.
 fn card_preview<'a>(target: &Target, snapshot: &'a Snapshot) -> Option<&'a Preview> {
@@ -4576,7 +4590,14 @@ mod tests {
         share.who = vec![person("Mary"), agent("finch")];
         assert!(!share.learn_who(&[]), "the tracker's refresh names no one");
         assert!(share.learn_who(&[agent("mary"), person("Sam")]));
-        assert_eq!(share.who, [person("Sam"), person("Mary")]);
+        let all = [person("Mary"), agent("finch"), person("Sam")];
+        assert_eq!(share.who, all, "an agent that has left is still one");
         assert!(!share.learn_who(&[agent("mary"), person("Sam")]));
+        assert!(!share.learn_who(&[agent("finch")]));
+        assert!(
+            share.learn_who(&[person("Finch")]),
+            "a person's from now on"
+        );
+        assert_eq!(share.who[1], person("Finch"));
     }
 }
