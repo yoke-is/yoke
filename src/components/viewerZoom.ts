@@ -9,7 +9,7 @@ import "./viewerZoom.css";
 const MAX = 8;
 /** What one press of + or − multiplies the size by. */
 const STEP = 1.5;
-/** What a double-click grows a picture to. */
+/** What a click grows a picture to. */
 const DOUBLE = 2;
 /** The most one wheel event counts for, in px: a mouse's notch sends far more than a trackpad does. */
 const NOTCH = 40;
@@ -23,13 +23,15 @@ interface GestureEvent extends UIEvent {
   clientY: number;
 }
 
-/** `before` runs as a zoom or a drag starts, to close what is open under the picture: it takes room from it. */
-export function zoomable(img: HTMLImageElement, dialog: HTMLElement, scrim: HTMLElement, before: () => void) {
+/** `before` runs as a zoom, a drag or a scroll starts, to close what is open under the picture: it takes room from it. True when something was. */
+export function zoomable(img: HTMLImageElement, dialog: HTMLElement, scrim: HTMLElement, before: () => boolean) {
   let scale = 1;
   /** The middle of the zoomed picture, in the window. */
   let x = 0;
   let y = 0;
   let drag: { id: number; px: number; py: number; x: number; y: number; moved: boolean } | null = null;
+  /** The press under way did something else, a drag or closing Share, so its click doesn't zoom. */
+  let spent = false;
 
   const zoomOut = iconButton(Minus, "Zoom out", () => step(1 / STEP), "viewer-zoom-step");
   const zoomIn = iconButton(Plus, "Zoom in", () => step(STEP), "viewer-zoom-step");
@@ -86,7 +88,7 @@ export function zoomable(img: HTMLImageElement, dialog: HTMLElement, scrim: HTML
   /** A drag goes on from where it began, so one still held would undo a zoom. */
   function endDrag() {
     drag = null;
-    img.classList.remove("panning");
+    dialog.classList.remove("panning");
   }
 
   function step(by: number) {
@@ -96,15 +98,28 @@ export function zoomable(img: HTMLImageElement, dialog: HTMLElement, scrim: HTML
   }
 
   function reset() {
+    // The viewer may have been taken off the page mid-drag, where the end of one never comes.
+    endDrag();
     scale = 1;
     draw();
   }
 
   scrim.addEventListener("wheel", (e) => {
-    if (img.hidden || !(e.metaKey || e.ctrlKey)) return;
+    if (img.hidden) return;
+    const unit = e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 1 : 16;
+    if (e.metaKey || e.ctrlKey) {
+      e.preventDefault();
+      zoom(scale * Math.exp(-Math.max(-NOTCH, Math.min(NOTCH, e.deltaY * unit)) / 100), e.clientX, e.clientY);
+      return;
+    }
+    // Share's options scroll by themselves.
+    if (scale <= 1 || (e.target instanceof Element && e.target.closest(".viewer-share-options"))) return;
     e.preventDefault();
-    const px = e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY : e.deltaY * 16;
-    zoom(scale * Math.exp(-Math.max(-NOTCH, Math.min(NOTCH, px)) / 100), e.clientX, e.clientY);
+    if (drag) return;
+    before();
+    x -= e.deltaX * unit;
+    y -= e.deltaY * unit;
+    draw();
   }, { passive: false });
 
   let pinchedFrom = 1;
@@ -120,14 +135,19 @@ export function zoomable(img: HTMLImageElement, dialog: HTMLElement, scrim: HTML
     zoom(pinchedFrom * g.scale, g.clientX, g.clientY);
   });
 
-  img.addEventListener("dblclick", (e) => {
+  img.addEventListener("click", (e) => {
+    // A double-click is one click here: its second would undo the first. That second one can also be
+    // the end of a double-click on the small picture this opened from.
+    if (spent || (e.detail && e.detail % 2 === 0) || before()) return;
     if (scale > 1) reset();
     else zoom(DOUBLE, e.clientX, e.clientY);
   });
 
   img.addEventListener("pointerdown", (e) => {
-    if (scale <= 1 || e.button !== 0 || drag) return;
-    before();
+    if (drag) return;
+    spent = false;
+    if (scale <= 1 || e.button !== 0) return;
+    spent = before();
     img.setPointerCapture(e.pointerId);
     drag = { id: e.pointerId, px: e.clientX, py: e.clientY, x, y, moved: false };
   });
@@ -136,8 +156,8 @@ export function zoomable(img: HTMLImageElement, dialog: HTMLElement, scrim: HTML
     const dx = e.clientX - drag.px;
     const dy = e.clientY - drag.py;
     if (!drag.moved && Math.hypot(dx, dy) < SLOP) return;
-    drag.moved = true;
-    img.classList.add("panning");
+    drag.moved = spent = true;
+    dialog.classList.add("panning");
     x = drag.x + dx;
     y = drag.y + dy;
     draw();

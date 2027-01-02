@@ -1,7 +1,7 @@
 use super::*;
 use crate::device::ask::{Asking, Seat};
 use crate::device::DeviceKey;
-use crate::room::key_change::tests::{hello, keys, member, Kc, Relay, ANN, BO};
+use crate::room::key_change::tests::{hello, keys, member, out, Kc, Relay, ANN, BO};
 use crate::room::tests::{host_room, FakeSous};
 use std::cell::Cell;
 
@@ -368,4 +368,38 @@ fn a_new_host_key_is_pinned_through_another_ask() {
     assert_eq!(after.view.chain, chain, "she keeps her chain");
     assert_eq!(after.view.generation, 1);
     assert_eq!(after.keys.sealing().unwrap().encode(), w.h.key.encode());
+}
+
+#[test]
+fn someone_who_may_have_been_taken_out_is_handed_no_key_by_an_admit() {
+    // The host knows before the press, or learns it from the list the press reads.
+    for known in [true, false] {
+        let mut w = world();
+        let me = DeviceKey::random();
+        let asking = w.ask(ANN, &me, "MacBook");
+        let code = asking.code().unwrap().to_string();
+        let id = w.h.device_asks()[0].id.clone();
+        w.h.type_device_code(&id, &code, 2_000).unwrap();
+        let list = w.relay.members.borrow().clone();
+        w.relay.members.borrow_mut().retain(|m| m.id != ANN);
+        w.relay.rows.borrow_mut().clear();
+        w.relay.chain.borrow_mut().clear();
+        if known {
+            w.h.merge_read(w.relay.list().unwrap(), w.h.changes());
+        }
+        let (done, frames) = w.h.admit_device(&id, &w.relay, 5_000);
+        assert_eq!(done, Err(CHANGING.to_string()), "known {known}");
+        assert!(frames.is_empty(), "known {known}");
+        assert!(w.relay.rows.borrow().is_empty(), "known {known}");
+        assert!(w.relay.chain.borrow().is_empty(), "known {known}");
+
+        // Back on the list, they wait all the same, until the relay says they left by themselves.
+        *w.relay.members.borrow_mut() = list;
+        w.h.merge_read(w.relay.list().unwrap(), w.h.changes());
+        assert_eq!(w.admit(&id), Err(CHANGING.to_string()), "known {known}");
+        let left = out(200, ANN, Frame::default());
+        w.h.on_frame(left, &FakeSous::default(), &w.relay);
+        assert_eq!(w.admit(&id).unwrap().len(), 1, "known {known}");
+        assert_eq!(w.relay.rows.borrow().len(), 1, "known {known}");
+    }
 }

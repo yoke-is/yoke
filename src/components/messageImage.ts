@@ -1,5 +1,6 @@
 import { h } from "../dom";
 import { imageData, imageRef, isUnshowable, loadedImage, markUnshowable } from "../chatImages";
+import { onNextEvent } from "../messageReads";
 import { openViewer } from "./attachmentViewer";
 import { stepFailed, stepTo } from "./viewerSteps";
 
@@ -74,16 +75,18 @@ export function messageImage(src: string, alt: string, project: string | null, t
       missing?.();
     });
   }
+  let failed = false;
+  if (lazy) onNextEvent(() => failed);
   const load = () => imageData(src, project).then(
     (data) => { shown = data; img.src = data; button.classList.remove("loading", "sized"); },
     // A fetch that failed is tried again on the next draw.
-    () => { if (button.classList.contains("missing")) return; cantShow(); missing?.(); },
+    () => { failed = true; if (button.classList.contains("missing")) return; cantShow(); missing?.(); },
   );
   if (lazy) whenNear(button, () => void load());
   button.addEventListener("click", () => {
     const step = stepTo(button);
     const open = () => {
-      if (shown !== null) openViewer({ name: alt || "Image", picture: shown }, button, undefined, step);
+      if (shown !== null) openViewer({ name: alt || "Image", picture: shown, ...(project ? { from: { project } } : {}) }, button, undefined, step);
       else if (step) stepFailed(step);
     };
     // Stepped to in the viewer before it came near the view.

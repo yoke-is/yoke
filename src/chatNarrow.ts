@@ -24,3 +24,12 @@ export function markNarrowChat(main: HTMLElement): void {
   }
   main.classList.toggle("narrow", narrow.get(main) === true);
 }
+
+/** Sets the mark of a chat just back on the page from its real width, before anything is placed by
+ *  its layout: the observer saw it 0 wide as it left, and says otherwise only with the next frame. */
+export function measureNarrowChat(main: HTMLElement): void {
+  const { width } = main.getBoundingClientRect();
+  if (!width) return;
+  narrow.set(main, width < NARROW_CHAT);
+  main.classList.toggle("narrow", width < NARROW_CHAT);
+}

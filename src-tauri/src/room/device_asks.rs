@@ -308,6 +308,9 @@ impl HostRoom {
             return Err(TYPE_FIRST.into());
         };
         let (member, name, added) = (w.member.clone(), name.clone(), *added);
+        if self.may_be_out(&member) {
+            return Err(CHANGING.into());
+        }
         let device = shown
             .clone()
             .confirmed(&self.room.device_mismatches, now)
@@ -376,6 +379,11 @@ impl HostRoom {
                 continue;
             };
             let member = &added.body.member;
+            // Sending the additions read the relay's list, which may no longer have them.
+            if self.may_be_out(member) {
+                failed = Some(CHANGING.into());
+                continue;
+            }
             let theirs = |w: &&Waiting| {
                 &w.member == member
                     && matches!(&w.step, Step::Shown { shown, added: true, .. } if shown.is_for(device))

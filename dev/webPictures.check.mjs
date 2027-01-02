@@ -4,15 +4,15 @@
 // so nothing jumps. A picture still opens large and copies whole. Chromium and WebKit.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
 import { collectErrors, noNetwork, webBuild } from './webBuild.mjs';
+import { screenshotFolder } from './screenshotFolder.mjs';
 
 const dist = webBuild(), proxy = await noNetwork();
-const out = process.argv[2] ?? 'evidence/web/pictures';
 const { relay, issuer } = WEB_ORIGINS.production;
 const app = 'https://app.yoke.is', host = 'pictures-host', member = 'pictures-member', room = 'd'.repeat(32), COUNT = 64;
 const key = Buffer.alloc(32, 5), person = { sub: 'pictures-person', name: 'Sam Rivera' };
@@ -76,7 +76,7 @@ async function run(engine, name) {
       if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ headers: cors, json: { projects, invites: [] } });
       if (url.origin === relay && url.pathname === '/api/health') return route.fulfill({ headers: cors, json: { protocol: 2 } });
       if (url.origin === relay && url.pathname === `/api/rooms/${room}/redeem`) {
-        projects = [{ project: room, name: 'Arcanist', role: 'collaborator', admitted: true, host: 'Dana', onServer: false }];
+        projects = [{ project: room, name: 'Lantern', role: 'collaborator', admitted: true, host: 'Dana', onServer: false }];
         return route.fulfill({ headers: cors, json: { member, name: person.name, role: 'collaborator', admitted: true } });
       }
       return route.abort();
@@ -97,11 +97,10 @@ async function run(engine, name) {
     await page.goto(`${app}/oauth/callback?code=code&state=pictures`);
     await page.locator('.app-bar').waitFor();
     await page.goto(`${app}/join/${room}#k=${key.toString('base64url')}&i=pictures&r=collaborator&relay=${relay}`);
-    await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     await page.getByText(`Look at shot ${COUNT - 1}`).first().waitFor({ timeout: 30_000 });
     // Opened again, as on any other day: while the chat was still coming in, each picture passed the view.
     await page.reload();
-    await page.getByRole('button', { name: /Shared project|Arcanist/ }).first().click();
+    await page.getByRole('button', { name: /Shared project|Lantern/ }).first().click();
     const last = page.locator('.thread').getByRole('button', { name: `Enlarge shot ${COUNT - 1}`, exact: true });
     await last.waitFor();
     await page.waitForFunction((n) => document.querySelector(`.thread [aria-label="Enlarge shot ${n}"] img`)?.src.startsWith('data:image/jpeg'), COUNT - 1);
@@ -151,6 +150,6 @@ async function run(engine, name) {
   } finally { await browser.close(); }
 }
 
-await mkdir(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
 for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) await run(engine, name);
 console.log('web pictures check passed');

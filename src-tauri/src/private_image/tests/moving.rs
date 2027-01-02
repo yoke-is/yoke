@@ -24,7 +24,7 @@ pub(super) fn read(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 /// The files that belong to project `p-1` alone, and where each is in the image.
-const OWN: [(&str, &str); 20] = [
+const OWN: [(&str, &str); 21] = [
     ("data/threads/p-1.jsonl", "app/threads/p-1.jsonl"),
     (
         "data/threads/agent-audit/p-1.json",
@@ -51,6 +51,10 @@ const OWN: [(&str, &str); 20] = [
     (
         "data/saved-memories/p-1/KEY.md",
         "app/saved-memories/p-1/KEY.md",
+    ),
+    (
+        "data/saved-memories/p-1.json",
+        "app/saved-memories/p-1.json",
     ),
     ("data/rooms/p-1.json", "app/rooms/p-1.json"),
     ("data/item-rooms/p-1.json", "app/item-rooms/p-1.json"),
@@ -103,15 +107,29 @@ fn with_roots<T>(dir: &Path, then: impl FnOnce(&Roots) -> T) -> T {
 
 /// A Mac's files in `dir`, and the project's own among them.
 pub(super) fn originals(dir: &Path) -> Vec<Source> {
+    small_originals(dir);
+    // Big enough to cross the image's bands, with a last line a kill cut short.
+    let chat = "{\"text\":\"private words\"}\n".repeat(500_000) + "{\"text\":\"pri";
+    std::fs::write(dir.join("mac/data/threads/p-1.jsonl"), chat).unwrap();
+    listed(dir)
+}
+
+/// [`originals`] with a short chat, for where only which files are there matters.
+pub(super) fn small_originals(dir: &Path) -> Vec<Source> {
     for path in OWN.iter().map(|(from, _)| *from).chain(OTHERS) {
         let at = dir.join("mac").join(path);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, format!("private words of {path}\n")).unwrap();
     }
     std::fs::create_dir_all(dir.join("mac/temp")).unwrap();
-    // Big enough to cross the image's bands, with a last line a kill cut short.
-    let chat = "{\"text\":\"private words\"}\n".repeat(500_000) + "{\"text\":\"pri";
-    std::fs::write(dir.join("mac/data/threads/p-1.jsonl"), chat).unwrap();
+    listed(dir)
+}
+
+/// A Mac with Yoke's folders and none of the project's files, as they are listed.
+pub(super) fn no_originals(dir: &Path) -> Vec<Source> {
+    for root in roots(dir) {
+        std::fs::create_dir_all(root).unwrap();
+    }
     listed(dir)
 }
 
@@ -145,7 +163,7 @@ fn a_projects_own_files_are_copied_whole_and_nothing_elses() {
     let sources = originals(d.path());
     let before = contents(d.path());
     let copied = copy_in(&p, &keys, &disk, "p-1", &sources).unwrap();
-    assert_eq!(copied.files, 20);
+    assert_eq!(copied.files, 21);
     let want = as_copied(&before);
     assert_eq!(
         copied.bytes,
@@ -209,7 +227,7 @@ fn a_copy_killed_at_any_step_leaves_the_originals_and_starts_again() {
         std::fs::remove_file(d.path().join("mac/data/memory/p-1.json")).unwrap();
         let sources = listed(d.path());
         let copied = copy_in(&p, &keys, &disk, "p-1", &sources).unwrap();
-        assert_eq!(copied.files, 19, "{at:?}");
+        assert_eq!(copied.files, 20, "{at:?}");
         assert!(!p.at.join("incoming/p-1/app/memory/p-1.json").exists());
     }
 }
@@ -288,6 +306,22 @@ fn an_image_a_program_is_using_isnt_closed_under_it() {
     };
     let why = copy_until(&p, &keys, &disk, "p-1", &sources, &busy).unwrap_err();
     assert_eq!(why, "a program is using the image");
+    assert!(disk.mounted(&p.at));
+}
+
+/// 40 tries are 12 seconds of macOS holding the disk by itself.
+#[test]
+fn an_image_macos_holds_after_the_copy_is_waited_for() {
+    let (d, keys, disk, p) = stand_ins();
+    let sources = originals(d.path());
+    let held = |s| {
+        if s == Step::Copied {
+            disk.held.set(40);
+        }
+        Ok(())
+    };
+    assert!(copy_until(&p, &keys, &disk, "p-1", &sources, &held).is_ok());
+    assert_eq!(disk.held.get(), 0);
     assert!(disk.mounted(&p.at));
 }
 
@@ -456,6 +490,6 @@ fn a_file_locked_in_finder_doesnt_stop_the_next_copy() {
     // Still locked itself.
     let kept = std::fs::write(&locked, "x").is_err();
     flags("nouchg");
-    assert_eq!(twice, [Ok(20), Ok(20)]);
+    assert_eq!(twice, [Ok(21), Ok(21)]);
     assert!(kept);
 }

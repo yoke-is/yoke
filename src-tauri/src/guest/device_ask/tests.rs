@@ -100,6 +100,7 @@ impl Pair {
             text: id.into(),
             at: 1,
             got: None,
+            picture: None,
         };
         let sender = if from == HOST_ID {
             Sender::Host
@@ -354,6 +355,7 @@ fn a_direct_message_under_a_newer_key_is_read_again_when_it_came_first() {
         of: "dm-1".into(),
         from: HOST_ID.into(),
         to: SAM.into(),
+        picture: false,
     };
     let from = p.seq;
     // Up to date until the key changed.

@@ -21,7 +21,8 @@ permissions:
 jobs:
   capture:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Room for the release scenes' 15 minutes after the other steps, which take up to 7.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,6 +34,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: bash scripts/screenshots/install-chromium.sh webkit
+      - name: Agents' posts fold in a busy chat, and not under the reader
+        run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatFoldPosts.check.mjs
       - name: Capture current app and demo scenes
         run: python3 scripts/check-ui.py --timeout 180 -- node scripts/screenshots/capture.mjs "$RUNNER_TEMP/app-images"
       - name: Chat keeps a reader's place through redraws
@@ -63,7 +66,7 @@ jobs:
       # A renamed label or class strands a release scene until the next release needs it.
       - name: Check every release scene still captures
         if: github.event_name == 'pull_request'
-        run: python3 scripts/check-ui.py --timeout 300 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
+        run: python3 scripts/check-ui.py --timeout 900 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
