@@ -1,3 +1,4 @@
+import { ringChoice } from "../../src/ringChoice";
 import { createRemoteJWKSet, decodeJwt, errors, importSPKI, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { addressDomain } from "./emailDomain";
 import { isEmail } from "./inviteEmail";
@@ -79,6 +80,8 @@ export interface Person {
   email: string;
   /** Where the person's photo is, when they have one. */
   photo?: string | null;
+  /** The colour they chose, null when they haven't; absent when it couldn't be read. */
+  ring?: string | null;
   /** The issuer of the instance that said so. */
   issuer?: string;
   /** The org's own name, when Clerk gave it. */
@@ -121,6 +124,12 @@ export function inviteAddress(email: unknown): string | null {
 export function photoOf(user: { has_image?: unknown; image_url?: unknown }): string | null {
   const url = user.image_url;
   return user.has_image === true && typeof url === "string" && url.startsWith("https://img.clerk.com/") ? url : null;
+}
+
+/** The colour the person chose (`PATCH /api/account`), or null. Clerk keeps it in their public
+ *  metadata, which only its secret key can write. */
+export function ringOf(user: { public_metadata?: unknown }): string | null {
+  return ringChoice((user.public_metadata as { ring?: unknown } | null | undefined)?.ring);
 }
 
 /** Clerk could not be asked. Callers refuse new joins rather than guess. */
@@ -240,16 +249,23 @@ function refused(token: string, why: string): null {
   return null;
 }
 
-/** The user's role, name, email and photo in the org, from Clerk's Backend API; null if not a member.
+/** The user's role, name, email, photo and colour in the org, from Clerk's Backend API; null if not a member.
+ *  An organization doesn't give the colour, so that comes from their own record, read beside it: a failure
+ *  there leaves it out and refuses no one. `known`: what the caller has read of that record, or `{}` when
+ *  it needs no colour; it isn't read again.
  *  `issuer` is their token's: the instance that holds both the user and the org. */
-export async function membership(settings: ClerkEnv, org: string, user: string, issuer: string | undefined): Promise<Person | null> {
+export async function membership(settings: ClerkEnv, org: string, user: string, issuer: string | undefined, known?: { ring?: string | null }): Promise<Person | null> {
   const env = instanceFor(settings, issuer);
   if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
   const url = new URL(`/v1/organizations/${org}/memberships`, env.CLERK_API_URL ?? "https://api.clerk.com");
   url.searchParams.set("user_id", user);
+  // Asked first: whether they are in the team matters more than the colour.
+  const listed = fetch(url, { headers: { authorization: `Bearer ${env.CLERK_SECRET_KEY}` }, signal: AbortSignal.timeout(5_000) });
+  // No profile (a locked account, say) isn't a word on the colour.
+  const own = known ? known.ring : profile(settings, user, issuer).then((p) => p?.ring, () => undefined);
   let res: Response;
   try {
-    res = await fetch(url, { headers: { authorization: `Bearer ${env.CLERK_SECRET_KEY}` }, signal: AbortSignal.timeout(5_000) });
+    res = await listed;
   } catch {
     throw new ClerkUnavailable("unreachable");
   }
@@ -264,7 +280,7 @@ export async function membership(settings: ClerkEnv, org: string, user: string, 
   if (!m) return null;
   const u = m.public_user_data!;
   const email = u.identifier ?? "";
-  const person: Person = { role: m.role, name: personName([u.first_name, u.last_name].filter(Boolean).join(" ")), email, photo: photoOf(u), issuer: trimmed(env.CLERK_ISSUER) };
+  const person: Person = { role: m.role, name: personName([u.first_name, u.last_name].filter(Boolean).join(" ")), email, photo: photoOf(u), ring: await own, issuer: trimmed(env.CLERK_ISSUER) };
   const org_name = typeof m.organization?.name === "string" ? m.organization.name.trim() : "";
   if (org_name) person.org_name = org_name;
   return person;
@@ -308,7 +324,7 @@ function personFrom(settings: ClerkEnv, data: ClerkUser | null, issuer: string |
   }
   const name = nameOf(data);
   const listed = (list: typeof claimed) => list.flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
-  return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(instanceFor(settings, issuer).CLERK_ISSUER), verified: listed(data.email_addresses), addresses: listed(claimed), domains: verifiedDomains(data.email_addresses) };
+  return { role: "project:member", name, email, photo: photoOf(data), ring: ringOf(data), issuer: trimmed(instanceFor(settings, issuer).CLERK_ISSUER), verified: listed(data.email_addresses), addresses: listed(claimed), domains: verifiedDomains(data.email_addresses) };
 }
 
 /** Every address Clerk verified for `user`, as Clerk writes it, so also one that can't be invited.
@@ -331,7 +347,7 @@ export async function knownAddresses(settings: ClerkEnv, user: string, issuer: s
 type ClerkUser = {
   id?: string; first_name?: string | null; last_name?: string | null; username?: string | null;
   banned?: boolean; locked?: boolean; primary_email_address_id?: string | null;
-  email_addresses?: ClerkAddress[]; has_image?: boolean; image_url?: string;
+  email_addresses?: ClerkAddress[]; has_image?: boolean; image_url?: string; public_metadata?: unknown;
   external_accounts?: { provider?: string; provider_user_id?: string; verification?: { status?: string; strategy?: string } | null }[];
 };
 

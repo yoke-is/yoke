@@ -4,7 +4,7 @@ import { browserAccess } from "../src/browser";
 import worker, { type Env } from "../src/index";
 const room = "0123456789abcdef0123456789abcdef";
 const origins = ["https://app.yoke.is", "https://app-staging.yoke.is"];
-const routes = [["/api/health", "GET"], [`/api/rooms/${room}/redeem`, "POST"], [`/api/rooms/${room}/leave`, "POST"], [`/api/rooms/${room}/call`, "POST"], ["/api/account", "DELETE"], ["/api/account", "PATCH"], ["/api/projects", "GET"], ["/api/account/projects", "GET"], ["/api/orgs/own", "POST"], ["/api/rooms", "POST"]];
+const routes = [["/api/health", "GET"], [`/api/rooms/${room}/redeem`, "POST"], [`/api/rooms/${room}/leave`, "POST"], [`/api/rooms/${room}/call`, "POST"], ["/api/account", "GET"], ["/api/account", "DELETE"], ["/api/account", "PATCH"], ["/api/projects", "GET"], ["/api/account/projects", "GET"], ["/api/orgs/own", "POST"], ["/api/rooms", "POST"]];
 for (const origin of origins) it(`limits browser preflight to its routes for ${origin}`, async () => {
   for (const [path, method] of routes) {
     const r = await SELF.fetch(`https://relay.test${path}`, { method: "OPTIONS", headers: {
@@ -12,8 +12,8 @@ for (const origin of origins) it(`limits browser preflight to its routes for ${o
     } });
     expect(r.status).toBe(204);
     expect(r.headers.get("access-control-allow-origin")).toBe(origin);
-    // The web app renames a joiner with no name before they join, so the account route grants both.
-    expect(r.headers.get("access-control-allow-methods")).toBe(path === "/api/account" ? "DELETE, PATCH" : method);
+    // The web app shows the person's own colour, and names a joiner with no name before they join.
+    expect(r.headers.get("access-control-allow-methods")).toBe(path === "/api/account" ? "GET, DELETE, PATCH" : method);
     expect(r.headers.get("access-control-allow-headers")).toBe("authorization, content-type");
     expect(r.headers.get("access-control-allow-credentials")).toBeNull();
     expect(r.headers.get("vary")).toContain("Origin");
@@ -36,13 +36,11 @@ it("names the commit the Worker was deployed from", async () => {
   const r = await worker.fetch(new Request("https://relay.test/api/health"), deployed);
   expect(await r.json()).toEqual({ service: "yoke-relay", protocol: 2, commit: "0123456789abcdef0123456789abcdef01234567" });
 });
-it("grants a route's own methods only, so a page that may delete or rename the account can't read it", async () => {
-  for (const method of ["GET", "PUT"]) {
-    const r = await SELF.fetch("https://relay.test/api/account", { method, headers: { origin: origins[0] } });
-    expect(r.status).toBe(method === "GET" ? 401 : 405);
-    expect(r.headers.get("access-control-allow-origin"), method).toBeNull();
-    expect(r.headers.get("vary")).toContain("Origin");
-  }
+it("grants the account route's own methods only", async () => {
+  const r = await SELF.fetch("https://relay.test/api/account", { method: "PUT", headers: { origin: origins[0] } });
+  expect(r.status).toBe(405);
+  expect(r.headers.get("access-control-allow-origin")).toBeNull();
+  expect(r.headers.get("vary")).toContain("Origin");
 });
 it("never grants CORS to lookalikes, http, null or absent origins", async () => {
   for (const origin of ["https://evil.example", "https://app.yoke.is.evil.example", "http://app.yoke.is", "null", ""]) {

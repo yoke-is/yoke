@@ -175,7 +175,8 @@ it("still reads for a node while Clerk can't be reached, but not for someone it 
   const read = (await p.stub.nodeSince(p.host.user, 0, "n-0")) as unknown as { page: { events: Msg[] } };
   expect(titles(read.page.events)).toEqual(["written"]);
   expect(await p.stub.nodeSince(ada.user, 0, "n-0")).toEqual({ error: "not_member" });
-  expect(down).toHaveBeenCalledTimes(2);
+  // The host's membership and own record, and ada's record.
+  expect(down).toHaveBeenCalledTimes(3);
 });
 
 it("drops only a project it can't read, so the node's other projects get their Stop", async () => {

@@ -14,6 +14,8 @@ export const gone = new Set<string>();
 export const named = new Map<string, { first_name?: string | null; last_name?: string | null; username?: string | null }>();
 /** More addresses Clerk has for someone, besides their verified primary one. */
 export const addresses = new Map<string, { id: string; email_address: string; verification: { status: string; strategy?: string } | null }[]>();
+/** The colours people chose. */
+export const rings = new Map<string, string>();
 /** Who is on each team (Clerk org), by user id: Clerk says anyone else isn't. `project` adds its host. */
 export const teams = new Map<string, Set<string>>();
 export const joinTeam = (org: string, who: Someone) => void teams.set(org, (teams.get(org) ?? new Set()).add(who.user));
@@ -38,7 +40,7 @@ export function mockClerk() {
     const here = !gone.has(user);
     const name = named.get(user) ?? { first_name: user.slice(5) };
     if (url.pathname.startsWith("/v1/users/")) {
-      return here ? Response.json({ id: user, ...name, ...(banned.has(user) && { banned: true }), email_addresses: [{ id: "e", email_address: `${user}@example.com`, verification: { status: "verified" } }, ...(addresses.get(user) ?? [])], primary_email_address_id: "e" }) : Response.json({}, { status: 404 });
+      return here ? Response.json({ id: user, ...name, ...(banned.has(user) && { banned: true }), public_metadata: { ring: rings.get(user) }, email_addresses: [{ id: "e", email_address: `${user}@example.com`, verification: { status: "verified" } }, ...(addresses.get(user) ?? [])], primary_email_address_id: "e" }) : Response.json({}, { status: 404 });
     }
     const org = url.pathname.match(/^\/v1\/organizations\/([^/]+)\/memberships$/)?.[1];
     if (org && !teams.get(org)?.has(user)) return Response.json({ data: [] });
