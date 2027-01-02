@@ -489,14 +489,20 @@ fn names_to_mention_by(bridge: &KitchenBridge, project: &Project, owner: String)
 }
 
 /// `name` with its words apart where its handle has a hyphen, as `fullHandle` in
-/// src/peopleMentionLogic.ts has it: a space inside a Chinese or Korean name goes, and letters of
-/// two scripts come apart.
+/// src/peopleMentionLogic.ts has it: a letter of no one script goes ("Kaʻiulani" is `Kaiulani`), as
+/// does a space inside a Chinese or Korean name, and letters of two scripts come apart.
 fn spaced_as_handle(name: &str) -> String {
     static CJK: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^[\p{scx=Han}\p{scx=Hangul}]{2}$").unwrap());
+    static NO_SCRIPT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[[\p{sc=Common}\p{sc=Inherited}]&&\p{L}]$").unwrap());
+    let kept = |c: &char| {
+        let letter = c.to_string();
+        !NO_SCRIPT.is_match(&letter) || super::agent::one_script(&letter)
+    };
     let mut out = String::new();
     let (mut last, mut space) = (None::<char>, false);
-    for c in name.trim().chars() {
+    for c in name.trim().chars().filter(kept) {
         if c.is_whitespace() {
             space = true;
             continue;
@@ -704,6 +710,10 @@ mod tests {
             // A name that isn't given still keeps others from its @name.
             (vec!["李 雷", "李雷"], vec!["Pat", "李雷"]),
             (vec!["Mark雷", "Mark Smith"], vec!["Pat", "Mark-Smith"]),
+            (
+                vec!["ʻOlina Kai", "Olina Smith"],
+                vec!["Pat", "Olina-Kai", "Olina-Smith"],
+            ),
             (
                 vec!["ليلى", "علی\u{200C}رضا", "प्रिया", "マーク", "あい子"],
                 vec!["Pat", "ليلى", "علی\u{200C}رضا", "प्रिया", "マーク"],
