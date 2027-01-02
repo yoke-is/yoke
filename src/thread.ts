@@ -1213,25 +1213,33 @@ export function notStarted(id: string, text: string): { agent: string; message: 
   return m && { agent: m[1], message: m[2], look: `${m[1]}'s ${m[3]}` };
 }
 
-/** Who the message a note of Yoke's is about went to: as its sender saw them, and the agent's own name,
- *  which a message to the lead has none of. */
+/** The agent a note of Yoke's names, in the two shapes pickup.rs writes. */
+const NAMED = [/[.”] Check ([^“”]+?)'s (?:live screen|session)\.$/, /^Not picked up: ([^“”]+?) (?:is paused on a usage limit|has left the swarm|was disconnected)/];
+
+/** Who the message a note of Yoke's is about waits for: as its sender saw them, and the agent's own
+ *  name, which a message to the lead has none of. One that moved to another agent names that one. */
 export function noteRecipient(events: readonly ChatEvent[], e: ChatEvent): { label: string; cook?: string } | null {
   const about = yokeLineOn(e);
   if (about === undefined || !isYokeNote(e.id)) return null;
   const sent = events.find((x) => x.id === about && agentSent(x) !== undefined);
+  const named = "text" in e ? NAMED.map((r) => r.exec(stripMarkers(e.text ?? "").trim())?.[1]).find(Boolean) : undefined;
+  const to = sent?.type === "sent" ? sent.label : sent?.type === "agent_chat" ? sent.to.name : undefined;
+  if (named && to !== undefined && named !== to) return { label: named, cook: named };
   if (sent?.type === "sent") return { label: sent.label, ...(sent.cook ? { cook: sent.cook } : {}) };
   return sent?.type === "agent_chat" ? { label: sent.to.name, cook: sent.to.name } : null;
 }
 
 /** What came of the message that a note of Yoke's said wasn't picked up, in `events` after the note:
- *  its agent answered it (`key`, as `showInChat` takes it), started on it, or finished something else. Null for
- *  anything else that ends the note, which the person did themselves, and once they write again. */
+ *  its agent answered it (`key`, as `showInChat` takes it), started on it, or finished something else.
+ *  Null for anything else that ends the note, which the person did themselves, and once they write to
+ *  that agent, or to none by name. */
 export function noteOutcome(events: ChatEvent[], note: ChatEvent, viewer: Author): { kind: "answered"; key: string } | { kind: "started" | "finished_other" } | null {
   const about = yokeLineOn(note);
   const at = events.indexOf(note);
   if (about === undefined || at < 0 || !note.id.startsWith(NOT_PICKED_UP)) return null;
   const later = events.slice(at + 1);
-  if (later.some((e) => (e.type === "cancelled" && e.id === about) || ((e.type === "sent" || e.type === "steered") && sameAuthor(e.author ?? HOST, viewer)))) return null;
+  const cook = noteRecipient(events, note)?.cook;
+  if (later.some((e) => (e.type === "cancelled" && e.id === about) || ((e.type === "sent" || e.type === "steered") && (e.cook === undefined || e.cook === cook) && sameAuthor(e.author ?? HOST, viewer)))) return null;
   const own = later.filter((e) => e.type === "reply" && e.id === about && !e.text.startsWith(RECEIPT) && !isFrontReply(e));
   if (own.some((e) => e.type === "reply" && e.is_final)) {
     const place = turns(events).find((t) => t.id === about)?.replies.map((r) => r.isFinal).lastIndexOf(true) ?? -1;

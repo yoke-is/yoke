@@ -21,7 +21,7 @@ import { HOST_ONLY, hostOnlyIds, hostOnlyMark, sendingHostOnly } from "../imessa
 import { encodeReply } from "../replyLogic";
 import { button, focusAgain, h } from "../dom";
 import { withSettingsLinks } from "../settingsLink";
-import { askCard, askTitle, waitCard, approvalMessage, citedMessages, mergePrs, stepPlace, taskCard, type InboxCard } from "../inboxCardLogic";
+import { askCard, approvalMessage, citedMessages, mergePrs, stepPlace, taskCard, type InboxCard } from "../inboxCardLogic";
 import { isUnconfirmed, kitchenLabel, peopleOnly, type Project, type UiError } from "../logic";
 import type { Child } from "../dom";
 import type { InboxItem } from "../inboxLogic";
@@ -32,6 +32,7 @@ import { closeX } from "./closeX";
 import { messagePictures } from "./heldWords";
 import { markdown } from "./markdownView";
 import { leaveInboxFor } from "./inboxArrival";
+import { askTitle, waitCard } from "../yokeNoteCard";
 import { messageReferences } from "./messageReference";
 import { prPill, prText } from "./prPill";
 import { approveTask } from "./taskApproval";

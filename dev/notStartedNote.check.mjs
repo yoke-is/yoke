@@ -51,7 +51,7 @@ try {
   await row.waitFor();
   await page.evaluate(([k, t]) => localStorage.setItem(k, JSON.stringify(t)), [KEY, [asked, note, answer]]);
   // Before, the note went without a word.
-  if (tag === 'after') await row.getByText('Concierge has answered your message.').waitFor({ timeout: 20_000 });
+  if (tag === 'after') await row.getByText('Concierge has answered.').waitFor({ timeout: 20_000 });
   else await row.waitFor({ state: 'detached', timeout: 20_000 });
   await page.waitForTimeout(500);
   await page.screenshot({ path: `${out}/not-started-answered-${tag}.png` });

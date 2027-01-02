@@ -1435,7 +1435,8 @@ function imessageNote({ text, quotesImessage }: Turn): HTMLElement | null {
 /** Opens the screen of the agent that Yoke's note `e` is about; null where this window can't show it. */
 function noteScreen(p: Project, e: AgentChat): (() => void) | null {
   const to = noteRecipient(chat.threads.get(p.id) ?? [], e);
-  if (!to || roleIn(p.id) !== "host") return null;
+  // One note for several agents has no one screen to open.
+  if (!to || roleIn(p.id) !== "host" || /^\d+ agents need checking/.test(stripMarkers(e.text))) return null;
   const agent = rosterOf(p).find((a) => (to.cook ? a.name === to.cook : a.role === "sous"));
   return agent ? () => {
     // openLive closes a view already open for this agent.
@@ -1456,7 +1457,7 @@ function endedNotes(p: Project, log: readonly AgentChat[], waiting: ReadonlySet<
     const came = noteOutcome(events, e, viewerIn(p.id));
     const who = noteRecipient(events, e)?.label;
     if (!came || !who) return [];
-    const said = came.kind === "answered" ? `${who} has answered your message.` : came.kind === "started" ? `${who} has started on your message.` : `${who} has finished other work since.`;
+    const said = came.kind === "answered" ? `${who} has answered.` : came.kind === "started" ? `${who} has started on it.` : `${who} has finished other work since.`;
     const show = came.kind === "answered" ? button("Show the answer", () => showInChat(p.id, came.key), "agent-needs-card") : null;
     const node = h("div", { class: "msg agent-needs-you", "data-msg": e.id, role: "status" }, h("div", { class: "who" }, h("span", { class: "agent-note-over" }, said), show));
     return [{ at: e.at, node: focusKept(node, `chat:${e.id}`) }];
