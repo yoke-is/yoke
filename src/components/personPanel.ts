@@ -21,6 +21,8 @@ import { isPersonMention } from "../peopleMentionLogic";
 import { addedBy, asksFor, sentBy } from "../personPanelLogic";
 import { openAsksIn } from "../taskAsks";
 import { memberAvatar, photoAt } from "../photos";
+import { ownRing } from "../ownRing";
+import { ringFor } from "../ringLogic";
 import { callOwner, featuresIn, isGuestIn, joinedIn } from "../role";
 import { roleName } from "../roleNames";
 import { roomMembers } from "../room";
@@ -41,7 +43,8 @@ const ITEMS_SHOWN = 12;
 /** What this window knows of `who` in `p`: name, role, photo, and a note such as not being let in. */
 export function factsIn(p: Project, who: Author): PersonFacts {
   const guest = isGuestIn(p.id);
-  const facts = personFacts(who, guest ? null : roomMembers(p), guest ? joinedIn(p.id)?.host ?? null : null);
+  const room = guest ? joinedIn(p.id) : undefined;
+  const facts = personFacts(who, guest ? null : roomMembers(p), room?.host ? { ...room.host, id: room.host_id } : null);
   // An invited Owner's list is from one moment, so it gives a photo, but not a role or whether
   // someone is still in the project: those may have changed since.
   if (!guest || who.role !== "guest" || !who.id) return facts;
@@ -232,7 +235,7 @@ export function personPanel(p: Project): HTMLElement | null {
   const title = drawn.panel.querySelector(".side-panel-head h3");
   if (title) title.textContent = facts.name;
   drawn.body.replaceChildren(
-    h("div", { class: "person-head" }, memberAvatar(initials(facts.name), facts.name, isViewer(p, who) ? ownPhoto() : photoAt(facts.photo), null),
+    h("div", { class: "person-head" }, memberAvatar(initials(facts.name), facts.name, isViewer(p, who) ? ownPhoto() : photoAt(facts.photo), null, isViewer(p, who) ? ownRing() : ringFor(facts)),
       h("div", {}, facts.role ? h("span", {}, facts.role) : null, facts.note ? h("span", { class: "muted" }, facts.note) : null)),
     ...personDetails(p, who, opening));
   return drawn.panel;

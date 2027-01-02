@@ -11,6 +11,8 @@ import { overlaps, placeCard, type Box } from "../personCardLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { pointer } from "../pointerMoved";
 import { ownPhoto } from "../profile";
+import { ownRing } from "../ownRing";
+import { ringFor } from "../ringLogic";
 import { factsIn, isViewer, messageButton, named } from "./personPanel";
 import { messageTarget, personOf } from "./personPill";
 
@@ -138,8 +140,10 @@ function fill(s: Shown): boolean {
   const p = state.projects.find((x) => x.id === of.p.id) ?? of.p;
   const who = named(p, of.who);
   const facts = factsIn(p, who);
-  const photo = isViewer(p, who) ? ownPhoto() : photoAt(facts.photo);
-  const says = JSON.stringify([facts.name, photo, facts.note, messageTarget(p, who, facts.note)]);
+  const self = isViewer(p, who);
+  const photo = self ? ownPhoto() : photoAt(facts.photo);
+  const ring = self ? ownRing() : ringFor(facts);
+  const says = JSON.stringify([facts.name, photo, ring, facts.note, messageTarget(p, who, facts.note)]);
   if (says === s.says) return true;
   const focused = s.el.contains(document.activeElement);
   s.says = says;
@@ -148,7 +152,7 @@ function fill(s: Shown): boolean {
   // After its own press has opened the conversation.
   message?.addEventListener("click", () => close());
   s.el.replaceChildren(...[
-    memberAvatar(initials(facts.name), facts.name, photo, null),
+    memberAvatar(initials(facts.name), facts.name, photo, null, ring),
     h("div", { class: "person-card-name" }, facts.name),
     facts.note ? h("div", { class: "muted" }, facts.note) : null,
     message,

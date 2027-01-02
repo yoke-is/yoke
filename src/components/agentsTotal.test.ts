@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
+import { ringFor } from "../ringLogic";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 let channel: { name: string; agents: string[] } | null = null;
 vi.mock("./channelsPanel", async (original) => ({ ...(await original<object>()), limitedChannel: () => channel }));
@@ -45,5 +46,6 @@ it("counts each person's agents beside their name, the viewer's own too", () => 
   Object.assign(state, { role: "host", projects: [], selected: "r4", joined: [{ room: "r4", member: "m1", name: "Ana Lee", host: null, offers }] });
   state.status.set("r4", { agents: [], owner_agents: [agent("m1", "Ana Lee", "finch"), agent("m2", "Mira Holt", "wren"), agent("m2", "Mira Holt", "robin")] } as never);
   const heads = [...ownerAgentsGroup({ id: "r4", name: "Rocket" } as never)!.querySelectorAll(".owner-agents-head")];
+  expect(heads.map((x) => x.querySelector<HTMLElement>(".avatar")!.style.getPropertyValue("--ring"))).toEqual([ringFor({ id: "u2", name: "" }), ringFor({ id: "m2", name: "" })]);
   expect(heads.map((n) => n.querySelector(".agent-counts")?.getAttribute("aria-label"))).toEqual(["1 unknown", "2 unknown"]);
 });

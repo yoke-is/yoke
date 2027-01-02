@@ -2,6 +2,7 @@ import { button, h } from "../dom";
 import { initials } from "../memberAvatarsLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { Users } from "lucide";
+import { ringFor } from "../ringLogic";
 import type { DmGroup, DmPerson } from "../sketchDm";
 import { icon } from "./icons";
 
@@ -71,7 +72,7 @@ export class SketchDmPicker {
       return h("label", { class: "sketch-dm-pick sketch-dm-group" }, this.box(g.people, { "data-group": g.id, "aria-label": `${g.name}, ${count}` }), icon(Users, 14), h("span", { class: "sketch-dm-name" }, g.name), h("span", { class: "muted" }, count));
     });
     const people = list.map((x) =>
-      h("label", { class: "sketch-dm-pick sketch-dm-person" }, this.box([x.id], { "data-person": x.id }), memberAvatar(initials(x.name), x.name, photoAt(x.photo), null), h("span", { class: "sketch-dm-name" }, x.name)));
+      h("label", { class: "sketch-dm-pick sketch-dm-person" }, this.box([x.id], { "data-person": x.id }), memberAvatar(initials(x.name), x.name, photoAt(x.photo), null, ringFor(x)), h("span", { class: "sketch-dm-name" }, x.name)));
     this.people.replaceChildren(...(list.length
       ? [...(teams.length ? [h("div", { class: "sketch-dm-groups", role: "group", "aria-label": "Groups" }, ...teams)] : []), ...people]
       : [h("p", { class: "muted" }, "There's no one to send it to yet. Invite people to this project from Share.")]));

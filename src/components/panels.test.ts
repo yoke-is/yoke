@@ -67,6 +67,23 @@ describe("agents panel", () => {
     }
   });
 
+  it("gives the host the colour of their account in an invited person's window, where agents come without ids", async () => {
+    const { ringFor } = await import("../ringLogic");
+    const state = app.state as Record<string, unknown>;
+    state.role = "guest";
+    state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, host_id: "u1", access: "collaborator", admitted: true }];
+    app.state.status.get("p").agents = ["Ana Lee", "Bo"].map((name, i) => ({ name: `a${i}`, role: "eng", state: "idle", active: null, owner: { name } }));
+    try {
+      const rings = [...(await panel()).querySelectorAll<HTMLElement>(".owner-head .ringed")].map((e) => e.style.getPropertyValue("--ring"));
+      expect(rings).toContain(ringFor({ id: "u1", name: "" }));
+      expect(rings).not.toContain(ringFor({ name: "Ana Lee" }));
+      expect(rings).toContain(ringFor({ name: "Bo" }));
+    } finally {
+      state.role = "host";
+      delete state.joined;
+    }
+  });
+
   it("lists only the agents of the channel on screen, and every agent in General", async () => {
     const channels = [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "build", at: 1, agents: ["app"] }, { id: "c2", name: "review", at: 2, agents: ["rev", "ops"] }, { id: "c3", name: "old", at: 3, agents: ["gone"] }, { id: "c4", name: "all", at: 4 }];
     call.mockImplementation(async (...a: unknown[]) => (a[0] === "channels_list" ? { channels, placed: {} } : null));

@@ -5,6 +5,9 @@
 
 import { call, render } from "./app";
 import type { Project } from "./logic";
+import { sentChoices } from "./accountableLogic";
+import { ownRing } from "./ownRing";
+import { ringFor } from "./ringLogic";
 import { NO_NAME, personMentions, wholeNameMentions, type Person, type PersonMention } from "./peopleMentionLogic";
 import { isGuestIn, joinedIn } from "./role";
 import { admittedMembers } from "./room";
@@ -16,7 +19,7 @@ const GUEST_READ_MS = 60_000;
 const HOST_RETRY_MS = 30_000;
 let hostName: string | null = null;
 let askingHost = false;
-const guestPeople = new Map<string, { names: string[]; at: number }>();
+const guestPeople = new Map<string, { people: Person[]; at: number }>();
 const askingGuest = new Set<string>();
 
 /** The name of the person at this Mac, or "" until it is known. */
@@ -44,28 +47,34 @@ export function ownName(): string {
 
 /** Everyone else in the room of project `id`, as the host's app sends them with the tasks: who may be
  *  Accountable, then the Viewers (none from an older Yoke). A Viewer has an id, so this person is
- *  left out even under a name they have since changed. */
-function sentNames(id: string, sent: { people?: unknown; viewers?: unknown } | null): string[] {
+ *  left out even under a name they have since changed. Each has their colour where the app gave their
+ *  id: an older one gives names alone, and a name two of them share can't say whose id it is. */
+function sentPeople(id: string, sent: { people?: unknown; choices?: unknown; viewers?: unknown } | null): Person[] {
   const self = joinedIn(id)?.member;
-  const people: unknown[] = Array.isArray(sent?.people) ? sent.people : [];
-  const viewers: { id?: unknown; name?: unknown }[] = Array.isArray(sent?.viewers) ? sent.viewers.filter((v) => typeof v?.id === "string" && v.id !== self) : [];
-  return [...people, ...viewers.map((v) => v.name)].filter((n): n is string => typeof n === "string");
+  const names = Array.isArray(sent?.people) ? sent.people.filter((n): n is string => typeof n === "string") : [];
+  const members = sentChoices(sent?.choices, []).flatMap((c) => (typeof c === "string" ? [] : [c]));
+  const viewers: { id: string; name?: unknown }[] = Array.isArray(sent?.viewers) ? sent.viewers.filter((v) => typeof v?.id === "string" && v.id !== self) : [];
+  const seen = viewers.flatMap((v) => (typeof v.name === "string" ? [{ name: v.name, ring: ringFor({ id: v.id, name: v.name }) }] : []));
+  return [...names.map((name) => {
+    const named = members.filter((m) => m.name === name);
+    return named.length === 1 ? { name, ring: ringFor(named[0]) } : { name };
+  }), ...seen];
 }
 
-function roomNames(p: Project): string[] {
+function roomPeople(p: Project): Person[] {
   const read = guestPeople.get(p.id);
   if ((!read || Date.now() - read.at > GUEST_READ_MS) && !askingGuest.has(p.id)) {
     askingGuest.add(p.id);
-    void call<{ people?: unknown; viewers?: unknown } | null>("room_accountable", { id: p.id })
+    void call<{ people?: unknown; choices?: unknown; viewers?: unknown } | null>("room_accountable", { id: p.id })
       .then((sent) => {
-        const names = sentNames(p.id, sent);
-        const before = JSON.stringify(guestPeople.get(p.id)?.names ?? []);
-        guestPeople.set(p.id, { names, at: Date.now() });
-        if (JSON.stringify(names) !== before) render();
-      }, () => guestPeople.set(p.id, { names: read?.names ?? [], at: Date.now() }))
+        const people = sentPeople(p.id, sent);
+        const before = JSON.stringify(guestPeople.get(p.id)?.people ?? []);
+        guestPeople.set(p.id, { people, at: Date.now() });
+        if (JSON.stringify(people) !== before) render();
+      }, () => guestPeople.set(p.id, { people: read?.people ?? [], at: Date.now() }))
       .finally(() => askingGuest.delete(p.id));
   }
-  return read?.names ?? [];
+  return read?.people ?? [];
 }
 
 /** The project's people, the person at this Mac marked `self`. */
@@ -73,23 +82,24 @@ export function projectPeople(p: Project): Person[] {
   if (isGuestIn(p.id)) {
     const room = joinedIn(p.id);
     if (!room) return [];
-    const self = { name: room.name, self: true };
+    const self = { name: room.name, self: true, ring: ownRing() };
     if (room.server) {
       const others = room.server.people.filter((m) => m.admitted && m.id !== room.member && m.name !== NO_NAME);
-      return [self, ...others.map((m) => ({ id: m.id, name: m.name, photo: m.photo }))];
+      return [self, ...others.map((m) => ({ id: m.id, name: m.name, photo: m.photo, ring: ringFor(m) }))];
     }
-    const host = room.host?.name.trim() ? [{ name: room.host.name, photo: room.host.photo }] : [];
-    return [...host, self, ...(room.people ?? roomNames(p)).filter((name) => name !== NO_NAME).map((name) => ({ name }))];
+    const host = room.host?.name.trim() ? [{ name: room.host.name, photo: room.host.photo, ring: ringFor({ id: room.host_id, name: room.host.name }) }] : [];
+    const others = room.people?.map((name) => ({ name })) ?? roomPeople(p);
+    return [...host, self, ...others.filter((x) => x.name !== NO_NAME)];
   }
-  const members = admittedMembers(p).map((m) => ({ id: m.id, name: m.name, photo: m.photo }));
+  const members = admittedMembers(p).map((m) => ({ id: m.id, name: m.name, photo: m.photo, ring: ringFor(m) }));
   // Without a room there is no one else to mention.
-  return members.length ? [{ name: ownName(), self: true }, ...members] : [];
+  return members.length ? [{ name: ownName(), self: true, ring: ownRing() }, ...members] : [];
 }
 
 /** Who can be mentioned: in a project no one else has joined, the person at this Mac alone, to leave themself reminders. */
 function mentionable(p: Project): Person[] {
   const people = projectPeople(p);
-  return people.length || isGuestIn(p.id) || !ownName() ? people : [{ name: ownName(), self: true }];
+  return people.length || isGuestIn(p.id) || !ownName() ? people : [{ name: ownName(), self: true, ring: ownRing() }];
 }
 
 /** The project's people as @-mention handles, clear of the handles in `taken`. */

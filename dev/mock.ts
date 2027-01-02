@@ -162,6 +162,8 @@
 //   moved[=handoff]     Yoke moved an agent to another account a minute ago; =handoff: and the
 //                       handover of its tickets to the replacement failed
 //   moveretry           with limitpause: the watcher's move couldn't start; it tries again in 40 minutes
+//   guestnames          with mode=guest and members=N: the host's app names those members too, each with
+//                       their id, so an invited person's window can mention them
 //   namesakes           with members=N: the second admitted person has the first's name
 //   nameless            with members=N: one more admitted person has no name, and the room says
 //                       they came in by email invite three days ago
@@ -3082,9 +3084,10 @@ mockIPC(async (cmd, args) => {
       // The host's app checks these against its own Change, so the mock can't drop a field the app reads.
       return [...roomTaskChanges.slice(0, hostChanges), ...roomTaskAdded.slice(0, hostAdded)];
     // A guest's room: who is Accountable, as the host sends it with the tasks.
-    case "room_accountable":
+    case "room_accountable": {
+      const named = params.has("guestnames") ? ((rooms.get("01SEEDLOCAL") as { members?: { id: string; name: string; admitted: boolean }[] } | undefined)?.members ?? []).filter((m) => m.admitted) : [];
       return guestIn(a.id) ? {
-        host: "Ana Lee", people: ["Ana Lee", "Sam"], choices: ["Ana Lee", { id: "user_sam", name: "Sam" }], viewers: [{ id: "user_vera", name: "Vera Cruz" }],
+        host: "Ana Lee", people: ["Ana Lee", "Sam", ...named.map((m) => m.name)], choices: ["Ana Lee", { id: "user_sam", name: "Sam" }, ...named.map(({ id, name }) => ({ id, name }))], viewers: [{ id: "user_vera", name: "Vera Cruz" }],
         project: { name: "Ana Lee", chosen: false },
         chosen: Object.fromEntries([...accountable].map(([b, e]) => [b, pickName(e)])),
         chosen_ids: Object.fromEntries([...accountable].flatMap(([b, e]) => (typeof e === "string" ? [] : [[b, e.id]]))),
@@ -3098,6 +3101,7 @@ mockIPC(async (cmd, args) => {
           return Object.fromEntries(all.filter((b) => cites(b) || cites(byId.get(b.parent ?? ""))).map((b) => [b.id, { name: "Ana Lee", from: "host" }]));
         })(),
       } : null;
+    }
     case "accountable_set": {
       const { name: raw, member, expect, expect_member } = args as { name?: string; member?: string; expect?: string; expect_member?: string };
       const name = String(raw ?? "").trim();

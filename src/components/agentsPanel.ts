@@ -22,7 +22,7 @@ import { agentRow, isUnreachable, orderAgents, peopleOnly, withoutAgents, type A
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
-import { callOwner, featuresIn, isGuestIn, onServer, seesPictures } from "../role";
+import { callOwner, featuresIn, isGuestIn, joinedIn, onServer, seesPictures } from "../role";
 import { BotPlus, ChevronRight, Images, Monitor, PanelRightClose, PanelRightOpen, Pencil } from "lucide";
 import { isFolded, isOpen, setFolded, setOpen } from "../agentOpen";
 import { icon, iconButton } from "./icons";
@@ -32,6 +32,8 @@ import { addCounts, countMarks, countsLabel, type MarkCounts } from "../agentCou
 import { countsBadge } from "./agentCounts";
 import { avatar } from "../photos";
 import { ownPhoto } from "../profile";
+import { ownRing } from "../ownRing";
+import { ringFor } from "../ringLogic";
 import { sessionGroup } from "./sessionMembers";
 import { plowChatsGroup } from "./plowChats";
 import { replyTimes } from "./replyTimes";
@@ -342,10 +344,13 @@ function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   const viewer = signedInPerson();
   const taken = !g.you && !!viewer && local.toLowerCase() === shownName(viewer).toLowerCase();
   const name = signedIn || (taken ? spelled(recorded) : local) || (g.you ? "You" : "Someone unknown");
+  // The host's app sends no account ids with its agents; the room knows its host's.
+  const room = guest ? joinedIn(p.id) : undefined;
+  const id = g.owner?.user_id ?? (recorded && recorded === room?.host?.name.trim() ? room.host_id : null);
   // This Mac's account often has the viewer's own name, also when they said its agents aren't theirs.
   const mac = taken && !guest && g.owner?.this_mac ? " · this Mac" : "";
   const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: callOwner(ownerTitle(g.owner, guest)) } : {};
-  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents${mac}`), h("span", { class: "owner-name" }, `${name}${mac}`));
+  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null, g.you ? ownRing() : ringFor({ id, name })) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents${mac}`), h("span", { class: "owner-name" }, `${name}${mac}`));
 }
 
 /** Folds a group of the panel's rows, or shows it again; the choice is kept. Inside a folded `parent`

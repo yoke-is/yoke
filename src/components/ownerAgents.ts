@@ -10,6 +10,8 @@ import type { Project } from "../logic";
 import { offerActions, offerLine, ownerAgentCounts, ownerAgentGroups, ownerAgentLine, removeOwnerAgentQuestion, sortedOffers, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
 import { avatar } from "../photos";
 import { countsBadge } from "./agentCounts";
+import { ownRing } from "../ownRing";
+import { ringFor } from "../ringLogic";
 import { callOwner, isGuestIn, joinedIn } from "../role";
 import { hostOwnerAgents, removeOwnerAgent, stopOwnerAgent } from "../room";
 import { confirmDialog } from "./confirmDialog";
@@ -55,12 +57,12 @@ export function ownerAgentsGroup(p: Project): HTMLElement | null {
       { class: "owner-agents" },
       ...(own
         ? [
-            head(own.name, "Your agents", "Your own agents, on this Mac", listed.filter((a) => a.member === own.member), " own"),
+            head(own.name, ownRing(), "Your agents", "Your own agents, on this Mac", listed.filter((a) => a.member === own.member), " own"),
             ...own.offers.map((o) => offerRow(p, o)),
           ]
         : []),
       ...groups.flatMap((g) => [
-        g.member === me ? head(g.name, "Your agents", "Your own agents, on your Mac", g.agents, " own") : head(g.name, g.heading, `${g.heading}, on their Mac`, g.agents),
+        g.member === me ? head(g.name, ringFor({ id: g.member, name: g.name }), "Your agents", "Your own agents, on your Mac", g.agents, " own") : head(g.name, ringFor({ id: g.member, name: g.name }), g.heading, `${g.heading}, on their Mac`, g.agents),
         ...g.agents.map((a) => row(p, a, host)),
       ]),
     ),
@@ -173,7 +175,7 @@ function offerRow(p: Project, o: OwnerOffer): HTMLElement {
   );
 }
 
-/** A person's heading over their agents, with the counts of `agents`. */
-function head(person: string, heading: string, title: string, agents: readonly SharedOwnerAgent[], own = ""): HTMLElement {
-  return h("li", { class: `owner-agents-head${own}`, title }, avatar(person, null), h("h2", { class: "owner-name" }, heading), countsBadge(ownerAgentCounts(agents)));
+/** A person's heading over their agents, their face in their colour (`ring`), with the counts of `agents`. */
+function head(person: string, ring: string, heading: string, title: string, agents: readonly SharedOwnerAgent[], own = ""): HTMLElement {
+  return h("li", { class: `owner-agents-head${own}`, title }, avatar(person, null, ring), h("h2", { class: "owner-name" }, heading), countsBadge(ownerAgentCounts(agents)));
 }

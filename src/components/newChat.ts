@@ -13,6 +13,7 @@ import { plainSentence, type Project } from "../logic";
 import { initials } from "../memberAvatarsLogic";
 import { newMessageId } from "../messageIdLogic";
 import { memberAvatar, photoAt } from "../photos";
+import { ringFor } from "../ringLogic";
 import { isGuestIn } from "../role";
 import { composing, sendKeyHint, sendsNow } from "../sendKey";
 import { andList, dmPeople } from "../sketchDm";
@@ -95,7 +96,7 @@ function readers(p: Project, people: Channel["people"], all: string): string {
 }
 
 const label = (r: Recipient) => (r.kind === "channel" ? `#${r.name}` : r.name);
-const face = (r: Recipient) => (r.kind === "person" ? memberAvatar(initials(r.name), r.name, photoAt(r.photo), null) : r.kind === "group" ? icon(Users, 14) : null);
+const face = (r: Recipient) => (r.kind === "person" ? memberAvatar(initials(r.name), r.name, photoAt(r.photo), null, ringFor(r)) : r.kind === "group" ? icon(Users, 14) : null);
 
 function make(p: Project): Page {
   let to: Recipient[] = [];

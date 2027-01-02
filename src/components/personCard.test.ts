@@ -16,10 +16,12 @@ vi.mock("./beadChip", () => ({ beadChip: vi.fn() }));
 vi.mock("./needsYouTasks", () => ({ needsYouTasks: () => [] }));
 const own = vi.hoisted(() => ({ photo: null as string | null }));
 vi.mock("../profile", () => ({ ownPhoto: () => own.photo }));
+vi.mock("../ownRing", () => ({ ownRing: () => "own" }));
 
 const { installPersonCard, redrawPersonCard, CARD_OPEN_MS, CARD_LEAVE_MS } = await import("./personCard");
 const { personPill } = await import("./personPill");
 const { memberAvatar } = await import("../photos");
+const { ringFor } = await import("../ringLogic");
 const { keepingFocus } = await import("../dom");
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } } as never;
@@ -105,6 +107,7 @@ describe("a person's card", () => {
     rest(1);
     expect(card()!.getAttribute("aria-label")).toBe("About Sam Lee");
     expect(card()!.querySelector(".member-avatar")!.textContent).toBe("SL");
+    expect(card()!.querySelector<HTMLElement>(".member-avatar")!.style.getPropertyValue("--ring")).toBe(ringFor({ id: "g1", name: "Sam Lee" }));
     expect(card()!.querySelector(".person-card-name")!.textContent).toBe("Sam Lee");
     expect([...card()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Message Sam"]);
   });
@@ -288,6 +291,7 @@ describe("a person's card", () => {
     rest();
     expect(card()!.querySelector("button")).toBeNull();
     expect(card()!.querySelector("img")!.getAttribute("src")).toBe(own.photo);
+    expect(card()!.querySelector<HTMLElement>(".member-avatar")!.style.getPropertyValue("--ring")).toBe("own");
   });
 
   it("is an invited person's own picture too, never the picture's of whoever runs the project", () => {

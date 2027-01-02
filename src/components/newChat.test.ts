@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
+import { ringFor } from "../ringLogic";
 
 const m = vi.hoisted(() => ({
   sendMessage: vi.fn(async (..._a: unknown[]) => true),
@@ -119,6 +120,7 @@ it("opens ready to type in, and Enter adds the top match as a tag", () => {
   pick("ana");
   expect(tags()).toEqual(["BRBo Ruiz", "ABAna Bell"]);
   press(to(), "Enter");
+  expect([...document.querySelectorAll<HTMLElement>(".new-chat-tag .member-avatar")].map((x) => x.style.getPropertyValue("--ring"))).toEqual(["b", "a"].map((id) => ringFor({ id, name: "" })));
   expect(document.activeElement, "Enter with nothing typed goes on to the message").toBe($("textarea"));
 });
 

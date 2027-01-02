@@ -31,6 +31,15 @@ it("offers a member the Viewers the host sends, after who may be Accountable", a
   expect(await listed(sam)).toEqual([["Ana", "Ana Lee"], ["Ana-Lee", "Ana Lee"], ["Sam", "Sam"], ["Mark", "Mark Smith"], ["Mark-Smith", "Mark Smith"], ["Kim", "Kim Park"], ["Kim-Park", "Kim Park"]]);
 });
 
+it("draws a Viewer in the colour of their account, and someone sent by name alone in none", async () => {
+  sent = { host: "Ana Lee", people, viewers: [{ id: "m2", name: "Kim Park" }] };
+  await listed(sam);
+  const { projectPeople } = await import("./people");
+  const { ringFor } = await import("./ringLogic");
+  const ring = (name: string) => projectPeople(p as never).find((x) => x.name === name)?.ring;
+  expect([ring("Kim Park"), ring("Mark Smith")]).toEqual([ringFor({ id: "m2", name: "Kim Park" }), undefined]);
+});
+
 it("offers the others as before when the host's Yoke sends no Viewers", async () => {
   sent = { host: "Ana Lee", people };
   expect(await listed(sam)).toEqual([["Ana", "Ana Lee"], ["Ana-Lee", "Ana Lee"], ["Sam", "Sam"], ["Mark", "Mark Smith"], ["Mark-Smith", "Mark Smith"]]);
