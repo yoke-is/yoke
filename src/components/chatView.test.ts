@@ -1248,6 +1248,26 @@ describe("deleting a message from its menu", () => {
     chat.threads.set("p", [build, ops, { type: "reply", id: ops.id, at: Date.now(), file: "o.md", seq: 1, is_final: false, text: "Looking." }]);
     expect(menuOf(chatView(p as never)).querySelector<HTMLButtonElement>("button.delete-message")!.hidden).toBe(true);
   });
+
+  it("can finish an edit that reached only one of the agents, with the same words", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    const [build, ops] = sent(Date.now());
+    const edited = { type: "edited" as const, id: ops.id, at: Date.now(), text: "Check the site" };
+    app.state.projects = [p];
+    app.state.role = "host";
+    chat.threads.set("p", [build, { ...ops, text: "Check the site" }, edited]);
+    menuOf(chatView(p as never)).querySelector<HTMLButtonElement>("button.edit-message-item")!.click();
+    const dialog = document.querySelector("dialog.edit-message")!;
+    expect(dialog.querySelector("textarea")!.value).toBe("Check the site");
+    expect(dialog.querySelector<HTMLButtonElement>(".edit-message-save")!.disabled).toBe(false);
+    dialog.remove();
+    chat.threads.set("p", [build, ops]);
+    menuOf(chatView(p as never)).querySelector<HTMLButtonElement>("button.edit-message-item")!.click();
+    const again = document.querySelector("dialog.edit-message")!;
+    expect(again.querySelector<HTMLButtonElement>(".edit-message-save")!.disabled).toBe(true);
+    again.remove();
+  });
 });
 
 describe("a question asked about a selection", () => {

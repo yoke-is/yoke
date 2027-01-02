@@ -251,7 +251,7 @@ impl Threads {
     /// `None` when the swarm can't be read: one seen at work lately still counts for the window, and
     /// for any other Yoke can't go on by itself.
     #[allow(clippy::too_many_arguments)]
-    fn at_work(
+    pub(super) fn at_work(
         &self,
         bridge: &KitchenBridge,
         thread: &str,

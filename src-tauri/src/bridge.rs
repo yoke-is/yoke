@@ -351,6 +351,44 @@ fn never_connected(said: &str) -> bool {
         || sign_in_refused(said)
 }
 
+/// A sent message whose words the host changed, for the agent that has it.
+pub(crate) struct Edit<'a> {
+    pub id: &'a str,
+    pub was: &'a str,
+    pub words: &'a str,
+    /// The agent that has it, when that isn't the project's chief of staff.
+    pub cook: Option<&'a str>,
+    pub answered: bool,
+}
+
+/// What the chief of staff is told when message `e.id` is edited: how it started, what it says
+/// now, and what to do with whatever was already done on it.
+pub(crate) fn edit_notice(e: &Edit) -> String {
+    const START: usize = 120;
+    let quote = |text: &str| {
+        let lines: Vec<String> = text.lines().map(|l| format!("> {l}")).collect();
+        lines.join("\n")
+    };
+    let was = e.was.trim().replace('\n', " ");
+    let mut start: String = was.chars().take(START).collect();
+    if was.chars().count() > START {
+        start.push('…');
+    }
+    let to = e
+        .cook
+        .map(|c| format!(" to your cook {c}"))
+        .unwrap_or_default();
+    let (id, now) = (e.id, quote(e.words.trim()));
+    let what = match (e.cook, e.answered) {
+        // A kitchen notice reaches only a sous, so the sous passes it on.
+        (Some(c), false) => format!("It went to {c} as a ticket. Tell {c} to go by the new words, whether it started or not, and to answer where the message said to."),
+        (None, false) => "Go by the new words, whether you started or not, pass them on with any ticket you queued for it, and answer where the message said to.".into(),
+        (Some(c), true) => format!("{c} already answered it. If the new words change what was asked, have {c} do what they ask and post what changed; otherwise do nothing."),
+        (None, true) => "It is already answered. If the new words change what was asked, do what they ask and post what changed; otherwise do nothing.".into(),
+    };
+    format!("Yoke: the human edited their message {id}{to}. It started:\n\n{}\n\nIt now says:\n\n{now}\n\n{what}", quote(&start))
+}
+
 /// What the chief of staff is told when the human cancels message `id`: the
 /// message quoted (its start, if long) so it can tell which ticket that was.
 pub(crate) fn cancel_notice(
@@ -3306,6 +3344,63 @@ impl KitchenBridge {
             None => {}
         }
         told
+    }
+
+    /// Tell the project's chief of staff that a message was edited: a notice, so no reply is asked
+    /// for.
+    pub(crate) fn edit_to_sous(&self, project: &Project, e: &Edit) -> Result<()> {
+        check_id(e.id)?;
+        if let Some(c) = e.cook {
+            crate::agents::check_cook(c)?;
+        }
+        let k = self.kitchen_of(project)?;
+        let (_, agent) = chief_of_staff(project);
+        let body = format!(
+            "{}\n\n{}",
+            edit_notice(e),
+            crate::waiting::ahead(&project.id, agent)
+        );
+        self.kitchen_call(
+            &k.host,
+            &k.name,
+            &["ticket", "--notice", "--", agent, &body],
+        )?;
+        Ok(())
+    }
+
+    /// Have what is kept of an edited message, to be read from the waiting folder or sent again, say
+    /// its new words too. Its agent has them by now, so a copy that can't be changed fails nothing.
+    pub(crate) fn edit_kept(&self, project: &Project, e: &Edit) {
+        let (_, agent) = chief_of_staff(project);
+        let dir = self.store.dir();
+        if let Some(mut kept) = crate::waiting::kept(dir, e.id) {
+            // A cook reads its own copy, so there it is told itself, not through the Concierge.
+            let own = match kept.agent == agent {
+                true => edit_notice(e),
+                false => edit_notice(&Edit { cook: None, ..*e }),
+            };
+            kept.body = format!("{}\n\n{own}", kept.body);
+            let mut done = crate::waiting::keep(dir, kept.clone()).map_err(BridgeError::from);
+            if !kept.own_ticket() || kept.copy != crate::waiting::Copied::No {
+                done = done.and_then(|()| {
+                    let k = self.kitchen_of(project)?;
+                    self.write_waiting(
+                        &k,
+                        &kept.project,
+                        &kept.agent,
+                        kept.at,
+                        &kept.id,
+                        &kept.body,
+                    )
+                });
+            }
+            if let Err(err) = done {
+                crate::report::record(&format!(
+                    "waiting messages: the copy of {} lacks its edit: {err}",
+                    e.id
+                ));
+            }
+        }
     }
 
     /// Earlier versions told each project's sous its share of the agents, and at 0% to pause. Tell

@@ -3488,7 +3488,7 @@ impl GuestRoom {
             at: *at,
             deleted: false,
         });
-        (self.j.events.iter())
+        let said: Vec<_> = (self.j.events.iter())
             .filter(|(_, e)| !closed(e))
             .map(|(n, e)| (*n, e.clone()))
             .chain(cancelled.filter(|e| !closed(e)).map(|e| (0, e)))
@@ -3510,7 +3510,10 @@ impl GuestRoom {
                 }
                 (n, e)
             })
-            .collect()
+            .collect();
+        let (lines, mut events): (Vec<_>, Vec<_>) = said.into_iter().unzip();
+        crate::chat::fold_edits(&mut events);
+        lines.into_iter().zip(events).collect()
     }
 
     /// The room as a project in the window's list.
@@ -15968,6 +15971,74 @@ pub(crate) mod tests {
             .filter(|f| f.to.as_deref().is_none_or(|to| to == member))
             .collect();
         relayed(mine, "host-me", seq)
+    }
+
+    /// Two Macs: the host's, with its real thread and a stand-in agent runtime, and Sam's, which
+    /// has only what the room carried to it.
+    #[test]
+    fn a_hosts_edit_reaches_the_other_mac_and_the_agent() {
+        use crate::room::RoomRole::Collaborator;
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let dir = rig.bridge.store().dir();
+        let threads = crate::chat::Threads::new(dir);
+        let sous = crate::room::AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        let new = crate::room::new_room(&p.id, "https://relay.test", ROOM, "org_1", 0);
+        let mut h = HostRoom::new(dir, new).unwrap();
+        h.on_frame(host_hello(Some(0)), &sous, &sam());
+        h.room.auto_approve = true;
+        let link = secret_link(&h.room, "inv-secret");
+        let sams = tempfile::tempdir().unwrap();
+        let mut g = GuestRoom::join(
+            sams.path(),
+            sams.path().join(FILE),
+            &link,
+            "Sam",
+            "https://relay.test",
+            &FakeRelay,
+            &tokens(),
+        )
+        .unwrap();
+        let relay = people(Collaborator, Collaborator);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Collaborator));
+        let mut seq = 0;
+        let share = |h: &mut HostRoom, g: &mut GuestRoom, seq: &mut u64| {
+            let frames = h.broadcast(&threads.load(&p.id).unwrap());
+            for f in relayed(frames, HOST, seq) {
+                g.on_frame(f, Instant::now());
+            }
+        };
+        let notices = || -> Vec<String> {
+            let calls = rig.calls().into_iter();
+            calls
+                .filter(|c| c.iter().any(|a| a == "--notice"))
+                .map(|c| c.last().unwrap().clone())
+                .collect()
+        };
+
+        // The host edits a message Sam already has: Sam's Mac and the agent get the new words.
+        let sent = threads.send(&rig.bridge, &p.id, &p, "Ship Monday").unwrap();
+        let Event::Sent { id: hosts, .. } = sent else {
+            panic!("{sent:?}")
+        };
+        share(&mut h, &mut g, &mut seq);
+        assert_eq!(texts(&g), ["Ship Monday"]);
+        threads
+            .edit(&rig.bridge, &p.id, &hosts, "Ship Tuesday")
+            .unwrap();
+        share(&mut h, &mut g, &mut seq);
+        assert_eq!(texts(&g), ["Ship Tuesday"]);
+        assert!((g.thread().iter()).any(|e| matches!(e, Event::Edited { id, .. } if *id == hosts)));
+        assert!(notices().last().unwrap().contains("> Ship Tuesday"));
     }
 
     fn texts(g: &GuestRoom) -> Vec<String> {

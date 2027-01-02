@@ -481,7 +481,9 @@ fn answers(e: &Event, later: &Event, reachable: &HashSet<String>) -> bool {
             unwatched: false,
             ..
         } => person(author) && to(cook.as_deref()),
-        Event::Steered { author, cook, .. } => person(author) && to(Some(cook)),
+        Event::Steered {
+            id, author, cook, ..
+        } => !crate::chat::is_edit_pause_line(id) && person(author) && to(Some(cook)),
         // The lead's handoff to a Plow chat goes under the Owner's name.
         Event::Bot {
             id, role, author, ..
@@ -1347,6 +1349,17 @@ mod tests {
         to_finch["cook"] = json!("finch");
         let c = Case::new(vec![ask, to_finch]).count();
         assert_eq!((c.waited, c.unanswered), ([1, 0, 0, 0], 0));
+    }
+
+    #[test]
+    fn what_yoke_types_to_an_agent_paused_for_an_edit_answers_nothing() {
+        let steer = |id: &str| json!({"type": "steered", "id": id, "at": NOW - DAY + HOUR, "text": "Go on with what you were doing.", "to": "p", "label": "finch", "cook": "finch", "entered": true, "author": {"name": "Dana", "role": "host"}});
+        let ask = || posted("1", NOW - DAY, &format!("{ASK}which?"));
+        let unanswered = |id: &str| {
+            let c = Case::new(vec![ask(), steer(id)]).count();
+            c.unanswered
+        };
+        assert_eq!((unanswered("edit-pause-1"), unanswered("s1")), (1, 0));
     }
 
     #[test]

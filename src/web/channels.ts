@@ -5,6 +5,8 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { cleanTicketLink } from './helpTickets';
 import { GENERAL, ONLY_GENERAL, type Channel, type ChannelsView } from '../channelsLogic';
+import { foldEdits } from '../editLogic';
+import type { ChatEvent } from '../thread';
 import { encode, open, parseKey, seal, validId } from './seal';
 import type { RoomRecord } from './store';
 
@@ -105,14 +107,16 @@ export const readableEvents = (record: RoomRecord | undefined): Record<string, a
 export function numberedEvents(record: RoomRecord | undefined): [number, Record<string, any>][] {
   const at = record ? placed(record) : {};
   const readable = record?.shared && new Set(record.shared.channels.map(c => c.id));
-  return Object.entries(record?.events ?? {})
+  const said = Object.entries(record?.events ?? {})
     .map(([key, event]) => [Number(key.slice(1)), event as Said] as const)
     .sort(([a], [b]) => a - b)
     .filter(([, event]) => {
       const channel = at[messageOf(event) ?? ''];
       return !readable || !channel || readable.has(channel);
     })
-    .map(([n, { channel: _channel, ...event }]) => { cleanTicketLink(event); return [n, event]; });
+    .map(([n, { channel: _channel, ...event }]) => { cleanTicketLink(event); return [n, event] as [number, Record<string, any>]; });
+  const events = foldEdits(said.map(([, event]) => event) as unknown as ChatEvent[]);
+  return said.map(([n], i) => [n, events[i]]);
 }
 
 /** Why a message to `cook` can't go in `channel`, or undefined when it can. The host's app checks again. */

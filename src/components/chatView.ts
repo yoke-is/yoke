@@ -25,7 +25,7 @@ import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
 import { writtenBy } from "../addAgent";
 import { markIcon } from "./beadMark";
-import { agentGroupsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
+import { agentGroupsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, editMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, pauseForEdit, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
@@ -42,7 +42,7 @@ import { beadsLabel, kitchenLabel, peopleOnly, type KitchenStatus, type Project,
 import { environments } from "../registryLogic";
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
-import { forSeveral, isYokeNote, notStarted, noteOutcome, noteRecipient, cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, withoutStatusLine, waitState, waitingSince, retriesRanOut, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, mentionSource, namesBead } from "../thread";
+import { forSeveral, isYokeNote, notStarted, noteOutcome, noteRecipient, cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, withoutStatusLine, waitState, waitingSince, retriesRanOut, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, canEdit, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, mentionSource, namesBead } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -94,6 +94,8 @@ import { reactionAdd, reactionRow } from "./reactions";
 import { isReaction, takenBack } from "../imageFeedbackLogic";
 import type { ImageTools } from "./messageImage";
 import { sentAttachments, sketchId, type SentFile } from "../attachLogic";
+import { wordsOf } from "../editLogic";
+import { editMessageDialog } from "./editMessage";
 import { sentAttachmentStrip } from "./attachmentTile";
 import { attachedButtons, downloadAll, messagePictures, pictureTools } from "./pictureActions";
 import { editSketch } from "./attachments";
@@ -2202,9 +2204,20 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const pictures = messagePictures(body, files?.files, hostFiles && p.kitchen.host === "local" ? t.id : undefined, sourceOfPart(t));
     const beside = drawing?.panel ? "thread" : "chat";
     const attached = attachedButtons(p.id, t.id, files?.files ?? [], pictures, beside);
+    const editable = () => { const now = sends(); return now.length === group.length && canEdit(now, viewerIn(p.id)); };
     const sentTools = [...downloadAll(p.id, t.id, pictures, beside), copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
       share: messageSecretLink(p, t.id, authorName(t.author), sentText),
       addToLibrary: keepRow(p.id, t.id, sentText, "Message"),
+      edit: mine && roleIn(p.id) === "host" && !onServer(p.id) ? {
+        allowed: editable,
+        run: (from) => {
+          const now = sends();
+          // An edit that failed partway left some sends with the newer words: those are what to finish.
+          const { text: said } = now.reduce((a, b) => ((b.edited ?? 0) > (a.edited ?? 0) ? b : a));
+          const words = wordsOf(said);
+          editMessageDialog({ words, carries: words.length < said.trimEnd().length, unfinished: now.some((x) => wordsOf(x.text).trim() !== words.trim()), from, pause: pauseForEdit(p, t.id), save: (next) => editMessage(p, t.id, next) });
+        },
+      } : null,
       move: moveOf(p, t.id),
       remove: mine ? {
         allowed: () => { const now = sends(); return now.length === group.length && canDelete(now, viewerIn(p.id), Date.now()); },
@@ -2218,12 +2231,13 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         } : {}),
       } : null,
     })];
+    const edited = () => (t.edited ? h("span", { class: "message-edited", title: `Edited ${new Date(t.edited).toLocaleString()}` }, "edited") : null);
     // An open thread's first message shows in the channel too.
     const again = drawing?.panel && read(() => drawing?.threads.top(t.id) === t.id);
     const sent = h(
       "div",
       { class: `msg spoken ${mine ? "me" : "them"}${namesYou(p, t.text, mine)}`, "data-msg": t.id, ...only },
-      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author, p, `${again ? "thread:" : ""}own ${t.group_id ?? t.id}`), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? personFace(p, t.author, asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null))) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : read(() => placeBefore(p, t.author))}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
+      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author, p, `${again ? "thread:" : ""}own ${t.group_id ?? t.id}`), h("span", { class: "who-at" }, time(t.at)), edited(), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? personFace(p, t.author, asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null))) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : read(() => placeBefore(p, t.author))}${time(t.at)}`), edited(), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
       t.context && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
       h(
         "div",

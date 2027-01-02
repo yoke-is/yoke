@@ -909,19 +909,21 @@ describe("messages that wait on the person's answer", () => {
     for (const e of [sent("n", 4), box, steer, toBot, toPerson]) expect([e.type, agentsPaused([paused, e])]).toEqual([e.type, false]);
     // Not by a guest, an agent, a bot, Yoke's own setup message or its handoff to Plow for the Concierge.
     const guest: Author = { id: "g", name: "Guest", role: "guest" };
-    const still: ChatEvent[] = [settled, sent("g", 4, guest), { ...steer, author: guest }, { ...toBot, author: guest }, { ...toBot, role: "bot" }, { ...box, from: { name: "AD", project: "p" } }, { ...sent("u", 4), unwatched: true } as ChatEvent, { ...toBot, id: "plow-outbox-1.md" }];
+    const still: ChatEvent[] = [settled, sent("g", 4, guest), { ...steer, author: guest }, { ...toBot, author: guest }, { ...toBot, role: "bot" }, { ...box, from: { name: "AD", project: "p" } }, { ...sent("u", 4), unwatched: true } as ChatEvent, { ...toBot, id: "plow-outbox-1.md" }, { ...steer, id: "edit-pause-1" }];
     for (const e of still) expect([e.id, agentsPaused([paused, e])]).toEqual([e.id, true]);
     expect([agentsPaused([asked]), agentsPaused([paused, sent("n", 4), { ...paused, id: "y2", at: 5 }])]).toEqual([false, true]);
   });
 
-  it("keeps the agents' pause note, and the Concierge's question, open through Yoke's own setup message and its handoff to Plow", () => {
+  it("keeps the agents' pause note, and the Concierge's question, open through Yoke's own setup message, its handoff to Plow and its line to an agent paused for an edit", () => {
     const paused: ChatEvent = { type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: `${NEEDS_ANSWER_MARKER}\n**Agents paused, waiting for you.**` };
     const asked: ChatEvent = { type: "posted", id: "o1", at: 2, file: "o1.md", text: ask };
     // Turning Keep improving on or off, sent as the host's but unwatched.
     const setup: ChatEvent = { type: "sent", id: "u1", at: 3, text: "Keep improving is on.", to: "p", label: "sous", cook: "sous", unwatched: true };
     // The Concierge's request to a Plow chat, which Yoke records as the host's line to that bot.
     const handoff: ChatEvent = { type: "bot", id: "plow-outbox-1.md", at: 3, alias: "ops", role: "me", from: "Concierge", text: "@ops restart the runner", author: { name: "Concierge", role: "host" } };
-    for (const e of [setup, handoff]) {
+    // What Yoke types to an agent it paused while the host edited a message.
+    const goOn: ChatEvent = { type: "steered", id: "edit-pause-1", at: 3, text: "Go on with what you were doing.", to: "p", label: "app", cook: "app", entered: true, author: HOST };
+    for (const e of [setup, handoff, goOn]) {
       expect([e.id, waitingAsks([paused, e], HOST, new Set()).map((a) => a.id), agentsPaused([paused, e])]).toEqual([e.id, ["y1"], true]);
       expect([e.id, waitingOnYou([paused, asked, e], HOST, new Set())]).toEqual([e.id, 2]);
     }

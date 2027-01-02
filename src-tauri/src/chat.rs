@@ -37,9 +37,13 @@ pub(crate) use agent::{is_line_break, ACK_MARKER};
 mod agent_control;
 pub(crate) mod channel_post;
 mod deliver;
+mod edit;
+mod edit_pause;
 #[cfg(test)]
 pub(crate) use deliver::shown;
 pub use deliver::Fate;
+pub(crate) use edit::fold_edits;
+pub(crate) use edit_pause::{is_line as is_edit_pause_line, watch as watch_edit_pauses};
 mod front_desk;
 mod instant_replies;
 mod outbox_index;
@@ -149,6 +153,7 @@ pub(crate) fn about_message(e: &Event) -> Option<&str> {
     match e {
         Event::Reply { id, .. }
         | Event::Cancelled { id, .. }
+        | Event::Edited { id, .. }
         | Event::Interrupted { id, .. }
         | Event::AskedAgain { id, .. }
         | Event::Delivery { id, .. }
@@ -487,6 +492,9 @@ pub enum Event {
         #[serde(default)]
         author: Author,
     },
+    /// Whoever wrote message `id` changed its words to `text`; the files and pictures it carries
+    /// stay. The latest line holds, and the `Sent` line keeps what was first said (`fold_edits`).
+    Edited { id: String, at: u64, text: String },
     /// The human cancelled message `id` before it was answered; its Concierge was told to drop it.
     /// `deleted`: they deleted it before any agent replied, so no one sees it any more.
     Cancelled {
@@ -601,6 +609,7 @@ impl Event {
             | Event::Steered { at, .. }
             | Event::Interrupted { at, .. }
             | Event::Cancelled { at, .. }
+            | Event::Edited { at, .. }
             | Event::Reaction { at, .. }
             | Event::AskedAgain { at, .. }
             | Event::Delivery { at, .. }
@@ -764,6 +773,7 @@ fn texts(e: &Event) -> Vec<&String> {
         | Event::Bot { text, .. }
         | Event::Steered { text, .. } => vec![text],
         Event::Cancelled { .. }
+        | Event::Edited { .. }
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
@@ -874,6 +884,7 @@ pub(crate) fn refer_images(e: &mut Event, thread: &str, at: u64) {
         | Event::Bot { text, .. }
         | Event::Steered { text, .. } => vec![text],
         Event::Cancelled { .. }
+        | Event::Edited { .. }
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
@@ -907,13 +918,14 @@ pub(crate) fn refer_images(e: &mut Event, thread: &str, at: u64) {
 
 /// `lines` as the window gets them: images by reference (`refer_images`).
 pub(crate) fn window_copy(thread: &str, lines: Vec<Line>) -> Vec<Event> {
-    lines
-        .into_iter()
+    let mut events: Vec<Event> = (lines.into_iter())
         .map(|(at, mut e)| {
             refer_images(&mut e, thread, at);
             e
         })
-        .collect()
+        .collect();
+    fold_edits(&mut events);
+    events
 }
 
 /// The thread, event and image an image reference names.
@@ -1411,6 +1423,7 @@ impl Threads {
                     .filter_map(|l| serde_json::from_str(l).ok())
                     .collect();
                 deliver::name_who_took_it(&mut events);
+                fold_edits(&mut events);
                 Ok(events)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -1517,7 +1530,8 @@ impl Threads {
     /// picks up from, so that one needn't read the whole thread again.
     pub fn history_from(&self, thread: &str, since: Option<u64>) -> io::Result<Polled> {
         let (lines, cursor, full) = self.read_lines(thread, since)?;
-        let (lines, events) = lines.into_iter().unzip();
+        let (lines, mut events): (Vec<_>, Vec<_>) = lines.into_iter().unzip();
+        fold_edits(&mut events);
         Ok(Polled {
             handoffs: self.handoff_lines(thread),
             events,
@@ -1573,6 +1587,7 @@ impl Threads {
         let (read, cursor, full) = self.read_lines(thread, since)?;
         let (lines, mut events): (Vec<u64>, Vec<Event>) = read.into_iter().unzip();
         deliver::name_who_took_it(&mut events);
+        fold_edits(&mut events);
         Ok(Polled {
             handoffs: self.handoff_lines(thread),
             events,
@@ -1741,7 +1756,22 @@ impl Threads {
                 Event::Cancelled { id, .. } => !refused(id),
                 _ => true,
             })
-            .map(crate::audit::from_event)
+            .map(|e| {
+                let mut f = crate::audit::from_event(e);
+                if let Event::Edited { id, .. } = e {
+                    // Only who wrote a message edits it, so the message says who did.
+                    let said = self.load(thread).unwrap_or_default();
+                    let by = said.iter().find_map(|s| match s {
+                        Event::Sent { id: i, author, .. } if i == id => Some(author),
+                        _ => None,
+                    });
+                    if let Some(by) = by {
+                        f.action = format!("{} edited a message", by.name);
+                        f.actor = crate::audit::Actor::person(by);
+                    }
+                }
+                f
+            })
             .collect();
         if let Err(e) = crate::audit::record(app_dir, thread, &facts) {
             crate::applog::write(&format!("audit log for {thread} not written: {e}"));
@@ -2116,19 +2146,35 @@ impl Threads {
         to: &Project,
         cook: &str,
     ) -> Result<Event> {
+        self.end_turn(bridge, thread, to, cook, false, crate::store::new_id())
+    }
+
+    /// [`Self::interrupt_cook`], recorded as `id`; the project's lead too when `lead`.
+    fn end_turn(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        cook: &str,
+        lead: bool,
+        id: String,
+    ) -> Result<Event> {
         crate::agents::check_cook(cook)?;
         let here = bridge.status(to)?;
         let Some(agent) = here
             .agents
             .iter()
-            .find(|a| a.name == cook && a.role != "sous")
+            .find(|a| a.name == cook && (lead || a.role != "sous"))
         else {
             return Err(BridgeError::Invalid(format!(
                 "{cook} isn't an agent in {} any more.",
                 to.name
             )));
         };
-        let label = crate::agents::cook_label(bridge, to, cook)?;
+        let label = match agent.role.as_str() {
+            "sous" => desk_label(to),
+            _ => crate::agents::cook_label(bridge, to, cook)?,
+        };
         let screen = crate::agents::peek(bridge, to, cook, false).map_err(|e| {
             eprintln!(
                 "yoke: couldn't read {cook}'s screen in {} before an interrupt: {e}",
@@ -2160,7 +2206,7 @@ impl Threads {
         crate::report::record(&format!("yoke: interrupted {cook} in {}", to.name));
         let author = bridge.host_author();
         let e = Event::Interrupted {
-            id: crate::store::new_id(),
+            id,
             at: now_ms(),
             to: to.id.clone(),
             label,

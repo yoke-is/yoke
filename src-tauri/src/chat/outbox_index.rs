@@ -53,6 +53,7 @@ impl OutboxIndex {
         match &mut event {
             Event::Reaction { .. }
             | Event::Delivery { .. }
+            | Event::Edited { .. }
             | Event::Interrupted { .. }
             | Event::Model { .. } => return,
             // What an agent was seen doing: no one sent it, so nothing answers or repeats it.
