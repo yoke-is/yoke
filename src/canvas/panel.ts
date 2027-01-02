@@ -1,8 +1,10 @@
-// A canvas open beside the board. A new one starts blank and is kept only once
+// A sketch open over the window. A new one starts blank and is kept only once
 // it is added to its task (or epic); one already added loads from the project
 // folder. Once added, each edit is saved back, with a picture of it for agents.
 // In a room, an added canvas is also shared live (see live.ts).
 import "./canvas.css";
+import "../components/sketchWorkspace.css";
+import { modal } from "../components/modal";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor, type CanvasLink } from "./adapter";
 import { SaveQueue, type SaveState } from "./canvasLogic";
 import { canvasBrief, hasDrawing } from "./brief";
@@ -56,6 +58,8 @@ export interface CanvasOptions {
   kind: string;
   /** It was just added to the bead, which now has a comment naming it. */
   onAttached?: () => void;
+  /** Close requested from the workspace controls, through the card's save checks. */
+  onClose?: () => void;
   /** "Close without saving" (or "without adding") was pressed. */
   onDiscard?: () => void;
   /** A snapshot was sent to agents, in folder `dir` (with a picture or not): tell the
@@ -79,7 +83,7 @@ export class CanvasPanel {
   private readonly status = h("p", { class: "canvas-status", role: "status" });
   private readonly add: HTMLButtonElement;
   private readonly send: HTMLButtonElement;
-  private readonly share = h("button", { type: "button", class: "share-canvas", title: "Invite someone to the project; the link opens on this canvas" }, "Share");
+  private readonly share = h("button", { type: "button", class: "share-canvas", title: "Invite someone to the project; the link opens on this sketch" }, "Share");
   private readonly exportMenu = h("div", { class: "export-menu", role: "menu", "aria-label": "Export", hidden: "" });
   private readonly exportBox: HTMLElement;
   /** While the Export menu is open, a click anywhere else or Escape closes it. */
@@ -119,14 +123,18 @@ export class CanvasPanel {
   /** Stops hearing the room's problems. */
   private readonly unheard: () => void;
   private closed = false;
+  private releaseModal: (() => void) | null = null;
   private closing: Promise<boolean> | null = null;
   /** Close even if the last save fails: set even while an earlier close is still saving. */
   private forcing = false;
   /** A last save when the page goes away. Best effort: a webview being torn down may drop the call. */
-  private readonly leaving = () => void this.queue.flush();
+  private readonly leaving = () => {
+    void this.queue.flush();
+    void this.live?.flush().catch(() => {});
+  };
   /** And when it is hidden, which comes earlier when the app is put away. */
   private readonly hidden = () => {
-    if (document.visibilityState === "hidden") void this.queue.flush();
+    if (document.visibilityState === "hidden") this.leaving();
   };
 
   private readonly words: (text: string) => string;
@@ -172,14 +180,26 @@ export class CanvasPanel {
     }
     this.exportBox = h("span", { class: "export" }, exportButton, this.exportMenu);
     const tools = h("span", { class: "canvas-tools" }, this.share, this.exportBox, this.add, this.send, this.discard);
-    this.el = h("aside", { class: "canvas-panel", "aria-label": `Canvas for ${bead}` }, head, h("div", { class: "canvas-bar" }, this.status, tools), this.host);
+    this.el = h("aside", { class: "canvas-panel sketch-workspace", "aria-label": `Sketch for ${bead}` }, head, h("div", { class: "canvas-bar" }, this.status, tools), this.host);
     window.addEventListener("pagehide", this.leaving);
     document.addEventListener("visibilitychange", this.hidden);
   }
 
   /** Load the scene and the editor. A scene that can't be read is never drawn, so it can't be saved over. */
   async start() {
-    this.host.append(h("p", { class: "canvas-note" }, "Opening the canvas…"));
+    const from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    this.releaseModal = modal(this.el, {
+      from,
+      escape: () => this.opts.onClose?.(),
+      keepKey: e => {
+        const target = e.target as Node;
+        return (e.key === "Escape" && (!this.exportMenu.hidden || this.host.contains(target)))
+          || (e.key === "Tab" && target instanceof Element && this.host.contains(target)
+            && (target instanceof HTMLTextAreaElement || !!target.closest('.canvas-host [role="dialog"][data-state="open"]')));
+      },
+    });
+    this.el.querySelector<HTMLButtonElement>(".task-canvas-toggle")?.focus();
+    this.host.append(h("p", { class: "canvas-note" }, "Opening the sketch…"));
     try {
       const scene = this.live
         ? this.live.initial()
@@ -194,7 +214,7 @@ export class CanvasPanel {
       this.editor = adapter.mount(this.host, initial, (s) => this.edited(s), this.live?.link);
     } catch (e) {
       if (this.closed) return;
-      this.host.replaceChildren(h("p", { class: "canvas-note error" }, `Couldn't open this canvas: ${this.why(e)}`));
+      this.host.replaceChildren(h("p", { class: "canvas-note error" }, `Couldn't open this sketch: ${this.why(e)}`));
     }
   }
 
@@ -238,6 +258,8 @@ export class CanvasPanel {
       this.unheard();
       this.live?.close();
       this.el.remove();
+      this.releaseModal?.();
+      this.releaseModal = null;
       return true;
     })();
     return this.closing;
@@ -331,7 +353,7 @@ export class CanvasPanel {
    *  file excalidraw.com opens. The save panel is the backend's, so only the person names the file. */
   private async exportAs(ext: "png" | "excalidraw") {
     const editor = this.editor;
-    if (!editor) return this.say("The canvas isn't ready yet.");
+    if (!editor) return this.say("The sketch isn't ready yet.");
     if (this.exporting) return;
     this.exporting = true;
     try {

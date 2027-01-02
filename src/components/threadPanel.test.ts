@@ -706,8 +706,24 @@ describe("the thread panel", () => {
       await flush();
       expect(call).toHaveBeenLastCalledWith("thread_rename", { id: "p", message: "a", name: "", undo: true });
       expect(mac.threads).toEqual({});
-      expect([heading(), note().textContent]).toEqual(["Logo choice", ""]);
+      expect([heading(), note().textContent]).toEqual(["Something else", ""]);
       mac.done();
+    });
+
+    it("follows the newest answer for an invited person only where the host's Mac checked its name", async () => {
+      const { chat, draw, to } = await start();
+      Object.assign(app.state, { role: "guest", joined: [{ room: "p", member: "g1", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] }] });
+      try {
+        const later = { ...named, file: "b3.md", text: "<!-- yoke:thread-name Something else -->" };
+        chat.threads.set("p", [...events, named, later] as never);
+        await to("a");
+        expect(heading()).toBe("Logo choice");
+        chat.threads.set("p", [...events, named, { ...later, text: `${later.text}\n<!-- yoke:thread-name-checked -->` }] as never);
+        draw();
+        expect(heading()).toBe("Something else");
+      } finally {
+        Object.assign(app.state, { role: "host", joined: [] });
+      }
     });
 
     it("stays as it was on Escape, which leaves the thread open, and a refused one stays to be changed", async () => {
@@ -1767,6 +1783,16 @@ describe("the thread panel", () => {
       }
       expect(offer()).toBe(back ? null : "1 new reply");
     }
+  });
+
+  it("puts the keyboard in a thread asked for as a new reply takes its list to the end", async () => {
+    const { list, scrollTo, arrive } = await laidOut();
+    scrollTo(list.scrollHeight - 100);
+    expect(document.activeElement).not.toBe(list);
+    (await import("../threadOpen")).openThread("p")!.focus = true;
+    await arrive(post("f", 6));
+    expect(document.activeElement).toBe(list);
+    await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight), 2000);
   });
 
   it("follows a reader who went on to the new end before the next reply came", async () => {
