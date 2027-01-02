@@ -53,6 +53,16 @@ pub struct Said {
     pub joined: bool,
 }
 
+/// For an agent `by` started on this Mac's node. Only someone in a project they joined has a room
+/// id here (`own_actor`); in one of this Mac's own, the entry's actor says enough.
+pub(crate) fn started_by(by: &crate::audit::Actor) -> Option<Said> {
+    by.id.as_deref().map(|id| Said {
+        by: Some(Author::guest(id, &by.name)),
+        joined: true,
+        ..Said::default()
+    })
+}
+
 /// A person as an entry names them, with their room member id when they have one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named {
@@ -667,6 +677,30 @@ mod tests {
         event(
             json!({"type": "reply", "id": id, "at": 2, "file": "r.md", "seq": null, "is_final": true, "text": text}),
         )
+    }
+
+    #[test]
+    fn an_agent_started_in_a_joined_project_names_no_one_here_as_accountable() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("config.json"), r#"{"user_name":"DROdio"}"#).unwrap();
+        let me = Actor {
+            id: Some("m-me".into()),
+            ..Actor::host(d.path())
+        };
+        for (project, by, accountable) in [
+            ("mine", Actor::host(d.path()), "DROdio"),
+            ("joined", me, "Not known"),
+        ] {
+            let mut fact = Fact::new(1, "start", "Started oak".into(), by);
+            fact.link = Some("node-agent:a1".into());
+            fact.said = started_by(&fact.actor);
+            record(d.path(), project, &[fact]).unwrap();
+            let e = read(d.path(), project).unwrap().entries.remove(0);
+            assert_eq!(e.accountable.as_deref(), Some(accountable), "{project}");
+            assert_eq!(e.first_asked_by.as_deref(), Some("DROdio"), "{project}");
+            let id = (project == "joined").then_some("m-me");
+            assert_eq!(e.first_asked_by_id.as_deref(), id, "{project}");
+        }
     }
 
     /// The task, Accountable person and first asker of the log's latest entry, each person with

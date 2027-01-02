@@ -10093,21 +10093,6 @@ fn start_on_node(
         unstopped,
     )
     .map_err(BridgeError::Failed)?;
-    let fact = node_start_fact(name, folder, &started, by);
-    if let Err(e) = audit::record(b.store().dir(), id, &[fact]) {
-        applog::write(&format!("audit log for {id} not written: {e}"));
-    }
-    Ok(started)
-}
-
-/// What the audit log enters for `name`, which `by` started on this Mac's node as `started`.
-fn node_start_fact(name: &str, folder: &str, started: &str, by: audit::Actor) -> audit::Fact {
-    // Only someone in a project they joined has a room id here (`own_actor`).
-    let said = by.id.as_deref().map(|id| audit_subject::Said {
-        by: Some(chat::Author::guest(id, &by.name)),
-        joined: true,
-        ..Default::default()
-    });
     let mut fact = audit::Fact::now(
         "start",
         format!("Started {name} on this Mac's node; Stop it ends it"),
@@ -10116,8 +10101,11 @@ fn node_start_fact(name: &str, folder: &str, started: &str, by: audit::Actor) ->
     fact.agent = Some(name.to_string());
     fact.workspace = Some(folder.to_string());
     fact.link = Some(format!("node-agent:{started}"));
-    fact.said = said;
-    fact
+    fact.said = audit_subject::started_by(&fact.actor);
+    if let Err(e) = audit::record(b.store().dir(), id, &[fact]) {
+        applog::write(&format!("audit log for {id} not written: {e}"));
+    }
+    Ok(started)
 }
 
 /// Which saved Codex accounts Add agent can offer in a project.
@@ -12891,29 +12879,6 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn an_agent_started_in_a_joined_project_names_no_one_here_as_accountable() {
-        use super::audit::{read, record, Actor};
-        let d = tempfile::tempdir().unwrap();
-        std::fs::write(d.path().join("config.json"), r#"{"user_name":"DROdio"}"#).unwrap();
-        let me = Actor {
-            id: Some("m-me".into()),
-            ..Actor::host(d.path())
-        };
-        for (project, by, accountable) in [
-            ("mine", Actor::host(d.path()), "DROdio"),
-            ("joined", me, "Not known"),
-        ] {
-            let fact = super::node_start_fact("oak", "/work", "a1", by);
-            record(d.path(), project, &[fact]).unwrap();
-            let e = read(d.path(), project).unwrap().entries.remove(0);
-            assert_eq!(e.accountable.as_deref(), Some(accountable), "{project}");
-            assert_eq!(e.first_asked_by.as_deref(), Some("DROdio"), "{project}");
-            let id = (project == "joined").then_some("m-me");
-            assert_eq!(e.first_asked_by_id.as_deref(), id, "{project}");
-        }
-    }
-
     #[test]
     fn a_kitchen_that_is_down_reaches_the_window_by_kind() {
         use super::{kitchen_revive::Down, BridgeError};
