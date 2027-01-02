@@ -1,6 +1,7 @@
 // A project on the server, as the web app works in it. The server holds the one copy of its tasks,
 // chat and channels, so nothing here is sealed or kept in the browser: opening it reads what is there,
 // and its numbered events keep that current (relay/README.md, "Project server").
+import { askedOf } from './guest';
 import { NEEDS_YOU, type Bead, type BeadDetail, type Comment } from '../boardLogic';
 import { GENERAL, type Channel } from '../channelsLogic';
 import type { ChatEvent } from '../thread';
@@ -8,7 +9,7 @@ import type { GuestView, Pending as Waiting } from '../app';
 import type { RoomRole } from '../room';
 import type { Holder, ServerPerson as Person, StopOutcome, TaskLease } from '../serverProjectLogic';
 import { spelled } from '../spelledName';
-import { askedOf, type GuestEnv } from './guest';
+import type { GuestEnv } from './guest';
 
 /** `onServer: false`: still kept on its creator's Mac, so it can't open in the browser yet. */
 export interface Listed { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string; onServer?: false; membership?: string }
