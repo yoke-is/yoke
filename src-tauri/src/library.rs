@@ -9,7 +9,7 @@ use crate::capture::Drawn;
 use crate::store::{read_json, write_json, Store};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
@@ -285,6 +285,10 @@ struct Index {
     /// An app-generated filename within its source identifies the capture after Remove expires.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     kept_pictures: BTreeSet<String>,
+    /// The item each photo sent from the phone was kept as, by the photo's place in its message.
+    /// An entry outlives its item, so a replayed send doesn't bring a removed photo back.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    phone_photos: BTreeMap<String, String>,
 }
 
 /// An item's content for previewing.
@@ -459,6 +463,68 @@ impl Library {
 
     pub fn add(&self, new: NewItem, by: &str, now: u64) -> io::Result<Item> {
         self.add_item(new, by, now, None, None, &|| Ok(true))
+    }
+
+    /// Keeps a camera picture sent from the owner's phone. `photo` names it across replays of its
+    /// message; sending the same picture again after a failure uses the item already here.
+    pub(crate) fn keep_phone_photo(
+        store: &Store,
+        project: &str,
+        photo: &str,
+        bytes: &[u8],
+        by: &str,
+        now: u64,
+    ) -> io::Result<PathBuf> {
+        let (ext, mime) = if bytes.starts_with(b"\xff\xd8\xff") {
+            ("jpg", "image/jpeg")
+        } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            ("png", "image/png")
+        } else {
+            return Err(invalid("That photo isn't a JPEG or PNG."));
+        };
+        if bytes.len() > 64 * 1024 {
+            return Err(invalid("That photo is too large to send."));
+        }
+        let library = Self::of(store.dir(), project)?;
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        store.get_project(project)?;
+        let mut index = library.read()?;
+        if let Some(item) = index.phone_photos.get(photo) {
+            if !index.items.iter().any(|i| i.id == *item) {
+                return Err(invalid(
+                    "That photo was removed from the project's Library. Take it again to send it.",
+                ));
+            }
+            let (_, path) = library.find_stored(item)?;
+            if fs::read(&path)? != bytes {
+                return Err(invalid("That message already has another photo."));
+            }
+            return Ok(path);
+        }
+        let same = index.items.iter().find_map(|i| {
+            if i.size != bytes.len() as u64 || !index.phone_photos.values().any(|id| *id == i.id) {
+                return None;
+            }
+            let path = library.file_path(i.file.as_deref()?)?;
+            (fs::read(&path).ok()? == bytes).then(|| (i.id.clone(), path))
+        });
+        if let Some((item, path)) = same {
+            index.phone_photos.insert(photo.to_string(), item);
+            library.write(index, now)?;
+            return Ok(path);
+        }
+        let title = format!("Photo from iPhone.{ext}");
+        let mut item = Item::new(Kind::File, &title, by, now, false);
+        item.mime = mime.into();
+        library.write_item_file(&mut item, bytes, ext)?;
+        let path = library
+            .files()
+            .join(item.file.as_deref().unwrap_or_default());
+        index
+            .phone_photos
+            .insert(photo.to_string(), item.id.clone());
+        library.write_added(index, item, true)?;
+        Ok(path)
     }
 
     /// `add` to project `project`'s Library, refused once Forget has removed the project. The file

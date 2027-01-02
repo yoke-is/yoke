@@ -105,7 +105,7 @@ html.scanning, html.scanning body { background: transparent; }
 .md-href, .md-image { color: var(--muted); }
 .chat-composer { display: flex; flex-direction: column; gap: 8px; padding: 8px 12px calc(env(safe-area-inset-bottom) + 8px); border-top: 1px solid var(--rule); background: var(--white); }
 .chat-box { width: 100%; max-height: 132px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); color: inherit; font: inherit; resize: none; }
-.chat-buttons { display: flex; gap: 8px; }
+.chat-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .chat-buttons button { flex: 1; min-height: 44px; padding: 0 8px; border-radius: 6px; font-weight: 600; white-space: nowrap; }
 .chat-send { background: var(--ink); color: var(--white); }
 .chat-send:disabled { background: var(--rule); color: var(--muted); }
@@ -119,6 +119,17 @@ html.scanning, html.scanning body { background: transparent; }
 /* The keyboard covers the page rather than shrinking it: main.ts says how much is left to see. */
 .phone.chat { height: var(--seen, 100%); }
 html.keyboard .chat-composer { padding-bottom: 8px; }
+
+.chat-photo-button { border: 1px solid var(--rule); background: var(--white); }
+.chat-photo-button:disabled { color: var(--muted); background: var(--side); }
+.chat-photo:empty { display: none; }
+.chat-photo { display: grid; grid-template-columns: 72px 1fr; align-items: center; gap: 0 10px; }
+.chat-photo img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; grid-row: span 2; }
+.chat-photo p { margin: 0; font-size: 14px; grid-column: 2; }
+.chat-photo:not(:has(img)) p { grid-column: 1 / -1; }
+.chat-photo button { min-height: 44px; grid-column: 2; justify-self: start; }
+.chat .md-image img { display: block; max-width: 100%; max-height: 360px; object-fit: contain; border-radius: 6px; }
+
 /* Anonymous usage: the note between the header and the page, and its section in Settings. */
 .usage-note { flex: none; padding: 12px 20px 14px; background: var(--side); border-bottom: 1px solid var(--rule); font-size: 14px; line-height: 1.4; }
 .usage-note p { margin: 0 0 8px; }

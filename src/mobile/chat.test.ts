@@ -303,9 +303,9 @@ describe("a tapped message link's message", () => {
 });
 
 describe("talking in the phone's chat", () => {
-  it("offers Send, then Push to Talk, then Speak", () => {
+  it("offers Photo, Send, Push to Talk and Speak", () => {
     const { chat } = mount();
-    expect([...chat.el.querySelectorAll(".chat-buttons button")].map((b) => b.textContent)).toEqual(["Send", "Push to Talk", "Speak"]);
+    expect([...chat.el.querySelectorAll(".chat-buttons button")].map((b) => b.textContent)).toEqual(["Photo", "Send", "Push to Talk", "Speak"]);
   });
 
   it("with Speak on, reads only what agents say from then on, and puts what was said after what was typed", async () => {

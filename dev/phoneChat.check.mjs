@@ -176,7 +176,7 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
   await page.evaluate(() => window.core.readDone());
   await page.getByText('Pause to send').waitFor();
   const buttons = await page.locator('.chat-buttons button').evaluateAll((bs) => bs.map((b) => [b.textContent, b.scrollWidth <= b.clientWidth && b.offsetHeight >= 44]));
-  assert.deepEqual(buttons, [['Send', true], ['Push to Talk', true], ['Speak', true]], 'three buttons, in order, none cut off');
+  assert.deepEqual(buttons, [['Photo', true], ['Send', true], ['Push to Talk', true], ['Speak', true]], 'four buttons, in order, none cut off');
 
   await box.fill('one\ntwo\nthree\nfour\nfive\nsix\nseven\neight');
   const send = await page.getByRole('button', { name: 'Send', exact: true }).boundingBox();

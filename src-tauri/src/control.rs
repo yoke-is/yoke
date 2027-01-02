@@ -6,6 +6,9 @@
 //! device, only on the commands below, and on each command id at most once.
 //! `stop` stops everything on the Mac, as its own key does; only the Mac resumes.
 
+#[path = "control/photo.rs"]
+mod photo;
+
 use crate::agents::PromptRead;
 use crate::asks::{self, Ask, Kind, Picked};
 use crate::bridge::{AgentState, BridgeError, KitchenBridge};
@@ -135,6 +138,11 @@ enum Op {
         project: String,
         text: String,
     },
+    /// Separate from text sending so an older Mac refuses rather than skipping the Library save.
+    SendPhoto {
+        project: String,
+        text: String,
+    },
     Move {
         project: String,
         bead: String,
@@ -206,6 +214,10 @@ pub struct Record {
     /// dropped socket keeps it for the next connection and for the phone's retry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stop_report: Option<serde_json::Value>,
+    /// The chat message id of each send not yet answered (command id, message id), saved before
+    /// the message goes: a replay after a crash finds the same message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sending: Vec<(String, String)>,
 }
 
 pub fn path(app_dir: &Path) -> PathBuf {
@@ -426,7 +438,7 @@ fn phone_event(e: &Event) -> Event {
     let mut e = e.clone();
     match &mut e {
         Event::Sent { text, context, .. } => {
-            *text = phone_text(text);
+            *text = phone_text(&photo::for_phone(text));
             if let Some(c) = context {
                 *c = phone_text(c);
             }
@@ -881,6 +893,7 @@ impl Control {
             ack.clone()
         };
         self.rec.done.push_back((id.clone(), remembered));
+        self.rec.sending.retain(|(command, _)| *command != id);
         while self.rec.done.len() > DONE_MAX {
             self.rec.done.pop_front();
         }
@@ -918,6 +931,18 @@ impl Control {
         self.out("ack", id, &serde_json::json!({"id": id, "ack": ack}))
     }
 
+    /// The chat message id for command `id`. The phone's own ids aren't ULIDs, which links to a
+    /// message and its send time need.
+    fn message_id(&mut self, id: &str) -> io::Result<String> {
+        if let Some((_, message)) = self.rec.sending.iter().find(|(c, _)| c == id) {
+            return Ok(message.clone());
+        }
+        let message = crate::store::new_id();
+        self.rec.sending.push((id.to_string(), message.clone()));
+        self.save()?;
+        Ok(message)
+    }
+
     fn apply(&mut self, op: Op, id: &str, host: &dyn Host) -> (Ack, Vec<Wire>) {
         let refuse = |e: &str| {
             (
@@ -937,14 +962,21 @@ impl Control {
                 .unwrap_or(false)
         };
         match op {
-            Op::Send { project, text } => {
+            Op::Send { project, text } | Op::SendPhoto { project, text } => {
                 if text.trim().is_empty() {
                     return refuse("Nothing to send.");
                 }
                 if !known(&project) {
                     return refuse("No such project on this Mac.");
                 }
-                done(host.send(&project, text.trim(), id))
+                let message = match self.message_id(id) {
+                    Ok(message) => message,
+                    Err(e) => {
+                        eprintln!("yoke: saving a phone message's id: {e}");
+                        return done(Err(NOT_SAVED.into()));
+                    }
+                };
+                done(host.send(&project, text.trim(), &message))
             }
             Op::Move { project, bead, to } => {
                 if !COLUMNS.iter().any(|(c, _, _)| *c == to) {
@@ -1455,6 +1487,8 @@ pub fn qr_svg(link: &str) -> Result<String, String> {
 
 /// What the phone is told of a command whose message, already in the thread, didn't go.
 const NOT_SENT: &str = "That message didn't go. Send it again.";
+/// The phone puts "Not sent." ahead of it.
+const NOT_SAVED: &str = "Your Mac couldn't save it. Check its free space, then try again.";
 
 /// The real Mac: kitchen, bd and the project threads.
 pub struct AppHost {
@@ -1617,30 +1651,30 @@ impl Host for AppHost {
     }
     fn send(&self, project: &str, text: &str, id: &str) -> Result<(), String> {
         // Yoke quit after the thread had it and before the phone was told.
-        let id = Some(id).filter(|id| crate::bridge::check_id(id).is_ok());
-        match id.and_then(|id| self.threads.fate(project, id)) {
+        match self.threads.fate(project, id) {
             Some(crate::chat::Fate::Sent) => return Ok(()),
             Some(crate::chat::Fate::NotSent) => return Err(NOT_SENT.into()),
             None => {}
         }
         // Or after it failed: under this id its answer would stay hidden with it.
-        if let Some(id) = id {
-            let gone = self.threads.taken_back(project, id);
-            if gone.map_err(|e| e.to_string())? {
-                return Err(NOT_SENT.into());
-            }
+        let gone = self.threads.taken_back(project, id);
+        if gone.map_err(|e| e.to_string())? {
+            return Err(NOT_SENT.into());
         }
+        let author = self.bridge.host_author();
+        let target = self.project(project)?;
+        let text = photo::prepare(&self.bridge, &target, id, text, &author.name)?;
         self.threads
             .send_from_room(
                 &self.bridge,
                 project,
-                &self.project(project)?,
+                &target,
                 None,
-                text,
+                &text,
                 None,
-                &self.bridge.host_author(),
+                &author,
                 true,
-                id.map(str::to_string),
+                Some(id.to_string()),
             )
             .map(|_| ())
             .map_err(|e| e.to_string())
@@ -1912,6 +1946,7 @@ impl Controls {
                             stop_pending: false,
                             stop_ids: Vec::new(),
                             stop_report: None,
+                            sending: Vec::new(),
                         },
                     )
                     .map_err(|e| e.to_string())?;
@@ -2326,6 +2361,7 @@ mod tests {
             stop_pending: false,
             stop_ids: Vec::new(),
             stop_report: None,
+            sending: Vec::new(),
         };
         cs.start(Control::new(d.path(), rec()).unwrap());
         assert!(cs.running().is_some());
@@ -2364,6 +2400,7 @@ mod tests {
                 stop_pending: false,
                 stop_ids: Vec::new(),
                 stop_report: None,
+                sending: Vec::new(),
             },
         )
         .unwrap();
@@ -2643,6 +2680,10 @@ mod tests {
         unread_after: Option<String>,
         fail_move: RefCell<bool>,
         move_error: RefCell<Option<String>>,
+        /// The message id each send was given.
+        sent_ids: RefCell<Vec<String>>,
+        /// Yoke dies during the next send.
+        dies: RefCell<bool>,
         agents_error: RefCell<Option<String>>,
         /// The added channels, and which one each message is in.
         channels: RefCell<(Vec<channels::Channel>, BTreeMap<String, String>)>,
@@ -2715,7 +2756,11 @@ mod tests {
             let (added, placed) = self.channels.borrow().clone();
             Ok((channels::view_from(&added, placed), Written::default()))
         }
-        fn send(&self, p: &str, text: &str, _: &str) -> Result<(), String> {
+        fn send(&self, p: &str, text: &str, id: &str) -> Result<(), String> {
+            self.sent_ids.borrow_mut().push(id.to_string());
+            if self.dies.replace(false) {
+                panic!("Yoke died");
+            }
             self.calls.borrow_mut().push(format!("send {p} {text}"));
             Ok(())
         }
@@ -2798,6 +2843,7 @@ mod tests {
                 stop_pending: false,
                 stop_ids: Vec::new(),
                 stop_report: None,
+                sending: Vec::new(),
             },
         )
         .unwrap();
@@ -3606,6 +3652,35 @@ mod tests {
     }
 
     #[test]
+    fn a_photo_uses_the_same_owner_checked_project_send_path() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let text = "Look\n\n![Photo](data:image/jpeg;base64,/9j/2Q==)";
+        let out = c.on_frame(
+            cmd(
+                &c,
+                1,
+                "photo1",
+                serde_json::json!({"op":"send_photo", "project":"P", "text":text}),
+            ),
+            &h,
+        );
+        assert_eq!(acks(&c, &out), [serde_json::json!({"status":"done"})]);
+        assert_eq!(h.calls(), [format!("send P {text}")]);
+        let out = c.on_frame(
+            cmd(
+                &c,
+                2,
+                "photo2",
+                serde_json::json!({"op":"send_photo", "project":"unknown", "text":text}),
+            ),
+            &h,
+        );
+        assert_eq!(acks(&c, &out)[0]["status"], "refused");
+        assert_eq!(h.calls().len(), 1);
+    }
+
+    #[test]
     fn a_move_runs_the_boards_move_and_a_bad_column_or_project_is_refused() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
@@ -3691,6 +3766,50 @@ mod tests {
         let out = again.on_frame(cmd(&again, 5, "c1", op), &h);
         assert_eq!(acks(&again, &out)[0]["status"], "done");
         assert_eq!(h.calls(), ["send P once"]);
+    }
+
+    #[test]
+    fn a_send_replayed_after_yoke_died_keeps_its_message_id_which_links_work_with() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let op = serde_json::json!({"op": "send", "project": "P", "text": "once"});
+        // As the phone makes them: base64url, not a ULID.
+        let command = "QpXo-z_pE3RrkL8MnSw4dg";
+        let frame = cmd(&c, 5, command, op.clone());
+        *h.dies.borrow_mut() = true;
+        let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c.on_frame(frame, &h)));
+        assert!(died.is_err());
+
+        let mut again = Control::load(d.path()).unwrap().unwrap();
+        again.on_frame(hello(), &h);
+        let out = again.on_frame(cmd(&again, 5, command, op.clone()), &h);
+        assert_eq!(acks(&again, &out)[0]["status"], "done");
+        again.on_frame(cmd(&again, 6, "another", op), &h);
+
+        let ids = h.sent_ids.borrow();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(ids[0], ids[1], "the replay is the same message");
+        assert_ne!(ids[1], ids[2]);
+        let project = crate::store::new_id();
+        assert!(crate::shared_item_link::message_url(&project, &ids[0]).is_some());
+        assert!(again.rec.sending.is_empty(), "forgotten once answered");
+    }
+
+    #[test]
+    fn a_send_whose_id_cant_be_saved_goes_nowhere_and_the_phone_is_told_plainly() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        // A folder where the record's temporary file goes fails every save.
+        std::fs::create_dir(path(d.path()).with_extension("tmp")).unwrap();
+        let op = serde_json::json!({"op": "send", "project": "P", "text": "hi"});
+        let out = c.on_frame(cmd(&c, 1, "c1", op), &h);
+        assert_eq!(
+            acks(&c, &out),
+            [
+                serde_json::json!({"status": "failed", "error": "Your Mac couldn't save it. Check its free space, then try again."})
+            ]
+        );
+        assert!(h.calls().is_empty());
     }
 
     #[test]

@@ -193,7 +193,11 @@ fn message(project: &str, text: &str) -> Result<serde_json::Value, String> {
     if text.is_empty() {
         return Err("There's nothing to send.".into());
     }
-    let op = serde_json::json!({"op": "send", "project": project, "text": text});
+    // A Mac without photo support must refuse, rather than accept without keeping it in Library.
+    let photo = text
+        .lines()
+        .any(|line| line.starts_with("![Photo](data:image/jpeg;base64,"));
+    let op = serde_json::json!({"op": if photo { "send_photo" } else { "send" }, "project": project, "text": text});
     if text.len() > MESSAGE_MAX || op.to_string().len() > COMMAND_MAX {
         return Err("It's too long to send from the phone. Shorten it or send it in parts.".into());
     }
@@ -477,7 +481,7 @@ enum Settled {
 fn count_taken(op: &str, usage: &usage::Usage, now: &Now) {
     match op {
         "stop" => usage.count(Feature::StopUsed, now),
-        "send" => usage.count(Feature::MessageSent, now),
+        "send" | "send_photo" => usage.count(Feature::MessageSent, now),
         _ => {}
     }
 }
@@ -817,12 +821,14 @@ mod tests {
     fn a_message_or_stop_the_mac_took_counts_and_other_commands_dont() {
         let (usage, now) = usage::tests::sharing("taken");
         let send = message("p1", "zqxv").unwrap();
-        for op in ["stop", send["op"].as_str().unwrap(), "zqxv"] {
+        let photo = message("p1", "![Photo](data:image/jpeg;base64,/9j/2Q==)").unwrap();
+        let sent = [&send, &photo].map(|m| m["op"].as_str().unwrap());
+        for op in ["stop", sent[0], sent[1], "zqxv"] {
             count_taken(op, &usage, &now);
         }
         assert_eq!(
             usage::tests::counted(&usage),
-            serde_json::json!({"stop_used": 1, "message_sent": 1})
+            serde_json::json!({"stop_used": 1, "message_sent": 2})
         );
     }
 
@@ -909,6 +915,15 @@ mod tests {
         assert_eq!(
             (t.room.as_str(), t.relay.as_str(), t.mac.as_deref()),
             ("r2", "https://yoke.is", Some("imac"))
+        );
+    }
+
+    #[test]
+    fn a_camera_picture_requires_the_macs_photo_send_operation() {
+        let text = "Check this bed\n\n![Photo](data:image/jpeg;base64,/9j/2Q==)";
+        assert_eq!(
+            message("p1", text).unwrap(),
+            serde_json::json!({"op":"send_photo", "project":"p1", "text":text})
         );
     }
 

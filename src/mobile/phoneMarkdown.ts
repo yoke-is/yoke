@@ -23,7 +23,7 @@ function block(b: Block): HTMLElement {
     case "quote":
       return h("blockquote", {}, ...b.blocks.map(block));
     case "image":
-      return h("p", { class: "md-image" }, b.alt ? `Picture: ${b.alt}` : "Picture. See it on your Mac.");
+      return h("p", { class: "md-image" }, b.src.startsWith("data:image/") ? h("img", { src: b.src, alt: b.alt || "Photo", loading: "lazy" }) : b.alt ? `Picture: ${b.alt}` : "Picture. See it on your Mac.");
     case "table":
       return h(
         "div",

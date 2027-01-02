@@ -117,7 +117,10 @@ export function afterCommand(p: Pending, c: CommandState | null): Pending {
     return PHASES.indexOf(c.state) > PHASES.indexOf(p.state as Phase) ? { ...p, state: c.state } : p;
   }
   if (c.ack.status === "done" || c.ack.status === "already_handled") return { ...p, state: "delivered" };
-  return { ...p, state: "failed", error: `Not sent. ${c.ack.error || "The Mac couldn't send it."}` };
+  const error = c.ack.error?.includes("unknown variant `send_photo`")
+    ? "Update Yoke on your Mac to send photos, then try again."
+    : c.ack.error || "The Mac couldn't send it.";
+  return { ...p, state: "failed", error: `Not sent. ${error}` };
 }
 
 /** What the Mac leaves in place of a key (`MARKER` in src-tauri/src/secrets.rs), without its brackets. */

@@ -5,7 +5,9 @@
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSCameraUsageDescription</key>
-	<string>Yoke uses the camera only to scan the pairing code your Mac shows.</string>
+	<string>Yoke uses the camera to scan your Mac’s pairing code and to take photos you choose to send to a project.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Choose a photo to send to your project. Yoke saves the sent copy in the project’s Library on your Mac.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Yoke listens only while you hold Push to Talk or have Speak on, to turn what you say into a message.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
