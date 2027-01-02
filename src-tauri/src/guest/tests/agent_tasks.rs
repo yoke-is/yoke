@@ -370,10 +370,17 @@ fn nothing_is_done_while_whose_tasks_are_whose_is_unknown() {
     let mut two = Two::new();
     let new = json!({"title": "Water"});
     let names = two.d.path().join("host/agent-task-names");
-    std::fs::write(&names, "a file where the folder goes").unwrap();
+    // Nothing kept yet, and it can't be.
+    let may_write = |mode| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&names, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    std::fs::create_dir(&names).unwrap();
+    may_write(0o500);
     let why = calls(&mut two, &sams(), "file_task", new.clone()).unwrap_err();
+    may_write(0o700);
     assert!(why.contains("whose tasks are whose"), "{why}");
-    std::fs::remove_file(&names).unwrap();
+    assert_eq!(asked(&two), 0);
     *two.sous.does_task.borrow_mut() = Some(Box::new(|_| Ok(Done::default())));
     calls(&mut two, &sams(), "file_task", new.clone()).unwrap();
     let kept = std::fs::read_dir(&names).unwrap().next().unwrap().unwrap();
