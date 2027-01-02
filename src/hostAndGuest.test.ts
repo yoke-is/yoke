@@ -226,9 +226,9 @@ afterAll(async () => {
 it("keeps the Claude account picker attached and focused through a roster refresh", TESTS, async () => {
   const { refreshProject } = await import("./app");
   await open("Harbor");
-  press(".panel", "Add agents to Harbor");
-  press('[role="dialog"][aria-label="Add agents to Yoke"]', "Claude");
-  const dialog = root().querySelector<HTMLElement>('[role="dialog"][aria-label="Add agents to Yoke"]')!;
+  press(".panel", "Connect your Claude Code or Codex subscription");
+  press('[role="dialog"][aria-label="Connect your Claude Code or Codex subscription"]', "Claude");
+  const dialog = root().querySelector<HTMLElement>('[role="dialog"][aria-label="Connect your Claude Code or Codex subscription"]')!;
   try {
     const picker = dialog.querySelector<HTMLSelectElement>('select[name="account"]')!;
     await waitFor(() => expect(picker.options.length).toBeGreaterThan(0));
@@ -248,7 +248,7 @@ it("keeps the Claude account picker attached and focused through a roster refres
       observer.disconnect();
     }
   } finally {
-    press('[role="dialog"][aria-label="Add agents to Yoke"]', "Close");
+    press('[role="dialog"][aria-label="Connect your Claude Code or Codex subscription"]', "Close");
   }
 });
 
@@ -284,7 +284,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     // The host's app answers an admitted Owner's Memory with what its own Memory found.
     expect(has("", "Memory")).toBe(true);
     // Enabled: the host's app adds an Owner's agent on the host's Mac.
-    expect(buttons(".panel").find(named("Add agents to Rocket"))?.disabled).toBe(false);
+    expect(buttons(".panel").find(named("Connect your Claude Code or Codex subscription"))?.disabled).toBe(false);
     for (const control of ["Terminal", "Read aloud", "Run in terminal (pastes it; you press Return)", "Cancel this message", "More about comet"]) expect([control, has("", control)]).toEqual([control, false]);
     // A picture, screenshot or sketch from this Mac goes inside the message.
     for (const control of ["Attach a file", "Take a screenshot", "Draw on a canvas"]) expect([control, has("", control)]).toEqual([control, true]);
@@ -296,7 +296,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     expect(texts(".app-bar .meta")).toEqual([]);
     expect(texts(".thread .msg.me .bubble").join()).toContain("Fix the pier lights");
     expect(has("", "Leave project…")).toBe(false);
-    for (const control of ["Invite people", "Add agents to Harbor", "Ship", "Use", "Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Run in terminal (pastes it; you press Return)"]) expect([control, has("", control)]).toEqual([control, true]);
+    for (const control of ["Invite people", "Connect your Claude Code or Codex subscription", "Ship", "Use", "Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Run in terminal (pastes it; you press Return)"]) expect([control, has("", control)]).toEqual([control, true]);
     // Its Keep improving switch is in Settings now, not the agents panel.
     expect(root().querySelector('.panel input[name="keep-improving"]')).toBeNull();
   });

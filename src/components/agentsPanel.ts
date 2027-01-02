@@ -20,7 +20,7 @@ import { startSetup } from "../setup";
 import { noAgentsForGuest, noAgentsYet } from "./noAgents";
 import { agentRow, isUnreachable, orderAgents, peopleOnly, withoutAgents, type AgentState, type Project } from "../logic";
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
-import { modelText } from "../addAgent";
+import { CONNECT_SUBSCRIPTION, modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
 import { callOwner, featuresIn, isGuestIn, onServer, seesPictures } from "../role";
 import { BotPlus, ChevronRight, Images, Monitor, PanelRightClose, PanelRightOpen, Pencil } from "lucide";
@@ -167,7 +167,7 @@ function swarmAgents(p: Project): HTMLElement {
   // While this project's own agents can't be listed, the person's Macs keep their places.
   if (!listed && macs.length) body = everyone([], body);
   const { heading, head } = panelHead(`Agents in ${only ? `#${only.name}` : p.name}`);
-  const add = canAddAgents(p) ? focusKeyed(iconButton(BotPlus, `Add agents to ${p.name}`, () => addAgents(p), "panel-add-agent"), "panel-add-agent") : null;
+  const add = canAddAgents(p) ? focusKeyed(iconButton(BotPlus, CONNECT_SUBSCRIPTION, () => addAgents(p), "panel-add-agent"), "panel-add-agent") : null;
   if (add) withShortcut(add, "add-agent");
   // A channel's panel lists only its own agents; the pictures are every agent's.
   // The panel it opens takes this one's place, button and all, so focus goes on to that one's X.

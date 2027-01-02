@@ -347,7 +347,7 @@ export const SCENES = {
       await mine.getByRole('list', { name: 'Kind of your agent' }).getByRole('button', { name: 'Codex' }).click();
       await mine.locator('[name="own-agent"]').fill('builder-kai');
       await settled(page, '.dialog form[aria-label="Your own agent"]');
-      return { selector: '.dialog', pad: 30 };
+      return { selector: '.dialog form[aria-label="Your own agent"]', pad: 30 };
     },
   },
   'usage-note': {
@@ -934,7 +934,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.locator('.panel-add-agent').click();
-      const dialog = page.getByRole('dialog', { name: 'Add agents' });
+      const dialog = page.getByRole('dialog', { name: 'Connect your Claude Code or Codex subscription' });
       await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Session' }).click();
       const form = dialog.getByRole('form', { name: 'Connect a session' });
@@ -1309,14 +1309,14 @@ export const SCENES = {
     },
   },
   'agent-model': {
-    alt: 'Add agents, with the new agent’s model and effort',
+    alt: 'Connect your Claude Code or Codex subscription, with the new agent’s model and effort',
     steps: [
-      { text: 'Choose the new agent’s model.', at: '[role="dialog"][aria-label="Add agents to Yoke"] select[aria-label="Model"]' },
-      { text: 'And how much effort it puts into each answer.', at: '[role="dialog"][aria-label="Add agents to Yoke"] select[aria-label="Effort"]' },
+      { text: 'Choose the new agent’s model.', at: '[role="dialog"][aria-label="Connect your Claude Code or Codex subscription"] select[aria-label="Model"]' },
+      { text: 'And how much effort it puts into each answer.', at: '[role="dialog"][aria-label="Connect your Claude Code or Codex subscription"] select[aria-label="Effort"]' },
     ],
     run: async ({ page }) => {
       await page.locator('.panel-add-agent').click();
-      const dialog = page.getByRole('dialog', { name: 'Add agents' });
+      const dialog = page.getByRole('dialog', { name: 'Connect your Claude Code or Codex subscription' });
       await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
       const model = dialog.getByLabel('Model', { exact: true });
@@ -1325,7 +1325,7 @@ export const SCENES = {
       await dialog.getByLabel('Effort', { exact: true }).selectOption('high');
       await dialog.locator('select[aria-label="Effort"] option[value="high"]:checked').waitFor({ state: 'attached' });
       // The dialog redraws as the choices load, so frame it by role rather than marking it.
-      return { selector: '[role="dialog"][aria-label="Add agents to Yoke"]', pad: 0 };
+      return { selector: '[role="dialog"][aria-label="Connect your Claude Code or Codex subscription"]', pad: 0 };
     },
   },
   'account-usage': {
@@ -1502,7 +1502,7 @@ export const SCENES = {
     },
   },
   'sidebar-unread': {
-    alt: 'The Agents panel, with Add agents and the count of agents by its heading',
+    alt: 'The Agents panel, with Connect your Claude Code or Codex subscription and the count of agents by its heading',
     query: 'agentactivity',
     steps: [
       { text: 'The button by Agents adds agents to the project.', at: 'aside.panel > .panel-head .panel-add-agent' },
@@ -1952,18 +1952,18 @@ export const SCENES = {
     },
   },
   'claude-pointer': {
-    alt: 'Add agents, offering to write a CLAUDE.md that points at AGENTS.md',
+    alt: 'Connect your Claude Code or Codex subscription, offering to write a CLAUDE.md that points at AGENTS.md',
     steps: [
       { text: 'Yoke says when a project’s folder has only AGENTS.md, which Claude agents don’t read.', at: '.claude-pointer .help' },
       { text: 'Press this to write a CLAUDE.md that points at it. Undo is in the project’s chat.', at: '.claude-pointer button' },
     ],
     run: async ({ page }) => {
       await page.locator('.panel-add-agent').click();
-      const dialog = page.getByRole('dialog', { name: 'Add agents' });
+      const dialog = page.getByRole('dialog', { name: 'Connect your Claude Code or Codex subscription' });
       await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
       await dialog.getByRole('button', { name: 'Point CLAUDE.md at AGENTS.md' }).waitFor();
-      return { selector: '[role="dialog"][aria-label="Add agents to Yoke"] .claude-pointer', pad: 120 };
+      return { selector: '[role="dialog"][aria-label="Connect your Claude Code or Codex subscription"] .claude-pointer', pad: 120 };
     },
   },
   'inbox-card': {
@@ -2566,7 +2566,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.locator('.panel-add-agent').click();
-      const dialog = page.getByRole('dialog', { name: 'Add agents' });
+      const dialog = page.getByRole('dialog', { name: 'Connect your Claude Code or Codex subscription' });
       await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
       await dialog.locator('.hire-node input').check();

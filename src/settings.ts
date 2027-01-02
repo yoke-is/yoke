@@ -14,6 +14,7 @@ import { readAloudSection } from "./readAloudSettings";
 import { themeChoices } from "./theme";
 import "./settings.css";
 import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, shownInstructions, slideTo, type InstructionDrafts, type LevelInstructions, type RiskCode, type RiskSettings } from "./autonomyLogic";
+import { CONNECT_SUBSCRIPTION } from "./addAgent";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { plainSentence, plainWords } from "./logic";
 import { agents, autoRetire } from "./agents";
@@ -957,7 +958,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         "section",
         {},
         h("h2", {}, "Plow"),
-        settingsHelp("Bots in Plow chats (add them with Add agents in the Agents panel) are reached through this Mac's Plow agent line. Yoke never reads or shows its credential."),
+        settingsHelp(`Bots in Plow chats (add them in the Agents panel, under ${CONNECT_SUBSCRIPTION}) are reached through this Mac's Plow agent line. Yoke never reads or shows its credential.`),
         h(
           "label",
           { class: "field" },

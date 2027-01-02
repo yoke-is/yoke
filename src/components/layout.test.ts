@@ -591,9 +591,9 @@ describe("toolbar", () => {
 
   it("leaves adding agents to the Agents heading, not the bar", async () => {
     const bar = (await import("./toolbar")).toolbar();
-    expect([named(bar, "Add agents"), named(bar, "Add agents to Yoke")]).toEqual([undefined, undefined]);
+    expect(named(bar, "Connect your Claude Code or Codex subscription")).toBeUndefined();
     const add = (await addAgentsButton())!;
-    expect([add.getAttribute("aria-label"), await drawn(add, "BotPlus"), add.getAttribute("aria-keyshortcuts")]).toEqual(["Add agents to Yoke", true, "Meta+Shift+A"]);
+    expect([add.getAttribute("aria-label"), await drawn(add, "BotPlus"), add.getAttribute("aria-keyshortcuts")]).toEqual(["Connect your Claude Code or Codex subscription", true, "Meta+Shift+A"]);
   });
 
   it("puts Discuss, Build, Ship and Use in one row between the bar's two sides, and Chat | Sketch in Discuss's own bar", async () => {
@@ -775,7 +775,7 @@ describe("toolbar", () => {
     try {
       const { toolbar } = await import("./toolbar");
       const { sidebar } = await import("./sidebar");
-      expect(["Ship", "Use", "Add agents", "Here", "Away"].filter((label) => byLabel(toolbar(), label))).toEqual(["Ship"]);
+      expect(["Ship", "Use", "Connect your Claude Code or Codex subscription", "Here", "Away"].filter((label) => byLabel(toolbar(), label))).toEqual(["Ship"]);
       const { projectView } = await import("./projectView");
       app.state.view = "deploy";
       expect(projectView()).toBeNull();
@@ -908,7 +908,7 @@ describe("toolbar", () => {
   });
 
   /** Add agents, on the Agents panel's heading. */
-  const addAgentsButton = async () => named((await import("./agentsPanel")).agentsPanel(p as never), "Add agents to Yoke") as HTMLButtonElement | undefined;
+  const addAgentsButton = async () => named((await import("./agentsPanel")).agentsPanel(p as never), "Connect your Claude Code or Codex subscription") as HTMLButtonElement | undefined;
   /** Add agents, with the Plow chat picker open unless `chats` is false. */
   const openAddAgent = async (chats = true) => {
     const add = (await addAgentsButton())!;
@@ -957,7 +957,7 @@ describe("toolbar", () => {
 
   it("opens on two parts: AI providers' tiles, then existing agents with the chat picker", async () => {
     const { d } = await openAddAgent(false);
-    expect(d.querySelector(".dialog h2")!.textContent).toBe("Add agents to Yoke");
+    expect(d.querySelector(".dialog h2")!.textContent).toBe("Connect your Claude Code or Codex subscription");
     const parts = [...d.querySelectorAll<HTMLElement>(".add-agent > section")];
     expect(parts.map((s) => s.querySelector("h3")!.textContent)).toEqual(["Connect AI providers", "Connect existing agents"]);
     const labels = (s: HTMLElement) => [...s.querySelectorAll<HTMLButtonElement>(".agent-types .type-tile")].map((t) => [t.querySelector(".label")!.textContent, t.disabled]);
@@ -2223,7 +2223,7 @@ describe("toolbar", () => {
       accounts = new Error("accounts.json is damaged");
       const f = await open();
       expect([f.start.disabled, f.help.hidden]).toEqual([true, false]);
-      expect(f.help.textContent).toBe("Couldn't read the accounts on this Mac, so your agent can't start. Close Add agents and open it again to retry. What went wrong: accounts.json is damaged");
+      expect(f.help.textContent).toBe("Couldn't read the accounts on this Mac, so your agent can't start. Close this window and open it again to retry. What went wrong: accounts.json is damaged");
       f.form.dispatchEvent(new Event("submit", { cancelable: true }));
       expect(call.mock.calls.map(([c]) => c)).not.toContain("guest_own_agent_start");
     });

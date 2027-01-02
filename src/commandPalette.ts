@@ -4,6 +4,7 @@ import { browserGuest } from "./platform";
 import "./commandPalette.css";
 import { call, select, selectedProject, setMode, setView, state } from "./app";
 import { agents } from "./agents";
+import { CONNECT_SUBSCRIPTION } from "./addAgent";
 import { oneKeyOn } from "./oneKey";
 import { shortcut } from "./shortcutsLogic";
 import { agentName, stateWord } from "./agentLogic";
@@ -96,7 +97,7 @@ function destinations(): PaletteEntry[] {
     if (featuresIn(p.id).memory) action("memory", "Open Memory", p.name);
     action("message", "Focus message box", p.name, "compose send chat");
     if (roleIn(p.id) === "host") {
-      action("add-agent", "Add agents…", p.name);
+      action("add-agent", `${CONNECT_SUBSCRIPTION}…`, p.name, "add agents");
       if (state.relayUp) action("invite", "Invite people…", p.name);
     }
   }

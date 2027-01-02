@@ -16,7 +16,7 @@ try {
   await page.locator('html[data-mock-ready]').waitFor();
 
   await page.locator('.panel-add-agent').click();
-  const dialog = page.getByRole('dialog', { name: 'Add agents' });
+  const dialog = page.getByRole('dialog', { name: 'Connect your Claude Code or Codex subscription' });
   await dialog.locator('.where-here').click();
   await dialog.locator('.type-tile', { hasText: 'Codex' }).click();
   await dialog.locator('form.hire').waitFor();

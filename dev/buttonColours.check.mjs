@@ -24,7 +24,7 @@ const PAGES = [
   ['waiting', '?members=1&relay=up', async () => {}, { '.agent-prompt[aria-label$="waiting to join"] .options .btn:not(.primary)': RED }],
   ['node-agent', '', async (page) => {
     await page.locator('.panel-add-agent').click();
-    const dialog = page.getByRole('dialog', { name: 'Add agents' });
+    const dialog = page.getByRole('dialog', { name: 'Connect your Claude Code or Codex subscription' });
     await dialog.locator('.where-here').click();
     await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
     await dialog.locator('.hire-node input').check();

@@ -45,12 +45,12 @@ try {
   const host = await open('?update=none');
   const order = await header(host.page);
   console.log('host header:', order);
-  assert.deepEqual(order.slice(0, 4), ['Collapse the agents panel', 'H2', 'Latest pictures from the agents', 'Add agents to Yoke']);
+  assert.deepEqual(order.slice(0, 4), ['Collapse the agents panel', 'H2', 'Latest pictures from the agents', 'Connect your Claude Code or Codex subscription']);
   assert.match(order[4], /working/, 'the total comes last');
   assert.equal(order.length, 5);
   assert.equal(await host.page.locator('aside.panel > .panel-head .unread-badge').count(), 0, 'no count of what is new on the log');
   assert.deepEqual(await total(host.page), await rowMarks(host.page), 'the total counts the rows as drawn');
-  assert.equal(await host.page.locator('aside.panel .owner-head button[aria-label^="Add agents"]').count(), 0, 'no person row has Add agents');
+  assert.equal(await host.page.locator('aside.panel .owner-head button[aria-label^="Connect your Claude Code or Codex subscription"]').count(), 0, 'no person row has Add agents');
   await host.page.locator('aside.panel > .panel-head').screenshot({ path: `${out}/1-header-${tag}.png` });
   // A long name: it shortens, and the band's buttons and its ? stay on the heading's line.
   for (const width of [264, 200]) {
@@ -83,7 +83,7 @@ try {
     render();
   });
   await host.page.locator('aside.panel > .panel-head button.panel-add-agent').click();
-  await host.page.locator('.dialog[aria-label^="Add agents"]').waitFor({ timeout: 5000 });
+  await host.page.locator('.dialog[aria-label^="Connect your Claude Code or Codex subscription"]').waitFor({ timeout: 5000 });
   await host.page.keyboard.press('Escape');
 
   // Folding the panel away, across a reload, and opening it again: the counts stay on their row,
@@ -200,8 +200,8 @@ try {
     const guest = await open(query);
     const seen = await header(guest.page);
     console.log(query, seen);
-    assert.equal(seen.some((l) => l.startsWith('Add agents to ')), add, `${query}: Add agents in the header`);
-    assert.equal(await guest.page.locator('aside.panel .owner-head button[aria-label^="Add agents"]').count(), 0);
+    assert.equal(seen.some((l) => l.startsWith('Connect your Claude Code or Codex subscription')), add, `${query}: Add agents in the header`);
+    assert.equal(await guest.page.locator('aside.panel .owner-head button[aria-label^="Connect your Claude Code or Codex subscription"]').count(), 0);
     assert.deepEqual(guest.errors, []);
     await guest.context.close();
   }

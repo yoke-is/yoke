@@ -8,6 +8,7 @@ import { OTHER_MACS, openMacSetup } from "./macsSection";
 import { agents, keepAgent } from "../agents";
 import { linearForm } from "./linearDialog";
 import { stopBoard } from "../board";
+import { CONNECT_SUBSCRIPTION } from "../addAgent";
 import { loadBots, resetTracker } from "../chat";
 import { button, focusAgain, focusKeyed, h, keepingFocus, onLeave } from "../dom";
 import { holdForPress } from "../pressHold";
@@ -250,9 +251,9 @@ export function dialogOverlay(inSettings = false): HTMLElement | null {
     return (auditEl ??= modal(`Audit log for ${p.name}`, auditForm(p, closeDialog)));
   }
   if (open.kind === "autonomy") return (autonomyEl ??= modal(`${open.shown}'s autonomy`, autonomyForm(p, open.cook, open.shown)));
-  if (open.kind === "mac-agents") return (botsEl ??= modal(isRemoteAgent(p) ? `Add agents on ${p.name}` : `Add agents to ${p.name} on ${p.kitchen.host}`, addAgentForm(p, open.part)));
+  if (open.kind === "mac-agents") return (botsEl ??= modal(isRemoteAgent(p) ? `${CONNECT_SUBSCRIPTION} on ${p.name}` : `${CONNECT_SUBSCRIPTION} for ${p.name} on ${p.kitchen.host}`, addAgentForm(p, open.part)));
   if (open.kind === "session") return (sessionEl ??= modal(`Set up ${open.name}`, sessionSetup(p, open.name)));
-  return (botsEl ??= modal("Add agents to Yoke", guest ? ownerAddAgentForm(p) : withoutAgents(p) ? noAgentsYet(p, closeDialog) : addAgentForm(p)));
+  return (botsEl ??= modal(CONNECT_SUBSCRIPTION, guest ? ownerAddAgentForm(p) : withoutAgents(p) ? noAgentsYet(p, closeDialog) : addAgentForm(p)));
 }
 
 /** Stop it, for the agent `agent` just started on this Mac's node for its project `id`. */
@@ -887,7 +888,7 @@ function accountPicker(p: Project, backend: HireBackend, own?: { changed: () => 
   /** Say whether the account shown can be used. */
   const told = () => {
     nobody.hidden = !own || (unread === null && !out());
-    nobody.textContent = unread === null ? `You aren't signed in to ${vendor} on this Mac. Sign in, then start your agent.` : `Couldn't read the accounts on this Mac, so your agent can't start. Close Add agents and open it again to retry. What went wrong: ${unread}`;
+    nobody.textContent = unread === null ? `You aren't signed in to ${vendor} on this Mac. Sign in, then start your agent.` : `Couldn't read the accounts on this Mac, so your agent can't start. Close this window and open it again to retry. What went wrong: ${unread}`;
     signIn.textContent = out() ? `Sign in to ${vendor}…` : `Sign in to another ${vendor} account…`;
     if (loaded) own?.changed();
   };

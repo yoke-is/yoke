@@ -97,8 +97,8 @@ for (const type of [chromium, webkit]) {
     await kestrel.getByText("In this project. Yoke can't see what it's doing yet.").waitFor();
     assert.equal(await kestrel.locator('.owner-offer-add').count(), 0);
 
-    await page.getByRole('button', { name: /^Add agents to / }).first().click();
-    const dialog = page.locator('.dialog[aria-label="Add agents to Yoke"]');
+    await page.getByRole('button', { name: /^Connect your Claude Code or Codex subscription$/ }).first().click();
+    const dialog = page.locator('.dialog[aria-label="Connect your Claude Code or Codex subscription"]');
     await dialog.waitFor();
     const text = flat(await dialog.innerText());
     assert.doesNotMatch(text, /can't send it messages/);

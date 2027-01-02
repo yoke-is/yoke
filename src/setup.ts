@@ -4,6 +4,7 @@ import { icon } from "./components/icons";
 import { projectStorage } from "./components/projectStorage";
 /** Host setup: the first-launch checklist that gets a fresh Mac ready to host. */
 import { open } from "@tauri-apps/plugin-dialog";
+import { CONNECT_SUBSCRIPTION } from "./addAgent";
 import { call, loadProjects, makingProject, render, select, setMode, state } from "./app";
 import { noteLatest } from "./components/team";
 import { button, focusKeyed, h } from "./dom";
@@ -21,7 +22,7 @@ const PARTS: Record<string, Part> = {
   kitchen: { name: "The engine", tool: "Swarm engine", why: "Starts your agents, and lets many of them work at once.", act: "Install" },
   bd: { name: "The task list", tool: "bd (beads)", why: "One list your agents share, so each knows what to do next.", act: "Install" },
   tmux: { name: "A place to work", tool: "tmux", why: "Keeps each agent running in the background, out of your way.", act: "Use Yoke's" },
-  sign_in: { name: "Your Claude account", tool: "Sign in to Claude", why: "Lets your agents work, under your own Claude account.", act: "Sign in…" },
+  sign_in: { name: "Your Claude Code subscription", tool: "Sign in to Claude", why: "Lets your agents work, under your own sign-in.", act: "Sign in…" },
 };
 const SHOWN = Object.keys(PARTS);
 
@@ -277,14 +278,14 @@ export function setupView(): HTMLElement {
   return firstRun("setup", [
     ...(mine ? [h("h1", {}, "Bring your own agents")] : [
       h("h1", {}, "Start a project"),
-      h("p", { class: "first-run-say" }, "You don't need agents to make a project. Make one now and invite people: someone you invite as an Admin can bring their agents."),
+      h("p", { class: "first-run-say" }, "Make one now and invite people: someone you invite as an Admin can bring their agents."),
       h("div", { class: "actions" }, focusKeyed(disable(button("Make a project without agents", makeProject, "btn first-run-main"), busy || !state.loaded), "setup-make", "setup-next")),
       h("h2", { class: "first-run-agents" }, "Bring your own agents (optional)"),
     ]),
-    h("p", { class: "note" }, "Agents are AI helpers that do a project's tasks. Yours run on this Mac, on your own account:"),
+    h("p", { class: "note" }, "Agents are AI helpers that do a project's tasks. Yours run on this Mac:"),
     h("ul", { class: "first-run-kinds" },
-      h("li", {}, h("b", {}, "Claude"), " leads each project's agents, so it's set up first, below."),
-      h("li", {}, h("b", {}, "Codex"), " joins after that, from Add agents in the project."),
+      h("li", {}, h("b", {}, "Claude Code"), " leads each project's agents, so it's set up first, below."),
+      h("li", {}, h("b", {}, "Codex"), " joins after that: in the project's Agents panel, press ", h("b", {}, CONNECT_SUBSCRIPTION), "."),
       h("li", {}, h("b", {}, "Grok"), " can't be added yet: for now it works in its own app.")),
     steps.length ? h("p", { class: "first-run-tally" }, tally()) : checkError ? null : h("p", { class: "first-run-tally", role: "status" }, "Checking this Mac…"),
     steps.length ? h("ul", { class: "first-run-parts" }, ...shown.map((s) => partRow(s, busy))) : null,

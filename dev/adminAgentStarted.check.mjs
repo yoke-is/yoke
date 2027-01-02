@@ -33,7 +33,7 @@ try {
   }
   const admin = await open("?mode=guest&access=owner&held=starting&silent=1&update=none");
   await admin.locator("aside.panel .panel-add-agent").click();
-  const dialog = admin.locator('.dialog[aria-label="Add agents to Yoke"]');
+  const dialog = admin.locator('.dialog[aria-label="Connect your Claude Code or Codex subscription"]');
   await dialog.locator(".where-host").click();
   const ask = dialog.locator(".ask-host");
   await ask.getByText("It starts by itself, or once their Mac has room for it.").waitFor();

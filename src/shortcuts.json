@@ -20,7 +20,7 @@
   { "id": "deploy", "accel": "Cmd+Shift+D", "label": "Ship", "group": "View", "menu": "Go" },
   { "id": "message-box", "accel": "Cmd+L", "label": "Message Box", "group": "View", "menu": "Go" },
   { "id": "new-project", "accel": "Cmd+N", "label": "New Project…", "group": "Project", "menu": "File" },
-  { "id": "add-agent", "accel": "Cmd+Shift+A", "label": "Add Agents…", "group": "Project", "menu": "File" },
+  { "id": "add-agent", "accel": "Cmd+Shift+A", "label": "Connect Your Claude Code or Codex Subscription…", "group": "Project", "menu": "File" },
   { "id": "invite", "accel": "Cmd+Shift+I", "label": "Invite People…", "group": "Project", "menu": "File" },
   { "id": "screenshot", "accel": "Cmd+Shift+2", "label": "Screenshot from any app", "group": "App" },
   { "id": "emergency-stop", "accel": "Cmd+Shift+.", "label": "Emergency Stop…", "group": "App", "menu": "App" },

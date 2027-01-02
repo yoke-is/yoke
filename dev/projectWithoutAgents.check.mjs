@@ -23,7 +23,7 @@ try {
   const setup = page.locator('.first-run-setup');
   await setup.locator('.first-run-parts li').first().waitFor();
   assert.equal(await setup.locator('.first-run-parts li.done').count(), 0, 'this Mac has none of the tools');
-  assert.match(await setup.innerText(), /You don't need agents to make a project\./);
+  assert.match(await setup.innerText(), /Make one now and invite people/);
   await shot('2-no-agents-needed');
 
   await setup.getByRole('button', { name: 'Make a project without agents', exact: true }).click();
@@ -123,7 +123,7 @@ try {
   assert.equal(await invited.getByText('No agents in swarm').count(), 0);
   await invited.screenshot({ path: `${out}/11-invited-person.png` });
   await invited.locator('.no-agents').getByRole('button', { name: 'Add your agents' }).click();
-  await invited.getByRole('dialog').getByText('Add agents to Yoke').waitFor();
+  await invited.getByRole('dialog').getByText('Connect your Claude Code or Codex subscription').waitFor();
   assert.deepEqual(errors, []);
   console.log('PASS a project made, used and shared with no agents, which got them later');
 } finally {
