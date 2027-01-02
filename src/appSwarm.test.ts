@@ -276,3 +276,18 @@ it("leaves a project without agents usable, and checks it again only once it has
  rows=[led];await loadProjects();
  expect(checks()).toBe(before+1);expect(state.projects[0].kitchen.name).toBe("p");
 });
+
+it("keeps a project's agents as last read once its Mac can't be reached", async () => {
+  const { lastAgents } = await import("./lastAgents");
+  // Tests above reset the modules, so all of it comes from the app that loaded this copy of lastAgents.
+  const { state, refreshProject, statusWriter } = await import("./app");
+  state.role = "host";
+  let answer: () => unknown = () => ({ kitchen_id: "k", agents: [{ name: "ph-1" }] });
+  invoke.mockImplementation(async (cmd: string) => (cmd === "kitchen_status" ? answer() : cmd === "list_projects" ? [] : false));
+  await refreshProject("asleep");
+  answer = () => { throw { kind: "unreachable", message: "no route" }; };
+  await refreshProject("asleep");
+  expect([state.status.get("asleep"), lastAgents("asleep").map((a) => a.name)]).toEqual([{ kind: "unreachable", message: "no route" }, ["ph-1"]]);
+  statusWriter("asleep")({ kitchen_id: "k", agents: [{ name: "ph-2" }] } as never);
+  expect(lastAgents("asleep").map((a) => a.name)).toEqual(["ph-2"]);
+});

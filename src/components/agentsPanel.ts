@@ -41,7 +41,7 @@ import { ownerAgentCounts } from "../ownerAgentsLogic";
 import { liveCook, openLive } from "./liveView";
 import { openPictures } from "./agentPanel";
 import { ask, isAsking, trashButton } from "./trash";
-import { markColor } from "./agentColor";
+import { markColor, ownTask } from "./agentColor";
 import { setAgentsPanelCollapsed } from "./panes";
 import { atTip, leadAgents } from "../agentPrompts";
 import { macClaim, taskGap, type LightColor, type OtherAgents } from "../agentLogic";
@@ -402,16 +402,16 @@ export function remoteAgentRow(r: Project, a: AgentState, panel: string | null =
 function rowTaskOf(p: Project, a: AgentState, remote = false, panel: string | null = null) {
   const tickets = agents.briefs.get(p.id)?.tickets;
   const first = a.active ? tickets?.[a.active] : undefined;
-  const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
+  const own = ownTask(p.id, a);
   // A blocked task the agent only claimed gives way to one it works on from the panel's board.
-  const stuck = !!own && isBlockedBead(p.id, own) && !taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), undefined);
-  const sure = stuck ? null : own;
+  const stuck = !!own.bead && isBlockedBead(p.id, own.bead) && !taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), undefined);
+  const sure = stuck ? null : own.bead;
   const board = remote ? panel : null;
   // `remote` also covers this Mac's agents in a project that isn't open: only another Mac's sign after their Mac.
   const claim = board && board !== p.id && !sure && isRemote(p.kitchen.host) ? claimOn(board, p, a) : null;
   const claimed = stuck && board && claim?.bead && isBlockedBead(board, claim.bead) ? null : claim?.bead;
-  const task = rowTask(sure, first, p.id, board, chat.beadIds.get(board ?? "") ?? new Set(), claimed) ?? rowTask(own, first, p.id, null, new Set());
-  return { tickets, first, task, unsure: !task && !!claim?.unsure };
+  const task = rowTask(sure, first, p.id, board, chat.beadIds.get(board ?? "") ?? new Set(), claimed) ?? rowTask(own.bead, first, p.id, null, new Set());
+  return { tickets, first, task, unsure: !task && (own.unsure || !!claim?.unsure) };
 }
 
 /** The task `a`, on another Mac `r`, claimed on `panel`'s board. */
@@ -525,7 +525,8 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     ? h("span", { class: "agent-state" }, stateWord(a), roleLine ? " ·" : null)
     : null;
   // Another Mac's row says so, on a line of its own, when it can't show its task as this Mac's rows do.
-  const gap = remote && !sous
+  // So does the open project's own when it is on another Mac and two agents could have made its claim.
+  const gap = (remote || unsure) && !sous
     ? taskGap({ busy: a.state === "busy", task: !!bead, listRead: chat.beadClaims.has(bead ? beadProject : panel ?? p.id), ticketRead: !a.active || first !== undefined, unsure })
     : null;
   // The Concierge answers people's messages a turn at a time: how long the oldest has waited.

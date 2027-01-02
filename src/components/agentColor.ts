@@ -2,18 +2,37 @@
 // state, its questions waiting in the thread, a prompt that waits on the person, an optional tip it alone is held at, a prompt the lead has, and its task bead (the one its ticket starts with, else the one claimed under its name).
 
 import { agents } from "../agents";
+import { state } from "../app";
+import { lastAgents } from "../lastAgents";
 import { atTip, leadAgents, waitingAgents } from "../agentPrompts";
 import { agentColor, colorWhy, taskBead, type TaskFacts } from "../agentLogic";
 import { chat, writableAgents } from "../chat";
 import { stillAsked } from "../taskAsks";
 import { asksByAsker, CONCIERGE, type AgentAsk } from "../thread";
 import type { LightColor } from "../agentLogic";
-import type { AgentState, Project } from "../logic";
+import { isRemote, type AgentState, type Project } from "../logic";
 import { viewerIn } from "../role";
+
+/** The bead an agent works on, from its own project's list. `unsure`: another Mac's agent whose only
+ *  sign of one is a claim under its bare name, which an agent of that name in another swarm listing
+ *  the same task may have made. A swarm that can't be read counts by its agents as last read: were
+ *  any name possible there, one Mac asleep would hide the tasks of every other Mac's agents. */
+export function ownTask(project: string, a: Pick<AgentState, "name" | "active" | "task">): { bead: string | null; unsure: boolean } {
+  const claims = chat.beadClaims.get(project);
+  const told = taskBead(a, agents.briefs.get(project)?.tickets, chat.beadIds.get(project) ?? new Set(), undefined);
+  const claimed = told ? undefined : claims?.get(a.name);
+  if (!claimed) return { bead: told, unsure: false };
+  const mac = state.projects.find((x) => x.id === project)?.kitchen;
+  const unsure = !!mac && isRemote(mac.host) && state.projects.some((x) => {
+    const sameSwarm = x.kitchen.host === mac.host && x.kitchen.name === mac.name;
+    return !sameSwarm && !!chat.beadIds.get(x.id)?.has(claimed) && lastAgents(x.id).some((other) => other.name === a.name);
+  });
+  return { bead: unsure ? null : claimed, unsure };
+}
 
 /** The bead an agent works on, and what the board says of it. */
 export function taskFacts(project: string, a: Pick<AgentState, "name" | "active">): { bead: string | null } & TaskFacts {
-  const bead = taskBead(a, agents.briefs.get(project)?.tickets, chat.beadIds.get(project) ?? new Set(), chat.beadClaims.get(project));
+  const { bead } = ownTask(project, a);
   return bead ? beadFacts(project, bead) : { bead };
 }
 

@@ -458,3 +458,94 @@ it("a working Concierge on another Mac says nothing of tasks", async () => {
   const { agentsPanel } = await import("./agentsPanel");
   expect(agentsPanel(local as never).querySelector('[data-cook="sous"] .task-gap')).toBeNull();
 });
+
+/** The rows of two other Macs' ph-1, whose own projects list `theirs` (the iMac's, the Mini's), while
+ *  the open project lists only its own task: each one's pill, reason for none, and whether it is red. */
+async function twoPh1(theirs: [unknown[], unknown[]], change: () => void = () => {}) {
+  await threeMacs([claimed("site-1", "hazel")], undefined, () => ({ version: null, beads: [claimed("site-1", "hazel")] }));
+  app.state.status.set("mini", roster("ph-1"));
+  const { noteBeads } = await import("../chat");
+  noteBeads("remote", theirs[0] as never);
+  noteBeads("mini", theirs[1] as never);
+  change();
+  // As the app does with each status it reads.
+  const { noteAgents } = await import("../lastAgents");
+  for (const [id, st] of app.state.status) noteAgents(id, st as never);
+  const el = (await import("./agentsPanel")).agentsPanel(local as never);
+  return ["remote", "mini"].map((id) => {
+    const row = [...el.querySelectorAll('.remote-cook[data-cook="ph-1"]')][id === "remote" ? 0 : 1];
+    return [pillOf(row)[0], row?.querySelector(".task-gap")?.textContent, row?.classList.contains("mark-red")];
+  });
+}
+const waiting = { ...claimed("yoke-a2", "ph-1"), labels: ["size:S", "needs-you"] };
+
+it("two other Macs' agents of one name on one board: neither shows the task claimed under that name, nor its colour", async () => {
+  expect(await twoPh1([[waiting], [waiting]])).toEqual([[undefined, "Can't tell which task", false], [undefined, "Can't tell which task", false]]);
+});
+
+it("a blocked task claimed under a name two Macs share shows on neither, and leaves a task signed for one Mac on its row", async () => {
+  const stuck = { ...claimed("yoke-a2", "ph-1"), status: "blocked" };
+  const neither = [undefined, "Can't tell which task", false];
+  expect(await twoPh1([[stuck], [stuck]])).toEqual([neither, neither]);
+  vi.resetModules();
+  const { noteBeads } = await import("../chat");
+  const signed = () => noteBeads("local", [claimed("yoke-b1", "imac-ph-1")] as never);
+  expect(await twoPh1([[stuck], [stuck]], signed)).toEqual([["task-b1", undefined, false], neither]);
+  vi.resetModules();
+  expect((await twoPh1([[stuck], []]))[0], "one Mac has it").toEqual(["task-a2", undefined, false]);
+});
+
+it("another Mac's agent keeps its bare-named claim when no other swarm that lists the task has the name", async () => {
+  const mine = ["task-a2", undefined, true];
+  expect((await twoPh1([[waiting], [claimed("yoke-b1", "ph-1")]])), "a list each").toEqual([mine, ["task-b1", undefined, false]]);
+  vi.resetModules();
+  expect((await twoPh1([[waiting], [waiting]], () => app.state.status.set("mini", roster("101"))))[0], "another name").toEqual(mine);
+  vi.resetModules();
+  const sameSwarm = { ...mini, kitchen: remote.kitchen };
+  expect((await twoPh1([[waiting], [waiting]], () => { app.state.projects = [local, remote, sameSwarm]; }))[0], "one swarm in two projects").toEqual(mine);
+});
+
+it("a Mac that can't be reached counts by its agents as last read, and one never read hides no other Mac's tasks", async () => {
+  const asleep = () => app.state.status.set("mini", { kind: "unreachable", message: "no route" });
+  expect((await twoPh1([[waiting], [waiting]], asleep))[0], "never read").toEqual(["task-a2", undefined, true]);
+  vi.resetModules();
+  // Read before anyone claimed anything, then lost before the claim arrives.
+  await twoPh1([[], []]);
+  asleep();
+  const { noteBeads } = await import("../chat");
+  for (const id of ["remote", "mini"]) noteBeads(id, [waiting] as never);
+  const row = (await import("./agentsPanel")).agentsPanel(local as never).querySelector('.remote-cook[data-cook="ph-1"]');
+  expect([pillOf(row)[0], row?.querySelector(".task-gap")?.textContent], "had a ph-1").toEqual([undefined, "Can't tell which task"]);
+});
+
+it("a project open on another Mac says it on its own agents' rows too", async () => {
+  await twoPh1([[waiting], [waiting]]);
+  app.state.selected = "remote";
+  const row = (await import("./agentsPanel")).agentsPanel(remote as never).querySelector(".agent.busy:not(.remote-cook)");
+  expect([pillOf(row)[0], row?.querySelector(".task-gap")?.textContent]).toEqual([undefined, "Can't tell which task"]);
+});
+
+it("an agent whose ticket names the task shows it, whoever else has its name", async () => {
+  const { agents } = await import("../agents");
+  const rows = await twoPh1([[waiting], [waiting]], () => agents.briefs.set("remote", { tickets: { t: "yoke-a2: Build it" }, last_reports: {} }));
+  expect(rows).toEqual([["task-a2", undefined, true], [undefined, "Can't tell which task", false]]);
+});
+
+it.each([
+  ["both Macs have a ph-1", "ph-1", null],
+  ["only this one does", "101", "ph-1"],
+])("the directory names the claimed task as the agent's only when it is sure: %s", async (_case, onMini, title) => {
+  await twoPh1([[waiting], [waiting]], () => app.state.status.set("mini", roster(onMini)));
+  app.state.selected = "remote";
+  // Titles come from the list as last loaded.
+  app.call.mockImplementation(async (cmd: unknown) => cmd === "beads_list" ? { version: null, beads: [waiting] } : null);
+  await (await import("../chat")).loadBeadIds("remote");
+  const { currentDirectory } = await import("./directoryView");
+  expect(currentDirectory().flatMap((p) => p.agents).map((a) => [a.name, a.on])).toEqual([["ph-1", title]]);
+});
+
+it("this Mac's agent keeps its claim when another Mac's list and agents have both", async () => {
+  await twoPh1([[claimed("site-1", "hazel")], []], () => app.state.status.set("remote", roster("hazel")));
+  const el = (await import("./agentsPanel")).agentsPanel(local as never);
+  expect([".agent.busy:not(.remote-cook)", ".remote-cook[data-cook=hazel]"].map((s) => pillOf(el.querySelector(s))[0])).toEqual(["task-1", undefined]);
+});

@@ -14,6 +14,7 @@ import { noteLatest } from "./components/team";
 import { toast } from "./components/toast";
 import { callOwner, isGuestIn, pendingJoin } from "./role";
 import { kitchenWorded } from "./kitchenWords";
+import { noteAgents } from "./lastAgents";
 import { logLeftOut, plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 import { closeThreadList, openThread } from "./threadOpen";
 
@@ -417,6 +418,7 @@ export function statusWriter(id: string) {
   return (st: KitchenStatus | UiError) => {
     if ((refreshSeq.get(id) ?? 0) === seq) {
       state.status.set(id, st);
+      noteAgents(id, st);
       state.statusReadAt.set(id, began);
       const p = state.projects.find((p) => p.id === id);
       if (p && "agents" in st) rememberRemote(p);
@@ -440,6 +442,7 @@ export async function refreshProject(id: string, draw = true) {
   ]);
   if (refreshSeq.get(id) !== seq) return;
   state.status.set(id, st.status === "fulfilled" ? st.value : (st.reason as UiError));
+  if (st.status === "fulfilled") noteAgents(id, st.value);
   state.statusReadAt.set(id, began);
   const p = state.projects.find((p) => p.id === id);
   if (p && st.status === "fulfilled") rememberRemote(p);
