@@ -272,9 +272,15 @@ jobs:
       - run: npm run check:hosting
       - run: npm run test:hosting-setup
 
+  # Two legs, each with half of the UI test files (Vitest's --shard): all of them in one job came within
+  # seconds of its time limit. The two builds run once, in the first. ci-gate needs both legs to pass.
   web:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -295,11 +301,13 @@ jobs:
           path: ~/.npm
           key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - name: UI build (typecheck + bundle)
+        if: matrix.part == 1
         run: npm run build
       - name: Browser guest build and security guards
+        if: matrix.part == 1
         run: npm run build:web
       - name: UI tests
-        run: npm test
+        run: npm test -- --shard=${{ matrix.part }}/2
 
   # The screenshot captures wait on labels and classes a UI change can rename. The App screenshots
   # workflow runs them on PRs without blocking (keep its steps and paths in step with these); here
