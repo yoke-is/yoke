@@ -53,6 +53,82 @@ it('keeps cancellation visible when an earlier request finishes late',async()=>{
  app.call.mockResolvedValueOnce({phase:'blocked',free_gb:0,tools:[],detail:'Cancelled'});click(view,'Cancel setup');await flush();
  finish({phase:'ready',free_gb:40,tools:[],detail:'Ready'});await flush();expect(view.textContent).toContain('Cancelled');expect(view.textContent).not.toContain('Start worker agents');
 });
+describe('a Cancel pressed while Start runs',()=>{
+ const later=()=>{let yes!:(v:unknown)=>void,no!:(e:unknown)=>void;const answer=new Promise((a,b)=>{yes=a;no=b;});return {answer,yes,no};};
+ const check=(phase:string,detail:string,more={})=>({phase,free_gb:40,tools:[],detail,...more});
+ const requested=check('blocked','Cancellation requested. Check this Mac to confirm setup stopped.');
+ const stopped={kind:'refused',message:'Worker setup stopped.'};
+ const running=check('running','Worker agent is running on your other Mac.',{project:'p1'});
+ const actions=()=>app.call.mock.calls.map(c=>c[1].action);
+ /** Start and Cancel both pressed, neither answered. */
+ async function pressed(){
+  const view=await form();app.call.mockResolvedValueOnce(check('ready','Ready'));click(view,'Check this Mac');await flush();
+  const start=later(),cancel=later();
+  app.call.mockReturnValueOnce(start.answer);click(view,'Start worker agents');await flush();
+  app.call.mockReturnValueOnce(cancel.answer);click(view,'Cancel setup');await flush();
+  return {view,start,cancel};
+ }
+ it.each(['start','cancel'])('says the worker runs, with Disconnect worker, when the %s answers first',async(first)=>{
+  const {view,start,cancel}=await pressed();
+  const answers=[()=>start.yes(running),()=>cancel.yes(requested)];if(first==='cancel')answers.reverse();
+  for(const answer of answers){answer();await flush();}
+  expect(view.textContent).toContain('Worker agent is running on your other Mac.');expect(view.textContent).not.toContain('Cancellation requested');
+  expect(buttons(view)).toContain('Disconnect worker');expect(actions()).toEqual(['check','start','cancel']);
+ });
+ it.each(['start','cancel'])('says setup stopped when the %s answers first',async(first)=>{
+  const {view,start,cancel}=await pressed();app.call.mockResolvedValueOnce(check('ready','Ready to start'));
+  const answers=[()=>start.no(stopped),()=>cancel.yes(requested)];if(first==='cancel')answers.reverse();
+  for(const answer of answers){answer();await flush();}
+  expect(view.querySelector('.worker-error')!.textContent).toBe('Worker setup stopped.');
+  expect(view.textContent).not.toContain('Cancellation requested');expect(buttons(view)).toContain('Start worker agents');
+  expect(actions(),'nothing starts again by itself').toEqual(['check','start','cancel','status']);
+ });
+ it('gives the cleanup note, not that setup stopped, when the supervisor may still run',async()=>{
+  const {view,start,cancel}=await pressed();cancel.yes(requested);await flush();
+  app.call.mockResolvedValueOnce(check('blocked','The supervisor may still be running.',{cleanup_pending:true}));start.no(stopped);await flush();
+  expect(view.textContent).toContain('The supervisor may still be running.');expect(view.textContent).not.toContain('Worker setup stopped.');
+  expect(buttons(view)).toEqual(expect.arrayContaining(['Retry setup','Disconnect worker']));
+ });
+ it('shows how Start ended when the Cancel itself fails, or is pressed twice',async()=>{
+  const {view,start,cancel}=await pressed();cancel.no(new Error('ssh dropped'));await flush();
+  expect(view.textContent).toContain("This step didn't finish");
+  app.call.mockResolvedValueOnce(requested);click(view,'Cancel setup');await flush();
+  start.yes(running);await flush();
+  expect(view.textContent).toContain('Worker agent is running');expect(view.querySelector('.worker-error')!.textContent).toBe('');
+ });
+ it('leaves a setup started meanwhile alone, on the same Mac or another',async()=>{
+  const same=await pressed();same.cancel.yes(requested);await flush();
+  app.call.mockResolvedValueOnce(check('missing','Tools are missing'));click(same.view,'Check again');await flush();
+  same.start.yes(running);await flush();
+  expect(same.view.textContent).toContain('Tools are missing');expect(same.view.textContent).not.toContain('Worker agent is running');
+  vi.resetModules();document.body.replaceChildren();app.call.mockReset();
+  const other=await pressed();other.cancel.yes(requested);await flush();
+  click(other.view,'Choose another Mac');other.start.no(stopped);await flush();
+  expect(other.view.textContent).not.toContain('Worker setup stopped.');expect(actions()).toEqual(['check','start','cancel']);
+ });
+ it("keeps Cancel's own answer once Start's failure has been shown",async()=>{
+  const view=await form();app.call.mockResolvedValueOnce(check('ready','Ready'));click(view,'Check this Mac');await flush();
+  app.call.mockRejectedValueOnce({kind:'refused',message:"The worker hasn't confirmed it is running."});app.call.mockResolvedValueOnce(check('ready','Ready'));
+  click(view,'Start worker agents');await flush();expect(view.textContent).toContain("hasn't confirmed");
+  app.call.mockResolvedValueOnce(requested);click(view,'Cancel setup');await flush();
+  expect(view.textContent).toContain('Cancellation requested');expect(view.textContent).not.toContain("hasn't confirmed");
+  expect(actions()).toEqual(['check','start','status','cancel']);
+ });
+ it("keeps one Mac's Start out of a Cancel on the next Mac",async()=>{
+  const {view,start,cancel}=await pressed();cancel.yes(requested);await flush();click(view,'Choose another Mac');
+  app.call.mockReturnValueOnce(new Promise(()=>{}));click(view,'Check this Mac');await flush();
+  app.call.mockResolvedValueOnce(check('blocked','Canceled there'));click(view,'Cancel setup');await flush();
+  start.yes(running);await flush();
+  expect(view.textContent).toContain('Canceled there');expect(view.textContent).not.toContain('Worker agent is running');
+ });
+ it('drops the status read for an old Start once a new step is taken',async()=>{
+  const {view,start,cancel}=await pressed();cancel.yes(requested);await flush();
+  const status=later();app.call.mockReturnValueOnce(status.answer);start.no(stopped);await flush();
+  app.call.mockResolvedValueOnce(check('missing','Tools are missing'));click(view,'Check again');await flush();
+  status.yes(check('ready','Ready to start'));await flush();
+  expect(view.textContent).toContain('Tools are missing');expect(view.textContent).not.toContain('Worker setup stopped.');
+ });
+});
 it('offers disconnect after a partial start and never invents disk facts on disconnect',async()=>{
  const view=await form();app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[{id:'Codex',ready:true}],detail:'Ready'});click(view,'Check this Mac');await flush();
  app.call.mockRejectedValueOnce(new Error('start confirmation failed'));
