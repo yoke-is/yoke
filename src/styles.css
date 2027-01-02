@@ -597,7 +597,7 @@ main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box >
 /* As wide as its words in the one line the channels run in, so they show beside it: in a small window
    while sketching, and in the host's with the terminal open. */
 main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) :is(.threads-row, .channel-add, .group-add),
-.window:not(.compact-guest) > main.chat.narrow:has(> .term-drawer) :is(.threads-row, .channel-add, .group-add) { width: auto; margin-block: 0; padding-block: 1px; }
+.window:not(.compact-guest) > main.chat.narrow:has(> .term-drawer) :is(.threads-row, .channel-add, .group-add, .new-chat) { width: auto; margin-block: 0; padding-block: 1px; }
 .compact-guest .threads-row { margin-bottom: 4px; }
 @media (pointer: coarse) { .compact-guest :is(.threads-row, .threads-picks button, .threads-owed) { min-height: 44px; } }
 .threads-unread { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--ink); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
@@ -1138,6 +1138,13 @@ main.chat > .composer-wrap:not(.sketching):has(~ .term-drawer) :is(.col, .vc, .v
 main.chat > .composer-wrap:not(.sketching):has(~ .term-drawer) .above-slot { min-height: 0; overflow-y: auto; }
 main.chat > .composer-wrap:not(.sketching):has(~ .term-drawer) .vc-field { flex-shrink: 99999; min-height: 52px; }
 main.chat > .composer-wrap:not(.sketching) ~ .term-drawer { flex-shrink: 99999; }
+/* A mic that can't be used adds a notice over the box. In a short window it keeps to one line, its links
+   first and the rest scrolled sideways, and the draft goes down to one line, so a quote's or file's buttons above it still show whole. */
+@media (max-height: 640px) {
+  main.chat > .composer-wrap:not(.sketching):has(~ .term-drawer) .vc-banner { white-space: nowrap; overflow: auto hidden; scrollbar-width: none; }
+  main.chat > .composer-wrap:not(.sketching):has(~ .term-drawer) .vc-banner > .vc-link { order: -1; outline-offset: -2px; }
+  main.chat > .composer-wrap:not(.sketching):has(~ .term-drawer) .vc-banner:not([hidden]) ~ .vc-box :is(.vc-field, .vc-text) { min-height: 39px; }
+}
 /* The canvas's tools need more room than the message box has beside the channels list and the Agents
    panel, so an open sketch takes the chat's whole width, and the message box with it. In a wide window it
    also keeps clear of the end of the prompt rail's line, 36px from the chat's edge. */

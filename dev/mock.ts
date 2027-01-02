@@ -2034,7 +2034,7 @@ mockIPC(async (cmd, args) => {
   if (voice && cmd.startsWith("voice_")) {
     switch (cmd) {
       case "voice_status":
-        return { available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false };
+        return { available: true, mic: "authorized", settings_link: params.get("voice") === "denied", model_ready: true, model_loaded: true, listening: false };
       case "voice_start":
         if (params.get("voice") === "denied") throw { kind: "mic-denied", message: "Microphone access was denied." };
         voiceTimers.forEach(clearTimeout);

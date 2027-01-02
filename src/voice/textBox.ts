@@ -217,8 +217,9 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     s.removeAllRanges();
     s.addRange(range);
   };
-  /** Scroll the box so its caret shows, as a textarea does after an edit. */
-  const reveal = () => {
+  /** Scroll the box so its caret shows, as a textarea does after an edit; with `seen`, only when it
+   *  showed while the box was that tall. */
+  const reveal = (seen?: number) => {
     const s = document.getSelection?.();
     if (!s?.rangeCount || !focused() || box.scrollHeight <= box.clientHeight) return;
     const range = s.getRangeAt(0).cloneRange();
@@ -226,6 +227,7 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     const at = range.getClientRects?.()[0] ?? (range.endContainer instanceof Element ? range.endContainer : range.endContainer.parentElement)?.getBoundingClientRect();
     if (!at) return;
     const view = box.getBoundingClientRect();
+    if (seen !== undefined && (at.bottom <= view.top || at.top >= view.top + seen)) return;
     if (at.bottom > view.bottom) box.scrollTop += at.bottom - view.bottom + 6;
     else if (at.top < view.top) box.scrollTop -= view.top - at.top + 12;
   };
@@ -519,6 +521,12 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     edit(insert, start, end, "insertReplacementText", { start: from, end: to });
     if (join && undo.length > 2) undo.splice(-2, 1);
   };
+  // A picture above the words or a shorter window takes the box's height from below, over the caret's line.
+  let tall = 0;
+  if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => {
+    if (box.clientHeight < tall) reveal(tall);
+    tall = box.clientHeight;
+  }).observe(box);
   box.redraw = settle;
   draw();
   return box;

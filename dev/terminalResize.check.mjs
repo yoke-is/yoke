@@ -1,7 +1,8 @@
 // Headless check that the terminal drawer resizes by dragging its bar or top edge and with the
 // arrow keys, at a normal window and at the smallest one the app allows, and that however far it
 // is dragged the message box and 64px of the thread stay on screen. In small windows so do they with
-// a draft too long to show whole, typing and with Speak on, and with a picture attached.
+// a draft too long to show whole, typing and with Speak on, and with a picture attached: the line being
+// typed stays in view, formatted or not, and with the mic refused the picture's Remove still shows whole.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/terminalResize.check.mjs OUT_DIR
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -20,11 +21,14 @@ for (const engine of [chromium, webkit]) {
       page.on('pageerror', (e) => errors.push(e.message));
       await page.addInitScript(() => localStorage.setItem('yoke.voice.autoSend', 'false'));
       try {
-        await page.goto(`${process.env.YOKE_MOCK_URL}?voice=1`);
-        await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-        await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
-        await page.locator('.composer-wrap button[aria-label="Terminal"]').click();
-        await page.waitForFunction(() => window.mockTerminal?.opened.length === 1);
+        const open = async (voice) => {
+          await page.goto(`${process.env.YOKE_MOCK_URL}?voice=${voice}`);
+          await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+          await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
+          await page.locator('.composer-wrap button[aria-label="Terminal"]').click();
+          await page.waitForFunction(() => window.mockTerminal?.opened.length === 1);
+        };
+        await open('1');
         const box = (s) => page.locator(s).first().boundingBox();
         const drag = async (part, dy) => {
           const b = await box(part);
@@ -117,13 +121,101 @@ for (const engine of [chromium, webkit]) {
           }
         }
         if (width === 760) {
-          await draft.evaluate((el, png) => {
+          const paste = () => draft.evaluate((el, png) => {
             const files = new DataTransfer();
             files.items.add(new File([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], 'shot.png', { type: 'image/png' }));
             el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: files, bubbles: true, cancelable: true }));
           }, PNG);
-          await page.locator('.composer-wrap .attach-image').waitFor();
+          const picture = page.locator('.composer-wrap .attach-image');
+          // Drawn at its new size, then where the caret's line is.
+          const lineShows = async () => {
+            await page.waitForTimeout(300);
+            return draft.evaluate((el) => {
+              const [line, view] = [getSelection().getRangeAt(0).getClientRects()[0], el.getBoundingClientRect()];
+              return line.top >= view.top && line.bottom <= view.bottom;
+            });
+          };
+          // Not in Speak: words being heard take the draft to its end.
+          await page.locator('.composer-wrap [data-mode="send"]').click();
+          await page.setViewportSize({ width, height: 640 });
+          await draft.press('End');
+          await page.keyboard.type('!');
+          assert.ok(await lineShows(), 'the line being typed shows');
+          await page.setViewportSize({ width, height: 580 });
+          assert.ok(await lineShows(), 'it still shows in a shorter window');
+          await paste();
+          await picture.waitFor();
+          assert.ok(await lineShows(), 'it still shows under a pasted picture');
+          await draft.evaluate((el) => (el.scrollTop = 0));
+          await page.setViewportSize({ width, height: 520 });
+          assert.ok(!await lineShows() && await draft.evaluate((el) => el.scrollTop === 0), 'a draft scrolled back up stays there');
+          // So with formatted words, in a window tall enough for the format buttons.
+          await picture.locator('.attach-x').click();
+          const buttons = page.locator('.composer-wrap .vc-format');
+          const tall = () => draft.evaluate((el) => el.clientHeight);
+          /** The last of the draft's words, where the caret is, are in view. */
+          const endShows = async () => {
+            await page.waitForTimeout(300);
+            return draft.evaluate((el) => {
+              const words = document.createRange();
+              words.selectNodeContents(el);
+              const [line, view] = [[...words.getClientRects()].at(-1), el.getBoundingClientRect()];
+              return el.value.length - el.selectionStart <= 3 && line.top >= view.top && line.bottom <= view.bottom;
+            });
+          };
+          for (const last of ['- the **last one**', '## The last one', 'the last one']) {
+            await page.setViewportSize({ width, height: 800 });
+            await draft.fill(`## Plan\n${Array.from({ length: 16 }, (_, i) => `- **part ${i + 1}** is *done*`).join('\n')}\n${last}`);
+            await draft.press('End');
+            await page.keyboard.type('!');
+            await buttons.waitFor();
+            assert.ok(await draft.locator('.vc-is-strong').count() > 16 || last !== '- the **last one**', 'the draft shows formatted');
+            assert.ok(await endShows(), `${last}: the line being typed shows`);
+            if (last === 'the last one') {
+              await page.keyboard.press('Shift+ArrowLeft');
+              await buttons.getByRole('button', { name: 'Bold', exact: true }).click();
+              assert.ok((await draft.evaluate((el) => el.value)).endsWith('**!**'), 'Bold formats the selection');
+              assert.ok(await endShows(), `${last}: it still shows once a format button is pressed`);
+            }
+            await page.setViewportSize({ width, height: 660 });
+            let was = await tall();
+            await paste();
+            await picture.waitFor();
+            assert.ok(await endShows(), `${last}: it still shows under a pasted picture`);
+            // The format buttons go in the last of these, which gives the draft their room.
+            for (const [h, row] of [[645, true], [560, false]]) {
+              assert.ok(await tall() < was, `${last}: the draft has less height than ${was}px`);
+              was = await tall();
+              await page.setViewportSize({ width, height: h });
+              assert.ok(await endShows(), `${last}: it still shows in a window ${h}px high`);
+              assert.equal(await buttons.isVisible(), row);
+            }
+            await picture.locator('.attach-x').click();
+          }
+          await page.screenshot({ path: `${out}/terminal-formatted-${engine.name()}-${tag}.png` });
+          await page.setViewportSize({ width, height: 520 });
+          await draft.fill(long);
+          await paste();
+          await picture.waitFor();
+          await page.locator('.composer-wrap [data-mode="speak"]').click();
           await reachable('speak, a long draft and a picture');
+
+          await open('denied');
+          await draft.fill(long);
+          await page.locator('.composer-wrap [data-mode="speak"]').click();
+          await page.locator('.composer-wrap .vc-banner', { hasText: 'Open System Settings' }).waitFor();
+          await paste();
+          // Found, scrolled to and measured in one step: a redraw can replace it in between.
+          await page.waitForFunction(() => {
+            const el = document.querySelector('.composer-wrap .attach-image .attach-x');
+            if (!el) return false;
+            el.scrollIntoView({ block: 'nearest' });
+            const [b, slot] = [el.getBoundingClientRect(), el.closest('.above-slot').getBoundingClientRect()];
+            return b.height > 0 && b.top >= slot.top - 1 && b.bottom <= slot.bottom + 1;
+          }, null, { timeout: 5000 }).catch(() => assert.fail('with the mic refused, all of Remove shows'));
+          await reachable('the mic refused, a long draft and a picture');
+          await page.screenshot({ path: `${out}/terminal-refused-${engine.name()}-${tag}.png` });
+          await picture.locator('.attach-x').click();
         }
         assert.deepEqual(errors, []);
         console.log(`ok ${at}: up to ${high}px`);
