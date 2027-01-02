@@ -31,7 +31,7 @@ jobs:
           key: tmux-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-tmux.sh') }}
       - if: steps.tmux.outputs.cache-hit != 'true'
         run: scripts/build-tmux.sh
-      - run: git fetch --no-tags origin main:refs/remotes/origin/main
+      - run: git fetch --no-tags origin c74e2a4512ca2c5271ebfe1e36c2424ee87f0bef
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -54,7 +54,27 @@ jobs:
           tar -xzf "$dir/$asset" -C "$dir"
           echo "$dir" >> "$GITHUB_PATH"
           "$dir/bd" version
-      - run: python3 .proof-native.py 4840fe96eb29982e5781e46f08bb392e8d516be5
+      - name: Affected UI
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p .proof-results
+          npm run test:affected -- --base c74e2a4512ca2c5271ebfe1e36c2424ee87f0bef --ui 2>&1 | tee .proof-results/affected-ui.log
+      - name: Affected scripts
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p .proof-results
+          npm run test:affected -- --base c74e2a4512ca2c5271ebfe1e36c2424ee87f0bef --scripts 2>&1 | tee .proof-results/affected-scripts.log
+      - name: Affected Rust
+        timeout-minutes: 55
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p .proof-results
+          npm run test:affected -- --base c74e2a4512ca2c5271ebfe1e36c2424ee87f0bef --rust 2>&1 | tee .proof-results/affected-rust.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
