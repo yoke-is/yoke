@@ -27,6 +27,8 @@ pub struct Work<'a> {
     pub task: &'a str,
     /// The agent's checkout.
     pub folder: &'a Path,
+    /// The project's folder on this Mac.
+    pub home: &'a Path,
     /// The project's git directory on this Mac.
     pub git_dir: &'a Path,
     /// The project's remote, an https or ssh address.
@@ -127,16 +129,14 @@ fn borrows(git_dir: &Path) -> bool {
         || holds_link(objects)
 }
 
-/// Where the project's `.env` files are: its own folder, and the checkout the agent is in.
+/// Where the project's `.env` files are: the checkout its folder is in, and the one the agent is in.
 fn env_folders(work: &Work) -> Vec<PathBuf> {
-    let project = work
-        .git_dir
-        .parent()
-        .filter(|_| work.git_dir.ends_with(".git"));
-    let checkout = |d: &&Path| d.join(".git").exists();
-    let agent = work.folder.ancestors().find(checkout);
-    let mut all = vec![agent.unwrap_or(work.folder).to_path_buf()];
-    all.extend(project.filter(|p| *p != all[0]).map(PathBuf::from));
+    let checkout = |folder: &Path| {
+        let root = folder.ancestors().find(|d| d.join(".git").exists());
+        root.unwrap_or(folder).to_path_buf()
+    };
+    let mut all = vec![checkout(work.home), checkout(work.folder)];
+    all.dedup();
     all
 }
 
@@ -449,6 +449,7 @@ mod tests {
                 project: "p",
                 task: "t-1",
                 folder: &self.at("agent"),
+                home: &self.at("project"),
                 git_dir: &self.at("project/.git"),
                 remote: &self.remote,
             };
@@ -701,6 +702,7 @@ mod tests {
             project: "p",
             task: "t-1",
             folder: &r.at("agent"),
+            home: &r.at("project"),
             git_dir: &r.at("project/.git"),
             remote: &r.remote,
         };

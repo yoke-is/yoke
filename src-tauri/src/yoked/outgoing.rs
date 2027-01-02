@@ -7,7 +7,7 @@
 //! It doesn't know every key, and one that was reworded, split or packed in an archive gets past it.
 
 use super::wip::Wip;
-use crate::envfiles::is_env_name;
+use crate::envfiles::{is_env_name, SKIP_DIRS};
 use crate::secrets::known_keys;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -32,8 +32,8 @@ const LARGEST_ENV: u64 = 1 << 20;
 const MOST_VALUES: usize = 1000;
 /// How many folders down from the project's own its `.env` files are looked for.
 const ENV_DEPTH: usize = 5;
-/// Folders that hold dependencies, build output or git's own files.
-const SKIP_DIRS: &[&str] = &["node_modules", ".git", "target", "dist"];
+/// How a file meant to be committed ends its name, as `.env.local.example`.
+const EXAMPLES: [&str; 3] = [".example", ".sample", ".template"];
 /// How much is read at once, and the largest file that is read at all. GitHub takes none larger.
 const AT_ONCE: u64 = 16 << 20;
 const LARGEST_FILE: u64 = 100 << 20;
@@ -96,6 +96,8 @@ struct Suspect {
     found: Found,
     /// What it is looked for by. Empty when it can't be, and then it stands.
     pieces: BTreeSet<String>,
+    /// The file it is in, as git names it.
+    path: Option<String>,
 }
 
 /// A new file, or a new version of one.
@@ -118,15 +120,19 @@ impl Outgoing<'_> {
         for (commit, path) in names {
             look(&path, &values, |rule, _, text| {
                 let place = Place::FileName;
-                suspects.push(suspect(rule, place, &commit, text));
+                suspects.push(suspect(rule, place, &commit, text, None));
             });
         }
         let ids: Vec<&str> = commits.iter().map(String::as_str).collect();
         for some in ids.chunks(1000) {
             self.contents(some, "commit", |i, text| {
-                look(text, &values, |rule, _, hit| {
-                    suspects.push(suspect(rule, Place::Message, some[i], hit));
-                });
+                let mut add = |rule, hit: &str| {
+                    suspects.push(suspect(rule, Place::Message, some[i], hit, None));
+                };
+                let (who, said) = parted(text);
+                look(&said, &values, |rule, _, hit| add(rule, hit));
+                // The person's own name or address may be in a `.env` file, and isn't a secret here.
+                look(&who, &BTreeSet::new(), |rule, _, hit| add(rule, hit));
             })?;
         }
         for some in self.batches(&blobs)? {
@@ -134,8 +140,11 @@ impl Outgoing<'_> {
             self.contents(&ids, "blob", |i, text| {
                 let Blob { path, commit, .. } = some[i];
                 look(text, &values, |rule, line, hit| {
-                    let path = shown(path, &values);
-                    suspects.push(suspect(rule, Place::File { path, line }, commit, hit));
+                    let place = Place::File {
+                        path: shown(path, &values),
+                        line,
+                    };
+                    suspects.push(suspect(rule, place, commit, hit, Some(path)));
                 });
             })?;
         }
@@ -347,8 +356,8 @@ impl Outgoing<'_> {
             .strip_suffix(&format!("\n{END} missing\n"))
             .ok_or_else(cut)?;
         // What a file holds may not be text, so its length here isn't the one git gives. Each ends
-        // where the next one's line starts. A file that holds such a line is read in two parts, and
-        // all of it is still read.
+        // where the next one's line is. A file that holds that very line is read in two parts, and
+        // nothing but the line itself is left out.
         rest = after_header(rest, ids[0], kind).ok_or_else(cut)?;
         for i in 0..ids.len() {
             let Some(next) = ids.get(i + 1) else {
@@ -356,14 +365,17 @@ impl Outgoing<'_> {
                 break;
             };
             let header = format!("\n{next} {kind} ");
-            let end = rest.find(&header).ok_or_else(cut)?;
+            let (end, after) = (rest.match_indices(&header))
+                .find_map(|(at, _)| Some((at, after_header(&rest[at + 1..], next, kind)?)))
+                .ok_or_else(cut)?;
             each(i, &rest[..end]);
-            rest = after_header(&rest[end + 1..], next, kind).ok_or_else(cut)?;
+            rest = after;
         }
         Ok(())
     }
 
-    /// The first of `suspects` that the commits in `known`, which the remote has, don't hold.
+    /// The first of `suspects` that the remote doesn't have already: in the files of the commits in
+    /// `known`, in their names, or in a message.
     fn unpublished(
         &self,
         suspects: Vec<Suspect>,
@@ -380,17 +392,65 @@ impl Outgoing<'_> {
                     .map(str::to_string),
             );
         }
+        let (mut names, mut messages) = (None, None);
         for s in suspects {
-            let mut there = !known.is_empty() && !s.pieces.is_empty();
-            for p in s.pieces.iter().filter(|p| !held.contains(*p)) {
-                // One that is part of another was found as that one.
+            if known.is_empty() || s.pieces.is_empty() {
+                return Ok(Some(s.found));
+            }
+            let left: Vec<&String> = s.pieces.iter().filter(|p| !held.contains(*p)).collect();
+            let all_in = |text: &str| left.iter().all(|p| text.contains(p.as_str()));
+            // One that is part of another was found as that one.
+            let mut there = true;
+            for p in &left {
                 there = there && !self.grep(&["-l"], &format!("{p}\n"), known)?.is_empty();
+            }
+            if !there {
+                if names.is_none() {
+                    names = Some(self.names(known)?);
+                }
+                there = names.as_deref().is_some_and(all_in);
+            }
+            if !there {
+                if messages.is_none() {
+                    messages = Some(self.messages()?);
+                }
+                there = messages.as_deref().is_some_and(all_in);
+            }
+            if let Some(path) = s.path.as_ref().filter(|_| !there) {
+                there = all_in(&self.before(path, known)?);
             }
             if !there {
                 return Ok(Some(s.found));
             }
+            held.extend(s.pieces);
         }
         Ok(None)
+    }
+
+    /// The name of every file in `commits`.
+    fn names(&self, commits: &[String]) -> Result<String, String> {
+        let list = |c: &String| {
+            let args = ["ls-tree", "-r", "-z", "--name-only", c];
+            self.read("listing the remote's files", &args, None)
+        };
+        commits.iter().map(list).collect()
+    }
+
+    /// Every commit's message on the remote.
+    fn messages(&self) -> Result<String, String> {
+        let there = format!("--glob={THERE}");
+        let args = ["rev-list", "--format=%B", &there];
+        self.read("reading the remote's messages", &args, None)
+    }
+
+    /// What `commits` have at `path`, for text that `grep` can't read as it is written, such as UTF-16.
+    fn before(&self, path: &str, commits: &[String]) -> Result<String, String> {
+        if path.contains('\n') {
+            return Ok(String::new());
+        }
+        let asked: String = commits.iter().map(|c| format!("{c}:{path}\n")).collect();
+        let out = self.read("reading a file", &["cat-file", "--batch"], Some(&asked))?;
+        Ok(out.replace('\0', ""))
     }
 
     fn grep(&self, how: &[&str], words: &str, commits: &[String]) -> Result<String, String> {
@@ -407,11 +467,24 @@ impl Outgoing<'_> {
 
 fn after_header<'t>(text: &'t str, id: &str, kind: &str) -> Option<&'t str> {
     let (header, rest) = text.split_once('\n')?;
-    header.strip_prefix(id)?.trim_start().strip_prefix(kind)?;
-    Some(rest)
+    let size = header
+        .strip_prefix(id)?
+        .strip_prefix(' ')?
+        .strip_prefix(kind)?
+        .strip_prefix(' ')?;
+    let whole = !size.is_empty() && size.bytes().all(|b| b.is_ascii_digit());
+    whole.then_some(rest)
 }
 
-fn suspect(rule: Rule, place: Place, commit: &str, text: &str) -> Suspect {
+/// A commit as git keeps it, in two: who made it, and the rest, its message included.
+fn parted(commit: &str) -> (String, String) {
+    let (head, message) = commit.split_once("\n\n").unwrap_or((commit, ""));
+    let by = |l: &&str| l.starts_with("author ") || l.starts_with("committer ");
+    let (who, rest): (Vec<&str>, Vec<&str>) = head.lines().partition(by);
+    (who.join("\n"), format!("{}\n\n{message}", rest.join("\n")))
+}
+
+fn suspect(rule: Rule, place: Place, commit: &str, text: &str, path: Option<&str>) -> Suspect {
     let found = Found {
         rule,
         place,
@@ -427,7 +500,11 @@ fn suspect(rule: Rule, place: Place, commit: &str, text: &str) -> Suspect {
             .map(str::to_string)
             .collect(),
     };
-    Suspect { found, pieces }
+    Suspect {
+        found,
+        pieces,
+        path: path.map(str::to_string),
+    }
 }
 
 /// Tell `hit` of each key and `.env` value in `text`: the rule, its line, and what it says.
@@ -490,7 +567,7 @@ fn read_folder(dir: &Path, depth: usize, values: &mut BTreeSet<String>) -> io::R
         let name = entry.file_name();
         let name = name.to_string_lossy();
         another |= depth > 0 && name == ".git";
-        if is_env_name(&name) {
+        if is_env_name(&name) && !EXAMPLES.iter().any(|e| name.ends_with(e)) {
             if let Some(text) = read_env(&entry.path())? {
                 collect_values(&text, values);
             }
@@ -539,9 +616,10 @@ fn collect_values(text: &str, values: &mut BTreeSet<String>) {
         values.extend(
             value
                 .split("\\n")
-                .map(str::trim)
-                .filter(|v| v.len() >= SHORTEST_VALUE && !v.starts_with("-----"))
-                .map(str::to_string),
+                // As written, and as read where a quote in it is escaped.
+                .flat_map(|v| [v.to_string(), v.replace("\\\"", "\"").replace("\\\\", "\\")])
+                .map(|v| v.trim().to_string())
+                .filter(|v| v.len() >= SHORTEST_VALUE && !v.starts_with("-----")),
         );
     };
     // The quote that a value on an earlier line is still open with.
@@ -551,7 +629,7 @@ fn collect_values(text: &str, values: &mut BTreeSet<String>) {
             continue;
         }
         if let Some(q) = open {
-            let end = line.find(q);
+            let end = closing(line, q);
             add(&line[..end.unwrap_or(line.len())]);
             if end.is_some() {
                 open = None;
@@ -565,13 +643,25 @@ fn collect_values(text: &str, values: &mut BTreeSet<String>) {
         let value = value.trim();
         match value.chars().next().filter(|c| "\"'`".contains(*c)) {
             Some(q) => {
-                let end = value[1..].find(q);
+                let end = closing(&value[1..], q);
                 add(&value[1..end.map_or(value.len(), |e| e + 1)]);
                 open = end.is_none().then_some(q).or(open);
             }
             None => add(value.split(" #").next().unwrap_or(value)),
         }
     }
+}
+
+/// Where `quote` ends the value in `text`. A backslash keeps a double quote in it.
+fn closing(text: &str, quote: char) -> Option<usize> {
+    let mut escaped = false;
+    for (at, c) in text.char_indices() {
+        if c == quote && !escaped {
+            return Some(at);
+        }
+        escaped = quote == '"' && c == '\\' && !escaped;
+    }
+    None
 }
 
 #[cfg(test)]

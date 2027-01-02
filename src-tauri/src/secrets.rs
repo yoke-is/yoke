@@ -194,7 +194,7 @@ fn keys_as_written(text: &str) -> Vec<Range<usize>> {
             len += 1;
             telling |= b.is_ascii_uppercase() || b.is_ascii_digit();
         }
-        if len < KEY_TAIL || !telling {
+        if len < KEY_TAIL || !telling || !like_a_key(prefix, &text[m.end()..m.end() + len]) {
             continue;
         }
         from = m.end() + tail.iter().take_while(is_key).count();
@@ -210,6 +210,25 @@ fn keys_as_written(text: &str) -> Vec<Range<usize>> {
         }
     }
     out
+}
+
+/// Whether `tail` is what follows `prefix` in a key of that kind, and not in a name that starts alike,
+/// as a database's `pk_OrderLineItems_OrderId` does.
+fn like_a_key(prefix: &str, tail: &str) -> bool {
+    static PARTS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new("[A-Z][a-z]+|[a-z]+|[A-Z]+").expect("valid"));
+    match prefix {
+        // Other data in base64 starts alike. Only a web token has a dot and more after it.
+        "eyJ" => tail
+            .split_once('.')
+            .is_some_and(|(_, more)| more.len() >= 8),
+        "sk_" | "rk_" | "pk_" | "npm_" | "shpat_" => tail.split(['_', '-']).any(|run| {
+            // Letters by chance change case more often than words do.
+            let short = || PARTS.find_iter(run).count() * 10 >= run.len() * 3;
+            run.len() >= KEY_TAIL && (run.bytes().any(|b| b.is_ascii_digit()) || short())
+        }),
+        _ => true,
+    }
 }
 
 /// How much of `rest`, which follows a private key's BEGIN line, is that key, or `None` when none is,
@@ -647,6 +666,8 @@ mod tests {
             (key(["glp", "at-"]), key(["glp", "at-"])),
             (format!("id: {aws};"), aws.clone()),
             (format!("'{web}'"), web.clone()),
+            (key(["sk_li", "ve_"]), key(["sk_li", "ve_"])),
+            (key(["np", "m_"]), key(["np", "m_"])),
             (
                 format!("x{begin}\n{long}\n{end}"),
                 format!("{begin}\n{long}\n"),
@@ -668,6 +689,9 @@ mod tests {
             ),
             format!("{}{long}\n{end}", begin.replace("PRIVATE", "PUBLIC")),
             tail.to_string(),
+            "CONSTRAINT pk_OrderLineItems_OrderId npm_package_devDependencies_typescript".into(),
+            "pk_OrganizationMembershipInvitations".into(),
+            "data:application/json;base64,eyJ2ZXJzaW9uIjozLCJzb3VyY2VzIjpbXX0=".into(),
             "sk-ecdsa-sha2-nistp256@openssh.com,sk-ssh-ed25519-cert-v01@openssh.com".into(),
         ] {
             assert!(known_keys(&text).is_empty(), "{text:?}");

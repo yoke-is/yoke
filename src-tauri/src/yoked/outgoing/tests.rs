@@ -192,6 +192,41 @@ fn a_key_whose_branch_was_deleted_on_the_remote_isnt_taken_to_be_there() {
 }
 
 #[test]
+fn a_value_in_the_remotes_messages_or_names_or_in_who_made_a_commit_stops_nothing() {
+    let r = Rig::new();
+    r.commit(&[(".gitignore", ".env\n"), ("apps/acme-dashboard/a", "a\n")]);
+    let message = |m: &str| r.git(&["commit", "-q", "--allow-empty", "-m", m]);
+    message("Start the blue-heron-service");
+    r.publish();
+    r.write(
+        ".env",
+        "ADMIN=t@example.com\nAPP=acme-dashboard\nS=blue-heron-service\nP=not-there-at-all\n",
+    );
+    message("more");
+    r.commit(&[("apps/acme-dashboard/b", "blue-heron-service\n")]);
+    message("acme-dashboard and blue-heron-service");
+    assert_eq!(r.check(), Ok(None));
+    message("with not-there-at-all");
+    assert!(r
+        .said()
+        .starts_with("A value from the project's .env files is in the message of commit "));
+    r.undo(1);
+    // A key where a name goes is still a key.
+    r.git(&[
+        "-c",
+        &format!("user.name={}", key("")),
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "x",
+    ]);
+    assert!(r
+        .said()
+        .starts_with("A recognised key is in the message of commit "));
+}
+
+#[test]
 fn a_message_a_files_name_and_a_merges_own_lines_are_checked() {
     let r = Rig::new();
     let c = |args: &[&str]| r.git(&[&["commit", "-q", "--allow-empty"], args].concat());
@@ -249,13 +284,15 @@ fn values_from_env_files_are_found_wherever_the_project_keeps_them() {
         format!(
             "# NOTE=commented-out-value\nexport A = \"quoted value here\" # why\nB=short\n\
              C=http://localhost:5432\nD=bare-value-here # why\nK=\"first-line-of-it\n{body}\n\"\n\
-             W='written\\nout-on-one-line'\nE=after-the-long-one\n"
+             W='written\\nout-on-one-line'\nE=after-the-long-one\n\
+             F=\"abc\\\"defghijklmnop\"\nG=\"back\\\\slashes-in\"\n"
         ),
     );
     r.write("apps/web/.env.production", "X=from-a-folder-down\n");
     r.write("apps/other/.git", "gitdir: elsewhere\n");
     r.write("apps/other/.env", "Y=from-another-checkout\n");
     r.write("node_modules/x/.env", "Z=from-a-dependency\n");
+    r.write(".env.local.example", "URL=https://your-project.example\n");
     // A Python environment often has this name, and an agent can put a pipe there.
     fs::create_dir_all(r.at("project/py/.env/bin")).unwrap();
     let pipe = r.at("project/py/.env.pipe");
@@ -267,6 +304,9 @@ fn values_from_env_files_are_found_wherever_the_project_keeps_them() {
         body,
         "out-on-one-line",
         "after-the-long-one",
+        "abc\"defghijklmnop",
+        "abc\\\"defghijklmnop",
+        "back\\slashes-in",
         "from-a-folder-down",
         "from-another-checkout",
     ] {
@@ -284,7 +324,8 @@ fn values_from_env_files_are_found_wherever_the_project_keeps_them() {
         r.git(&["reset", "-q", "--hard", "HEAD~1"]);
     }
     // Short, commented out, on the remote already, or not the project's own.
-    let fine = "short commented-out-value http://localhost:5432 from-a-dependency\n";
+    let fine = "short commented-out-value http://localhost:5432 from-a-dependency \
+                https://your-project.example\n";
     r.write("conf", fine);
     r.git(&["add", "conf"]);
     r.git(&["commit", "-q", "-m", "conf"]);
@@ -305,11 +346,27 @@ fn a_key_is_found_in_files_that_arent_plain_text_and_past_what_looks_like_gits_o
         assert!(r.said().contains(" is in b, line "));
         r.undo(1);
     }
+    // The remote has the first as it was written, and it grows.
+    let wide = |s: String| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    r.write("wide", wide(format!("\u{feff}{}\n", key(""))));
+    r.commit(&[]);
+    r.publish();
+    r.write("wide", wide(format!("\u{feff}more\n{}\n", key(""))));
+    r.commit(&[]);
+    assert_eq!(r.check(), Ok(None));
+    r.write("wide", wide(format!("\u{feff}more\n{}\n", key("Z9"))));
+    r.commit(&[]);
+    assert!(r.said().contains(" is in wide, line 2, "));
+    r.undo(2);
     // `a` says where `z` starts, as git would, and hides its own key after that.
     r.write("z", "zzz");
     let z = r.git(&["hash-object", "z"]);
     r.commit(&[("a", &format!("\n{z} blob 3\n{}\n", key("")))]);
     assert!(r.check().unwrap().is_some());
+    r.undo(1);
+    r.write("z", "zzz");
+    r.commit(&[("a", &format!("\n{z} blob {}\n", key("Z9")))]);
+    assert!(r.said().contains(" is in a, line 2, "));
     r.undo(1);
     // More than is read at once.
     let big = "a line of it\n".repeat(700_000);
