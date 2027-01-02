@@ -1338,37 +1338,98 @@ impl Threads {
             why,
             deliver,
         );
-        let Some(from) = from.filter(|_| deliver()) else {
-            return Ok(());
-        };
+        if let Some(from) = from {
+            self.ticket_refused(bridge, source, from, post, why, deliver)?;
+        }
+        Ok(())
+    }
+
+    /// Tells `from` why its ask `post`, saying `words`, is shown to no one, in a session's inbox or
+    /// with a ticket. False when it wasn't told.
+    pub(super) fn ask_refused(
+        &self,
+        bridge: &KitchenBridge,
+        source: &Project,
+        from: &str,
+        post: &Outgoing,
+        words: &str,
+        deliver: &dyn Fn() -> bool,
+    ) -> Result<bool> {
+        let why = crate::ask_gate::REFUSED;
+        if from == chief(source)
+            || !crate::session_members::connected(bridge.store(), &source.id, from)
+        {
+            if !self.ticket_refused(bridge, source, from, post, why, deliver)? {
+                return Ok(false);
+            }
+        } else {
+            let request = (post.file.as_str(), Some(words));
+            if !deliver() {
+                return Ok(false);
+            }
+            if let Err(error) =
+                crate::session_inbox::leave_refusal(bridge, source, from, request, why)
+            {
+                // It may have arrived, and says that the ask isn't shown, so the ask waits: the
+                // next try writes the same file again.
+                if may_have_arrived(&error) {
+                    return Err(error);
+                }
+                crate::report::record(&format!("a session's refusal could not be left: {error}"));
+                return Ok(false);
+            }
+        }
+        // Last, as it says that the ask isn't shown, and not after a stop that landed meanwhile.
+        if deliver() {
+            if let Err(error) = bridge.note_outbox(source, &post.file, OutboxNote::Refused, why) {
+                crate::report::record(&format!("an outbox refusal could not be left: {error}"));
+            }
+        }
+        Ok(true)
+    }
+
+    /// Tickets agent `from` that `post` went nowhere and `why`, once. False when nothing reached it:
+    /// it isn't on the roster, was told of as many as it may be this hour, or Yoke may not send.
+    fn ticket_refused(
+        &self,
+        bridge: &KitchenBridge,
+        source: &Project,
+        from: &str,
+        post: &Outgoing,
+        why: &str,
+        deliver: &dyn Fn() -> bool,
+    ) -> Result<bool> {
+        if !deliver() {
+            return Ok(false);
+        }
         // A file read again, as after an ack that failed, was told about the first time, even
         // before a restart; other words in a file of the same name are another request.
         let request = Sha256::digest(format!("{}\n{}\n{}", source.id, post.file, post.text));
         let marked = self.dispatch_path(&format!("refused-{request:x}"));
         if marked.exists() {
-            return Ok(());
+            return Ok(true);
         }
         // Only a name on the roster is ticketed: `from` is a claim. Reading the roster may have
         // waited on SSH, and a stop that landed meanwhile holds here too.
         if !matches!(member(bridge, source, from), Ok(Member::Agent)) || !deliver() {
-            return Ok(());
+            return Ok(false);
         }
         let cook = if from == chief(source) {
             crate::bridge::CHIEF_OF_STAFF
         } else {
             from
         };
+        let at = now_ms();
         let last = {
             let mut told = self.refusals_told.lock().unwrap_or_else(|e| e.into_inner());
             let times = told
                 .entry((source.id.clone(), cook.to_string()))
                 .or_default();
-            let now = now_ms();
-            times.retain(|at| now.saturating_sub(*at) < REFUSALS_TOLD_MS);
+            times.retain(|time| at.saturating_sub(*time) < REFUSALS_TOLD_MS);
             if times.len() >= MAX_REFUSALS_TOLD {
-                return Ok(());
+                return Ok(false);
             }
-            times.push(now);
+            times.push(at);
             times.len() == MAX_REFUSALS_TOLD
         };
         let mut line = format!("{why} This was your outbox file {}, and no answer will come. Don't send it again as it is: if it still matters, send a new one once that reason is gone.", post.file);
@@ -1381,8 +1442,22 @@ impl Threads {
             crate::report::record(&format!(
                 "couldn't tell {cook} its agent request was refused: {error}"
             ));
+            // One that may have arrived is never sent twice; any other doesn't count as told.
+            let maybe = matches!(&error, BridgeError::Unconfirmed(d)
+                if !nothing_queued(&error) && !crate::bridge::never_connected(d));
+            if !maybe {
+                let mut told = self.refusals_told.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(times) = told.get_mut(&(source.id.clone(), cook.to_string())) {
+                    if let Some(n) = times.iter().rposition(|time| *time == at) {
+                        times.remove(n);
+                    }
+                }
+                drop(told);
+                fs::remove_file(&marked)?;
+                return Ok(false);
+            }
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn agent_note(&self, thread: &str, file: &str, text: &str) -> Result<()> {
@@ -1931,9 +2006,32 @@ fn held_key(thread: &str, post: &Outgoing) -> String {
     format!("{thread}/{hash:x}")
 }
 
+/// Whether a file whose write failed with `error` may be in its session's inbox all the same.
+fn may_have_arrived(error: &BridgeError) -> bool {
+    match error {
+        BridgeError::Timeout(_) => true,
+        BridgeError::Unreachable(said) => !crate::bridge::never_connected(said),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_may_have_arrived_unless_the_other_mac_was_never_reached_or_said_no() {
+        let dropped = BridgeError::Unreachable("box: the connection dropped.".into());
+        assert!(may_have_arrived(&dropped));
+        assert!(may_have_arrived(&BridgeError::Timeout("box".into())));
+        let unreached = "ssh: connect to host box port 22: Operation timed out";
+        assert!(!may_have_arrived(&BridgeError::Unreachable(
+            unreached.into()
+        )));
+        assert!(!may_have_arrived(&BridgeError::NotDelivered(
+            "no inbox".into()
+        )));
+    }
     use crate::session_inbox::tests::{inbox, take};
 
     fn request(

@@ -148,6 +148,14 @@ impl Definitions {
     pub fn owners_merge(&self) -> bool {
         self.autonomy == Some(Autonomy::Yolo) && self.owner_merges != Some(false)
     }
+    /// Whether an ask has to name which of five things only a person can give ([`crate::ask_gate`]):
+    /// at a YOLO the host picked and didn't narrow, where every other ask is the agent's to decide.
+    pub fn asks_need_a_reason(&self) -> bool {
+        self.autonomy == Some(Autonomy::Yolo)
+            && self.ask_before_merging_at == Level::VeryHigh
+            && self.action_threshold() == Level::VeryHigh
+            && self.deploys_automatically()
+    }
     pub fn autonomy_label(&self) -> String {
         let profile = self.profile();
         let custom = self.ask_before_merging_at != profile.merge_threshold()
@@ -234,6 +242,9 @@ impl Definitions {
             text.push_str("  Deploy reversible work automatically after checks pass, within the action risk threshold.\n");
         } else {
             text.push_str("  Automatic deploys are off: ask the owner before every deployment, whatever its risk.\n");
+        }
+        if self.asks_need_a_reason() {
+            text.push_str("  End every ask (a <!-- yoke:needs-answer --> message or an Unblock on a needs-you task) with a line naming why only they can answer, such as \"Why only you: spending money.\": Very high risk, which covers anything that can't be undone; spending money; acting as you with people outside the project; a sign-in or password; a device in your hands. Yoke doesn't post a marked outbox message without one. Anything else: decide it, do it, and say what you chose.\n");
         }
         text.push_str("  Always ask before unrecoverable loss or irreversible commitments, regardless of overrides. This setting does not authorize reading secrets, acting as another person, or ignoring an explicit instruction. Only the owner can change this policy.\n");
         text
@@ -442,6 +453,42 @@ mod tests {
             ..custom
         };
         assert_eq!(own.act_first(), "Ship it all.\n");
+    }
+
+    #[test]
+    fn asks_need_a_reason_only_at_a_yolo_the_host_picked_and_did_not_narrow() {
+        let yolo = Definitions {
+            autonomy: Some(Autonomy::Yolo),
+            ask_before_merging_at: Level::VeryHigh,
+            ..Definitions::default()
+        };
+        assert!(yolo.asks_need_a_reason());
+        assert!(yolo.preamble().contains("Why only you: spending money."));
+        for other in [
+            Definitions {
+                autonomy: None,
+                ..yolo.clone()
+            },
+            Definitions {
+                autonomy: Some(Autonomy::Senior),
+                ..yolo.clone()
+            },
+            Definitions {
+                ask_before_merging_at: Level::High,
+                ..yolo.clone()
+            },
+            Definitions {
+                ask_before_acting_at: Some(Level::High),
+                ..yolo.clone()
+            },
+            Definitions {
+                automatic_deploys: Some(false),
+                ..yolo.clone()
+            },
+        ] {
+            assert!(!other.asks_need_a_reason(), "{other:?}");
+            assert!(!other.preamble().contains("Why only you"), "{other:?}");
+        }
     }
 
     #[test]

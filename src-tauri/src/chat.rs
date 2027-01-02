@@ -1210,6 +1210,11 @@ impl Claimed {
     }
 }
 
+/// An outbox post's `text` as the thread records it.
+fn as_published(text: &str) -> String {
+    crate::reply_pictures::with_notes(&crate::reply_review::without_attention_markers(text))
+}
+
 impl Threads {
     pub fn new(app_dir: &Path) -> Self {
         Threads {
@@ -3220,6 +3225,33 @@ impl Threads {
                         }
                     };
                 }
+                let sender = from.as_deref().unwrap_or(agent::chief(project));
+                // One shown before, whose file a failed ack left, is never refused after all.
+                let shown = || {
+                    self.outbox_index(thread, |seen| {
+                        seen.post(&post.file, &as_published(&text)).is_some()
+                    })
+                    .unwrap_or(true)
+                };
+                if crate::ask_gate::refuses(bridge, &project.id, sender, &text) && !shown() {
+                    match self.ask_refused(bridge, project, sender, &post, &text, deliver) {
+                        Ok(true) => {
+                            files.push(post.file);
+                            continue;
+                        }
+                        Ok(false) if !deliver() => {
+                            claimed.waits(&post.file, HOLD);
+                            continue;
+                        }
+                        // Shown: with its sender not told, nobody would know of it.
+                        Ok(false) => {}
+                        Err(error) => {
+                            claimed.waits(&post.file, unfinished(&error));
+                            failed.get_or_insert(error);
+                            continue;
+                        }
+                    }
+                }
                 post.text = text;
                 ordinary.push(post.clone());
                 files.push(post.file);
@@ -3228,9 +3260,7 @@ impl Threads {
                 .iter()
                 .map(|post| Outgoing {
                     file: post.file.clone(),
-                    text: crate::reply_pictures::with_notes(
-                        &crate::reply_review::without_attention_markers(&post.text),
-                    ),
+                    text: as_published(&post.text),
                 })
                 .collect();
             let shown: Vec<(String, String)> = published
@@ -7091,6 +7121,178 @@ exit 5
                 assert_eq!(got, people, "{marker}, older: {older}");
             }
         }
+    }
+
+    #[test]
+    fn at_yolo_an_ask_that_names_no_reason_is_shown_nowhere_and_its_sender_is_ticketed() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"agents":[{"name":"sous","role":"sous","state":"idle"}]}"#,
+        );
+        let p = rig.project("box", "k", "/");
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&p.id);
+        fs::create_dir_all(&outbox).unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let post = |name: &str, text: &str, deliver: bool| {
+            fs::write(outbox.join(name), text).unwrap();
+            t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| deliver)
+                .unwrap();
+            t.load(&p.id).unwrap().len()
+        };
+        let tickets = || {
+            let calls = rig.calls().into_iter();
+            calls
+                .filter(|c| c[0] == "ticket" && c[5].contains(crate::ask_gate::REFUSED))
+                .count()
+        };
+        let ask = "<!-- yoke:needs-answer -->\nBlue or green?";
+        // Below YOLO any ask is shown.
+        assert_eq!(post("teammate.md", ask, true), 1);
+        let yolo = crate::risk::Definitions {
+            autonomy: Some(crate::risk::Autonomy::Yolo),
+            ask_before_merging_at: crate::risk::Level::VeryHigh,
+            ..Default::default()
+        };
+        crate::risk::save(rig.bridge.store().dir(), &yolo).unwrap();
+        // While everything is stopped it waits, and nobody is told.
+        assert_eq!(post("ask.md", ask, false), 1);
+        assert_eq!(tickets(), 0);
+        assert!(!outbox.join("sent/ask.md").exists());
+        // Read again after that, and once more as after a failed move: told once.
+        for _ in 0..2 {
+            assert_eq!(post("ask.md", ask, true), 1);
+            assert_eq!(tickets(), 1);
+        }
+        assert_eq!(
+            fs::read_to_string(outbox.join("sent/ask.md.why")).unwrap(),
+            format!("{}\n", crate::ask_gate::REFUSED)
+        );
+        let named = "<!-- yoke:needs-answer -->\nBuy it?\n\nWhy only you: spending money.";
+        assert_eq!(post("buy.md", named, true), 2);
+        assert_eq!(post("done.md", "It shipped.", true), 3);
+        // What one agent asks another is no person's to answer.
+        let chief = agent::chief(&p);
+        let to_agent = format!("<!-- yoke:needs-answer -->\nFor {chief}: blue or green?");
+        assert_eq!(post("agent.md", &to_agent, true), 4);
+        // Past the notices an agent gets in an hour its ask is shown, or nobody would hear of it.
+        assert_eq!(post("second.md", ask, true), 4);
+        assert_eq!(post("third.md", ask, true), 4);
+        assert_eq!(tickets(), 3);
+        assert_eq!(post("fourth.md", ask, true), 5);
+        assert_eq!(tickets(), 3);
+    }
+
+    #[test]
+    fn at_yolo_an_ask_whose_sender_cant_be_told_is_shown() {
+        let (rig, p, outbox, t) = channel_rig();
+        let yolo = crate::risk::Definitions {
+            autonomy: Some(crate::risk::Autonomy::Yolo),
+            ask_before_merging_at: crate::risk::Level::VeryHigh,
+            ..Default::default()
+        };
+        crate::risk::save(rig.bridge.store().dir(), &yolo).unwrap();
+        let sent = |name: &str| outbox.join("sent").join(name).exists();
+        let post = |name: &str, deliver: &dyn Fn() -> bool| {
+            let ask = "<!-- yoke:needs-answer -->\nBlue or green?";
+            fs::write(outbox.join(name), ask).unwrap();
+            t.poll_outbox(&rig.bridge, &p.id, &p, false, deliver)
+                .unwrap();
+            posted(&rig, &p, &t).len()
+        };
+        // A stop that lands while its sender is looked up keeps it waiting.
+        let asked = std::cell::Cell::new(0);
+        let stops = || {
+            asked.set(asked.get() + 1);
+            asked.get() < 2
+        };
+        assert_eq!(post("stopped.md", &stops), 0);
+        assert!(!sent("stopped.md"));
+        fs::remove_file(outbox.join("claimed/stopped.md")).unwrap();
+        // Kitchen took no ticket: the ask is shown, with no word that it wasn't.
+        let fails = rig.dir.path().join("ticket-fails");
+        let closed = "ERR_KITCHEN supervisor unavailable: k is not open; run kitchen open --resume";
+        let unreached = "ssh: connect to host box port 22: Operation timed out";
+        // More of them than the notices an agent gets in an hour, which none of these was.
+        let errors = ["ERR_KITCHEN unknown cook sous", closed, closed, unreached];
+        for (n, error) in errors.iter().enumerate() {
+            fs::write(&fails, error).unwrap();
+            assert_eq!(post(&format!("untold{n}.md"), &|| true), n + 1, "{error}");
+            assert!(sent(&format!("untold{n}.md")) && !sent(&format!("untold{n}.md.why")));
+        }
+        // It may have taken this one, so its sender may have heard.
+        fs::write(&fails, "connection lost").unwrap();
+        assert_eq!(post("unsure.md", &|| true), 4);
+        assert!(sent("unsure.md.why"));
+        // Read again, as after an ack that failed, one that was shown isn't refused.
+        fs::remove_file(&fails).unwrap();
+        assert_eq!(post("untold0.md", &|| true), 4);
+        assert!(!sent("untold0.md.why"));
+    }
+
+    #[test]
+    fn at_yolo_a_session_hears_in_its_inbox_that_its_ask_names_no_reason() {
+        let (rig, p, outbox, t) = channel_rig();
+        let yolo = crate::risk::Definitions {
+            autonomy: Some(crate::risk::Autonomy::Yolo),
+            ask_before_merging_at: crate::risk::Level::VeryHigh,
+            ..Default::default()
+        };
+        crate::risk::save(rig.bridge.store().dir(), &yolo).unwrap();
+        crate::session_members::connect(&rig.bridge, &p, "Dragon", "Ana").unwrap();
+        let ask = serde_json::json!({"from": "Dragon", "channel": "Product",
+            "text": "<!-- yoke:needs-answer -->\nBlue or green?"});
+        let post = |name: &str| {
+            fs::write(outbox.join(name), format!("{}\n{ask}", agent::MARKER)).unwrap();
+            t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+                .unwrap();
+            posted(&rig, &p, &t).len()
+        };
+        assert_eq!(post("ask.md"), 0);
+        let left = crate::session_inbox::tests::inbox(&rig, &p, "Dragon");
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].1["text"], crate::ask_gate::REFUSED);
+        assert!(outbox.join("sent/ask.md.why").exists());
+        assert!(rig.calls().iter().all(|c| c[0] != "ticket"));
+        // With no inbox to write in, it is shown.
+        let sessions = rig.dir.path().join(".yoke/sessions").join(&p.id);
+        let inbox = sessions.join("Dragon/inbox");
+        fs::remove_dir_all(&inbox).unwrap();
+        fs::write(&inbox, "").unwrap();
+        assert_eq!(post("again.md"), 1);
+        assert!(!outbox.join("sent/again.md.why").exists());
+    }
+
+    #[test]
+    fn at_yolo_an_ask_whose_refusal_may_have_arrived_waits_and_is_then_refused_once() {
+        let (rig, p, outbox, t) = channel_rig();
+        let yolo = crate::risk::Definitions {
+            autonomy: Some(crate::risk::Autonomy::Yolo),
+            ask_before_merging_at: crate::risk::Level::VeryHigh,
+            ..Default::default()
+        };
+        crate::risk::save(rig.bridge.store().dir(), &yolo).unwrap();
+        crate::session_members::connect(&rig.bridge, &p, "Dragon", "Ana").unwrap();
+        // The connection is lost once, just after the refusal is written.
+        let (ssh, real) = (rig.dir.path().join("ssh"), rig.dir.path().join("ssh.real"));
+        fs::rename(&ssh, &real).unwrap();
+        fs::copy(&real, &ssh).unwrap();
+        fs::write(
+            &ssh,
+            "#!/bin/sh\nd=$(dirname \"$0\")\n\"$d/ssh.real\" \"$@\"\nrc=$?\n[ ! -e \"$d/lost\" ] || exit $rc\nls \"$d\"/.yoke/sessions/*/Dragon/inbox/*.json >/dev/null 2>&1 || exit $rc\ntouch \"$d/lost\"\nexit 255\n",
+        )
+        .unwrap();
+        let ask = serde_json::json!({"from": "Dragon", "channel": "Product",
+            "text": "<!-- yoke:needs-answer -->\nBlue or green?"});
+        fs::write(outbox.join("ask.md"), format!("{}\n{ask}", agent::MARKER)).unwrap();
+        let poll = || t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true);
+        let told = || crate::session_inbox::tests::inbox(&rig, &p, "Dragon").len();
+        assert!(poll().is_err());
+        assert!(rig.dir.path().join("lost").exists());
+        assert_eq!((told(), posted(&rig, &p, &t).len()), (1, 0));
+        assert!(outbox.join("claimed/ask.md.held").exists());
+        assert!(!outbox.join("sent/ask.md").exists());
+        poll().unwrap();
+        assert_eq!((told(), posted(&rig, &p, &t).len()), (1, 0));
+        assert!(outbox.join("sent/ask.md.why").exists());
     }
 
     #[test]

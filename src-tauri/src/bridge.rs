@@ -336,7 +336,7 @@ fn sign_in_refused(said: &str) -> bool {
 /// Whether ssh says it never got in, so the command it was given didn't run. Anything else it says,
 /// such as a connection that closed, can come after the command ran. Once the script started, no
 /// words count: an ssh or git that Mac ran prints the same ones.
-fn never_connected(said: &str) -> bool {
+pub(crate) fn never_connected(said: &str) -> bool {
     if said.contains(CONNECTION_DROPPED) {
         return false;
     }

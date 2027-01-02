@@ -20,6 +20,7 @@ pub mod ai;
 mod app_release;
 pub mod applog;
 pub mod arci_lists;
+mod ask_gate;
 pub mod asks;
 pub mod attention;
 pub mod audit;
