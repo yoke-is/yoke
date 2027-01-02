@@ -62,6 +62,9 @@ only when all of this holds:
   scheduled command with its folder in it, and none of their waiting tickets or schedules names it, its branch
   or its tasks (when its name or its branch's has an accent or another letter beyond a-z in it, or no letter
   or digit, they have no waiting ticket or schedule at all: it can't be told which of them name it);
+- no message from a project joined on that Mac is waiting for your Approve there, or still under way, for an
+  agent with its folder in it: one that has ended starts there again once you approve (if the files that say
+  so can't be read, nothing goes);
 - in every other worktree, of any repo that a project in Yoke or a swarm on that Mac has its folder in, or
   that the agents of an open swarm work in: no link leads into this one from the top of that worktree, a
   folder there or right inside its `node_modules`, as `npm link` leaves;

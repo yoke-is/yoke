@@ -385,7 +385,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       t.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final, ...(isFrontReply(e) ? { front: true } : {}), ...(e.from ? { from: e.from } : {}), ...(models.has(`${e.id}/${e.file}`) ? { model: models.get(`${e.id}/${e.file}`) } : {}) }));
       t.answered ||= e.is_final;
       // A researcher's findings on what the lead handed it: the message waits for the lead again.
-      if (e.from && !e.is_final) [t.handedOff, t.foundAt] = [false, e.at];
+      if (e.from && !e.is_final && !isFrontReply(e)) [t.handedOff, t.foundAt] = [false, e.at];
     }
   }
   // Progress notes in order, the answer last.
@@ -918,6 +918,11 @@ const toAgentOnRequest = (e: ChatEvent & { type: "agent_chat" }) =>
 /** The text's lines outside code, trimmed: a marker counts only on a line of its own there. */
 export const markerLines = (text: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
   .split(/\r?\n/).map(line => line.trim());
+
+/** Whether an agent's message asks a question outside code and quotes, for an ask its agent
+ *  didn't mark. presence.rs decides the same for Away (test-fixtures/unasked-posts.json). */
+export const asksUnmarked = (text: string) =>
+  markerLines(text).some((line) => !line.startsWith(">") && /[？؟]|\?(?:$|[^\p{L}\p{N}])/u.test(line.replace(/"[^"]*"|“[^“”]*”/g, "")));
 // Most messages hold no marker, and a long thread asks this of each one several times a draw.
 const hasMarker = (text: string, marker: string) => text.includes(marker) && markerLines(text).includes(marker);
 

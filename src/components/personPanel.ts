@@ -5,7 +5,7 @@
 import { UserRound } from "lucide";
 import { render, setMode, state } from "../app";
 import { ago } from "../agoLogic";
-import { firstLine } from "../attention";
+import { firstLine, NEEDS_ANSWER } from "../attention";
 import { beadPriority, chat, threadTurns, writableAgents } from "../chat";
 import { openDm } from "../dm";
 import { hidePanels, onHide, putSettingsBehind, settingsInFront } from "../settingsFront";
@@ -98,7 +98,7 @@ function needs(p: Project, who: Author, you: boolean, name: string): HTMLElement
   const rows = asks.map((e) => {
     const by = asker(p, e);
     const item = { project: p.id, projectName: p.name, key: e.id, at: e.at, who: by, text: e.text } as InboxItem;
-    const row = button([by ? h("b", {}, by) : null, h("span", {}, firstLine(e.text, 120))], () => showAnswerInChat(item), "person-row");
+    const row = button([by ? h("b", {}, by) : null, h("span", {}, firstLine(e.text, 120) || NEEDS_ANSWER)], () => showAnswerInChat(item), "person-row");
     row.title = "Show it in the chat";
     return h("li", hostOnlyMark(chat.threads.get(p.id), e.id), row);
   });

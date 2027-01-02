@@ -4,6 +4,7 @@
 //! words name without a pill, and each PR or issue number, is masked in place.
 
 use regex::Regex;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -163,6 +164,14 @@ impl Ids {
     pub fn spans(&self, text: &str, masked: bool) -> Vec<(Range<usize>, String)> {
         let mut spans = self.ids(text, masked);
         spans.extend(number_spans(text).map(|digits| (digits, MASK.to_string())));
+        // And each number that goes straight on from one, as in `chained`.
+        let mut ends: HashSet<usize> = spans.iter().map(|(span, _)| span.end).collect();
+        for next in NEXT.captures_iter(text) {
+            let digits = next.get(2).unwrap().range();
+            if ends.contains(&next.get(0).unwrap().start()) && ends.insert(digits.end) {
+                spans.push((digits, MASK.to_string()));
+            }
+        }
         spans
     }
 
@@ -234,7 +243,7 @@ fn prefix(id: &str) -> Option<String> {
 /// `pull request 12`, `issue #4`, `pull/12`, `owner/repo#12` and a bare `#1979`.
 static NUMBERS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
     [
-        r"(?i)\b((?:PRs?|pull requests?|issues?)[\s:#-]*)([0-9]+)\b",
+        r"(?i)\b((?:PRs?|pull\s+requests?|issues?)[\s:#-]*)([0-9]+)\b",
         // Before the next: once that has masked `pull/123`, the `#4` after it is no longer a repo's.
         r"\b([\w.-]+/[\w.-]+#)([0-9]+)\b",
         // Also a route such as `docs/pr/2024`: hiding a number costs less than sealing one.
@@ -254,12 +263,13 @@ fn numbers(text: &str) -> String {
     })
 }
 
+/// A number that may go straight on from another, after what links them.
+static NEXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"((?:/[\w.-]*)?#)([0-9]+)\b").unwrap());
+
 /// `text`, its ids and numbers hidden, with each number that goes straight on from one masked too,
 /// though it has a single digit: the `#2` of `a/b#1/c#2`, the `#9` of `PR #8/#9`, or the `#4` of
 /// `yoke-7k2.5#4`.
 fn chained(text: &str) -> String {
-    static NEXT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"((?:/[\w.-]*)?#)([0-9]+)\b").unwrap());
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for found in NEXT.captures_iter(text) {
@@ -350,6 +360,18 @@ mod tests {
             ids().text("Merged PR #1979, pull request 12, issue #4, yoke-is/yoke#2241 and #1830."),
             "Merged PR #•••, pull request •••, issue #•••, yoke-is/yoke#••• and #•••."
         );
+    }
+
+    #[test]
+    fn a_pull_request_number_is_masked_however_its_words_are_spaced() {
+        for space in [" ", "  ", "\n", "\t", " \r\n ", "\u{a0}"] {
+            let text = format!("pull{space}request #4, Pull{space}requests{space}1979");
+            let want = format!("pull{space}request #•••, Pull{space}requests{space}•••");
+            assert_eq!(ids().text(&text), want);
+            assert_eq!(ids().masked(&text), want);
+        }
+        let apart = "pullrequest 1979, pull the request 1979";
+        assert_eq!(ids().text(apart), apart);
     }
 
     #[test]
