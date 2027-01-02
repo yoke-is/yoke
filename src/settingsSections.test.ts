@@ -69,6 +69,7 @@ it("offers an Admin of someone else's project its Sharing section once the Owner
   Object.assign(state, { selected: "theirs", joined: [{ room: "theirs", access: "owner", admitted: true, connected: true, host_online: true }] });
   // Settings may already say that it is asking; the palette offers only what is known to be there.
   expect(await offered()).not.toContain("Sharing");
+  closeCommandPalette(false);
   answeredOn.add("theirs");
   expect(await offered()).toContain("Sharing");
   expect(invoke.mock.calls.map(([cmd]) => cmd)).not.toContain("project_links");
