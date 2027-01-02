@@ -7,8 +7,8 @@ import { heldNote } from "./startAgents";
 import { macRestartSays, restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, foundWaiting, retiresIn } from "../autoRetire";
-import { agentName, conciergeName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
-import { beadTitle, chat, ensureBeadIds, isBlockedBead, loadBeadIds, threadTurns } from "../chat";
+import { agentName, conciergeName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, stateWord, workingLine } from "../agentLogic";
+import { beadTitle, chat, ensureBeadIds, loadBeadIds, threadTurns } from "../chat";
 import { elapsed, oldestWaiting } from "../thread";
 import { resumeBox } from "./pausedThread";
 import { connectionsRunning } from "../stopSignal";
@@ -22,12 +22,12 @@ import { agentRow, isUnreachable, orderAgents, peopleOnly, withoutAgents, type A
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
-import { callOwner, featuresIn, isGuestIn, onServer, seesPictures } from "../role";
+import { callOwner, featuresIn, isGuestIn, onServer, otherMacs, seesPictures } from "../role";
 import { BotPlus, ChevronRight, Images, Monitor, PanelRightClose, PanelRightOpen, Pencil } from "lucide";
 import { isFolded, isOpen, setFolded, setOpen } from "../agentOpen";
 import { icon, iconButton } from "./icons";
 import { kindIcon } from "./kindIcon";
-import { macRows, makeRemoteAgent, otherMacs, thisMacHead, type MacFold } from "./remoteAgents";
+import { macRows, makeRemoteAgent, thisMacHead, type MacFold } from "./remoteAgents";
 import { addCounts, countMarks, countsLabel, type MarkCounts } from "../agentCountsLogic";
 import { countsBadge } from "./agentCounts";
 import { avatar } from "../photos";
@@ -41,11 +41,10 @@ import { ownerAgentCounts } from "../ownerAgentsLogic";
 import { liveCook, openLive } from "./liveView";
 import { openPictures } from "./agentPanel";
 import { ask, isAsking, trashButton } from "./trash";
-import { markColor } from "./agentColor";
+import { agentMark, rowTaskOf } from "./agentColor";
 import { setAgentsPanelCollapsed } from "./panes";
 import { atTip, leadAgents } from "../agentPrompts";
-import { macClaim, taskGap, type LightColor, type OtherAgents } from "../agentLogic";
-import { isRemote } from "../logic";
+import { taskGap } from "../agentLogic";
 import { limitedChannel } from "./channelsPanel";
 import { openAutonomy, openDialog, openInstructions, openSessionSetup } from "./dialogs";
 import { browserGuest } from "../platform";
@@ -396,54 +395,6 @@ function savedFrontDesk(p: Project, st: ReturnType<typeof state.status.get>): HT
  *  Its screen is read over SSH only while the row is open, as on that Mac's own panel. */
 export function remoteAgentRow(r: Project, a: AgentState, panel: string | null = state.selected): HTMLElement {
   return withContext(row(r, a, true, panel), agentContext(r, a));
-}
-
-/** The tickets an agent's row reads, the first of them, and the task it shows. `panel` as for `row`. */
-function rowTaskOf(p: Project, a: AgentState, remote = false, panel: string | null = null) {
-  const tickets = agents.briefs.get(p.id)?.tickets;
-  const first = a.active ? tickets?.[a.active] : undefined;
-  const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
-  // A blocked task the agent only claimed gives way to one it works on from the panel's board.
-  const stuck = !!own && isBlockedBead(p.id, own) && !taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), undefined);
-  const sure = stuck ? null : own;
-  const board = remote ? panel : null;
-  // `remote` also covers this Mac's agents in a project that isn't open: only another Mac's sign after their Mac.
-  const claim = board && board !== p.id && !sure && isRemote(p.kitchen.host) ? claimOn(board, p, a) : null;
-  const claimed = stuck && board && claim?.bead && isBlockedBead(board, claim.bead) ? null : claim?.bead;
-  const task = rowTask(sure, first, p.id, board, chat.beadIds.get(board ?? "") ?? new Set(), claimed) ?? rowTask(own, first, p.id, null, new Set());
-  return { tickets, first, task, unsure: !task && !!claim?.unsure };
-}
-
-/** The task `a`, on another Mac `r`, claimed on `panel`'s board. */
-function claimOn(panel: string, r: Project, a: AgentState): ReturnType<typeof macClaim> {
-  return macClaim(a.name, macOf(r), chat.beadClaims.get(panel), otherAgents(panel, r, a), (bead) => isBlockedBead(panel, bead));
-}
-
-const macOf = (p: Project) => ({ host: p.kitchen.host, name: p.name });
-
-const agentNames = (p: Project): string[] | null => {
-  const st = state.status.get(p.id);
-  return st && typeof st === "object" && "agents" in st ? st.agents.map((x) => x.name) : null;
-};
-
-/** The agents `panel`'s panel lists beside `a` on another Mac `r`, by Mac, and those beside it in `r`
- *  when the panel doesn't list `r` (its agents open in the side panel all the same).
- *  A project that shares `r`'s swarm lists `a` itself again. */
-function otherAgents(panel: string, r: Project, a: AgentState): OtherAgents {
-  const here = state.projects.find((x) => x.id === panel);
-  if (!here) return [{ mac: null, agents: null }];
-  const names = (x: Project) => {
-    const same = x.kitchen.host === r.kitchen.host && x.kitchen.name === r.kitchen.name;
-    return same ? (agentNames(x) ?? []).filter((n) => n !== a.name) : agentNames(x);
-  };
-  return [...new Set([here, ...otherMacs(here), r])].map((x) => ({ mac: x.id === panel && !isRemote(x.kitchen.host) ? null : macOf(x), agents: names(x) }));
-}
-
-/** The colour an agent's square is drawn in, and why, given the task its row shows: its row's mark
- *  and the counts over it both read it here, so they agree whichever rows a folded tree leaves out.
- *  A borrowed task's state comes from the panel's board, so another Mac's square can stay a calmer colour. */
-function agentMark(p: Project, a: AgentState, task: ReturnType<typeof rowTaskOf>["task"]): { color: LightColor; why: string } {
-  return markColor(p, a, task && task.project !== p.id ? task : undefined);
 }
 
 /** How many of `list`, agents of project `p`, are drawn in each colour, and how many gray ones are stopped. */

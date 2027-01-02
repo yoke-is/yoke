@@ -5,10 +5,9 @@ import { agentName, claimNames } from "../agentLogic";
 import type { Bead } from "../boardLogic";
 import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
-import { callOwner, isGuestIn, onServer } from "../role";
+import { callOwner, isGuestIn, onServer, otherMacs } from "../role";
 import { agentWork } from "./agentsPanel";
 import { openLive } from "./liveView";
-import { otherMacs } from "./remoteAgents";
 
 /** `leave` is called first when a session opens, for a task open over a page outside its project. */
 export function taskSession(p: Project, b: Pick<Bead, "id" | "assignee">, leave?: () => void): HTMLElement {

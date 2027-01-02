@@ -3,7 +3,7 @@ import { agentName, kindOf, type Kind } from "../agentLogic";
 import { button, h } from "../dom";
 import type { AgentState, Project } from "../logic";
 import { repainted } from "../messageReads";
-import { markColor } from "./agentColor";
+import { shownMark } from "./agentColor";
 import { kindIcon } from "./kindIcon";
 
 /** A pattern for `name` in any case. */
@@ -77,7 +77,7 @@ export function agentPill(p: Project, agent: AgentState, said: string, open: (pr
 
 /** An agent pill's colour and the words that explain it, from the agent's current state. */
 function paint(p: Project, pill: HTMLElement, agent: AgentState) {
-  const { color, why } = markColor(p, agent);
+  const { color, why } = shownMark(p, agent);
   for (const c of [...pill.classList]) if (c.startsWith("mark-")) pill.classList.remove(c);
   pill.classList.add(`mark-${color}`);
   pill.title = why;

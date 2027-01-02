@@ -20,7 +20,7 @@ import { remoteProblemNote } from "./remoteProblem";
 import { CircleAlert, Monitor, Unplug } from "lucide";
 import { icon } from "./icons";
 import { menuItem, rowMenu } from "./rowMenu";
-import { isGuestIn } from "../role";
+import { isGuestIn, otherMacs } from "../role";
 import { openLive } from "./liveView";
 
 /** Draws one of another Mac's agents: the Agents panel's row, passed in so this module needn't import it. */
@@ -40,12 +40,6 @@ export interface MacFold {
 
 /** The Mac the person opened from a project's panel, and that project, for the Mac's way back. */
 let openedFrom: { from: string; to: string } | null = null;
-
-/** The host's other Macs, other than `here`; none in someone else's project, whose agents these aren't. */
-export function otherMacs(here: Project): Project[] {
-  if (isGuestIn(here.id)) return [];
-  return state.projects.filter((r) => r.id !== here.id && isRemoteAgent(r));
-}
 
 /** Each other Mac's row, with `counts` of its agents (how many are working and idle), then its lead
  *  with its agents nested under it. */

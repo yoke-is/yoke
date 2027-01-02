@@ -4,7 +4,7 @@
 
 import { state, type GuestView } from "./app";
 import { chat } from "./chat";
-import type { Project } from "./logic";
+import { isRemoteAgent, type Project } from "./logic";
 import { ownerWords } from "./ownerWords";
 import { browserGuest } from "./platform";
 import { featuresFor, ON_SERVER, type Access, type Features } from "./roleFeaturesLogic";
@@ -89,6 +89,12 @@ export const seesPictures = (id: Id): boolean => !isGuestIn(id) || !!admittedOwn
 
 /** The projects this Mac hosts, without the ones it joined. */
 export const ownProjects = (): Project[] => state.projects.filter((p) => !isGuestIn(p.id));
+
+/** The host's other Macs, other than `here`; none in someone else's project, whose agents these aren't. */
+export function otherMacs(here: Project): Project[] {
+  if (isGuestIn(here.id)) return [];
+  return state.projects.filter((r) => r.id !== here.id && isRemoteAgent(r));
+}
 
 export function viewerOf(v: GuestView): Author {
   return { id: v.member, name: v.name, role: "guest" };

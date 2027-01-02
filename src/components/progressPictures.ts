@@ -11,14 +11,13 @@ import { ago } from "../agoLogic";
 import { button, focusKeyed, h } from "../dom";
 import type { AgentState, Project, UiError } from "../logic";
 import { SOON } from "../renderSoon";
-import { callOwner, isGuestIn } from "../role";
+import { callOwner, isGuestIn, otherMacs } from "../role";
 import { openAgentPanel } from "./agentPanel";
 import { agentPill, pillWords } from "./agentReference";
 import { agentWork, taskPill } from "./agentsPanel";
 import { openViewer } from "./attachmentViewer";
 import { openLive } from "./liveView";
 import { startPoll, stopPoll } from "./previewPoll";
-import { otherMacs } from "./remoteAgents";
 import { sidePanel } from "./sidePanel";
 
 export const PICTURES_MS = 15_000;

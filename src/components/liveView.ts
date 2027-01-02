@@ -22,7 +22,7 @@ import { callOwner, isGuestIn } from "../role";
 import { openAutonomy } from "./dialogs";
 import { openSettingsSection } from "../settingsLink";
 import { kindIcon } from "./kindIcon";
-import { markColor } from "./agentColor";
+import { shownMark } from "./agentColor";
 import { resumeBox } from "./pausedThread";
 import { questionsLink } from "./agentQuestions";
 import { livePrompts, livePromptsKey } from "./promptCard";
@@ -198,7 +198,7 @@ function paint() {
   refreshAsks?.();
   const a = agentOf(live);
   const kind = kindOf(a?.backend);
-  live.title.className = `live-name ${a ? `${heldTone(a, atTip(live.project, a.name) || leadAgents(live.project).includes(a.name))} mark-${markColor(live.project, a).color}` : "idle mark-gray"}`;
+  live.title.className = `live-name ${a ? `${heldTone(a, atTip(live.project, a.name) || leadAgents(live.project).includes(a.name))} mark-${shownMark(live.project, a).color}` : "idle mark-gray"}`;
   const shown = agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id]);
   const asksKey = livePromptsKey(live.project, live.cook, shown);
   if (asksKey !== live.asksKey) {
