@@ -2227,7 +2227,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const cards = words.filter((w) => w.classList.contains("attach-strip"));
     const said = words.filter((w) => !cards.includes(w));
     // One that @-mentions the viewer shows whole: seeing it on screen marks the mention read.
-    const named = namesYou(p, t.text, mine);
+    const tellsViewer = namesYou(p, t.text, mine) !== "";
     const sentTools = [...downloadAll(p.id, t.id, pictures, beside), copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
       share: messageSecretLink(p, t.id, authorName(t.author), sentText),
       addToLibrary: keepRow(p.id, t.id, sentText, "Message"),
@@ -2248,14 +2248,14 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const again = drawing?.panel && read(() => drawing?.threads.top(t.id) === t.id);
     const sent = h(
       "div",
-      { class: `msg spoken ${mine ? "me" : "them"}${named}`, "data-msg": t.id, ...only },
+      { class: `msg spoken ${mine ? "me" : "them"}${namesYou(p, t.text, mine)}`, "data-msg": t.id, ...only },
       mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author, p, `${again ? "thread:" : ""}own ${t.group_id ?? t.id}`), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? personFace(p, t.author, asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null))) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : read(() => placeBefore(p, t.author))}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
       t.context && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
       h(
         "div",
         { class: "bubble" },
         imessageNote(t),
-        ...(named || !said.length ? words : [...cut(t.id, said), ...cards]),
+        ...(tellsViewer || !said.length ? words : [...cut(t.id, said), ...cards]),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(
           files.files, p.id, hostFiles, t.id,
