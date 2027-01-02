@@ -14,6 +14,8 @@ export interface Brief {
   last_reports: Record<string, string>;
   /** Agents that read idle while a turn they were released from still runs. */
   released?: string[];
+  /** Each agent's own run: another agent of its name has another, as it does once restarted. */
+  runs?: Record<string, string>;
 }
 
 export const agents = {
@@ -85,24 +87,26 @@ export async function renameConcierge(project: string, name: string): Promise<Ui
  * `kitchen clock-out` the cook, then read the project's agents again (so a
  * refused retire is asked again from fresh status). `warned`: the question
  * said what retiring loses; the backend refuses a cook with new work otherwise.
+ * `run`: the person was asked about this run only, and may cut off its released turn.
  */
-export async function retireAgent(project: string, cook: string, warned: boolean): Promise<UiError | null> {
+export async function retireAgent(project: string, cook: string, warned: boolean, run?: string): Promise<UiError | null> {
   try {
-    await call("agent_retire", { id: project, cook, warned });
+    await call("agent_retire", { id: project, cook, warned, run });
     return null;
   } catch (e) {
     return e as UiError;
   } finally {
-    void refreshProject(project);
+    await refreshProject(project);
   }
 }
 
-/** Whether a turn `cook` was released from still runs; false when Yoke can't tell. */
-export async function releasedRuns(project: string, cook: string): Promise<boolean> {
+/** The run of `cook` while a turn it was released from still runs; undefined when none does, or Yoke can't tell. */
+export async function releasedRun(project: string, cook: string): Promise<string | undefined> {
   try {
-    return !!(await call<Brief>("agent_brief", { id: project })).released?.includes(cook);
+    const brief = await call<Brief>("agent_brief", { id: project });
+    return brief.released?.includes(cook) ? brief.runs?.[cook] : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 

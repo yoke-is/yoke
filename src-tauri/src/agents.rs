@@ -101,6 +101,8 @@ pub struct Brief {
     pub last_reports: BTreeMap<String, String>,
     /// Cooks whose released turn still runs, which plain `status` shows as idle.
     pub released: Vec<String>,
+    /// Each cook's own run: another cook of its name has another, as it does once restarted.
+    pub runs: BTreeMap<String, String>,
 }
 
 /// Cook names are kitchen's: letters, digits, `-` and `_`.
@@ -277,6 +279,20 @@ pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str, warned: bool)
             "{cook} just got work, or a turn it was released from still runs. Try again once that ends."
         )));
     }
+    let k = b.kitchen_of(project)?;
+    b.kitchen_call(&k.host, &k.name, &["clock-out", "--", cook])?;
+    Ok(())
+}
+
+/// `clock_out` for a cook whose released turn the person agreed to cut off: only the `run` they
+/// were asked about, and not once it has work, which the question didn't name.
+pub fn clock_out_anyway(b: &KitchenBridge, project: &Project, cook: &str, run: &str) -> Result<()> {
+    if brief(b, project)?.runs.get(cook).is_some_and(|r| r != run) {
+        return Err(BridgeError::Changed(format!(
+            "{cook} was restarted or replaced since Yoke asked. Retire it again if you still want to."
+        )));
+    }
+    check_idle(b, project, cook)?;
     let k = b.kitchen_of(project)?;
     b.kitchen_call(&k.host, &k.name, &["clock-out", "--", cook])?;
     Ok(())
@@ -1377,6 +1393,8 @@ fn parse_brief(stdout: &str) -> Result<Brief> {
         active: Option<String>,
         #[serde(default)]
         released: Option<String>,
+        #[serde(default)]
+        execution: Option<String>,
     }
     #[derive(Deserialize)]
     struct Ticket {
@@ -1407,6 +1425,9 @@ fn parse_brief(stdout: &str) -> Result<Brief> {
     for a in &f.agents {
         if a.agent.released.is_some() {
             brief.released.push(a.agent.name.clone());
+        }
+        if let Some(run) = &a.agent.execution {
+            brief.runs.insert(a.agent.name.clone(), run.clone());
         }
         if let Some(id) = &a.agent.active {
             if let Some(t) = f.tickets.iter().find(|t| &t.id == id) {
@@ -1591,7 +1612,7 @@ mod tests {
         let json = r#"{
           "agents": [
             {"agent": {"name": "a", "active": "t2"}},
-            {"agent": {"name": "b", "active": null, "released": "turn-1"}},
+            {"agent": {"name": "b", "active": null, "released": "turn-1", "execution": "run-1"}},
             {"agent": {"name": "c", "active": null, "released": null}}
           ],
           "tickets": [
@@ -1610,6 +1631,7 @@ mod tests {
         assert_eq!(b.last_reports["b"], "Second report");
         assert_eq!(b.last_reports["a"], "Done with X");
         assert_eq!(b.released, ["b"]);
+        assert_eq!(b.runs, BTreeMap::from([("b".into(), "run-1".into())]));
     }
 
     #[test]
@@ -2443,6 +2465,36 @@ mod tests {
             let asked = rig.calls().iter().filter(|c| c[0] == "clock-out").count();
             assert_eq!(asked, 1, "no retirement without the idle check");
             clock_out(&rig.bridge, &p, "eng1", true).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_yes_to_retire_anyway_takes_only_the_run_asked_about_and_never_new_work() {
+        // What plain status says of it (None: unreadable), its run, and why it stays, if it does.
+        for (work, run, stays) in [
+            (Some((r#""idle""#, 0)), "run-1", None),
+            (Some((r#""busy""#, 0)), "run-1", Some("has work now")),
+            (Some((r#""idle""#, 1)), "run-1", Some("has work now")),
+            (Some((r#""busy""#, 0)), "run-2", Some("replaced since")),
+            (None, "run-1", Some("kitchen status")),
+        ] {
+            let rig = Rig::new();
+            let p = rig.project("box", "chef", "/work/chef");
+            let plain = work.map_or("{".into(), |(state, queued)| {
+                format!(r#"{{"agents":[{{"name":"eng1","state":{state},"queued":{queued}}}]}}"#)
+            });
+            rig.kitchen_cases(&format!(
+                r#"  status) case "$*" in *--full*) echo '{{"agents":[{{"agent":{{"name":"eng1","execution":"{run}"}}}}]}}' ;; *) echo '{plain}' ;; esac ;;"#
+            ));
+            let said = clock_out_anyway(&rig.bridge, &p, "eng1", "run-1");
+            // The window goes by the kind: another run's work isn't what was asked about.
+            let another = matches!(said, Err(BridgeError::Changed(_)));
+            assert_eq!(another, run == "run-2", "{said:?}");
+            let why = said.err().map(|e| e.to_string());
+            assert_eq!(why.is_some(), stays.is_some(), "{why:?}");
+            assert!(why.unwrap_or_default().contains(stays.unwrap_or_default()));
+            let gone = rig.calls().iter().any(|c| c[0] == "clock-out");
+            assert_eq!(gone, stays.is_none(), "{work:?} {run}");
         }
     }
 
