@@ -27,6 +27,10 @@ DAY = 24 * 60 * 60
 ARTIFACTS = ("src-tauri/target", "node_modules")
 # What Yoke writes in place of a task id's prefix (src/beadReferenceLogic.ts).
 KINDS = ("task", "epic", "bug", "feature", "chore")
+# What people write after one of those that names no task. A task's own letters can look like any other word.
+WORDS = frozenset("""alias assignee audit aware bar based branch change changes chat complete detail details discussion driven
+fix fixes flag flags free gated label level list lists media name only page panel pill related report request set specific
+sync title tracker wide x""".split())
 # The file each tool leaves in what it made. A directory without it may hold something a person put
 # there, whatever its name and .gitignore say, so it is kept.
 MADE_BY = {"src-tauri/target": "CACHEDIR.TAG", "node_modules": ".package-lock.json"}
@@ -148,10 +152,11 @@ def activity(cwd):
     return [path for pid, items in paths.items() if pid != os.getpid() for path in items]
 
 
-def merged_pr(snapshot, tree):
-    """The merged PR whose head is exactly this checkout's commit, on its branch if it has one."""
-    return next((pr for pr in snapshot["prs"] if pr.get("mergedAt") and pr.get("headRefOid") == tree["head"] and
-                 (tree["branch"] is None or pr.get("headRefName") == tree["branch"])), None)
+def merged_prs(snapshot, tree):
+    """Every merged PR whose head is exactly this checkout's commit, whatever its branch: one into main and
+    one into another branch, say. An empty list when the checkout has a branch and no such PR is of it."""
+    prs = [pr for pr in snapshot["prs"] if pr.get("mergedAt") and pr.get("headRefOid") == tree["head"]]
+    return prs if tree["branch"] is None or any(pr.get("headRefName") == tree["branch"] for pr in prs) else []
 
 
 @functools.lru_cache(maxsize=None)
@@ -280,13 +285,34 @@ def by_name(names):
 
 def on_this_mac(folder):
     """Every swarm there is on this Mac, whichever project it is of: what tells kitchen each one that is
-    open, the folders of those that aren't, whose agents and tickets nobody can tell, and every one's."""
+    open, the folders of those that aren't, whose agents and tickets nobody can tell, every one's, and
+    their names."""
     said = json.loads(run(["kitchen", "ls"], folder))
     rows = said.get("kitchens") if isinstance(said, dict) else None
     if not isinstance(rows, list) or any(not isinstance(row, dict) or not isinstance(row.get("id"), str) or not isinstance(row.get("cwd"), str)
-                                         or not isinstance(row.get("running"), bool) for row in rows):
+                                         or not isinstance(row.get("name"), str) or not isinstance(row.get("running"), bool) for row in rows):
         raise ValueError("this Mac's swarms are unavailable")
-    return [["--kitchen-id", row["id"]] for row in rows if row["running"]], [row["cwd"] for row in rows if not row["running"]], [row["cwd"] for row in rows]
+    return [["--kitchen-id", row["id"]] for row in rows if row["running"]], [row["cwd"] for row in rows if not row["running"]], [row["cwd"] for row in rows], [row["name"] for row in rows]
+
+
+def claims_from(name):
+    """The folder a swarm's agents claim their tasks in when it isn't their own, or None: the second
+    line of a file, read as the claim command reads it (CLAIM_AS in src-tauri/src/preamble.rs)."""
+    if "/" in name:
+        raise ValueError(f"the tracker swarm {name} claims from can't be told from its name")
+    place = Path.home() / ".yoke" / "claims" / name
+    try:
+        if not stat.S_ISREG(place.stat().st_mode):
+            return None
+        lines = place.read_bytes().split(b"\n")
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        raise ValueError(f"what swarm {name} claims from can't be read") from None
+    folder = os.fsdecode(lines[1]).strip(" \t") if len(lines) > 1 else ""
+    if folder and (not folder.startswith("/") or ".." in folder.split("/")):
+        raise ValueError(f"the tracker swarm {name} claims from can't be told: {folder}")
+    return Path(folder) if folder else None
 
 
 def tracked(folder):
@@ -360,6 +386,22 @@ def one_swarm(folder, which):
     return folders, waiting
 
 
+def messaged():
+    """The folders of this Mac's node agents that a message from a joined project isn't over for. One that
+    ended has no process and is in no swarm, but the message starts it there again."""
+    app, roster = Path.home() / "Library/Application Support/is.yoke.app", Path.home() / ".yoke/yoked/agents/agents.json"
+    more = app / "guest-rooms"
+    try:
+        rooms = [app / "guest.json", *(more / name for name in (os.listdir(more) if there(more) else ()) if name.endswith(".json"))]
+        asks = [ask for room in rooms if there(room) for ask in json.loads(room.read_text("utf-8")).get("asks", ())]
+        asked = {ask["node"] for ask in asks if ask["step"]["step"] != "ended" and ask.get("node")}
+        # Each message that wakes an agent gives it a new id.
+        agents = json.loads(roster.read_text("utf-8")) if asked and there(roster) else {}
+        return [os.fspath(row["folder"]) for key, row in agents.items() if asked & {key, *row.get("was", ())}]
+    except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+        raise ValueError(f"a message may wait for an agent, but Yoke's files can't be read: {error}") from error
+
+
 def listed(folder, cwd):
     """The worktrees of the checkout a folder is in, or was in if it's gone; none if it's in no
     checkout. One git can't list raises: what it holds isn't known."""
@@ -394,22 +436,32 @@ class ProjectReader(Reader):
         self.managed, self.disk, self.own, self.unsure, self.beside = (repo, folder), repo, by_name(swarms), unsure, beside
 
     def issues(self):
-        # A Mac's agents can work on tasks whose tracker sits beside their own project's folder. One
-        # that can't be read stops the run: what it would say is open can't be told from other words.
-        rows = {}
-        for folder in [self.root] + sorted(self.root.parent.iterdir()):
-            if folder == self.root and rows or folder != self.root and not there(folder / ".beads"):
+        # A Mac's agents can work on tasks whose tracker sits beside their own project's folder, or
+        # wherever a swarm was told to claim from. One that can't be read stops the run: what it would
+        # say is open can't be told from other words.
+        read = [self.root, *(folder for folder in sorted(self.root.parent.iterdir()) if folder != self.root and there(folder / ".beads"))]
+        rows = [row for folder in read for row in tracked(folder)]
+        for name in self.names:
+            folder = claims_from(name)
+            if folder is None or folder in read:
                 continue
-            for row in tracked(folder):
-                if row["id"] not in rows or rows[row["id"]].get("status") == "closed":
-                    rows[row["id"]] = row
-        return list(rows.values())
+            read.append(folder)
+            try:
+                rows += tracked(folder)
+            except ValueError:
+                raise ValueError(f"the tracker swarm {name} claims from can't be read: {folder}") from None
+        found = {}
+        for row in rows:
+            if row["id"] not in found or found[row["id"]].get("status") == "closed":
+                found[row["id"]] = row
+        return list(found.values())
 
     def snapshot(self):
         # Another project's agents can work in this checkout too.
-        others, closed, homes = on_this_mac(self.root)
+        others, closed, homes, self.names = on_this_mac(self.root)
         self.swarms = [*self.own, *others]
         folders, waiting = swarm(self.root, self.swarms)
+        folders += messaged()
         seen = super().snapshot()
         for why, places in (("a swarm that isn't open", closed), ("a project Yoke can't tell enough about", self.unsure)):
             for place in places:
@@ -427,9 +479,14 @@ class ProjectReader(Reader):
         return {**seen, "agents": [*folders, *map(one_name, folders)], "waiting": waiting, "trees": trees, "sharing": list(dict.fromkeys([*trees, *places]))}
 
     def cited(self, snapshot, tree):
-        pr = merged_pr(snapshot, tree)
-        if pr is None:
+        prs = merged_prs(snapshot, tree)
+        if not prs:
             raise Kept("checkout does not match a merged PR")
+        # What a commit adds differs by base branch, so each of its PRs has to allow this.
+        return sorted(set().union(*(self.cited_in(pr, snapshot, tree) for pr in prs)))
+
+    def cited_in(self, pr, snapshot, tree):
+        """The tasks cited by the commits this checkout adds to one merged PR's base branch."""
         base = pr.get("baseRefName")
         if not isinstance(base, str) or not base:
             raise Kept("the merged PR's base branch is unknown")
@@ -447,14 +504,19 @@ class ProjectReader(Reader):
         for key in snapshot["issues"]:
             for name in (key, *(f"{kind}-{key.rpartition('-')[2]}" for kind in KINDS)):
                 ids.setdefault(name.lower(), set()).add(key)
-        prefixes = sorted({key.rpartition("-")[0] for key in ids} - {""} | set(KINDS), key=len, reverse=True)
-        shaped = r"(?<![a-z0-9])(?:" + "|".join(map(re.escape, prefixes)) + r")-[a-z0-9][\w-]*(?:\.\d+)*"
+        projects = {key.rpartition("-")[0].lower() for key in snapshot["issues"]} - {""}
+        prefixes = sorted(projects | set(KINDS), key=len, reverse=True)
+        shaped = r"(?<![a-z0-9])(" + "|".join(map(re.escape, prefixes)) + r")-[a-z0-9][\w-]*(?:\.\d+)*"
         cited, words, at = set(), re.sub("[\u2010-\u2015\u2212]", "-", text.lower()), 0
         while match := re.compile(shaped).search(words, at):
             word = match.group()
             known = next((word[:end] for end in range(len(word), 0, -1)
                           if word[:end] in ids and not re.match(r"[a-z0-9]|\.\d", word[end:])), None)
-            # Anything shaped like a task counts as one: it may be open where this Mac can't look.
+            # A task can follow an ordinary word: feature-flag-app-a1.
+            if known is None and match[1] not in projects and re.match(r"\w+(?:\.\d+)*", words[match.end(1) + 1:])[0] in WORDS:
+                at = match.end(1) + 1
+                continue
+            # Anything else shaped like a task counts as one: it may be open where this Mac can't look.
             if known is None:
                 raise Kept("its commits cite a task no tracker here has")
             cited.update(ids[known])
@@ -533,6 +595,7 @@ def leads(snapshot):
         for folder in snapshot.get("sharing") or trees:
             if there(folder) is None:
                 continue  # git still lists one deleted by hand
+            folder = one_name(folder)
             for name in ARTIFACTS:
                 real = one_name(os.path.join(folder, name))
                 if name == "node_modules" and real not in copies:
@@ -546,6 +609,7 @@ def used_elsewhere(snapshot, artifact):
     """Whether a link in another worktree, or its build folder, leads into this one."""
     artifact = str(artifact)
     own = [artifact.removesuffix("/" + name) for name in ARTIFACTS]
+    own += [one_name(folder) for folder in own]
     return any(folder not in own and any(under(real, one) for one in own) for folder, real in leads(snapshot))
 
 
@@ -601,7 +665,7 @@ def reason(reader, snapshot, tree, now, idle_seconds):
             return "bound retirement task metadata unavailable"
         if issue.get("status") != "closed" or issue.get("issue_type") == "epic":
             return "work is not a closed task"
-    if merged_pr(snapshot, tree) is None:
+    if not merged_prs(snapshot, tree):
         return "checkout does not match a merged PR"
     if not reader.holds(tree):
         return "another checkout is in its place"
@@ -661,7 +725,8 @@ def record(manifest, row):
     if manifest is None:
         return
     with open(manifest, "a", encoding="utf-8") as out:
-        out.write(json.dumps(row) + "\n")
+        # Starts on a line of its own even after one a crash cut off.
+        out.write("\n" + json.dumps(row) + "\n")
         out.flush()
         os.fsync(out.fileno())
 
@@ -1087,7 +1152,8 @@ def project(folder, swarms=("",), apply=False, only=None, most=MOST, manifest=No
                     put_back(repo, manifest)
                     part = clean(ProjectReader(folder, repo, name, swarms, unsure, [*beside, *elsewhere]), apply, most=most, manifest=manifest, only=only, artifacts=artifacts, stop=stop, items=report["items"])
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                    report["failed"].append(f"{name}: {error}")
+                    # Yoke reads no report that holds half a character, as a name that isn't text gives.
+                    report["failed"].append(f"{name}: {error}".encode("utf-8", "replace").decode())
                     continue
                 mine = report["items"][before:]
                 most -= sum(row["action"] in ("would-remove", "removed") for row in mine)

@@ -14,7 +14,7 @@ import { noteOpenProject, recentProjects } from "../recentProjects";
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
 import { guestDmPick } from "../dmLogic";
-import { icon, iconButton, MemoryIcon } from "./icons";
+import { ChatIcon, icon, iconButton, MemoryIcon } from "./icons";
 import { trashDialogButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { openHelp } from "./helpCard";
@@ -29,6 +29,7 @@ import { closeProjectBrowser, openProjectBrowser, refreshProjectBrowser } from "
 import { spelled } from "../spelledName";
 import { inviteOffer } from "./inviteOffer";
 import { noticeLine } from "./status";
+import { projectView, showChat } from "./projectView";
 
 type Navigate = (go: () => void) => void;
 
@@ -95,12 +96,12 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   refreshProjectBrowser();
   // With no project open in the web app, there are no pages of one to list.
   const open = selectedProject();
-  const sections = (browserGuest && (!open || open.on_mac) ? [] : [catchUpRow(navigate), peopleRow(navigate, rail), libraryRow(navigate), memoryRow()]).filter((x): x is HTMLElement => !!x);
+  const sections = (browserGuest && (!open || open.on_mac) ? [] : [chatRow(navigate), catchUpRow(navigate), peopleRow(navigate, rail), libraryRow(navigate), memoryRow()]).filter((x): x is HTMLElement => !!x);
   const switcher = rail ? null : projectSwitcher(navigate, list, rows, browse);
   const nav = h(
     "nav",
     { class: rail ? "side collapsed" : "side", "aria-label": "Projects" },
-    h("div", { class: "side-top" }, rail ? null : img(logoUrl, "lockup lockup-line", "Yoke"), h("div", { class: "side-tools" }, browserGuest ? null : commandPaletteButton(beforeCommand), drawer ? null : sideToggle(rail))),
+    h("div", { class: "side-top" }, rail ? null : homeButton(navigate), h("div", { class: "side-tools" }, browserGuest ? null : commandPaletteButton(beforeCommand), drawer ? null : sideToggle(rail))),
     // What waits on you comes first, above the projects.
     inboxRow(navigate, rail),
     guestDmRow(navigate),
@@ -353,6 +354,26 @@ function sideToggle(rail: boolean): HTMLElement {
 /** A row's words, which a sidebar folded to icons keeps only for screen readers and tooltips. */
 function label(text: string): HTMLElement {
   return h("span", { class: "label" }, text);
+}
+
+/** The Yoke logo, which goes home: to the current project's chat, or to the first page with no project.
+ *  A project still on its owner's Mac has no chat in the web app, only a page saying so. */
+function homeButton(navigate: Navigate): HTMLElement {
+  const p = selectedProject();
+  const says = !p ? "Go to the start page" : p.on_mac ? `Show ${p.name}` : `Open ${p.name}'s chat`;
+  const home = button([img(logoUrl, "lockup lockup-line")], () => navigate(() => (p ? showChat(p) : setMode({ kind: "view" }))), "side-home");
+  home.setAttribute("aria-label", `Yoke: ${says}`);
+  home.title = says;
+  return withContext(focusKeyed(home, "side-home"), controlContext(says, p));
+}
+
+/** Opens the selected project's chat, from any page. */
+function chatRow(navigate: Navigate): HTMLElement | null {
+  const p = selectedProject();
+  if (!p) return null;
+  const row = button([icon(ChatIcon), label("Chat")], () => navigate(() => showChat(p)), "add");
+  if (state.mode.kind === "view" && projectView() === "chat") row.setAttribute("aria-current", "page");
+  return withContext(withShortcut(focusKeyed(row, "side-chat"), "chat"), controlContext("Show this project's chat", p));
 }
 
 /** Opens what waits on the person in the selected project, what they wait for and what is new there. */

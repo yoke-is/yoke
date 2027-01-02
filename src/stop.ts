@@ -4,7 +4,7 @@ import { button, h } from "./dom";
 import type { KitchenRef } from "./logic";
 import { plainSentence, plainWords } from "./logic";
 import { resumed } from "./stopSignal";
-import { afterResume, canResume, canRetry, isStopKey, kitchenLine, kitchensUnchecked, nodeUnconfirmed, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
+import { afterResume, canResume, canRetry, isStopKey, kitchenLine, kitchensUnchecked, nodeUnconfirmed, stopLine, stopSince, stopTitle, stopWaitsFor, type StopState } from "./stopLogic";
 import { stopped, observeStop } from "./stopSignal";
 import { dismissEmergencyStop } from "./components/emergencyStop";
 
@@ -148,6 +148,8 @@ export function stopBar(): HTMLElement | null {
   if (unchecked) kitchens.unshift(h("li", {}, h("span", {}, unchecked), button("Retry", () => void stopAll("button"), "stop-retry")));
   const node = nodeUnconfirmed(s);
   if (node) kitchens.unshift(h("li", { class: "stop-node" }, h("span", {}, node)));
+  const waits = stopWaitsFor(s);
+  if (waits) kitchens.unshift(h("li", { class: "stop-waits" }, h("span", {}, waits)));
   const picks = s.by === "unreadable" ? suspendedPicks() : null;
   return h(
     "div",

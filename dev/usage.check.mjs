@@ -130,6 +130,25 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
       await dialog.waitFor({ state: "detached" });
       assert.equal(await guest.evaluate(async () => (await import("/src/app.ts")).state.mode.kind), "add", "the page behind stays");
       assert.deepEqual((await told(guest, "usage_set")).map((c) => c.on), [true, false]);
+      // Closed after the window drew again, the keyboard is on the account row as it is now.
+      const account = ".account button.account-row, .account .account-more";
+      await guest.locator(account).first().focus();
+      await guest.keyboard.press("Enter");
+      await guest.getByRole("menuitem", { name: "Anonymous usage" }).focus();
+      await guest.keyboard.press("Enter");
+      await dialog.waitFor();
+      for (let i = 0; i < 4; i++) {
+        await guest.keyboard.press("Tab");
+        assert.ok(await guest.evaluate(() => !!document.activeElement?.closest("dialog.usage-dialog")), "Tab stays in the dialog");
+      }
+      await guest.evaluate((at) => (document.querySelector(at).dataset.before = "1"), account);
+      await guest.evaluate(async () => (await import("/src/app.ts")).render());
+      assert.equal(await guest.locator(account).first().getAttribute("data-before"), null, "the redraw replaced the row");
+      await dialog.locator(".dialog-x").focus();
+      await guest.keyboard.press("Enter");
+      await dialog.waitFor({ state: "detached" });
+      assert.ok(await guest.locator(account).first().evaluate((e) => e === document.activeElement), "the keyboard is on the account row");
+      await guest.screenshot({ path: join(output, `${name}-guest-closed-${width}.png`) });
     }
     const none = await open("");
     await openSettings(none);
