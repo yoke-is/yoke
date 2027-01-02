@@ -50,6 +50,17 @@ describe("browser app hosting", () => {
     expect(response.headers.get("content-security-policy").split("; ")).toContain(
       `connect-src 'self' ${env.RELAY_ORIGIN} ${env.RELAY_ORIGIN.replace(/^https:/, "wss:")} ${env.CLERK_ISSUER}`,
     );
+    // Without it the browser refuses the app's own manifest, and Add to Home Screen opens a plain page.
+    expect(response.headers.get("content-security-policy").split("; ")).toContain("manifest-src 'self'");
+  });
+
+  it("names the commit it was deployed from, or none when it wasn't told", async () => {
+    const env = bindings("production");
+    const answer = async (e) => (await worker.fetch(request("/health.json"), e)).json();
+    expect(await answer({ ...env, BUILD_COMMIT: "abc123" })).toEqual({ service: "yoke-web", commit: "abc123" });
+    expect(await answer(env)).toEqual({ service: "yoke-web", commit: null });
+    expect((await worker.fetch(request("/health.json"), env)).headers.get("cache-control")).toBe("no-store");
+    expect(env.ASSETS.fetch).not.toHaveBeenCalled();
   });
 
   it("refuses a relay and issuer from different environments", async () => {

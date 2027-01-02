@@ -10,11 +10,11 @@ const SVG = "<svg xmlns='http://www.w3.org/2000/svg'><script>x</script></svg>";
 const PHONE = { id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 };
 
 function fake(devices = [PHONE], paired = devices.length > 0) {
-  const state = { devices, paired, testServer: false, failList: false, listError: null as string | null, failUnpair: false, pairs: 0 };
+  const state = { devices, paired, failList: false, listError: null as string | null, failUnpair: false, pairs: 0 };
   const call = vi.fn(async (cmd: string) => {
     if (cmd === "phone_devices") {
       if (state.failList) throw { kind: "failed", message: "offline" };
-      return { paired: state.paired, devices: state.devices, error: state.listError, test_server: state.testServer };
+      return { paired: state.paired, devices: state.devices, error: state.listError };
     }
     if (cmd === "phone_pair") {
       state.pairs++;
@@ -25,7 +25,6 @@ function fake(devices = [PHONE], paired = devices.length > 0) {
       if (state.failUnpair) throw { kind: "failed", message: "The pairing couldn't be forgotten." };
       state.devices = [];
       state.paired = false;
-      state.testServer = false;
       return null;
     }
     throw new Error(cmd);
@@ -35,11 +34,13 @@ function fake(devices = [PHONE], paired = devices.length > 0) {
 const unpairAll = (el: HTMLElement) =>
   [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Unpair all phones");
 
-function mount(call: unknown, now = () => Date.now()) {
-  const el = phoneSection(call as never, now);
-  document.body.append(el);
-  return el;
+const ANA = { user_id: "user_ana", email: "ana@example.com" };
+function mountAs(call: unknown, who: () => typeof ANA | null, now = () => Date.now()) {
+  const s = phoneSection(call as never, who, now);
+  document.body.append(s.element);
+  return s;
 }
+const mount = (call: unknown, now = () => Date.now()) => mountAs(call, () => ANA, now).element;
 const pairButton = (el: HTMLElement) => el.querySelector<HTMLButtonElement>("button.primary")!;
 
 // Fake timers throughout, so no section's watch outlives its test.
@@ -51,50 +52,6 @@ afterEach(() => {
 });
 
 describe("Your phone", () => {
-  it("keeps a test-server pairing when unpairing fails, and shows none when the new code fails", async () => {
-    const { call, state } = fake();
-    state.testServer = true;
-    state.failUnpair = true;
-    const el = mount(call);
-    await flush();
-    pairButton(el).click();
-    await flush();
-    expect(call.mock.calls.some(([c]) => c === "phone_pair")).toBe(false);
-    expect([pairButton(el).textContent, !!unpairAll(el)]).toEqual(["Pair again on the live server", true]);
-    // Unpaired, then the new code fails: nothing is shown as paired.
-    state.failUnpair = false;
-    call.mockImplementation(async (cmd: string) => {
-      if (cmd === "phone_pair") throw { kind: "failed", message: "couldn't reach the relay" };
-      if (cmd === "phone_unpair") { state.paired = false; state.testServer = false; state.devices = []; return null; }
-      return { paired: state.paired, devices: state.devices, error: null, test_server: state.testServer };
-    });
-    pairButton(el).click();
-    await flush();
-    expect([pairButton(el).textContent, unpairAll(el), el.querySelector(".notice")?.textContent]).toEqual(["Pair iPhone", undefined, "couldn't reach the relay"]);
-  });
-
-  it("says a pairing is on the test server, and pairs again on the live server in one press", async () => {
-    const { call, state } = fake();
-    state.testServer = true;
-    const el = mount(call);
-    await flush();
-    expect(el.querySelector(".notice")?.textContent).toContain("paired through Yoke's test server");
-    expect(pairButton(el).textContent).toBe("Pair again on the live server");
-    pairButton(el).click();
-    await flush();
-    // The old room is forgotten before the new code is made, so the code is on the live server.
-    expect(call.mock.calls.map(([c]) => c).filter((c) => c !== "phone_devices")).toEqual(["phone_unpair", "phone_pair"]);
-    expect(el.querySelector("img.phone-qr")).not.toBeNull();
-    expect(el.textContent).not.toContain("test server");
-    // Paired on the live server, Pair iPhone makes a code and unpairs nothing.
-    vi.advanceTimersByTime(SHOW_MS);
-    await flush();
-    call.mockClear();
-    pairButton(el).click();
-    await flush();
-    expect(call.mock.calls.map(([c]) => c).filter((c) => c !== "phone_devices")).toEqual(["phone_pair"]);
-  });
-
   it("shows the pairing code as an image of the SVG, never as markup, and never the link", async () => {
     const { call } = fake([]);
     const el = mount(call);
@@ -105,6 +62,8 @@ describe("Your phone", () => {
     expect(decodeURIComponent(img.src)).toBe(`data:image/svg+xml;charset=utf-8,${SVG}`);
     expect(el.querySelector("svg, script")).toBeNull();
     expect(el.innerHTML).not.toContain("secret-room-key");
+    // The iPhone's Camera app reads the code too, but only Yoke's own scanner pairs with it.
+    expect(el.querySelector(".phone-pair")!.textContent).toMatch(/tap Scan the code.*the Camera app can't pair/);
   });
 
   it("makes one code however often Pair is clicked while it's being made", async () => {
@@ -115,6 +74,118 @@ describe("Your phone", () => {
     pairButton(el).click();
     await flush();
     expect(state.pairs).toBe(1);
+  });
+
+  const whose = (el: HTMLElement) => el.querySelector(".phone-account")!.textContent;
+  const SAME = "To connect your iPhone to this Mac, log in on the phone with the same Yoke account as this Mac.";
+  const AS_ANA = "To connect your iPhone to this Mac, log in on the phone with the same Yoke account as this Mac: ana@example.com.";
+  const AS_SAM = "To connect your iPhone to this Mac, log in on the phone with the same Yoke account as this Mac: sam@example.com.";
+  const AS_PAIRED = "To connect your iPhone to this Mac, log in on the phone with the Yoke account that paired it. If that isn't the account signed in here, unpair all phones, then pair again.";
+  const BOTH = "To connect your iPhone to this Mac, sign in on both with the same Yoke account.";
+  const SAM = { user_id: "user_sam", email: "sam@example.com" };
+
+  it("says which account the phone needs, before a code, beside it and once paired", async () => {
+    const { call, state } = fake([]);
+    const el = mount(call);
+    expect(whose(el)).toBe(SAME);
+    await flush();
+    expect(whose(el)).toBe(AS_ANA);
+    pairButton(el).click();
+    await flush();
+    expect([!!el.querySelector("img.phone-qr"), whose(el)]).toEqual([true, AS_ANA]);
+    state.devices = [PHONE];
+    await vi.advanceTimersByTimeAsync(WATCH_MS);
+    expect([!!el.querySelector("img.phone-qr"), whose(el)]).toEqual([false, AS_ANA]);
+  });
+
+  it("names no address while signed out or with none on the account", async () => {
+    const { element } = mountAs(fake([]).call, () => ({ user_id: "user_ana", email: "" }));
+    await flush();
+    expect(whose(element)).toBe(SAME);
+    // Signed out, the phones of a pairing can't be listed either: that is no reason to unpair.
+    for (const phones of [[], [PHONE]]) {
+      const { call, state } = fake(phones);
+      state.listError = phones.length ? "signed out; sign in again" : null;
+      const { element } = mountAs(call, () => null);
+      await flush();
+      expect(whose(element)).toBe(BOTH);
+    }
+  });
+
+  it("names no address when the paired phones can't be listed, and says how to get out of another account's pairing", async () => {
+    const { call, state } = fake();
+    state.listError = "you don't have access to it";
+    const el = mount(call);
+    await flush();
+    expect(whose(el)).toBe(AS_PAIRED);
+    // Unpaired, the next code is this account's own.
+    state.listError = null;
+    unpairAll(el)!.click();
+    await flush();
+    expect(whose(el)).toBe(AS_ANA);
+  });
+
+  it("follows a sign-out and another account at once, and takes down the code made before", async () => {
+    const { call } = fake([]);
+    let who: typeof ANA | null = ANA;
+    const { element: el, redraw } = mountAs(call, () => who);
+    await flush();
+    pairButton(el).click();
+    await flush();
+    const code = el.querySelector("img.phone-qr");
+    // The app draws often: the same account leaves the code alone.
+    redraw();
+    expect([el.querySelector("img.phone-qr") === code, whose(el)]).toEqual([true, AS_ANA]);
+    who = null;
+    redraw();
+    expect([el.querySelector("img.phone-qr"), whose(el)]).toEqual([null, BOTH]);
+    await flush();
+    who = SAM;
+    redraw();
+    expect(whose(el)).toBe(SAME);
+    await flush();
+    expect(whose(el)).toBe(AS_SAM);
+  });
+
+  it("doesn't name the new account by a list read for the one before", async () => {
+    const { call, state } = fake();
+    let who = ANA;
+    let answer!: () => void;
+    let held = true;
+    const slow = vi.fn((cmd: string) => cmd === "phone_devices" && held
+      ? new Promise((r) => (answer = () => r({ paired: true, devices: [PHONE], error: null })))
+      : call(cmd));
+    const { element: el, redraw } = mountAs(slow, () => who);
+    who = SAM;
+    redraw();
+    held = false;
+    // Ana's pairing: Sam can't list its phones.
+    state.listError = "you don't have access to it";
+    const seen: (string | null)[] = [];
+    const watch = new MutationObserver(() => seen.push(whose(el)));
+    watch.observe(el, { childList: true });
+    answer();
+    await flush();
+    await flush();
+    watch.disconnect();
+    expect(whose(el)).toBe(AS_PAIRED);
+    expect(seen).not.toContain(AS_SAM);
+  });
+
+  it("takes down a code that comes after another account signed in", async () => {
+    const { call } = fake([]);
+    let who = ANA;
+    let give!: (p: unknown) => void;
+    const slow = vi.fn((cmd: string) => cmd === "phone_pair" ? new Promise((r) => (give = r)) : call(cmd));
+    const { element: el, redraw } = mountAs(slow, () => who);
+    await flush();
+    pairButton(el).click();
+    who = SAM;
+    redraw();
+    give({ link: LINK, svg: SVG });
+    await flush();
+    expect(el.querySelector("img.phone-qr")).toBeNull();
+    expect(pairButton(el).disabled).toBe(false);
   });
 
   it("hides the code and says so once the phone pairs", async () => {
@@ -179,12 +250,12 @@ describe("Your phone", () => {
     const el = mount(call);
     await flush();
     expect(el.querySelector(".phone-list")).toBeNull();
-    expect(unpairAll(el)).toBeDefined();
-    state.listError = "couldn't reach the relay";
+    expect(unpairAll(el)!.classList.contains("danger")).toBe(true);
+    state.listError = "couldn't reach Yoke's server";
     pairButton(el).click();
     await flush();
     await vi.advanceTimersByTimeAsync(WATCH_MS);
-    expect(el.textContent).toContain("Can't list your phones: couldn't reach the relay");
+    expect(el.textContent).toContain("Can't list your phones: couldn't reach Yoke's server");
     expect(unpairAll(el)).toBeDefined();
   });
 

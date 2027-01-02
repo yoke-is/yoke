@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
+import './webBuild.mjs'; // Tries a refused screenshot again.
 
 const [manifest, screenshot] = process.argv.slice(2);
 const { link, title, text } = JSON.parse(await readFile(manifest, 'utf8'));

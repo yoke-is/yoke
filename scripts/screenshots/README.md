@@ -53,8 +53,8 @@ commits remain on that branch; the source branch gets no recurring binary commit
 
 ## Release feature captures
 
-What's new can show a real capture of each feature beside its bullet. For a release, give each
-feature bullet a `<!-- demo:ID -->`, add a scene for that ID to `release-scenes.mjs`, and run
+What's new can show a real capture of each feature above its bullet. For a release, give each
+feature bullet (a new feature is never listed under Fixes, which need no picture) a `<!-- demo:ID -->`, add a scene for that ID to `release-scenes.mjs`, and run
 from a clean checkout:
 
 ```sh
@@ -64,14 +64,20 @@ python3 scripts/check-ui.py -- node scripts/screenshots/release-features.mjs --v
 Pull requests that touch the UI run every scene (`--all --out DIR` instead of `--version`), so a renamed
 label fails there instead of at the next release. To look at only the scenes you changed, pass
 `--scenes ID[,ID] --out DIR` instead; run `--all` once before review. Each run first clears the
-`.png` files in its `--out` folder.
+`.png` files in its `--out` folder. A scene that times out gets one more try in a fresh page; the
+run ends by naming each scene that passed only on its second try, so the flake can be fixed.
 
 It reads `docs/releases/vX.Y.Z.md`, refuses bullets with no ID or no scene, and replaces
-`src/assets/whats-new/release/` with that release's images and `captures.json`. A capture shows
+`src/assets/whats-new/release/` with that release's images and `captures.json`, once every scene has passed. A capture shows
 only in the release it was taken for; other releases keep their animated demos. Each scene's
-`steps` (two or more) become the cards that walk through the enlarged picture: the script finds each
+`steps` (two or more) become the cards that walk through the picture, in What's new and enlarged: the script finds each
 step's control and records where it is in the picture, and fails when it isn't there. `--notes` and
 `--out` let you try it against a draft without touching the bundled folder.
+
+The release email and the changelog publish these pictures, so `--version` fails when one shows a task or
+epic id, a sample Mac's computer name (`studio-mini`) or an internal tool's name. `--all` and `--scenes` only
+list those scenes. Change the scene's sample data or frame less of the window. Task and epic pills,
+as on Board cards, are drawn without their id, so only ids in other text need this.
 
 A scene that fails only in CI usually fails under load. `scene-repeat.mjs` runs one scene many
 times at once on a slowed CPU, with no retry, and prints how many runs failed and each distinct

@@ -16,7 +16,7 @@ try {
   const prompt = page.locator('.update-prompt');
   if (await prompt.count()) await prompt.locator('button').first().click();
   const panel = page.locator('aside.panel');
-  await panel.locator('.remote-cook[data-cook="ph-1"]').waitFor({ timeout: 15000 });
+  await panel.locator('.remote-cook[data-cook="sun-1"]').waitFor({ timeout: 15000 });
   await page.waitForTimeout(800);
   await panel.screenshot({ path: `${out}/agents-fold-open-${tag}.png` });
 
@@ -43,9 +43,8 @@ try {
   await caret('.remote-mac').click();
   await page.waitForTimeout(300);
   await panel.screenshot({ path: `${out}/agents-fold-macs-${tag}.png` });
-  const red = (sel) => panel.locator(`${sel}.mark-red`).count();
-  assert.equal(await count('.agent.on-mac'), await red('.agent.on-mac'), 'a folded Mac shows only its rows that need the person');
-  assert.equal(await count('.remote-cook'), await red('.remote-cook'), 'the other Mac folds the same way');
+  assert.equal(await count('.agent.on-mac'), 0, 'a folded Mac hides every agent on it, its Concierge too');
+  assert.equal(await count('.remote-cook'), 0, 'the other Mac folds the same way');
   assert.equal(await count('.mac-head'), 2, 'both Macs keep their rows');
   assert.ok(await count('.mac-head .agent-counts'), 'a folded Mac keeps its counts');
 
@@ -68,7 +67,7 @@ try {
   await panel.locator('.owner-head .fold-caret').first().waitFor({ timeout: 15000 });
   assert.equal(await caret('.owner-head').getAttribute('aria-expanded'), 'false', 'the fold is kept');
   await caret('.owner-head').click();
-  await panel.locator('.remote-cook[data-cook="ph-1"]').waitFor({ timeout: 15000 });
+  await panel.locator('.remote-cook[data-cook="sun-1"]').waitFor({ timeout: 15000 });
   assert.deepEqual(errors, []);
   console.log('agentsFold: ok');
 } finally {

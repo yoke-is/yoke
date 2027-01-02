@@ -78,11 +78,19 @@ try {
   };
   const copy = async (button, expected) => {
     await control(button).click();
-    await page.waitForFunction(async (expected) => (await navigator.clipboard.readText()) === expected, expected);
+    // Only a promise reads the clipboard, and waitForFunction takes a promise as true, so ask again here.
+    await page.evaluate(async (expected) => {
+      const end = Date.now() + 10_000;
+      while ((await navigator.clipboard.readText()) !== expected) {
+        if (Date.now() > end) throw new Error('The clipboard never held what Copy writes');
+        await new Promise((again) => setTimeout(again, 50));
+      }
+    }, expected);
   };
 
   await dialog.waitFor();
-  assert.equal(await visibility.inputValue(), 'anyone');
+  assert.equal(await visibility.inputValue(), 'members', 'A new link is for project members');
+  await visibility.selectOption('anyone');
   assert.deepEqual(await calls(), [], 'Opening a share dialog does not create a link');
   await control('Create link').click();
   await waitForCall('create');

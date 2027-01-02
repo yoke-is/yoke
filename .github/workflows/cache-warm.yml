@@ -2,12 +2,14 @@ name: Cache warm-up
 
 # Merge groups run on temporary refs whose caches no later run can restore, and GitHub delays or
 # drops scheduled runs on this repository, so main's caches are warmed here: after each merge
-# group passes CI, for only the legs (macOS, and Linux clippy) whose cache on main is missing or
-# stale. This runs no tests; CI already tested the commit.
+# lands on main, for only the legs (macOS, and Linux clippy) whose cache on main is missing or
+# stale. This runs no tests; the merge queue already tested the commit.
+# It runs on push, not on workflow_run of CI: GitHub gives workflow_run (a low-trust trigger) only
+# read access to main's cache, so a warm-up started that way built the caches and couldn't save them
+# ('the effective cache-mode 'read' does not permit writes'). A push to main is trusted and may write.
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -21,7 +23,6 @@ concurrency:
 
 jobs:
   plan:
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'merge_group' && github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -39,7 +40,7 @@ jobs:
           TMUX_KEY: tmux-macOS-ARM64-${{ hashFiles('scripts/build-tmux.sh') }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/main&per_page=100" > caches.json
-          changed=$(TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd -- src-tauri/Cargo.lock src-tauri/Cargo.toml)
+          changed=$(TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd -- src-tauri/Cargo.lock src-tauri/Cargo.toml .github/actions/rust)
           all=$(scripts/ci/cache-warm-plan.sh caches.json "${changed:-1970-01-01T00:00:00Z}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TMUX_KEY")
           echo "legs=$(jq -c 'map(select(.linux | not))' <<< "$all")" | tee -a "$GITHUB_OUTPUT"
           echo "linux=$(jq 'any(.linux)' <<< "$all")" | tee -a "$GITHUB_OUTPUT"
@@ -57,7 +58,7 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.legs) }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         if: matrix.rust
         with:
           components: clippy, rustfmt
@@ -110,7 +111,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/tauri-linux-deps
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2

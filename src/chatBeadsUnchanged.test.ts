@@ -49,4 +49,19 @@ describe("the chat's task read", () => {
     expect(asked).toEqual(["", "v1", ""]);
     expect(chat.inProgress.get("q")).toBe(1);
   });
+
+  it("knows nothing of a joined project's tasks until its host sends them, and then reads them", async () => {
+    let sent = false;
+    // A joined project's host sends the whole list, with no version.
+    app.call.mockImplementation((async () => {
+      if (!sent) throw { kind: "not_ready", message: "This project hasn't sent its tasks to this Mac yet." };
+      return [task];
+    }) as never);
+    await loadBeadIds("r");
+    // With no list read, no message is said to be unfiled and nothing is counted.
+    expect([chat.filedFor.has("r"), chat.inProgress.has("r"), chat.beadNeedsYou.has("r")]).toEqual([false, false, false]);
+    sent = true;
+    await loadBeadIds("r");
+    expect([chat.filedFor.has("r"), chat.inProgress.get("r"), chat.beadIds.get("r")]).toEqual([true, 1, new Set(["t-1"])]);
+  });
 });

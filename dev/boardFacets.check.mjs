@@ -17,10 +17,29 @@ try {
   await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
   const card = page.locator('.card[data-bead="yoke-7k2.6"]');
   await card.waitFor();
-  const look = (sel) => page.locator(sel).first().evaluate((el) => {
+  // These find an element, then read it in a second step. One a redraw replaced in between is heard as
+  // nothing, has no box and can't be shot, so it's found and read again.
+  const locators = Object.getPrototypeOf(card);
+  for (const name of ['ariaSnapshot', 'boundingBox', 'screenshot']) {
+    const once = locators[name];
+    locators[name] = async function (...args) {
+      for (const until = Date.now() + 20_000; Date.now() < until;) {
+        const got = await once.apply(this, args).catch((e) => {
+          if (!/not attached to the DOM|not visible or not an HTMLElement/.test(e.message)) throw e;
+        });
+        if (got) return got;
+      }
+      throw new Error(`${name} found nothing to read in ${this}`);
+    };
+  }
+  // Found and read in one step in the page: a redraw between the two leaves a replaced element, whose
+  // computed style is empty.
+  const look = async (sel) => (await page.waitForFunction((s) => {
+    const el = document.querySelector(s);
+    if (!el) return null;
     const c = getComputedStyle(el);
     return { text: el.textContent, border: c.borderTopColor, background: c.backgroundColor };
-  });
+  }, sel)).jsonValue();
   const onCard = await look('.card[data-bead="yoke-7k2.6"] .risk-pill');
   console.log({ onCard });
   assert.equal(onCard.text, 'Medium');
@@ -36,7 +55,7 @@ try {
     await page.locator(`.board-filters button[name="filter-${name}"]`).click();
     await page.locator(`.board-filter-menu .filter-item[data-value="${value}"]`).click();
   };
-  assert.equal(await page.locator('.board-view .board-main').evaluate((m) => m.previousElementSibling?.className ?? null), null, 'no filter row over the lanes');
+  assert.equal(await page.evaluate(() => document.querySelector('.board-view .board-main').previousElementSibling?.className ?? null), null, 'no filter row over the lanes');
   await choose('risk', 'medium');
   const kept = await page.locator('.lanes .card[data-bead]').count();
   const inFilter = await look('.filter-menu-wrap[data-filter="risk"] .risk-pill');

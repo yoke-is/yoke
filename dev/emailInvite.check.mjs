@@ -1,5 +1,5 @@
 // Headless check of Email invite in the Share dialog: emailed, sent again, withdrawn, and withdrawn
-// after someone had already used it.
+// after someone had already used it; then one that couldn't be emailed, with a link to copy instead.
 //   python3 scripts/check-ui.py -- node dev/emailInvite.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -17,7 +17,7 @@ try {
   await dialog.locator('input.room-email').waitFor();
   const rows = () => dialog.locator('.share-person.invited').allInnerTexts();
   const invite = async (email, role) => {
-    await dialog.locator('select.room-role').selectOption(role);
+    await dialog.locator(`.share-role input[value="${role}"]`).check();
     await dialog.locator('input.room-email').fill(email);
     await dialog.getByRole('button', { name: 'Email invite' }).click();
     await dialog.locator('.share-sent', { hasText: `Emailed to ${email}` }).waitFor();
@@ -36,7 +36,7 @@ try {
       return invoke(cmd, ...rest);
     };
   });
-  await dialog.locator('select.room-role').selectOption('owner');
+  await dialog.locator('.share-role input[value="owner"]').check();
   await dialog.locator('input.room-email').fill('ada@example.com');
   await send.click();
   await dialog.locator('button.share-send[aria-disabled="true"]', { hasText: 'Sending…' }).waitFor();
@@ -64,13 +64,13 @@ try {
   await invite('ada@example.com', 'viewer');
   console.log(await rows());
   assert.equal((await rows()).length, 3, 'a second invite to one address keeps the first row');
-  const first = dialog.getByRole('button', { name: 'Withdraw the Owner invite to ada@example.com' });
+  const first = dialog.getByRole('button', { name: 'Withdraw the Admin invite to ada@example.com' });
   await first.hover();
   await page.screenshot({ path: `${out}/2-emailed.png` });
   await first.click();
-  await dialog.locator('.room-note', { hasText: 'The Owner invite to ada@example.com no longer works.' }).waitFor();
+  await dialog.locator('.room-note', { hasText: 'The Admin invite to ada@example.com no longer works.' }).waitFor();
   console.log(await rows());
-  assert.deepEqual((await rows()).map((r) => r.includes('Owner')), [false, false], 'the Owner invite went, not the Viewer one');
+  assert.deepEqual((await rows()).map((r) => r.includes('Admin')), [false, false], 'the Admin invite went, not the Viewer one');
   await page.mouse.move(5, 5);
   await page.screenshot({ path: `${out}/3-withdrawn.png` });
   // The mock's invites are never used: answer that this one was.
@@ -84,6 +84,28 @@ try {
   assert.equal((await rows()).length, 1);
   await page.mouse.move(5, 5);
   await page.screenshot({ path: `${out}/4-withdrawn-used.png` });
+  // A relay that can't email: Share says so in view, and Copy invite link makes one to send.
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&relay=up&update=none&invitemail=down`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await page.locator('.side button.people-invite').click();
+  await dialog.locator('input.room-email').fill('cy@example.com');
+  await dialog.getByRole('button', { name: 'Email invite' }).click();
+  const note = dialog.locator('.room-note[role="alert"]', { hasText: "Yoke couldn't email the invite, so its link was turned off." });
+  await note.waitFor();
+  assert.equal((await rows()).length, 0);
+  assert.equal(await dialog.locator('input.room-email').inputValue(), 'cy@example.com');
+  await page.mouse.move(5, 5);
+  await page.screenshot({ path: `${out}/5-not-emailed.png` });
+  const copyInvite = note.getByRole('button', { name: 'Copy invite link' });
+  const box = await copyInvite.boundingBox();
+  assert.ok(box && box.y >= 0 && box.y + box.height <= 900, 'Copy invite link is in view');
+  await copyInvite.click();
+  await dialog.locator('.room-note', { hasText: 'Invite link copied. Send it only to cy@example.com' }).waitFor();
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /^https:\/\/yoke\.is\/join#mock-invite/);
+  assert.match((await rows()).join(), /cy@example\.com[^]*Link copied/);
+  await page.mouse.move(5, 5);
+  await page.screenshot({ path: `${out}/6-link-copied.png` });
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {

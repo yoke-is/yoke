@@ -25,8 +25,8 @@ struct Request {
 pub(super) enum Unsaved {
     /// The server, or this Mac, said no for good: the chat is told, and the file is taken.
     Refused(String),
-    /// Nothing answered (no network, no sign-in, no room file yet): the file waits for the next
-    /// read, which sends the same write again under the same id.
+    /// Nothing answered (no network, no sign-in, no room file yet), or its answer couldn't be read:
+    /// the file waits for the next read, which sends the same write again under the same id.
     NoAnswer(String),
 }
 
@@ -36,7 +36,8 @@ pub(super) type Save<'a> =
     dyn Fn(&str, &str, &str, Option<&str>) -> std::result::Result<(), Unsaved> + 'a;
 
 /// What `remember` answered, as a memory request reads it: a refusal the server named is final, and
-/// one it couldn't be asked for (`code` none) is worth asking again.
+/// one with no code (it couldn't be asked, or its answer couldn't be read) is worth asking again,
+/// since the server runs a write's id once.
 pub(super) fn unsaved(r: crate::project_tasks::Refusal) -> Unsaved {
     match r.code {
         Some(_) => Unsaved::Refused(r.why),
@@ -404,6 +405,9 @@ mod tests {
         assert_eq!(posted, 0, "a request after a waiting one was carried out");
         assert!(out.join("claimed/memory.a1.md").exists());
         assert!(out.join("claimed/memory.a2.md").exists());
+        let held = |file: &str| fs::read_to_string(out.join("claimed").join(file)).unwrap();
+        assert!(held("memory.a1.md.held").starts_with("Yoke hasn't finished with this: "));
+        assert!(held("memory.a2.md.held").contains("behind an earlier one"));
     }
 
     #[test]
@@ -425,9 +429,12 @@ mod tests {
             ..Default::default()
         };
         let Some(Unsaved::NoAnswer(why)) = server_of(dir.path(), "P", &moved).err() else {
-            panic!("a missing room file is no answer");
+            panic!("a missing sharing file is no answer");
         };
-        assert!(why.contains("doesn't keep the project's room"), "{why}");
+        assert!(
+            why.contains("doesn't keep this project's sharing details"),
+            "{why}"
+        );
         let room = crate::room::path(dir.path(), "P");
         fs::create_dir_all(room.parent().unwrap()).unwrap();
         fs::write(

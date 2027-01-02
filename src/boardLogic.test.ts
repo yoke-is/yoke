@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
-import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, laneSummary, epicColumn, statusColumn, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, startRefusal, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, readBeadsAnswer, sizeOf, toggleFilter, undoRankWrites, unblockPlan, epicDrop, epicStopQuestion, epicStartTicket, epicStopTicket, epicWithdrawTicket, sameTasks, APPROVED, type Bead, type Column } from "./boardLogic";
+import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, laneSummary, epicColumn, statusColumn, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, startRefusal, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, readBeadsAnswer, sizeOf, undoRankWrites, unblockPlan, epicDrop, epicStopQuestion, epicStartTicket, epicStopTicket, epicWithdrawTicket, sameTasks, APPROVED, WITHDRAWN, type Bead, type Column } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -75,7 +75,7 @@ describe("buildBoard", () => {
   ];
 
   it("shows open epics with n of m, and each epic in the column its tasks put it in", () => {
-    const m = buildBoard(beads, null);
+    const m = buildBoard(beads);
     expect(m.epics.map((e) => e.epic.id)).toEqual(["e-1"]);
     const e = m.epics[0];
     expect([e.done, e.total, e.blocked, e.working]).toEqual([1, 4, 1, 1]);
@@ -88,13 +88,13 @@ describe("buildBoard", () => {
     expect(m.columns.done.map((b) => b.id)).toEqual(["e-1.1"]);
   });
 
-  it("lists open epics at the top of a lane in the left's order, and keeps closed ones out of Done", () => {
+  it("lists open epics at the top of a lane in rank order, and keeps closed ones out of Done", () => {
     const m = buildBoard(
       [
         bead("t-1", { priority: 0 }),
         bead("e-b", { issue_type: "epic", rank: 2 }),
         bead("e-a", { issue_type: "epic", rank: 1 }),
-        // Ranked last, but it holds an open P0, so it leads on the left and in its lane.
+        // Ranked last, but it holds an open P0, so it leads its lane.
         bead("e-p0", { issue_type: "epic", rank: 3 }),
         bead("e-p0.1", { parent: "e-p0", priority: 0, labels: ["blocked"] }),
         bead("e-blocked", { issue_type: "epic", rank: 4 }),
@@ -104,16 +104,17 @@ describe("buildBoard", () => {
         bead("e-old", { issue_type: "epic", status: "closed", closed_at: "2026-12-11T00:00:00Z" }),
         bead("t-new", { status: "closed", closed_at: "2026-12-10T00:00:00Z" }),
       ],
-      null,
     );
     expect(m.columns.backlog.map((b) => b.id)).toEqual(["e-a", "e-b", "t-1"]);
     expect(m.columns.blocked.map((b) => b.id)).toEqual(["e-p0", "e-blocked", "e-p0.1", "e-blocked.1"]);
     expect(m.columns.done.map((b) => b.id)).toEqual(["e-finished", "t-new", "e-finished.1"]);
+    // A closed epic is in no lane and has no rank.
+    expect(m.epics.map((e) => e.epic.id)).toEqual(["e-p0", "e-a", "e-b", "e-blocked", "e-finished"]);
   });
 
   it("draws an epic's strip as a mini board: a bar per task, naming it, grouped by column in board order", () => {
     const strip = (kids: Partial<Bead>[]) =>
-      buildBoard([bead("e", { issue_type: "epic" }), ...kids.map((k, i) => bead(`e.${i}`, { parent: "e", ...k }))], null).epics[0].strip;
+      buildBoard([bead("e", { issue_type: "epic" }), ...kids.map((k, i) => bead(`e.${i}`, { parent: "e", ...k }))]).epics[0].strip;
     const ids = (kids: Partial<Bead>[]) => strip(kids).map((g) => [g.column, g.tasks.map((t) => t.id)]);
     expect(ids([{ status: "closed" }, {}, { status: "in_progress", assignee: "eng1" }, { labels: ["blocked"] }, { status: "closed" }])).toEqual([
       ["backlog", ["e.1"]],
@@ -137,21 +138,6 @@ describe("buildBoard", () => {
     });
   });
 
-  it("filters the columns to one epic's children", () => {
-    const m = buildBoard(beads, "e-1");
-    expect(m.filter).toBe("e-1");
-    expect(m.columns.backlog.map((b) => b.id)).toEqual(["e-1.4"]);
-    expect(Object.values(m.columns).flat().some((b) => b.issue_type === "epic")).toBe(false);
-  });
-
-  it("drops a filter whose epic is gone", () => {
-    expect(buildBoard(beads, "e-404").filter).toBeNull();
-  });
-
-  it("keeps a closed epic in the row while it is the filter", () => {
-    expect(buildBoard(beads, "e-2").epics.map((e) => e.epic.id)).toEqual(["e-1", "e-2"]);
-  });
-
   it("orders by priority, then oldest first", () => {
     const m = buildBoard(
       [
@@ -161,7 +147,6 @@ describe("buildBoard", () => {
         bead("d", { priority: 3, created_at: null }),
         bead("e", { priority: null, created_at: "2026-12-01T00:00:00Z" }),
       ],
-      null,
     );
     expect(m.columns.backlog.map((b) => b.id)).toEqual(["b", "c", "a", "d", "e"]);
   });
@@ -178,7 +163,7 @@ describe("epic rank", () => {
       epic("r-1", { rank: 1, priority: 4 }),
       epic("r-5", { rank: 5 }),
     ];
-    expect(buildBoard(beads, null).epics.map((e) => e.epic.id)).toEqual(["r-1", "r-2", "r-5", "u-p0", "u-old"]);
+    expect(buildBoard(beads).epics.map((e) => e.epic.id)).toEqual(["r-1", "r-2", "r-5", "u-p0", "u-old"]);
   });
 
   it("shows an epic holding an open P0 first, marked, without changing its place in the rank", () => {
@@ -189,7 +174,7 @@ describe("epic rank", () => {
       bead("t-urgent", { parent: "r-3", priority: 0 }),
       bead("t-done-p0", { parent: "r-2", priority: 0, status: "closed" }),
     ];
-    const m = buildBoard(beads, null);
+    const m = buildBoard(beads);
     expect(m.epics.map((e) => `${e.epic.id}${e.p0 ? " P0" : ""}`)).toEqual(["r-3 P0", "r-1", "r-2"]);
     expect(epicRankOrder(beads)).toEqual(["r-1", "r-2", "r-3"]);
   });
@@ -288,8 +273,8 @@ describe("citedMessages", () => {
     const a = "01M9MAJBPEPKKS6V7RJBGMYF46";
     const b = "01M9KKYA542DYAGQNWESGE13D7";
     const cited = citedMessages([
-      bead("yoke-715", { description: `DROdio (Yoke msg ${a}): show how. Yoke msg ${a} again.` }),
-      bead("yoke-tqi", { description: `Source: DROdio's Yoke message ${a} and ${b}.` }),
+      bead("yoke-715", { description: `Marlow (Yoke msg ${a}): show how. Yoke msg ${a} again.` }),
+      bead("yoke-tqi", { description: `Source: Marlow's Yoke message ${a} and ${b}.` }),
       bead("yoke-plain", { description: "Chief capture capture-dcesa882qma2bohfsin0, no message" }),
       bead("yoke-none", { description: null as unknown as string }),
     ]);
@@ -298,15 +283,15 @@ describe("citedMessages", () => {
       [b, ["yoke-tqi"]],
     ]);
   });
+
+  it("keeps the whole id of a message read from the project's server", () => {
+    const id = "01M9MAJBPEPKKS6V7RJBGMYF46";
+    const cited = citedMessages([bead("yoke-1", { description: `From Andi, msg-s-${id}, then msg-${id} and msg-s-3f2b9c1a-7d4e-4b8a-9c2f-1a2b3c4d5e6f.` })]);
+    expect([...cited]).toEqual([[`s-${id}`, ["yoke-1"]], [id, ["yoke-1"]], ["s-3f2b9c1a-7d4e-4b8a-9c2f-1a2b3c4d5e6f", ["yoke-1"]]]);
+  });
 });
 
 describe("helpers", () => {
-  it("toggles the epic filter", () => {
-    expect(toggleFilter(null, "e-1")).toBe("e-1");
-    expect(toggleFilter("e-1", "e-1")).toBeNull();
-    expect(toggleFilter("e-1", "e-2")).toBe("e-2");
-  });
-
   it("finds known bead ids in reply text", () => {
     const known = ["yoke-7k2.4", "yoke-7k2.5", "yoke-abc"];
     expect(beadIdsIn("Speech is in progress, yoke-7k2.4, and yoke-7k2.5 is blocked. yoke-7k2.4 again.", known)).toEqual([
@@ -462,6 +447,12 @@ describe("unblockPlan", () => {
     expect(unblockPlan(t, byId, [], true, { card: false })).toMatchObject({
       proposal: "The agent's question couldn't be read.", how: "Ask the Concierge to post both asks and its proposed reading again.",
     });
+    // Where there are no agents, nobody posts a card or can be asked for one.
+    for (const [reading, how] of [[undefined, "Agree on one reading in the project's chat."], [{ card: false }, "Agree on one reading in the project's chat."], [{ card: true }, "Answer the card in the chat."]] as const) {
+      const plan = unblockPlan(t, byId, [], true, reading, true)!;
+      expect(plan).toMatchObject({ approve: false, how, blocker: "Two people asked for different things here, so it is held until one reading is agreed." });
+      expect(JSON.stringify(plan)).not.toMatch(/Concierge|agent/);
+    }
   });
   it("has nothing to say about a task that isn't blocked and doesn't need you", () => {
     const t = bead("t", { status: "in_progress", assignee: "eng1" });
@@ -475,6 +466,7 @@ describe("unblockPlan", () => {
       blocked: true, why: "Blocked", how: "approve the staging deploy.", blockers: [], approve: true,
     });
     expect(unblockPlan(t, new Map([["t", t]]), [])!.how).toBe("No unblock instructions yet. Ask the Concierge in Comments.");
+    expect(unblockPlan(t, new Map([["t", t]]), [], true, undefined, true)!.how).toBe("No unblock instructions yet.");
     expect(unblockPlan(t, new Map([["t", t]]), [], false)!.how).toBe("Comments stay on the project owner's Mac. Ask the project owner.");
   });
   it("names open blockers and says to finish them first", () => {
@@ -498,7 +490,10 @@ describe("unblockPlan", () => {
     for (const text of ["Unblock: wait for Pat's PR to be approved", "Unblock: don't approve until CI is green"]) {
       expect(unblockPlan(t, byId, [c(text)])!.approve).toBe(false);
     }
-    expect(unblockPlan(t, byId, [c("Unblock: approve the deploy"), c(APPROVED, "DROdio")])!.approve).toBe(false);
+    expect(unblockPlan(t, byId, [c("Unblock: approve the deploy"), c(APPROVED, "Marlow")])!.approve).toBe(false);
+    // An approval taken back waits for an answer again; one given after that counts.
+    expect(unblockPlan(t, byId, [c("Unblock: approve the deploy"), c(APPROVED), c(WITHDRAWN)])).toMatchObject({ approve: true });
+    expect(unblockPlan(t, byId, [c("Unblock: approve the deploy"), c(APPROVED), c(WITHDRAWN), c(APPROVED)])).toMatchObject({ approve: false, approved: true });
     expect(unblockPlan(t, byId, [c("Unblock: Approve? No, wait for CI")])!.approve).toBe(false);
     // Someone else's approval isn't the person's.
     expect(unblockPlan(t, byId, [c("Unblock: approve the deploy"), c("Approved by legal last week, but this still needs you.")])!.approve).toBe(true);
@@ -513,6 +508,25 @@ describe("unblockPlan", () => {
     const approval = c(text.replace("Send the new certificate.", "Approve the certificate change."));
     expect(unblockPlan(t, byId, [approval])?.approve).toBe(true);
     expect(unblockPlan(t, byId, [approval, c(APPROVED)])).toMatchObject({ how: "Approve the certificate change.", approve: false });
+  });
+  it("offers the move to the live server as a button when that is what the person can do", () => {
+    const t = bead("t", { labels: ["needs-you"] });
+    const byId = new Map([["t", t]]);
+    const note = "Unblock:\nThe blocker: The project you share is still saved on the old staging server.\nProposed fix: Move the project to the live server.\nWhat you can do: in Yoke, open the project's menu and choose Move to the\nlive server, then share the project again.";
+    expect(unblockPlan(t, byId, [c(note)])?.appAction).toBe("move-live");
+    expect(unblockPlan(t, byId, [c("Unblock: move it to the live server.")])?.appAction).toBe("move-live");
+    // The button's words since it said what moves, and an agent's own for the same ask.
+    for (const text of ["Unblock: open Share and choose Move sharing to the live server.", "Unblock: move sharing to Yoke's live server.", "Unblock: Move the project’s sharing to Yoke’s live server.", "Unblock: move its sharing to the live server."]) {
+      expect(unblockPlan(t, byId, [c(text)])?.appAction).toBe("move-live");
+    }
+    expect(unblockPlan(t, byId, [c("Unblock: don't move sharing to Yoke's live server yet.")])?.appAction).toBeUndefined();
+    // An ask held off or turned around gets no button: the move can't be undone.
+    for (const text of ["Unblock: don't move it to the live server until Alex confirms.", "Unblock: Move the project to the live server only after Alex confirms, not before.", "Unblock: Don’t move it to the live server yet."]) {
+      expect(unblockPlan(t, byId, [c(text)])?.appAction).toBeUndefined();
+    }
+    // Only the action counts: a blocker or fix that mentions the move doesn't make it the ask.
+    expect(unblockPlan(t, byId, [c(note.replace(/What you can do:[\s\S]*/, "What you can do: Send Alex a new invite."))])?.appAction).toBeUndefined();
+    expect(unblockPlan(t, byId, [c("Unblock: approve the staging deploy.")])?.appAction).toBeUndefined();
   });
   it("reads a structured note on a blocked task without the Needs-you label too, instead of showing its labels raw", () => {
     const t = bead("t", { status: "blocked" });
@@ -553,19 +567,18 @@ describe("the label filter", () => {
   const ids = (m: ReturnType<typeof buildBoard>) => Object.values(m.columns).flat().map((b) => b.id).sort();
 
   it("keeps only the tasks and epics with that label in the lanes, done ones too, and every epic on the left", () => {
-    const m = buildBoard(beads, null, "ui");
+    const m = buildBoard(beads, "ui");
     expect(ids(m)).toEqual(["e-1", "e-1.1", "t-3"]);
     expect(m.epics.map((e) => e.epic.id)).toEqual(["e-1"]);
   });
 
   it("keeps an open epic without the label out of the lanes, though its labelled tasks stay", () => {
-    const m = buildBoard(beads, null, "site");
+    const m = buildBoard(beads, "site");
     expect(ids(m)).toEqual(["e-1.2"]);
   });
 
-  it("narrows an epic filter further rather than replacing it", () => {
-    expect(ids(buildBoard(beads, "e-1", "site"))).toEqual(["e-1.2"]);
-    expect(ids(buildBoard(beads, null, null))).toEqual(["e-1", "e-1.1", "e-1.2", "t-3", "t-4"]);
+  it("keeps everything with no label", () => {
+    expect(ids(buildBoard(beads))).toEqual(["e-1", "e-1.1", "e-1.2", "t-3", "t-4"]);
   });
 });
 
@@ -725,6 +738,7 @@ describe("dragging an epic between lanes", () => {
     expect(epicStopQuestion(epic, [a, b], "backlog")).toBe(
       "Move epic-e back to Backlog? This stops work on 2 tasks: task-a “Task a” (eng1) and task-b “Task b” (eng2). They go back to Backlog, and the Concierge tells their agents to stop.",
     );
+    expect(epicStopQuestion(epic, [a, b], "backlog", true)).toMatch(/They go back to Backlog\.$/);
     expect(epicStopQuestion(epic, [a], "in_progress")).toBe(
       "Move epic-e back to Backlog? This stops work on 1 task: task-a “Task a” (eng1). It goes back to Backlog, and the Concierge tells its agent to stop. The epic stays In progress, since some of its tasks are done.",
     );

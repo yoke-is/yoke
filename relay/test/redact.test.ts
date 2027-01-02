@@ -47,7 +47,7 @@ describe("the Mac's golden outputs", () => {
 
   it("has the samples the Rust test writes", () => {
     expect(golden.people).toEqual(people);
-    expect(cases.length).toBe(995);
+    expect(cases.length).toBe(1016);
   });
 
   it("matches every output", () => {
@@ -74,6 +74,13 @@ describe("redact", () => {
 
   it("hides a key split by a zero-width space whole, with the invisible character", () => {
     expect(redact("token ghp_ABCDEF\u200BGHIJKLMNOPQRSTUVWX done", "floor", { names: [], agents: [] })).toBe("token \uE000s32\uE001 done");
+  });
+
+  it("hides a key split by a control character at every level", () => {
+    for (const level of ["floor", "full"] as const) {
+      expect(redact("token ghp_ABCDEF\u0001GHIJKLMNOPQRSTUVWX done", level, { names: [], agents: [] }), level).toBe("token \uE000s32\uE001 done");
+      expect(redact("so\u0001ghp_ABCDEF\u0001GHIJKLMNOPQRSTUVWX done", level, { names: [], agents: [] }), level).toBe("so\u0001\uE000s32\uE001 done");
+    }
   });
 
   it("hides a PEM block cut before its END line to the end of the field", () => {
@@ -156,6 +163,24 @@ describe("people", () => {
     expect(redact("ask Person42 Surname42 and Person7999 Surname7999 today", "full", { host: null, names, agents: [] })).toBe(
       "ask \uE000n20\uE001 and \uE000n24\uE001 today",
     );
+  });
+
+  it("redacts a thousand texts for 100 people about as fast as for nobody, building their names once", () => {
+    const filler = "The build on the staging branch passed after the retry; ".repeat(15);
+    const texts = Array.from({ length: 1_000 }, (_, i) => `${filler}Member${i % 100} Surname${i % 100} will check it.`);
+    const hundred: People = { host: "Hollis Quent", names: Array.from({ length: 100 }, (_, i) => `Member${i} Surname${i}`), agents: ["maple"] };
+    const time = (who: People) => {
+      const started = performance.now();
+      for (const text of texts) redact(text, "full", who);
+      return performance.now() - started;
+    };
+    time({ host: null, names: [], agents: [] });
+    const nobody = time({ host: null, names: [], agents: [] });
+    const named = time(hundred);
+    // Rebuilding the names' pattern for each text took about 50 times as long as the texts alone;
+    // the margin is for a busy runner, and the Rust tests check how often the names are built.
+    expect(named).toBeLessThan(5 * nobody + 1_000);
+    expect(redact(texts[42], "full", hundred)).toBe(`${filler}\uE000n20\uE001 will check it.`);
   });
 
   it("reads a null host as no host", () => {

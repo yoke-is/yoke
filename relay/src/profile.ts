@@ -1,5 +1,6 @@
-import { photoOf, secretFor, verifyToken, type Verified } from "./clerk";
+import { photoOf, secretFor, verifyPreviewSession, verifyToken, type Verified } from "./clerk";
 import type { Env } from "./index";
+import { personName } from "./text";
 
 /** The longest name the app shows (`NAME_MAX` in src-tauri/src/chat.rs). */
 const NAME_MAX = 40;
@@ -17,6 +18,8 @@ interface Profile {
   /** Empty when the person never set one. */
   name: string;
   photo: string | null;
+  /** Others see them as someone with no name, so the app should ask them for one. */
+  needs_name?: true;
 }
 
 const answer = (body: object, status = 200) =>
@@ -43,11 +46,16 @@ async function bodyWithin(max: number, request: Request): Promise<Uint8Array | n
  */
 export async function ownProfile(request: Request, env: Env): Promise<Response> {
   const { method } = request;
-  const photo = new URL(request.url).pathname === "/api/account/photo";
+  const url = new URL(request.url);
+  const photo = url.pathname === "/api/account/photo";
   if (!(photo ? ["PUT", "DELETE"] : ["GET", "PATCH"]).includes(method)) return refuse("method_not_allowed", 405);
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   // The subject is always the verified token's, never an id the app supplies.
-  const person = await verifyToken(bearer, env);
+  // The shared item page adds a missing name with the reader's browser session, pinned to this
+  // relay's sign-in origin as on its other requests. Nothing else here takes one.
+  const origin = env.DEPLOY_LOGIN_ORIGIN;
+  const session = method === "PATCH" && origin && url.origin === origin ? await verifyPreviewSession(bearer, env, origin) : null;
+  const person = session ?? await verifyToken(bearer, env);
   if (!person) return refuse("unauthorized", 401);
   const key = `${method === "GET" ? "profile" : "edit-profile"}:${person.user}`;
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key })).success) return refuse("rate_limited", 429);
@@ -58,7 +66,7 @@ export async function ownProfile(request: Request, env: Env): Promise<Response> 
     const sent = body && (await new Response(body).json<{ name?: unknown } | null>().catch(() => null));
     const name = typeof sent?.name === "string" ? sent.name.trim().replace(/\s+/g, " ") : "";
     const words = name.split(" ");
-    if (!words.every((w) => VISIBLE.test(w)) || [...name].length > NAME_MAX || INVISIBLE.test(name)) return refuse("bad_name", 400);
+    if (!words.every((w) => VISIBLE.test(w)) || [...name].length > NAME_MAX || INVISIBLE.test(name) || !personName(name)) return refuse("bad_name", 400);
     // Clerk has two fields where the app has one; `ask` joins them back with the space.
     const [first_name, ...rest] = words;
     kept = await ask(env, person, "", { method, body: JSON.stringify({ first_name, last_name: rest.join(" ") || null }) }, "name_refused");
@@ -95,5 +103,7 @@ async function ask(env: Env, person: Verified, path: string, init: RequestInit, 
   if (res && refused && [400, 413, 422].includes(res.status)) return refuse(refused, 422);
   const held = res?.ok ? await res.json<Record<string, unknown> | null>().catch(() => null) : null;
   if (held?.id !== person.user) return unavailable;
-  return { name: [held.first_name, held.last_name].filter(Boolean).join(" "), photo: photoOf(held) };
+  const name = [held.first_name, held.last_name].filter(Boolean).join(" ");
+  const shown = personName(name) || personName(typeof held.username === "string" ? held.username : "");
+  return { name, photo: photoOf(held), ...(!shown && { needs_name: true as const }) };
 }

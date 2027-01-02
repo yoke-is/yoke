@@ -31,14 +31,14 @@ try {
     const inSight = () => page.evaluate((text) => [...document.querySelectorAll('.toast, .notice')].filter((e) => {
       const r = e.getBoundingClientRect();
       const top = document.elementsFromPoint(r.x + r.width / 2, r.y + r.height / 2).find((x) => getComputedStyle(x).pointerEvents !== 'none');
-      return e.textContent === text && r.top >= 0 && r.bottom <= innerHeight && (e.matches('.toast') || top === e);
+      return e.textContent === text && r.top >= 0 && r.bottom <= innerHeight && (e.matches('.toast') || e.contains(top));
     }).map((e) => e.className), said);
     // Their Yoke has looked once, before anything changed.
     await page.evaluate(() => window.__hostFrame(0));
     await page.waitForFunction(() => Object.keys(localStorage).some((k) => k.startsWith('yoke.told.')));
     await page.evaluate((n) => window.__hostFrame(n), changes);
-    await page.locator(view === 'board' ? '.notice' : '.toast').waitFor({ timeout: 10_000 });
-    assert.deepEqual(await inSight(), [view === 'board' ? 'notice notice-lines' : 'toast toast-lines'], `${view}: said once, in sight`);
+    await page.locator(view === 'library' ? '.toast' : '.notice').waitFor({ timeout: 10_000 });
+    assert.deepEqual(await inSight(), [view === 'library' ? 'toast toast-lines' : 'notice notice-lines'], `${view}: said once, in sight`);
     await page.screenshot({ path: `${out}/guest-told-${view}.png` });
     // The host's app sends the same changes with every list: they aren't told again.
     await page.evaluate(async () => (await import('/src/app.ts')).showNotice('Something else'));
@@ -63,7 +63,7 @@ try {
     await informed.getByRole('option', { name, exact: true }).click();
     await informed.locator('.arci-chip', { hasText: name }).waitFor();
     const now = await note.allTextContents();
-    assert.deepEqual(now.map((t) => t.replace("You're told here when it's blocked or done. ", '')).filter((t) => !t.startsWith("You're told")), says);
+    assert.deepEqual(now, says);
   }
   await informed.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/host-informed.png` });

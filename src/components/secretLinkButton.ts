@@ -11,6 +11,10 @@ document.documentElement.style.setProperty("--secret-link-copied-icon", maskUrl(
 // The shared text keeps image captions without including local references or image bytes.
 const EMBEDDED_IMAGE = /!\[([^\]\r\n]*)\]\((?:data:image\/[\w.+-]+;base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+(?:\.\d+)+)\)/gi;
 
+/** An item's words as its link holds them. */
+export const linkText = (text: string): string =>
+  text.replace(EMBEDDED_IMAGE, (_image, caption: string) => `[Image: ${caption || "image"}]`).trim();
+
 /** Only the selected item and its canonical navigation key. */
 export type SecretLinkTarget = {
   project: string;
@@ -24,11 +28,21 @@ export type SecretLinkTarget = {
 
 export type SecretItemPublisher = {
   canShare(project: string): boolean;
-  /** Resolves true once the item's link is on the clipboard. */
-  open(target: SecretLinkTarget, opener: HTMLButtonElement): Promise<boolean> | void;
+  /** Resolves true once the item's link is on the clipboard. With `again`, the dialog makes a link
+   *  that still shows ids again at once, and copies nothing. */
+  open(target: SecretLinkTarget, opener: HTMLButtonElement, again?: boolean): Promise<boolean> | void;
 };
 
 let publisher: SecretItemPublisher | undefined;
+/** The focus key of the link button whose next press makes its link again (`pressToMakeAgain`). */
+let again: string | null = null;
+
+/** Presses a message's link button so its Share dialog makes the link again, from the words it reads. */
+export function pressToMakeAgain(control: HTMLButtonElement) {
+  again = control.dataset.focusKey ?? null;
+  control.click();
+  again = null;
+}
 
 /** The publisher checks room ownership and opens the dialog for the chosen item. */
 export function registerSecretItemPublisher(next: SecretItemPublisher): void {
@@ -61,8 +75,10 @@ export function secretLinkButton(
     const current = publisher;
     if (roleIn(project) !== "host" || !current?.canShare(project)) return;
     const target = read();
-    const text = target.text.replace(EMBEDDED_IMAGE, (_image, caption: string) => `[Image: ${caption || "image"}]`).trim();
-    void Promise.resolve(current.open({ ...target, text, project }, control)).then((copied) => {
+    const text = linkText(target.text);
+    const remake = again !== null && again === control.dataset.focusKey;
+    const item = { ...target, text, project };
+    void Promise.resolve(remake ? current.open(item, control, true) : current.open(item, control)).then((copied) => {
       if (!copied) return;
       clearTimeout(copiedTimer);
       label(true);

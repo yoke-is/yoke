@@ -16,7 +16,7 @@ const base = [
 
 async function view(events: unknown[] = base) {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   app.state.projects = [p];
   chat.threads.set("p", events as never);
   return chatView(p as never);
@@ -26,6 +26,23 @@ const chips = (el: Element | null | undefined) => [...(el?.querySelectorAll(".re
 
 describe("reactions in the chat", () => {
   beforeEach(() => app.call.mockClear());
+
+  it("a press on an emoji doesn't take focus from the picker, which would close it before the click", async () => {
+    const sam = { id: "u1", name: "Sam", role: "guest" };
+    app.call.mockImplementation(async (cmd: unknown) => { if (cmd === "chat_react") throw { kind: "store", message: "settings: No space left on device (os error 28)" }; return []; });
+    document.querySelector(".toast")?.remove();
+    const el = await view([{ ...base[0], author: sam }]);
+    const picker = el.querySelector<HTMLDetailsElement>('[data-msg="m1"] .reaction-add')!;
+    picker.open = true;
+    picker.dispatchEvent(new Event("toggle"));
+    const press = (on: Element) => on.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    const thumb = picker.querySelector<HTMLButtonElement>('.reaction-pick[aria-label="React 👍"]')!;
+    expect(press(thumb)).toBe(false);
+    expect(press(picker.querySelector("summary")!)).toBe(true);
+    thumb.click();
+    expect(app.call).toHaveBeenCalledWith("chat_react", { id: "p", target: "message|m1", emoji: "👍", on: true });
+    await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toContain("Couldn't save your reaction"));
+  });
 
   it("shows an agent's reaction on the person's message and on its reply, without a turn of their own", async () => {
     const el = await view();

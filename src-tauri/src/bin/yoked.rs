@@ -1,6 +1,6 @@
 //! `yoked`, the seed of a Yoke node, run by launchd in the person's session. `yoked run` (or no
 //! argument) serves; `yoked call` carries stdin's messages to the running one (the path over
-//! SSH) and prints what it answers. `yoked install --from BIN` installs BIN as this Mac's node
+//! SSH) and prints what it answers; a released node takes no agent's start or message from it. `yoked install --from BIN` installs BIN as this Mac's node
 //! as the app does, and `yoked uninstall` removes it, for runs of a real node without the app.
 
 use std::path::{Path, PathBuf};
@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use yoke_lib::store::Store;
 use yoke_lib::yoked::{self, call, contract, kitchen, server::Server, Machine, Shared};
 
 const USAGE: &str = "Usage: yoked [run | call | install --from BIN | uninstall | --version]";
@@ -101,7 +102,11 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
         eprintln!("yoked: finding kitchen and bd: {e}");
         std::env::var("PATH").unwrap_or_default()
     });
-    let kitchen: Arc<dyn kitchen::Kitchen> = Arc::new(kitchen::Local { path: path.clone() });
+    let kitchen: Arc<dyn kitchen::Kitchen> = Arc::new(kitchen::Local {
+        path: path.clone(),
+        home: home.to_path_buf(),
+        settings: Store::new(Store::app_dir()),
+    });
     let agents_path = yoked::agents_path(
         &yoked::agents_shell(std::env::var("SHELL").ok()),
         &std::env::var("PATH").unwrap_or_default(),
@@ -114,14 +119,25 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    let front = match yoked::front::Front::open(dir) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("yoked: can't open its files in {}: {e}", dir.display());
+            return ExitCode::from(1);
+        }
+    };
     let shared = Arc::new(Shared {
         server: Mutex::new(server),
         kitchen,
         path: agents_path,
         grace: Duration::from_secs(machine.stop_grace_secs.unwrap_or(contract::STOP_GRACE_SECS)),
         confirm: Arc::new(yoked::confirm::Owner),
+        may_start: yoked::caller::allowed,
         new_key: yoked::key::NodeKey::replace,
         budget: Mutex::new(yoked::budget::Budget::new(mac_capacity())),
+        talks: Mutex::default(),
+        front: Mutex::new(front),
+        accounts: Store::new(Store::app_dir()),
     });
     static QUIT: AtomicBool = AtomicBool::new(false);
     // Held until the process ends: a second yoked leaves the socket and files to the first.
@@ -146,6 +162,9 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
     // process-lifetime: the node's one outbound connection to the project server.
     std::thread::spawn(move || yoked::uplink::uplink_loop(&s, &QUIT));
     let s = shared.clone();
+    // process-lifetime: ends the agents of tasks stopped or lost, whether or not that connection is up.
+    std::thread::spawn(move || yoked::work::work_loop(&s, &QUIT));
+    let s = shared.clone();
     // process-lifetime: the node's data connection, for agent output, apart from the control one.
     std::thread::spawn(move || yoked::data::data_loop(&s, &QUIT));
     let listener = match call::listen(dir) {
@@ -155,6 +174,9 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    let s = shared.clone();
+    // one-shot: ends the front-line sessions an earlier node left.
+    std::thread::spawn(move || yoked::front::clear(&s));
     let s = shared.clone();
     // process-lifetime: yoked's folder watch.
     std::thread::spawn(move || yoked::watch_loop(&s, yoked::SCAN_EVERY, &QUIT));

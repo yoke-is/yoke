@@ -64,6 +64,21 @@ expect allow "$L" "npm run build"
 expect allow "$L" "npx tsc --noEmit"
 expect allow "$L" "git commit -m 'run npm ci later'"
 expect allow "$L" "cd $R && npm ci"
+# A heredoc that only writes text isn't an install; one a shell could run is, and so is a command
+# after the text, or after a << that opens no heredoc.
+doc=$'Setup:\nnpm install\nnpm ci'
+expect allow "$L" $'cat > README.md <<\'EOF\'\n'"$doc"$'\nEOF'
+expect allow "$L" $'cat >> README.md <<"END OF DOC"\n'"$doc"$'\nEND OF DOC\ngit status'
+expect allow "$L" $'cat <<-\'EOF\' | tee README.md\n\tnpm ci\n\tEOF'
+expect allow "$L" $'cat > README.md <<\'EOF\'\nRun bash setup, then:\nnpm ci\nEOF'
+expect block "$L" $'cat > README.md <<\'EOF\'\n'"$doc"$'\nEOF\nnpm ci'
+expect block "$L" $'cat > README.md <<\'EOF\' && npm ci\nhello\nEOF'
+expect block "$L" $'bash <<\'EOF\'\nnpm ci\nEOF'
+expect block "$L" $'cat <<\'EOF\' | sh\nnpm ci\nEOF'
+expect block "$L" $'cat > setup.sh <<\'EOF\'\nnpm ci\nEOF\n./setup.sh'
+expect block "$L" $'cat > setup <<\'EOF\'\nnpm ci\nEOF\n. ./setup'
+expect block "$L" $'cat > notes <<EOF\n$(\nnpm ci)\nEOF'
+expect block "$L" $'echo "<<\'EOF\'"\nnpm ci'
 got="$(printf 'not json' | bash scripts/no-linked-npm-install.sh 2>/dev/null; echo $?)"
 if [ "$got" = 0 ]; then echo "ok   allow: unreadable input"; else echo "FAIL unreadable input: exit $got"; failures=$((failures + 1)); fi
 

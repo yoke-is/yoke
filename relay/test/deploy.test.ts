@@ -2,10 +2,12 @@ import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test"
 import { importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
+import { pacificDayEnd } from "../src/visitorDay";
 import { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS, RENEW_RETRY_MS } from "../src/deployMeter";
 import { UNITS_PER_CREDIT } from "../src/credits";
 import { previewName } from "../../hosting/src/dispatcher";
 import { DEPLOYS_PER_DAY, LIVE_PREVIEWS, MAX_RETAINED_UPLOADS, REPORT_URL, MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, takeDownAll, typeOf, upload } from "../src/deploy";
+import { signedUp } from "./signedUp";
 
 const API = "https://cf.test/client/v4";
 const ACCOUNT = "acct123";
@@ -46,6 +48,7 @@ beforeEach(async () => {
     CLOUDFLARE_API_URL: API,
     ROOMS_RL: { limit: async ({ key }: { key: string }) => { limited.push(key); return { success: allow }; } },
   } as Env;
+  await signedUp(subject);
   bearer = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
     .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
     .setSubject(subject).setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
@@ -149,6 +152,7 @@ describe("access routes", () => {
     expect(await (await call("GET", "legacy/access")).json()).toEqual({ access: null });
     settings.DEPLOY_ACCESS_SERVICE = undefined;
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
     const before = (await account.account()).balance_units;
     expect((await call("POST", "missing-config", site())).status).toBe(503);
     expect((await account.account()).balance_units).toBe(before);
@@ -214,6 +218,7 @@ describe("namespace hosting", () => {
     settings.DEPLOY_DISPATCH_NAMESPACE = "yoke-user-staging";
     settings.DEPLOY_CONTENT_DOMAIN = "yoke-site.com";
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
     const before = (await account.account()).balance_units;
     expect((await call("POST", "flat-stage", site())).status).toBe(503);
     expect((await account.account()).balance_units).toBe(before); expect(calls).toHaveLength(0);
@@ -329,6 +334,7 @@ describe("namespace hosting", () => {
     }
     expect(await meter.namespaceScripts()).toHaveLength(MAX_RETAINED_UPLOADS + 1);
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
     const before = (await account.account()).balance_units;
     calls = [];
     const refused = await call("POST", "outage", site());
@@ -422,6 +428,7 @@ describe("namespace hosting", () => {
     settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
     settings.DEPLOY_HOSTING_CHECK_KEY = undefined;
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
     const before = (await account.account()).balance_units;
     expect((await call("POST", "no-key", site())).status).toBe(503);
     expect((await account.account()).balance_units).toBe(before);
@@ -506,6 +513,43 @@ describe("namespace hosting", () => {
     expect(parts.some(p => p.key === "index.js")).toBe(false);
   });
 
+  it("uploads a Worker's keys as Cloudflare secrets, and keeps, logs and answers with none of them", async () => {
+    settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
+    settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
+    const key = "sk_test_only-the-worker-reads-this";
+    const logged: unknown[] = [];
+    for (const level of ["log", "info", "warn", "error"] as const) vi.spyOn(console, level).mockImplementation((...said) => { logged.push(...said); });
+    const worker = workerCode({ assets: {}, secrets: { API_KEY: key } });
+    const response = await call("POST", "keyed", { files: [], worker });
+    expect(response.status).toBe(200);
+    const answers = [await response.text(), await (await call("GET", "keyed")).text()];
+    const put = calls.find(c => c.method === "PUT")!;
+    expect((put.body as { metadata: { bindings: unknown } }).metadata.bindings).toEqual([
+      { type: "plain_text", name: "GREETING", text: "hi" }, { type: "secret_text", name: "API_KEY", text: key },
+    ]);
+    // Only that request carries it.
+    expect(JSON.stringify(calls.filter(c => c !== put))).not.toContain(key);
+    fail = (_path, method) => method === "PUT" ? 400 : null;
+    const refused = await call("POST", "keyed", { files: [], worker });
+    expect(refused.status).toBe(502);
+    answers.push(await refused.text());
+    fail = null;
+    const clash = await call("POST", "keyed", { files: [], worker: { ...worker, vars: { API_KEY: "x" } } });
+    expect(clash.status).toBe(400);
+    answers.push(await clash.text());
+    expect(answers.join()).not.toContain(key);
+    expect(logged.map(String).join()).toContain("deploy failed");
+    expect(logged.map(l => typeof l === "string" ? l : JSON.stringify(l) + String(l)).join()).not.toContain(key);
+    for (const [space, id] of [[settings.DEPLOY_METERS, await scriptName(subject, "keyed")], [settings.CREDITS, subject]] as const) {
+      const kept = await runInDurableObject(space.get(space.idFromName(id)) as DurableObjectStub, async (_object, state) => {
+        const tables = [...state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf%' ESCAPE '\\'")];
+        return JSON.stringify([[...await state.storage.list()], tables.map(t => [...state.storage.sql.exec(`SELECT * FROM "${t.name}"`)])]);
+      });
+      expect(kept.length).toBeGreaterThan(20);
+      expect(kept).not.toContain(key);
+    }
+  });
+
   it("uploads a Worker project with no static files without opening an assets session", async () => {
     settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
     settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
@@ -518,10 +562,24 @@ describe("namespace hosting", () => {
   });
 
   it("says in a preview's status whether this relay hosts Worker projects", async () => {
-    const workers = async () => (await (await call("GET", "w")).json<{ workers: boolean }>()).workers;
+    const workers = async () => {
+      const said = await (await call("GET", "w")).json<{ workers: boolean; worker_secrets: boolean }>();
+      expect(said.worker_secrets).toBe(said.workers);
+      return said.workers;
+    };
     expect(await workers()).toBe(false);
     settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
     expect(await workers()).toBe(false);
+    // Hosting half set up: the deploy route takes no Worker project either, before reading it.
+    const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
+    const before = (await account.account()).balance_units;
+    const seen = calls.length;
+    const half = await call("POST", "w-half", { files: [], worker: workerCode({ assets: {} }) });
+    expect(half.status).toBe(503);
+    expect(await half.json()).toEqual({ error: "hosting_not_configured" });
+    expect(calls).toHaveLength(seen);
+    expect((await account.account()).balance_units).toBe(before);
     settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
     expect(await workers()).toBe(true);
     // The deploy route takes a Worker project exactly when the status says so.
@@ -533,6 +591,7 @@ describe("namespace hosting", () => {
 
   it("refuses a Worker project where previews aren't isolated in a namespace, before charging", async () => {
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
     const before = (await account.account()).balance_units;
     const response = await call("POST", "legacy-worker", { files: [], worker: workerCode({ assets: {} }) });
     expect(response.status).toBe(409);
@@ -545,6 +604,7 @@ describe("namespace hosting", () => {
     settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
     settings.DEPLOY_CONTENT_DOMAIN = "users.yoke.is";
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
     const before = (await account.account()).balance_units;
     expect((await call("POST", "bad-domain", site())).status).toBe(503);
     expect(calls).toHaveLength(0);
@@ -577,6 +637,17 @@ function workerCode(over: Record<string, unknown> = {}) {
 describe("Worker project bundles", () => {
   const files = [{ path: "/logo.svg", data: b64("<svg/>") }];
   const refused = async (worker: unknown, list = files) => { const r = await parseBundle({ files: list, worker }); return "error" in r ? [r.error, r.path] : "taken"; };
+  it("takes keys a Worker can read, and none that clash, are empty, too long or too many", async () => {
+    const secrets = (over: unknown, more = {}) => refused(workerCode({ secrets: over, ...more }));
+    expect(await secrets({ API_KEY: "a", _B2: "é".repeat(2560) })).toBe("taken");
+    for (const none of [{}, null]) expect(await secrets(none)).toBe("taken");
+    for (const bad of [[], "API_KEY", { "API-KEY": "a" }, { API_KEY: "" }, { API_KEY: 1 }, { API_KEY: { text: "a" } },
+      { GREETING: "a" }, { STATIC: "a" }, { API_KEY: "é".repeat(2561) }]) expect(await secrets(bad)).toEqual(["invalid_worker", undefined]);
+    const many = Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`K${i}`, "a"]));
+    expect(await secrets(many)).toEqual(["too_many_vars", undefined]);
+    expect(await secrets(many, { vars: {} })).toBe("taken");
+  });
+
   it("takes a Worker project without an index.html, and with no static files when it binds none", async () => {
     expect(await refused(workerCode())).toBe("taken");
     expect(await refused(workerCode({ assets: {} }), [])).toBe("taken");
@@ -1024,6 +1095,21 @@ describe("DELETE /api/deploys/<project>", () => {
 });
 
 describe("the Deploy pack: 5 credits per live preview per month", () => {
+  it("returns billing_hold for a new preview charge without uploading a paused page", async () => {
+    const account = env.CREDITS.get(env.CREDITS.idFromName(subject));
+    await account.open(true);
+    const order = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    expect((await account.createPurchaseOrder({ order, buyer: subject, issuer: env.CLERK_ISSUER,
+      merchant: "acct_testmerchant", mode: "test", catalog: "packs_v1", pack: "credits_1000", price: "price_test",
+      tax_behavior: "exclusive", amount_minor: 1000, currency: "usd", credit_units: 1_000_000_000 })).ok).toBe(true);
+    expect((await account.holdPurchase({ order, hold: "01ARZ3NDEKTSV4RRFFQ69G5FAW", reason: "dispute" })).ok).toBe(true);
+    const response = await call("POST", "p", site());
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: "billing_hold" });
+    expect(calls.some(c => c.method === "PUT")).toBe(false);
+    expect(await account.isDeployLive("p")).toBe(false);
+  });
+
   const ledger = () => env.CREDITS.get(env.CREDITS.idFromName(subject));
   const meter = async (project: string) => env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(await scriptName(subject, project)));
   const charges = async () => (await ledger().account()).entries.filter((e) => e.feature === "deploy_pack");
@@ -1047,7 +1133,8 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
   });
 
   it("shows the price before the first deploy, charges it once per period, and says until when", async () => {
-    expect(await status("p")).toEqual({ state: "none", paid_until: null, price_credits: DEPLOY_CREDITS_PER_MONTH, workers: false });
+    expect(await status("p")).toEqual({ state: "none", paid_until: null, price_credits: DEPLOY_CREDITS_PER_MONTH, workers: false, worker_secrets: false });
+    await ledger().open(true);
     const before = await balance();
     expect((await call("POST", "p", site())).status).toBe(200);
     const name = await scriptName(subject, "p");
@@ -1101,6 +1188,7 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
       expect(await (await list()).json()).toEqual({ previews: [] });
       for (const id of [own, docs]) expect((await call("POST", id, site())).status).toBe(200);
       // Someone else's preview of the same project id is theirs alone.
+      await signedUp("user_other");
       const other = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
         .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
         .setSubject("user_other").setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
@@ -1123,6 +1211,10 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
       expect((await call("PUT", `${docs}/access`, { access: "public" })).status).toBe(200);
       expect(await (await call("GET", `${own}/access`)).json()).toEqual({ access: "permissioned" });
       expect(await (await call("GET", `${docs}/access`)).json()).toEqual({ access: "public" });
+      expect(await (await call("PUT", `${docs}/access`, { access: "admins" })).json()).toEqual({ access: "admins", before: "public" });
+      expect(await (await call("GET", `${docs}/access`)).json()).toEqual({ access: "admins" });
+      expect((await call("PUT", `${docs}/access`, { access: "Admins" })).status).toBe(400);
+      expect(await (await call("GET", `${docs}/access`)).json()).toEqual({ access: "admins" });
       expect(await (await call("POST", `${docs}/grant`)).json()).toMatchObject({ name: await scriptName(subject, docs) });
       deployments = ["v2", "v1"].map((v, i) => ({ id: v, created_on: `2026-12-15T0${2 - i}:00:00Z`, versions: [{ version_id: v, percentage: 100 }] }));
       calls = [];
@@ -1156,6 +1248,28 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
     const renewed = await status("p");
     expect(renewed.state).toBe("live");
     expect(renewed.paid_until! - Date.now()).toBeGreaterThan(DEPLOY_PERIOD_MS - 60_000);
+  });
+
+  it("deletes the visitor secret at the day's end after a renewal, and at once when paused or no longer live", async () => {
+    const secret = async () => runInDurableObject(await meter("p"), (_o, state) => state.storage.get("visitor_day"));
+    const visit = async () => { expect((await (await meter("p")).resolveAccess("", true)).visitors).toBeDefined(); expect(await secret()).toBeDefined(); };
+    expect((await call("POST", "p", site())).status).toBe(200);
+    expect(await (await meter("p")).setAccess(subject, "public")).toBe(true);
+    await visit(); await expire("p");
+    await runDurableObjectAlarm(await meter("p"));
+    expect((await status("p")).state).toBe("live");
+    expect(await alarmAt("p")).toBe(pacificDayEnd(Date.now()));
+    await visit(); await drain(); await expire("p");
+    await runDurableObjectAlarm(await meter("p"));
+    expect((await status("p")).state).toBe("paused");
+    expect(await secret()).toBeUndefined();
+    await topUp();
+    expect((await call("POST", "p", site())).status).toBe(200);
+    await visit(); await expire("p");
+    await runInDurableObject(ledger(), (_o, state) => state.storage.put("deploys_live", []));
+    await runDurableObjectAlarm(await meter("p"));
+    expect((await status("p")).state).toBe("down");
+    expect(await secret()).toBeUndefined();
   });
 
   it("puts up the paused page at zero credits, and a paid redeploy brings the site back", async () => {
@@ -1214,6 +1328,7 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
 
   it("says the ledger couldn't be reached when the charge can't be made, and uploads nothing", async () => {
     // A receipt already holding this period's id with other facts makes the ledger refuse the charge.
+    await ledger().open(true);
     await ledger().debit({ operation: `deploy:${await scriptName(subject, "p")}:1`, amount_units: 1, feature: "deploy_pack" });
     vi.spyOn(console, "error").mockImplementation(() => {});
     const res = await call("POST", "p", site());

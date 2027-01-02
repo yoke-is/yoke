@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { challenge, createWebAuth, SCOPES, type WebAuthEnv } from "./auth";
+import { needsName } from "../joinNameLogic";
 
 const cfg = { issuer: "https://clerk.test", clientId: "cid", relay: "https://relay.test", redirect: "https://app.test/oauth/callback" };
 
@@ -59,6 +60,20 @@ async function signIn(s: ReturnType<typeof setup>, code = "code-1") {
   const state = new URL(to.searchParams.get("resume")!).searchParams.get("state")!;
   return s.auth.finishSignIn(new URL(`${cfg.redirect}?code=${code}&state=${state}`));
 }
+
+it.each([
+  ["no network", () => { throw new TypeError("Load failed"); }, "unreachable", "Yoke's sign-in service can't be reached right now. Try again in a minute."],
+  ["a failing server", () => new Response("bad gateway", { status: 502 }), "failed", "Yoke's sign-in service isn't working right now. Try again in a minute."],
+  ["a failing server that names an OAuth error", () => json(503, { error: "temporarily_unavailable" }), "failed", "Yoke's sign-in service isn't working right now. Try again in a minute."],
+  ["an OAuth refusal", () => json(400, { error: "invalid_client" }), "auth", "Yoke couldn't check your sign-in. Log in again."],
+])("says %s in plain words, keeping the sign-in", async (_what, answer, kind, message) => {
+  const s = setup();
+  await signIn(s);
+  s.tick(3_600_000);
+  s.c.fetch.mockImplementationOnce(async () => answer());
+  await expect(s.auth.getAccessToken()).rejects.toMatchObject({ kind, message });
+  expect(s.env.session.getItem("yoke.refresh")).toBe("rt-1");
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -328,12 +343,77 @@ describe("commands", () => {
     expect(await s.auth.answer("auth_person")).not.toBeNull();
   });
 
+  it("says a deletion that stopped part-way may have taken some of the account", async () => {
+    const s = setup();
+    await signIn(s);
+    const words = async (answer: Response) => {
+      s.c.fetch.mockImplementationOnce(async () => answer);
+      return s.auth.answer("auth_delete_account", { expectedUser: "user_1", erases: [] }).then(() => "deleted", (e: { message: string }) => e.message);
+    };
+    for (const step of ["previews_takedown_failed", "joined_projects_failed", "item_shares_revoke_failed", "nodes_revoke_failed", "account_deletion_failed"]) {
+      expect(await words(Response.json({ error: step }, { status: 502 })), step).toMatch(/started deleting your account but couldn't finish/);
+    }
+    expect(await words(new Response("<html>", { status: 504 }))).toMatch(/some of it may already be gone/);
+    for (const [status, error] of [[503, "account_deletion_unavailable"], [503, "projects_unavailable"], [502, "memory_purge_failed"], [429, "rate_limited"]] as const) {
+      expect(await words(Response.json({ error }, { status })), error).toBe("Your account couldn't be deleted. Try again.");
+    }
+    expect(await s.auth.answer("auth_person")).not.toBeNull();
+  });
+
   it("refuses to delete when someone else is signed in now", async () => {
     const s = setup();
     await signIn(s);
     await expect(s.auth.answer("auth_delete_account", { expectedUser: "user_2" })).rejects.toMatchObject({ kind: "account" });
     expect(s.c.fetch.mock.calls.some(([u]) => u === "https://relay.test/api/account")).toBe(false);
   });
+});
+
+describe("auth_set_name", () => {
+  it("keeps the name on the account through the relay, and the tab's person carries it", async () => {
+    const s = setup();
+    await signIn(s);
+    s.c.fetch.mockImplementationOnce(async () => Response.json({ name: "Ana Maria", photo: null }));
+    expect(await s.auth.answer("auth_set_name", { expectedUser: "user_1", name: "Ana Maria" })).toMatchObject({ user_id: "user_1", name: "Ana Maria" });
+    const patch = s.c.fetch.mock.calls.find(([u, init]) => u === "https://relay.test/api/account" && init?.method === "PATCH")!;
+    expect(patch[1]).toMatchObject({ headers: { authorization: `Bearer ${ACCESS}` }, body: JSON.stringify({ name: "Ana Maria" }) });
+    expect(await s.auth.answer("auth_person")).toMatchObject({ name: "Ana Maria" });
+  });
+
+  it("says so in words when the relay refuses, and leaves the name as it was", async () => {
+    const s = setup();
+    await signIn(s);
+    s.c.fetch.mockImplementationOnce(async () => Response.json({ error: "name_refused" }, { status: 400 }));
+    await expect(s.auth.answer("auth_set_name", { expectedUser: "user_1", name: "x" })).rejects.toMatchObject({ kind: "account", message: "Your name couldn't be changed. Try another." });
+    expect(await s.auth.answer("auth_person")).toMatchObject({ name: "Ana Lima" });
+  });
+
+  it("changes no one's name when someone else is signed in now", async () => {
+    const s = setup();
+    await signIn(s);
+    await expect(s.auth.answer("auth_set_name", { expectedUser: "user_2", name: "Ana" })).rejects.toMatchObject({ kind: "account" });
+    expect(s.c.fetch.mock.calls.some(([u]) => u === "https://relay.test/api/account")).toBe(false);
+  });
+});
+
+it('goes by the username, which others see, when the account has no name', async () => {
+  const c = clerk();
+  const info = { sub: 'user_1', preferred_username: 'sam_r', email: 'sam@x.test' };
+  const s = setup({ fetch: (async (url, init) => String(url).endsWith('/oauth/userinfo') ? new Response(JSON.stringify(info)) : c.fetch(String(url), init)) as typeof fetch });
+  const person = await signIn(s);
+  expect(person).toMatchObject({ name: 'sam_r', email: 'sam@x.test' });
+  expect(needsName(person as { name: string })).toBe(false);
+});
+
+it('goes by the username when the name is one others are never shown, such as an email address', async () => {
+  const c = clerk();
+  const named = async (info: object) => {
+    const s = setup({ fetch: (async (url, init) => String(url).endsWith('/oauth/userinfo') ? new Response(JSON.stringify({ sub: 'user_1', email: 'sam@x.test', ...info })) : c.fetch(String(url), init)) as typeof fetch });
+    return ((await signIn(s)) as { name: string }).name;
+  };
+  expect(await named({ name: 'sam@x.test', preferred_username: 'sam_r' })).toBe('sam_r');
+  expect(await named({ name: 'Sam Rivera', preferred_username: 'sam_r' })).toBe('Sam Rivera');
+  // No name either way: they are asked for one, as before.
+  expect(await named({ name: 'sam@x.test', preferred_username: 'sam@x.test' })).toBe('sam@x.test');
 });
 
 it('keeps sign-in successful when userinfo cannot be read', async () => {

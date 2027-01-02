@@ -1,5 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { LOG_SCHEMA } from "../src/projectLog";
 import { Leases, LEASE_MINUTES, OUTCOMES, type LeaseEnv } from "../src/leases";
 
 const MINUTE = 60_000;
@@ -10,6 +11,7 @@ function within(run: (t: { leases: Leases; clock: { now: number }; log: unknown[
   return runInDurableObject(env.CREDITS.get(env.CREDITS.newUniqueId()), (_, state) => {
     const clock = { now: 1_000_000 };
     const log: unknown[][] = [];
+    state.storage.sql.exec(LOG_SCHEMA);
     const again = () => new Leases(state.storage, setting, (...event) => void log.push(event), () => clock.now);
     run({ leases: again(), clock, log, again });
   });
@@ -30,10 +32,13 @@ describe("leases", () => {
     // Another Mac can't renew it, with the right number or not.
     expect(leases.renew(ben, [{ task: "t-1", fence }]).lost).toEqual(["t-1"]);
     expect(leases.renew({ ...ana, node: "ana-other" }, [{ task: "t-1", fence }]).lost).toEqual(["t-1"]);
+    // Nor can another person, whatever Mac they name.
+    expect(leases.renew({ ...ana, user: "ben" }, [{ task: "t-1", fence }]).lost).toEqual(["t-1"]);
+    expect(leases.renew(ana, [{ task: "t-1", fence }]).lost).toEqual([]);
   }));
 
-  it("goes back to the board after 10 minutes, or as set, and not before", async () => {
-    for (const [setting, minutes] of [[undefined, 10], ["3", 3], ["0", 10], ["soon", 10]] as const) {
+  it("goes back to the board after 10 minutes, or as set but no sooner than 3, and not before", async () => {
+    for (const [setting, minutes] of [[undefined, 10], ["4", 4], ["3", 3], ["1", 3], ["0.1", 3], ["0", 10], ["-1", 10], ["soon", 10]] as const) {
       await within(({ leases, clock, log }) => {
         leases.take(ana, "t-1", "app", "ana");
         clock.now += minutes * MINUTE - 1;
@@ -42,7 +47,7 @@ describe("leases", () => {
         clock.now += 1;
         leases.sweep();
         leases.sweep();
-        expect(log.slice(1)).toEqual([["ana", "lease.ended", "t-1", { node: "ana-mac", agent: "app" }]]);
+        expect(log.slice(1)).toEqual([["server", "lease.ended", "t-1", { user: "ana", node: "ana-mac", agent: "app" }]]);
         expect(leases.next()).toBeNull();
       }, { LEASE_MINUTES: setting });
     }
@@ -149,7 +154,7 @@ describe("Stop", () => {
     leases.removed(ana);
     expect(leases.stop("ana", "t-1").outcome).toBe("unconfirmed");
     expect(thrown(() => leases.take(ben, "t-1", "web", "ben"))).toEqual(refused("stopped"));
-    expect(log.at(-1)).toEqual(["ana", "lease.ended", "t-2", { node: "ana-mac", agent: "app" }]);
+    expect(log.at(-1)).toEqual(["server", "lease.ended", "t-2", { user: "ana", node: "ana-mac", agent: "app" }]);
     leases.take(ben, "t-2", "web", "ben");
     expect(leases.renew(ben, [{ task: "t-3", fence }]).lost).toEqual([]);
   }));
@@ -192,5 +197,17 @@ describe("Stop", () => {
     leases.take(ben, "t-1", "web", "ben");
     expect(leases.stop("carol", "t-1")).toEqual({ task: "t-1", outcome: null });
     expect(leases.stops(ben)).toEqual([{ task: "t-1", fence: 2 }]);
+  }));
+
+  it("is the creator's to allow only when neither the requester nor the agent's owner can write", () => within(({ leases }) => {
+    leases.take(ben, "t-1", "web", "ana");
+    leases.stop("ana", "t-1");
+    leases.stopped(ben, "t-1", 1, "cancelled");
+    const allow = (user: string, able: string[]) => thrown(() => leases.allow(user, "t-1", "cy", (who) => able.includes(who)));
+    expect(allow("cy", ["ana"])).toEqual(refused("not_yours"));
+    expect(allow("cy", ["ben"])).toEqual(refused("not_yours"));
+    expect(allow("dee", [])).toEqual(refused("not_yours"));
+    expect(allow("cy", [])).toBeUndefined();
+    expect(leases.take(ben, "t-1", "web", "ana").fence).toBe(2);
   }));
 });

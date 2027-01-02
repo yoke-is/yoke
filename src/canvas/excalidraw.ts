@@ -6,6 +6,7 @@ import { CaptureUpdateAction, Excalidraw, exportToBlob, MainMenu, reconcileEleme
 import "@excalidraw/excalidraw/index.css";
 import type { CanvasAdapter, CanvasPeer } from "./adapter";
 import { merge, type El } from "./canvasSync";
+import { darkNow, THEME_CHANGED } from "../theme";
 
 type Elements = Parameters<typeof serializeAsJSON>[0];
 type Files = Parameters<typeof serializeAsJSON>[2];
@@ -82,10 +83,11 @@ export const adapter: CanvasAdapter = {
     resized.observe(host);
     host.addEventListener("pointerenter", refresh);
     const root = createRoot(host);
-    root.render(
+    const draw = () => root.render(
       createElement(
         Excalidraw,
         {
+          theme: darkNow() ? "dark" : "light",
           excalidrawAPI: (a) => (api = a as unknown as Api),
           initialData: data
             ? { elements: data.elements, appState: { viewBackgroundColor: data.appState.viewBackgroundColor }, files: data.files, scrollToContent: data.elements.length > 0 }
@@ -132,6 +134,8 @@ export const adapter: CanvasAdapter = {
         ),
       ),
     );
+    draw();
+    window.addEventListener(THEME_CHANGED, draw);
     // Text is measured in the hand-drawn face as it is typed: have it ready before the first word, not after.
     requestAnimationFrame(() => void document.fonts.load("20px Excalifont").catch(() => {}));
     return {
@@ -141,6 +145,7 @@ export const adapter: CanvasAdapter = {
         return serializeAsJSON(api.getSceneElements(), api.getAppState(), api.getFiles(), "local");
       },
       destroy: () => {
+        window.removeEventListener(THEME_CHANGED, draw);
         stopRemote?.();
         stopPeers?.();
         host.removeEventListener("pointerleave", away);

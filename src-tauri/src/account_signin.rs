@@ -100,7 +100,7 @@ fn lock() -> std::sync::MutexGuard<'static, Option<Session>> {
 }
 
 /// Start `program args` with a new pseudo-terminal as its controlling terminal and stdio.
-fn spawn_pty(
+pub(crate) fn spawn_pty(
     program: &str,
     args: &[&str],
     env: &[(String, String)],
@@ -225,7 +225,7 @@ pub fn claude_token(screen: &str) -> Option<String> {
 
 /// Stop the CLI and anything it started: it leads its own process group (`setsid`). Once the
 /// CLI has been reaped its id may belong to someone else, so the group is signalled only before.
-fn stop_child(child: &mut Child) {
+pub(crate) fn stop_child(child: &mut Child) {
     if matches!(child.try_wait(), Ok(None)) {
         // SAFETY: the child is not yet reaped, so its id still names its own process group.
         unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
@@ -235,7 +235,7 @@ fn stop_child(child: &mut Child) {
 }
 
 /// Overwrite a token's bytes before it is dropped; volatile, so the writes aren't optimized away.
-fn wipe(token: &mut String) {
+pub(crate) fn wipe(token: &mut String) {
     // SAFETY: zero bytes are valid UTF-8, and each write stays inside the string's bytes.
     unsafe {
         for b in token.as_bytes_mut() {
@@ -353,7 +353,7 @@ pub fn start(
         forget_folder(old);
     }
     let id = new_id().to_lowercase();
-    let dir = store.dir().join("accounts").join(&id);
+    let dir = accounts::new_dir(store, provider, &id)?;
     let bin = dir.join(BIN);
     std::fs::create_dir_all(&bin)?;
     for stub in ["open", "xdg-open"] {
@@ -572,22 +572,15 @@ fn finish(
 ) -> Signin {
     let email_seen = email.clone();
     let saved = (|| -> io::Result<Account> {
-        if let Some(tok) = token {
-            account_launch::store_token(&s.id, label, tok)?;
-        }
-        let added = accounts::add_signed_in(
-            store,
-            &s.id,
-            &s.provider,
-            label,
-            &s.dir.to_string_lossy(),
-            email,
-            token.is_some(),
-        );
-        if added.is_err() && token.is_some() {
-            account_launch::delete_token(&s.id);
-        }
-        added
+        let dir = s.dir.to_string_lossy();
+        let keychain = token.is_some();
+        let add =
+            || accounts::add_signed_in(store, &s.id, &s.provider, label, &dir, email, keychain);
+        let Some(tok) = token else { return add() };
+        let save = || account_launch::store_token(&s.id, label, tok);
+        accounts::add_with_token(store, &s.id, label, save, add, |id| {
+            account_launch::delete_token(id);
+        })
     })();
     let end = match saved {
         Ok(account) => {
@@ -614,30 +607,66 @@ fn finish_target(store: &Store, s: &mut Session, token: &str) -> Signin {
     let Some(target) = s.target.clone() else {
         return Signin::Idle;
     };
-    let end = file_for(
+    let end = file_in(
+        store,
+        &account_launch::kitchen_root(),
         &target,
-        &s.provider,
-        folder_email(&s.dir),
+        &s.dir,
         token,
-        |id, label, token| {
-            account_launch::store_token(id, label, token)?;
-            // A renewal whose switch then fails still has this token, so its date counts now.
-            if let Err(e) = accounts::note_token_filed(store, id) {
-                eprintln!("account sign-in: recording when {id}'s token was filed: {e}");
-            }
-            Ok(())
-        },
-        |id| accounts::use_token(store, id),
-        account_launch::delete_token,
+        (
+            account_launch::store_token,
+            account_launch::token_filed,
+            |id: &str| {
+                account_launch::delete_token(id);
+            },
+        ),
     );
     let _ = std::fs::remove_dir_all(&s.dir);
     s.end = Some(end.clone());
     end
 }
 
+/// [`file_for`] with a Claude sign-in made in the folder `dir`, recording whose the token is. The
+/// Keychain's part is passed in: save a token, when it last took one, and delete it.
+fn file_in(
+    store: &Store,
+    kitchen_root: &Path,
+    target: &Account,
+    dir: &Path,
+    token: &str,
+    (save, filed, delete): (
+        impl FnOnce(&str, &str, &str) -> io::Result<()>,
+        impl Fn(&str) -> Option<Option<i64>>,
+        impl FnOnce(&str),
+    ),
+) -> Signin {
+    file_for(
+        target,
+        &target.provider,
+        folder_email(dir),
+        token,
+        |id, label, token| {
+            let save = || save(id, label, token);
+            accounts::file_token(store, kitchen_root, id, dir, save, || filed(id))?;
+            // A renewal whose switch then fails still has this token, so its date counts now.
+            if let Err(e) = accounts::note_token_filed(store, id) {
+                eprintln!("account sign-in: recording when a token was filed: {e}");
+            }
+            Ok(())
+        },
+        |id| accounts::use_token_in(store, id, kitchen_root),
+        |id| {
+            if !accounts::token_used(store, kitchen_root, id) {
+                delete(id);
+            }
+        },
+    )
+}
+
 /// File `token`, signed in as `got`, for `target` with `keep` and switch the account onto it with
-/// `switch`. When switching fails, `delete` takes back a token filed for a folder login, which
-/// keeps running on its folder; a renewal keeps the new token, which works as the old one did.
+/// `switch`. When either fails, `take_back` deletes the token if nothing uses it: a folder login
+/// keeps running on its folder, and an account removed meanwhile leaves none. A renewal keeps the
+/// new token, which works as the old one did.
 fn file_for(
     target: &Account,
     provider: &str,
@@ -645,7 +674,7 @@ fn file_for(
     token: &str,
     keep: impl FnOnce(&str, &str, &str) -> io::Result<()>,
     switch: impl FnOnce(&str) -> io::Result<Account>,
-    delete: impl FnOnce(&str),
+    take_back: impl FnOnce(&str),
 ) -> Signin {
     let failed = |message: String| Signin::Failed {
         provider: provider.into(),
@@ -654,18 +683,13 @@ fn file_for(
     if let Some(message) = target_mismatch(target, got.as_deref()) {
         return failed(message);
     }
-    if let Err(e) = keep(&target.id, &target.label, token) {
-        return failed(e.to_string());
-    }
-    match switch(&target.id) {
+    match keep(&target.id, &target.label, token).and_then(|()| switch(&target.id)) {
         Ok(account) => Signin::Saved {
             account,
             signed_in_as: got,
         },
         Err(e) => {
-            if !target.keychain {
-                delete(&target.id);
-            }
+            take_back(&target.id);
             failed(e.to_string())
         }
     }
@@ -711,8 +735,8 @@ pub fn name(store: &Store, label: &str) -> io::Result<Signin> {
     Ok(end)
 }
 
-/// Send the code a sign-in page showed back to Claude's sign-in.
-pub fn code(code: &str) -> io::Result<()> {
+/// The code a sign-in page showed, as pasted: one line, with nothing a terminal would act on.
+pub(crate) fn pasted_code(code: &str) -> io::Result<&str> {
     let code = code.trim();
     if code.is_empty() || code.len() > 512 || code.chars().any(|c| c.is_control()) {
         return Err(io::Error::new(
@@ -720,6 +744,12 @@ pub fn code(code: &str) -> io::Result<()> {
             "Paste the whole code from the sign-in page",
         ));
     }
+    Ok(code)
+}
+
+/// Send the code a sign-in page showed back to Claude's sign-in.
+pub fn code(code: &str) -> io::Result<()> {
+    let code = pasted_code(code)?;
     let mut g = lock();
     let s = g
         .as_mut()
@@ -730,8 +760,17 @@ pub fn code(code: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Delete the tokens a quit or a crash left with no account. Holds off sign-ins meanwhile, so one
+/// saving a token now isn't taken for one cut off.
+pub fn drop_leftover_tokens(store: &Store, kitchen_root: &Path, delete: impl Fn(&str) -> bool) {
+    let _g = lock();
+    if let Err(e) = accounts::drop_leftover_tokens(store, kitchen_root, delete) {
+        eprintln!("account sign-in: deleting tokens no account has: {e}");
+    }
+}
+
 /// Stop a token sign-in running for saved account `id`, so it can't finish after the account
-/// stopped using a token.
+/// stopped using a token or was removed. Waits for one already saving its token.
 pub fn cancel_for(id: &str) {
     let mut g = lock();
     if is_for(g.as_ref().and_then(|s| s.target.as_ref()), id) {
@@ -800,7 +839,7 @@ mod tests {
     }
 
     #[test]
-    fn a_token_for_a_saved_account_is_filed_then_switched_and_taken_back_only_for_a_folder_login() {
+    fn a_token_for_a_saved_account_is_filed_then_switched_and_taken_back_if_either_fails() {
         use std::cell::RefCell;
         let folder = Account {
             id: "01w".into(),
@@ -846,7 +885,7 @@ mod tests {
                         Err(io::Error::other("kitchen.json is read-only"))
                     }
                 },
-                |id| calls.borrow_mut().push(format!("delete {id}")),
+                |id| calls.borrow_mut().push(format!("take back {id}")),
             );
             (end, calls.borrow().clone())
         };
@@ -871,15 +910,379 @@ mod tests {
         // The Keychain refused: nothing switched.
         let (end, done) = run(&folder, Some("am@example.com"), false, true);
         assert!(matches!(end, Signin::Failed { ref message, .. } if message == "Keychain refused"));
-        assert_eq!(done, ["keep 01w"]);
-        // The switch failed: a folder login's token is taken back; a renewal's new one stays.
+        assert_eq!(done, ["keep 01w", "take back 01w"]);
         let (_, done) = run(&folder, Some("am@example.com"), true, false);
-        assert_eq!(done, ["keep 01w", "switch 01w", "delete 01w"]);
+        assert_eq!(done, ["keep 01w", "switch 01w", "take back 01w"]);
         let (end, done) = run(&renewing, Some("am@example.com"), true, false);
-        assert_eq!(done, ["keep 01w", "switch 01w"]);
+        assert_eq!(done, ["keep 01w", "switch 01w", "take back 01w"]);
         assert!(
             matches!(end, Signin::Failed { ref message, .. } if message == "kitchen.json is read-only")
         );
+    }
+
+    #[test]
+    fn a_renewal_marks_the_account_before_the_keychain_and_records_who_signed_in() {
+        use crate::store::{read_json, write_json};
+        use serde_json::{json, Value};
+        let t = tempfile::tempdir().unwrap();
+        let (store, root) = (Store::new(t.path().join("yoke")), t.path().join("kroot"));
+        let signs_in = |dir: &str, email: Option<&str>| {
+            let dir = t.path().join(dir);
+            let who = json!({ "oauthAccount": { "emailAddress": email } });
+            write_json(&dir.join(".claude.json"), &who).unwrap();
+            dir
+        };
+        let dir = signs_in("work", Some("sam@zqxv.com"));
+        let email = Some("sam@zqxv.com".to_string());
+        let dir = dir.to_str().unwrap();
+        let acc = accounts::add_signed_in(&store, "01w", "claude", "Work", dir, email, true);
+        let acc = acc.unwrap();
+        let launcher = account_launch::launcher_of(&store, &acc);
+        account_launch::set_kitchen_account(&store, &root, &acc, &launcher).unwrap();
+        let identity = || {
+            let v: Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
+            v["accounts"]["01w"]["identity"].to_string()
+        };
+        let old = identity();
+        let tok = "fake_token_0123456789abcdef";
+        let renew = |email: Option<&str>| {
+            let save = |id: &str, _: &str, token: &str| {
+                assert_eq!((id, token), ("01w", tok));
+                assert_ne!(identity(), old);
+                Ok(())
+            };
+            let keychain = (save, |_: &str| Some(Some(1)), |_: &str| panic!("deleted"));
+            file_in(&store, &root, &acc, &signs_in("new", email), tok, keychain)
+        };
+        assert!(matches!(renew(Some("sam@zqxv.com")), Signin::Saved { .. }));
+        assert_eq!(identity(), old);
+        // Another person's is refused before anything is marked or filed.
+        assert!(matches!(renew(Some("kim@zqxv.com")), Signin::Failed { .. }));
+        assert_eq!(identity(), old);
+        assert!(matches!(renew(None), Signin::Saved { .. }));
+        assert_ne!(identity(), old);
+        // Nothing Yoke wrote for kitchen or its token log says who, or holds the token.
+        let log = store.dir().join("account-tokens.jsonl");
+        for file in [root.join("kitchen.json"), log] {
+            let text = std::fs::read_to_string(file).unwrap();
+            assert!(!text.contains("zqxv") && !text.contains(tok), "{text}");
+        }
+    }
+
+    /// Yoke's and kitchen's folders with token account `01w`, folder login `01f` and another token
+    /// account `01x`, agents hired on each, and a stand-in Keychain of the ids it holds tokens for.
+    struct Rig {
+        t: tempfile::TempDir,
+        store: Store,
+        root: PathBuf,
+        keychain: Mutex<std::collections::BTreeSet<String>>,
+    }
+
+    impl Rig {
+        fn new() -> Rig {
+            let t = tempfile::tempdir().unwrap();
+            let (store, root) = (Store::new(t.path().join("yoke")), t.path().join("kroot"));
+            let keychain = Mutex::default();
+            let r = Rig {
+                t,
+                store,
+                root,
+                keychain,
+            };
+            for (id, token) in [("01w", true), ("01f", false), ("01x", true)] {
+                let dir = r.t.path().join(id);
+                let (dir, s) = (dir.to_str().unwrap(), &r.store);
+                let acc = accounts::add_signed_in(s, id, "claude", id, dir, None, token).unwrap();
+                let argv = account_launch::launcher_of(s, &acc);
+                account_launch::set_kitchen_account(s, &r.root, &acc, &argv).unwrap();
+                if token {
+                    r.take(id);
+                }
+            }
+            r
+        }
+        fn take(&self, id: &str) {
+            self.keychain.lock().unwrap().insert(id.into());
+        }
+        fn delete(&self, id: &str) {
+            self.keychain.lock().unwrap().remove(id);
+        }
+        fn held(&self) -> Vec<String> {
+            self.keychain.lock().unwrap().iter().cloned().collect()
+        }
+        fn remove(&self, id: &str) {
+            let delete = |id: &str| self.delete(id);
+            accounts::remove_in(&self.store, id, &self.root, delete).unwrap();
+        }
+        fn sign_in(&self, id: &str, save: impl FnOnce() -> io::Result<()>) -> Signin {
+            let acc = accounts::saved(&self.store).unwrap();
+            let Some(acc) = acc.into_iter().find(|a| a.id == id) else {
+                return Signin::Failed {
+                    provider: "claude".into(),
+                    message: "removed".into(),
+                };
+            };
+            let delete = |id: &str| self.delete(id);
+            let keychain = (|_: &str, _: &str, _: &str| save(), |_: &str| None, delete);
+            file_in(
+                &self.store,
+                &self.root,
+                &acc,
+                self.t.path(),
+                "tok",
+                keychain,
+            )
+        }
+        /// Sign in to a new account, `add` finishing it once its token is saved.
+        fn sign_in_new(&self, id: &str, add: impl FnOnce() -> io::Result<()>) {
+            let save = || {
+                self.take(id);
+                Ok(())
+            };
+            let dir = self.t.path().join(id);
+            let (dir, s) = (dir.to_str().unwrap(), &self.store);
+            let add = || {
+                add()?;
+                accounts::add_signed_in(s, id, "claude", id, dir, None, true)
+            };
+            let delete = |id: &str| self.delete(id);
+            let _ = accounts::add_with_token(s, id, id, save, add, delete);
+        }
+        fn start(&self) {
+            drop_leftover_tokens(&self.store, &self.root, |id| {
+                self.delete(id);
+                true
+            });
+        }
+        fn kitchen(&self) -> String {
+            std::fs::read_to_string(self.root.join("kitchen.json")).unwrap()
+        }
+    }
+
+    #[test]
+    fn an_account_removed_at_any_step_of_its_sign_in_leaves_no_token_and_no_others_is_touched() {
+        for id in ["01w", "01f"] {
+            for step in ["marked", "saved", "refused", "done"] {
+                let r = Rig::new();
+                let end = r.sign_in(id, || {
+                    if step == "marked" {
+                        r.remove(id);
+                        // The same person signing in to a new account meanwhile keeps that one.
+                        r.sign_in_new("01new", || Ok(()));
+                    }
+                    r.take(id);
+                    if step == "saved" || step == "refused" {
+                        r.remove(id);
+                        r.take(id);
+                    }
+                    if step == "refused" {
+                        return Err(io::Error::other("Keychain refused"));
+                    }
+                    Ok(())
+                });
+                assert_eq!(matches!(end, Signin::Saved { .. }), step == "done");
+                if step == "done" {
+                    assert!(r.held().contains(&id.to_string()));
+                    r.remove(id);
+                }
+                let left: &[&str] = match (id, step) {
+                    ("01w", "marked") => &["01new", "01x"],
+                    ("01w", _) => &["01x"],
+                    (_, "marked") => &["01new", "01w", "01x"],
+                    _ => &["01w", "01x"],
+                };
+                assert_eq!(r.held(), left, "{id} {step}");
+                assert!(!r.kitchen().contains(id), "{id} {step}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_removal_during_a_renewal_has_the_logs_last_word_so_a_start_finishes_it() {
+        let mut renewed_first = 0;
+        for round in 0..150 {
+            let r = Rig::new();
+            // one-shot: one renewal, and one removal whose Keychain delete is refused
+            std::thread::scope(|t| {
+                t.spawn(|| {
+                    r.sign_in("01w", || {
+                        r.take("01w");
+                        Ok(())
+                    })
+                });
+                std::thread::sleep(Duration::from_micros(round % 50 * 300));
+                accounts::remove_in(&r.store, "01w", &r.root, |_| {}).unwrap();
+            });
+            let log = std::fs::read_to_string(r.store.dir().join("account-tokens.jsonl")).unwrap();
+            let last = log.lines().last().unwrap();
+            assert!(last.contains("\"remove token\""), "{log}");
+            renewed_first += usize::from(log.contains("\"renew token\""));
+            r.start();
+            assert_eq!(r.held(), ["01x"], "{log}");
+        }
+        assert!((1..150).contains(&renewed_first), "{renewed_first} of 150");
+    }
+
+    #[test]
+    fn a_token_its_account_or_an_agent_still_uses_is_kept_when_a_sign_in_fails() {
+        let refuse = |r: &Rig, id: &str| {
+            r.take(id);
+            Err(io::Error::other("Keychain refused"))
+        };
+        let r = Rig::new();
+        r.sign_in("01w", || refuse(&r, "01w"));
+        assert_eq!(r.held(), ["01w", "01x"]);
+        r.sign_in("01f", || refuse(&r, "01f"));
+        assert_eq!(r.held(), ["01w", "01x"]);
+        // A removal cut off, with an agent on the token under a person's own name for it.
+        let own = r.kitchen().replace("\"01w\": {", "\"mine\": {");
+        std::fs::write(r.root.join("kitchen.json"), own).unwrap();
+        accounts::remove_in(&r.store, "01w", &r.root, |_| {}).unwrap();
+        r.start();
+        assert_eq!(r.held(), ["01w", "01x"]);
+        // Once no agent is set to run on it, the next start deletes it.
+        let none = r.kitchen().replace(account_launch::SERVICE, "other");
+        std::fs::write(r.root.join("kitchen.json"), none).unwrap();
+        r.start();
+        assert_eq!(r.held(), ["01x"]);
+    }
+
+    #[test]
+    fn a_start_deletes_only_tokens_a_cut_off_step_left_with_no_account() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let cut = |f: &dyn Fn()| assert!(catch_unwind(AssertUnwindSafe(f)).is_err());
+        let r = Rig::new();
+        cut(&|| r.sign_in_new("01new", || panic!("killed")));
+        cut(&|| {
+            r.sign_in("01f", || {
+                r.take("01f");
+                panic!("killed")
+            });
+        });
+        cut(&|| {
+            r.sign_in("01w", || panic!("killed"));
+        });
+        assert_eq!(r.held(), ["01f", "01new", "01w", "01x"]);
+        // A Keychain that won't delete now is asked again at the next start.
+        drop_leftover_tokens(&r.store, &r.root, |_| false);
+        r.start();
+        assert_eq!(r.held(), ["01w", "01x"]);
+        drop_leftover_tokens(&r.store, &r.root, |id| panic!("{id} deleted again"));
+
+        // Cut off once the account is gone, before or after its agents' routes are.
+        for routes_left in [true, false] {
+            let r = Rig::new();
+            let kitchen = r.kitchen();
+            cut(&|| {
+                accounts::remove_in(&r.store, "01w", &r.root, |_| panic!("killed")).unwrap();
+            });
+            if routes_left {
+                std::fs::write(r.root.join("kitchen.json"), &kitchen).unwrap();
+            }
+            assert_eq!(r.held(), ["01w", "01x"]);
+            r.start();
+            assert_eq!(r.held(), ["01x"]);
+            assert!(!r.kitchen().contains("01w"));
+        }
+    }
+
+    #[test]
+    fn a_start_keeps_the_token_of_every_account_nobody_removed_when_the_accounts_file_is_lost() {
+        use std::os::unix::fs::PermissionsExt;
+        // What happened before the file was lost, and the log line a cut-off left out.
+        for (step, unlogged) in [
+            ("signed in", None),
+            ("signed in", Some("token in use")),
+            ("renewal cut off", Some("\"renew token\"")),
+            ("removal not saved", None),
+            ("removal not saved", Some("remove token failed")),
+        ] {
+            for lost in ["missing", "made anew", "older copy"] {
+                let r = Rig::new();
+                let (dir, file) = (r.store.dir(), r.store.dir().join("accounts.json"));
+                let older = std::fs::read(&file).unwrap();
+                // `01w` and `01f` have agents set to run on them; `01new` has none.
+                for id in ["01w", "01f"] {
+                    r.take(id);
+                    r.sign_in(id, || Ok(()));
+                }
+                r.sign_in_new("01new", || Ok(()));
+                if step == "renewal cut off" {
+                    r.sign_in("01new", || Ok(()));
+                }
+                if step == "removal not saved" {
+                    let mode = |m| std::fs::set_permissions(dir, PermissionsExt::from_mode(m));
+                    mode(0o500).unwrap();
+                    let remove = |id| accounts::remove_in(&r.store, id, &r.root, |_| {});
+                    let ends = ["01w", "01new"].map(remove);
+                    mode(0o700).unwrap();
+                    assert!(ends.iter().all(|e| e.is_err()));
+                }
+                if let Some(line) = unlogged {
+                    let log = dir.join("account-tokens.jsonl");
+                    let text = std::fs::read_to_string(&log).unwrap();
+                    let left: Vec<&str> = text.lines().filter(|l| !l.contains(line)).collect();
+                    assert!(left.len() < text.lines().count(), "{text}");
+                    std::fs::write(&log, left.join("\n") + "\n").unwrap();
+                    if step != "renewal cut off" {
+                        r.start();
+                    }
+                }
+                std::fs::remove_file(&file).unwrap();
+                if lost == "made anew" {
+                    accounts::list_with(&r.store, &[], |_| None, 0, r.t.path()).unwrap();
+                } else if lost == "older copy" {
+                    std::fs::write(&file, &older).unwrap();
+                }
+                r.start();
+                let kept = ["01f", "01new", "01w", "01x"];
+                assert_eq!(r.held(), kept, "{step}, {unlogged:?}, {lost}");
+                assert!(r.kitchen().contains("\"01w\": {"), "{step}, {lost}");
+            }
+        }
+    }
+
+    /// Held by each test that puts a sign-in in [`SESSION`].
+    static ONE_SIGN_IN: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_removal_and_a_start_wait_for_a_sign_in_that_is_saving_its_token() {
+        let _one = ONE_SIGN_IN.lock().unwrap_or_else(|e| e.into_inner());
+        let r = Rig::new();
+        let env = [("PATH".to_string(), "/usr/bin:/bin".to_string())];
+        let (child, master) = spawn_pty("/bin/sleep", &["60"], &env, r.t.path()).unwrap();
+        let mut g = lock();
+        *g = Some(Session {
+            provider: "claude".into(),
+            id: "01s".into(),
+            dir: r.t.path().join("01s"),
+            child,
+            master,
+            out: Arc::default(),
+            started: Instant::now(),
+            token: None,
+            named: false,
+            target: accounts::find(&r.store, "01w").ok(),
+            end: None,
+        });
+        // one-shot: a removal and a start of Yoke, over once the sign-in lets go
+        std::thread::scope(|t| {
+            r.sign_in_new("01new", || {
+                t.spawn(|| r.remove("01w"));
+                t.spawn(|| r.start());
+                let begun = Instant::now();
+                while accounts::find(&r.store, "01w").is_ok() {
+                    assert!(begun.elapsed() < Duration::from_secs(10));
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                std::thread::sleep(Duration::from_millis(200));
+                assert_eq!(r.held(), ["01new", "01w", "01x"]);
+                Ok(())
+            });
+            drop(g);
+        });
+        assert_eq!(r.held(), ["01new", "01x"]);
+        assert!(lock().is_none(), "the removed account's sign-in goes on");
     }
 
     #[test]
@@ -1000,6 +1403,7 @@ mod tests {
     /// (link to $BROWSER, a pasted code, a token) and `codex login --device-auth`.
     #[test]
     fn a_sign_in_shows_the_link_takes_a_code_and_saves_the_account() {
+        let _one = ONE_SIGN_IN.lock().unwrap_or_else(|e| e.into_inner());
         let d = tempfile::tempdir().unwrap();
         let store = Store::new(d.path().join("yoke"));
         let bin = d.path().join("bin");
@@ -1076,6 +1480,8 @@ mod tests {
         );
         assert!(Path::new(&account.dir).join("auth.json").exists());
         assert!(!Path::new(&account.dir).join(BIN).exists());
+        let root = store.dir().join("codex");
+        assert_eq!(Path::new(&account.dir).parent(), Some(root.as_path()));
         assert_eq!(crate::accounts::find(&store, &account.id).unwrap(), account);
         cancel();
         assert!(

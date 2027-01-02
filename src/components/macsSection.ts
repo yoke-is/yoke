@@ -1,11 +1,14 @@
-// Settings' Macs: each other Mac Yoke runs swarms on, a line for one it can't reach, its pairing
+// Settings → Macs, the other Macs that run agents: each other Mac Yoke runs swarms on, a line for one it can't reach, its pairing
 // with Yoke's node, Add a Mac and Forget this Mac. Read when Settings opens and every few seconds
 // while it stays open.
 import { button, h } from "../dom";
 import { macsFrom, type KitchenCard, type MacLine } from "../kitchensLogic";
 import { isRemoteAgent, type Project } from "../logic";
 import { busy, machineLine, type Action, type Machine, type MachineRows } from "../machinesLogic";
-import { workerSetup, workerSetupShown } from "./workerSetup";
+import { workerSetup, workerSetupShown, type AddOnMac } from "./workerSetup";
+
+/** This part's heading, which Add agents opens Settings at. */
+export const OTHER_MACS = "Other Macs that run agents";
 
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -65,7 +68,7 @@ function forgetControls(host: string, row: Row, f: Forget): HTMLElement | null {
   return h(
     "div",
     { class: "mac-forget-ask", role: "group", "aria-label": `Forget ${host}?` },
-    h("p", {}, `Forget ${host}? Yoke stops showing it with your Macs. Its agents keep running there.`),
+    h("p", {}, `Forget ${host}? Yoke stops showing it with your Macs, and deletes the Library and past sketches kept here for it. Links you shared from it stop working. Its agents keep running there.`),
     yes,
     no,
   );
@@ -76,7 +79,7 @@ function line(m: MacLine, row: Row, available: boolean, act: (a: Action, host: s
   let control: HTMLButtonElement | null = null;
   if (pairing.action) {
     const kind = pairing.action.kind;
-    control = button(pairing.action.label, () => act(kind, m.host), `btn ${CONTROL[kind]}`);
+    control = button(pairing.action.label, () => act(kind, m.host), `btn ${kind === "unpair" ? "danger " : ""}${CONTROL[kind]}`);
     control.disabled = row.pending;
   }
   return h(
@@ -93,10 +96,10 @@ function line(m: MacLine, row: Row, available: boolean, act: (a: Action, host: s
 }
 
 /** The section, and a stop for its reads (Settings calls it when it closes). */
-export function macsSection(call: Call, records?: MacRecords): { element: HTMLElement; stop: () => void } {
+export function macsSection(call: Call, records?: MacRecords, addOnMac?: AddOnMac): { element: HTMLElement; stop: () => void } {
   const list = h("ul", { class: "macs" });
   let adding = false;
-  const steps = h("div", { id: "mac-setup" }, workerSetup());
+  const steps = h("div", { id: "mac-setup" }, workerSetup(addOnMac));
   steps.hidden = true;
   const add = button("Add a Mac", () => {
     adding = !adding;
@@ -207,7 +210,7 @@ export function macsSection(call: Call, records?: MacRecords): { element: HTMLEl
   void read();
   const timer = setInterval(() => void read(), EVERY_MS);
   return {
-    element: h("section", { class: "macs-section" }, h("h2", {}, "Macs"), list, add, steps),
+    element: h("section", { class: "macs-section" }, h("h3", {}, OTHER_MACS), list, add, steps),
     stop: () => {
       stopped = true;
       if (expandSetup === expand) expandSetup = null;

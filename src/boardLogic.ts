@@ -1,7 +1,9 @@
-// Pure board logic: beads → epics column + four status columns. No DOM, no Tauri.
+// Pure board logic: beads → four status columns, each open epic in the one its tasks put it in. No DOM, no Tauri.
 
 import { arciLabeller, arciPerson } from "./arciPeople";
 import { beadReferences } from "./beadReferenceLogic";
+import { MESSAGE_CITATION, MESSAGE_ID } from "./messageIdLogic";
+import { spelled } from "./spelledName";
 import { ONE_READING } from "./readingLogic";
 
 export interface Dep {
@@ -30,11 +32,12 @@ export interface Bead {
   /** When bd stops hiding it from `bd ready` (`bd update ID --defer DATE`), as an RFC 3339 time.
    *  The Board redraws on each poll, so a date that passes shows within one. */
   defer_until?: string | null;
-  /** An epic's place in the Epics column, 1 at the top (bd `metadata.rank`); unset until ordered. */
+  /** An epic's rank, 1 first (bd `metadata.rank`); unset until ordered. */
   rank?: number | null;
   /** In a room's tasks, an in-progress task's newest comment time as the host's Mac read it; null
-   *  when it has none, and missing altogether from a host's Yoke that doesn't send them. */
-  last_comment?: string | null;
+   *  when it has none, false when that Mac couldn't read them (an older Yoke sends null then too),
+   *  and missing altogether from a host's Yoke that doesn't send them. */
+  last_comment?: string | null | false;
 }
 
 export interface Comment {
@@ -82,23 +85,30 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
 }
 
 /** Labels that keep a task out of the work order agents claim from: a lesson, the person's own
- *  step, an access the agents lack, work whose merge waits on the host, two people's asks that
- *  wait for one agreed reading, a design question waiting for a person's decision, or a hold
+ *  step (asked of them now, or human-only), an access the agents lack, work whose merge waits on the host, two people's asks that
+ *  wait for one agreed reading, a design question waiting for a person's decision, an idea people are thinking over, a support ticket, or a hold
  *  that puts the task in Blocked (`BLOCK_LABELS`, which `bd ready` doesn't weigh). The claim
  *  command's own list is `PULL_SKIPS` in
  *  src-tauri/src/preamble.rs; a test keeps the two the same. */
-export const NOT_CLAIMABLE = ["retro", "needs-you", "needs-access", "risk:very-high", "one-reading", "discussion", ...BLOCK_LABELS];
+export const NOT_CLAIMABLE = ["retro", "needs-you", "human-only", "needs-access", "risk:very-high", "one-reading", "discussion", "yoke:idea", "ticket", ...BLOCK_LABELS];
 
 /** Whether an agent's claim command may take `b` now: an open task nobody holds, waiting on no
- *  open task, carrying none of the labels above, under nothing held for one reading and not
- *  deferred past `now` (bd's ready list hides such a task until then). A task in progress with
+ *  open task, carrying none of the labels above, under nothing held for one reading, without an
+ *  open child (the work left is in its children) and not deferred past `now` (bd's ready list
+ *  hides such a task until then). A task in progress with
  *  nobody on it isn't: the claim command reads only open ones. A deferral date the Board can't
  *  read doesn't hide the task. */
 export function claimableNow(b: Bead, byId: Map<string, Bead>, now = Date.now()): boolean {
   return !isEpic(b) && b.status === "open" && !b.assignee?.trim()
     && !b.labels.some((l) => NOT_CLAIMABLE.includes(l)) && openBlockers(b, byId).length === 0
     && !ancestorWaits(b, byId) && !heldForOneReading(b, byId)
+    && !hasOpenChild(b, byId)
     && !(Date.parse(b.defer_until ?? "") > now);
+}
+
+function hasOpenChild(b: Bead, byId: Map<string, Bead>): boolean {
+  for (const c of byId.values()) if (c.parent === b.id && c.status !== "closed") return true;
+  return false;
 }
 
 /** Whether a bead above `b` (an epic, or a task with child tasks) is labelled one-reading: two
@@ -130,9 +140,27 @@ function ancestorWaits(b: Bead, byId: Map<string, Bead>): boolean {
   return false;
 }
 
+/** A chat message cited in a description: "msg" and its id, Yoke's or Plow's. An id alone may be
+ *  a project's or a reply's. `WORK_ORDER` tests the same pattern. */
+export const CITES_A_MESSAGE = /\bmsg[-_: ]+[\w-]{20}/;
+
+/** Whether a person asked for `b`, as far as the tracker shows: it, or a bead above it, cites a
+ *  message or carries the label the lead adds when someone asks for work already filed. Who wrote
+ *  the message isn't read, so one an agent sent counts too. A closed parent isn't read, as the
+ *  claim command's list has only the open ones. */
+function asked(b: Bead, byId: Map<string, Bead>): boolean {
+  const seen = new Set<string>();
+  for (let at: Bead | undefined = b; at && at.status !== "closed" && !seen.has(at.id); at = byId.get(at.parent ?? "")) {
+    if (CITES_A_MESSAGE.test(at.description) || at.labels.includes("asked")) return true;
+    seen.add(at.id);
+  }
+  return false;
+}
+
 /** Each claimable task's place in the line agents claim from, 1 first. It is the claim command's
- *  sort (`WORK_ORDER` in src-tauri/src/preamble.rs): priority, then its epic's place among open
- *  epics (a task outside an open epic after every epic's), then oldest first. */
+ *  sort (`WORK_ORDER` in src-tauri/src/preamble.rs): priority, then what people asked for, then
+ *  its epic's place among open epics (a task outside an open epic after every epic's), then
+ *  oldest first. */
 export function workOrder(all: Bead[]): Map<string, number> {
   const byId = new Map(all.map((b) => [b.id, b]));
   // A task marked blocked by label is still in bd's ready list, but the Board shows it in Blocked
@@ -141,8 +169,10 @@ export function workOrder(all: Bead[]): Map<string, number> {
   const at = (b: Bead) => epicAt.get(b.parent ?? "") ?? Infinity;
   // jq compares strings by code point, so a missing date ("~") sorts after every real one.
   const age = (b: Bead) => b.created_at ?? "~";
-  const line = all.filter((b) => claimableNow(b, byId) && columnOf(b, byId) === "backlog").sort((a, b) =>
-    (a.priority ?? 9) - (b.priority ?? 9) || (at(a) === at(b) ? 0 : at(a) < at(b) ? -1 : 1)
+  const line = all.filter((b) => claimableNow(b, byId) && columnOf(b, byId) === "backlog");
+  const first = new Set(line.filter((b) => asked(b, byId)));
+  line.sort((a, b) =>
+    (a.priority ?? 9) - (b.priority ?? 9) || Number(first.has(b)) - Number(first.has(a)) || (at(a) === at(b) ? 0 : at(a) < at(b) ? -1 : 1)
     || (age(a) === age(b) ? 0 : age(a) < age(b) ? -1 : 1));
   return new Map(line.map((b, i) => [b.id, i + 1]));
 }
@@ -198,11 +228,24 @@ export interface UnblockPlan {
   blockers: string[];
   /** The Unblock: comment asks the person to approve something. */
   approve: boolean;
+  /** It asked for an approval, which a later comment gave. */
+  approved?: true;
   blocker?: string;
   proposal?: string;
   /** The request contains internal terminology that may need explanation. */
   needsExplanation?: boolean;
+  /** What it asks the person to do is a change Yoke makes itself, so it offers a button for it:
+   *  moving the project's sharing to the live server. */
+  appAction?: "move-live";
+  /** What it asks is answered in the project's chat: which of two readings is meant. */
+  inChat?: true;
 }
+
+/** An ask to move the project's sharing to the live server, as Share's button names it now or did
+ *  before ("Move to the live server"). */
+const MOVE_LIVE = /\bmove (?:it |(?:the |this )project |(?:(?:the |this )project's |its |the )?sharing )?to (?:the|yoke's) live server\b/i;
+/** Words that make an ask conditional or its opposite: the move can't be undone, so no button then. */
+const HOLD_OFF = /\b(?:don't|do not|not|never|until|unless)\b/i;
 
 /** Agents write "Unblock: <what to do>" on a blocked task or one that needs the person; the latest one is its instructions,
  *  up to the first blank line. */
@@ -211,17 +254,26 @@ const NEEDS_YOU_FIELDS = /^The blocker:[ \t]*(\S[^\n]*)\nProposed fix:[ \t]*(\S[
 
 /** What the Approve button posts; a later comment that says exactly this has approved. */
 export const APPROVED = "Approved. Go ahead.";
+/** What Undo of an approval posts; the request then waits for an answer again. */
+export const WITHDRAWN = "Approval withdrawn. Don't go ahead.";
 
 /** `commentsShown`: false for a guest, whose snapshot carries no comments and who can't comment. */
-export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[], commentsShown = true, reading?: { card: boolean }): UnblockPlan | null {
+export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[], commentsShown = true, reading?: { card: boolean }, noAgents = false): UnblockPlan | null {
   const blocked = columnOf(b, byId) === "blocked";
   if (!blocked) return null;
   const blockers = openBlockers(b, byId);
   const why = heldWhy(b, byId);
   // A task that also needs its person for something else keeps that ask's own note and Approve.
   if (b.labels.includes(ONE_READING) && !b.labels.includes(NEEDS_YOU) && b.status !== "closed") {
+    if (noAgents) {
+      return {
+        blocked, why, blockers, approve: false, inChat: true,
+        blocker: "Two people asked for different things here, so it is held until one reading is agreed.",
+        how: reading?.card ? "Answer the card in the chat." : "Agree on one reading in the project's chat.",
+      };
+    }
     return {
-      blocked, why, blockers, approve: false,
+      blocked, why, blockers, approve: false, inChat: true,
       blocker: "Two people asked for different things here, so agents are held off it until one reading is agreed.",
       // Without the thread it says neither that the card is there nor that it isn't.
       proposal: reading === undefined ? "The Concierge posts both asks and its proposed reading in the project's chat."
@@ -241,19 +293,23 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
     const needsExplanation = /\borg_id\b|\bkid\b|\b(?:a|the|your) capture\b|\bcapture-/i.test(prose);
     // A one-click request starts with "approve". A later matching comment hides the
     // repeat action, but plain comment text cannot confirm who made the decision.
-    const approved = texts.slice(at + 1).some((t) => t.trim() === APPROVED);
+    const approved = texts.slice(at + 1).map((t) => t.trim()).filter((t) => t === APPROVED || t === WITHDRAWN).at(-1) === APPROVED;
     const asksApproval = /^approve(\s|$)/i.test(action);
+    const asked = action.replace(/\s+/g, " ").replace(/’/g, "'");
+    const movesLive = MOVE_LIVE.test(asked) && !HOLD_OFF.test(asked);
     return {
       blocked, why, how: action, blockers, approve: asksApproval && !approved,
+      ...(asksApproval && approved ? { approved: true as const } : {}),
       // Agents write the three fields on any blocked task, not only one that needs the person.
       ...(fields ? { blocker: fields[1].trim(), proposal: fields[2].trim() } : {}),
       ...(needsExplanation ? { needsExplanation: true } : {}),
+      ...(movesLive ? { appAction: "move-live" as const } : {}),
     };
   }
   const how = blockers.length
     ? `Finish ${blockers.join(", ")}, or remove an obsolete dependency.`
     : commentsShown
-      ? "No unblock instructions yet. Ask the Concierge in Comments."
+      ? `No unblock instructions yet.${noAgents ? "" : " Ask the Concierge in Comments."}`
       : "Comments stay on the project owner's Mac. Ask the project owner.";
   return { blocked, why, how, blockers, approve: false };
 }
@@ -399,8 +455,6 @@ export function epicLine(s: { total: number; done: number; working: number; bloc
 export interface BoardModel {
   epics: EpicSummary[];
   columns: Record<Column, Bead[]>;
-  /** The epic filter, or null for all; cleared when that epic is gone. */
-  filter: string | null;
 }
 
 /** P0 first; within a priority, the longest waiting (oldest) first. */
@@ -457,22 +511,20 @@ function byRecentlyClosed(a: Bead, b: Bead): number {
 }
 
 /**
- * Epics down the left in rank order (open ones, plus a closed one while it is the filter).
- * The columns hold the tasks and each open epic, in the column its tasks put it in (epicColumn)
- * and at the top in the left's order. A closed epic is in neither, so it can't crowd Done. With
- * an epic filter, the columns hold only that epic's children; with a label, only beads carrying it.
+ * Open epics in rank order, and the columns: the tasks and each open epic, in the column its
+ * tasks put it in (epicColumn), epics at the top in that order. A closed epic is in neither, so
+ * it can't crowd Done. With a label, the columns hold only beads carrying it.
  */
-export function buildBoard(all: Bead[], filter: string | null, label: string | null = null): BoardModel {
+export function buildBoard(all: Bead[], label: string | null = null): BoardModel {
   const byId = new Map(all.map((b) => [b.id, b]));
-  if (filter && !byId.has(filter)) filter = null;
   const epics = all
-    .filter((b) => isEpic(b) && (b.status !== "closed" || b.id === filter))
+    .filter((b) => isEpic(b) && b.status !== "closed")
     .sort(byRankThenPriority)
     .map((e) => summarizeEpic(e, all, byId));
   // An epic holding an open P0 shows first; each group keeps rank order.
   epics.sort((a, b) => Number(b.p0) - Number(a.p0));
   const columns: Record<Column, Bead[]> = { backlog: [], blocked: [], in_progress: [], done: [] };
-  // Open epics come first in a lane, in the order the left shows them (an open P0's epic first).
+  // Open epics come first in a lane, in rank order (an open P0's epic first).
   const place = new Map(epics.map((e, i) => [e.epic.id, i]));
   const epicsFirst = (tasks: (a: Bead, b: Bead) => number) => (a: Bead, b: Bead) => {
     const pa = place.get(a.id) ?? Infinity;
@@ -481,9 +533,7 @@ export function buildBoard(all: Bead[], filter: string | null, label: string | n
     return tasks(a, b);
   };
   for (const b of all) {
-    // Exactly the epics on the left go in a lane: open ones, and none while filtering to one.
-    if (isEpic(b) && (filter || !place.has(b.id))) continue;
-    if (filter && b.parent !== filter) continue;
+    if (isEpic(b) && !place.has(b.id)) continue;
     if (label !== null && !b.labels.includes(label)) continue;
     columns[statusColumn(b, all, byId)].push(b);
   }
@@ -491,7 +541,7 @@ export function buildBoard(all: Bead[], filter: string | null, label: string | n
   columns.blocked.sort(epicsFirst(byPriorityThenAge));
   columns.in_progress.sort(epicsFirst(byPriorityThenAge));
   columns.done.sort(epicsFirst(byRecentlyClosed));
-  return { epics, columns, filter };
+  return { epics, columns };
 }
 
 /** The label for a bead only its project's person can move: a login, a token, a decision. */
@@ -502,7 +552,7 @@ export const ONE_READING_WHY = "Two people's asks need one reading";
 /** What a project's status light reads from its beads: blocked and in-progress tasks as the
  *  board shows them, and open beads (epics too) labelled `needs-you`. */
 export function lightCounts(all: Bead[]): { blocked: number; inProgress: number; needsYou: number } {
-  const { columns } = buildBoard(all, null);
+  const { columns } = buildBoard(all);
   const tasks = (c: Bead[]) => c.filter((b) => !isEpic(b)).length;
   return { blocked: tasks(columns.blocked), inProgress: tasks(columns.in_progress), needsYou: all.filter(needsYou).length };
 }
@@ -573,11 +623,6 @@ export function laneSummary(lane: Bead[], cap = Infinity): LaneSummary {
   };
 }
 
-/** Clicking an epic filters to it; clicking it again shows everything. */
-export function toggleFilter(current: string | null, epicId: string): string | null {
-  return current === epicId ? null : epicId;
-}
-
 /** What `beads_list` answers when asked with `known`: the list with its version, or only the
  *  version when the caller already holds it. A plain array comes from an answer without
  *  versions (a guest's room snapshot). */
@@ -635,8 +680,8 @@ export function beadIdsIn(text: string, known: Iterable<string>): string[] {
   return [...new Set(beadReferences(text, known).map(reference => reference.id))];
 }
 
-// A chat message id is a ULID: 26 Crockford base-32 characters.
-const MESSAGE_ID = /\b[0-7][0-9A-HJKMNP-TV-Z]{25}\b/g;
+const ANY_MESSAGE = new RegExp(`\\b${MESSAGE_ID}\\b`, "g");
+const FIRST_CITED = new RegExp(MESSAGE_CITATION);
 
 /**
  * The chat messages beads cite, each mapped to the ids of the beads that cite it, in list order.
@@ -648,7 +693,7 @@ const MESSAGE_ID = /\b[0-7][0-9A-HJKMNP-TV-Z]{25}\b/g;
 export function citedMessages(beads: Bead[]): Map<string, string[]> {
   const out = new Map<string, string[]>();
   for (const b of beads) {
-    for (const m of new Set((b.description ?? "").match(MESSAGE_ID) ?? [])) {
+    for (const m of new Set((b.description ?? "").match(ANY_MESSAGE) ?? [])) {
       const ids = out.get(m);
       if (ids) ids.push(b.id);
       else out.set(m, [b.id]);
@@ -721,14 +766,14 @@ export function sameTasks(a: Bead[], b: Bead[]): boolean {
 }
 
 const listed = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`);
-const holder = (b: Bead) => (b.assignee?.trim() ? ` (${b.assignee.trim()})` : "");
+const holder = (b: Bead) => (b.assignee?.trim() ? ` (${spelled(b.assignee.trim())})` : "");
 
 /** The question asked before an epic goes back to Backlog: what stops, and where the epic ends up. */
-export function epicStopQuestion(epic: Bead, tasks: Bead[], after: Column): string {
+export function epicStopQuestion(epic: Bead, tasks: Bead[], after: Column, noAgents = false): string {
   const one = tasks.length === 1;
   const names = listed(tasks.map((t) => `${beadLabel(t.id, false)} “${t.title || t.id}”${holder(t)}`));
   const stays = after === "backlog" ? "" : ` The epic stays ${columnTitle(after)}, since some of its tasks are done.`;
-  return `Move ${beadLabel(epic.id, true)} back to Backlog? This stops work on ${tasks.length} ${one ? "task" : "tasks"}: ${names}. ${one ? "It goes" : "They go"} back to Backlog, and the Concierge tells ${one ? "its agent" : "their agents"} to stop.${stays}`;
+  return `Move ${beadLabel(epic.id, true)} back to Backlog? This stops work on ${tasks.length} ${one ? "task" : "tasks"}: ${names}. ${one ? "It goes" : "They go"} back to Backlog${noAgents ? "" : `, and the Concierge tells ${one ? "its agent" : "their agents"} to stop`}.${stays}`;
 }
 
 /** The Concierge's ticket when an epic is dragged to In progress. */
@@ -757,15 +802,6 @@ export function beadLabel(id: string, epic?: boolean): string {
   if (epic === undefined) return id;
   const suffix = id.slice(id.lastIndexOf("-") + 1);
   return `${epic ? "epic" : "task"}-${suffix}`;
-}
-
-/** Undated comments may be freshly posted; keep them first, in reverse arrival order. */
-export function newestComments(comments: readonly Comment[]): Comment[] {
-  const time = (c: Comment) => {
-    const parsed = Date.parse(c.created_at ?? "");
-    return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
-  };
-  return [...comments].reverse().sort((a, b) => time(b) - time(a));
 }
 
 /** A comment bd took from this window, with how many like it the task listed when it was
@@ -833,12 +869,12 @@ export function fieldChangeText(c: FieldChange): string | null {
     case "priority":
       return c.after === null ? null : `Priority set to P${c.after}${was(c.before, (v) => `P${v}`)}`;
     case "assignee":
-      return c.after === null ? `Unassigned${was(c.before, (v) => v)}` : `Assigned to ${c.after}${was(c.before, (v) => v)}`;
+      return c.after === null ? `Unassigned${was(c.before, spelled)}` : `Assigned to ${spelled(c.after)}${was(c.before, spelled)}`;
     case "label":
       if (c.before !== null && c.after !== null) return `Label ${c.before} renamed to ${c.after}`;
       return c.after !== null ? `Label ${c.after} added` : c.before !== null ? `Label ${c.before} removed` : null;
     case "claim":
-      return c.after === null ? null : `Claimed by ${c.after}: In progress`;
+      return c.after === null ? null : `Claimed by ${spelled(c.after)}: In progress`;
     default:
       return null;
   }
@@ -863,8 +899,8 @@ export function createdEntry(b: Pick<Bead, "issue_type" | "created_at" | "create
   const at = Date.parse(b.created_at ?? "") || 0;
   if (!at && !b.created_by) return null;
   const made = `${b.issue_type === "epic" ? "Epic" : "Task"} created`;
-  const msg = /(?<![\w./:-])(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})(?![\w-])/.exec(b.description ?? "");
-  return { at, who: b.created_by ?? "", text: msg ? `${made} from msg-${msg[1]}` : made, created: true };
+  const msg = FIRST_CITED.exec(b.description ?? "");
+  return { at, who: spelled(b.created_by ?? ""), text: msg ? `${made} from msg-${msg[1]}` : made, created: true };
 }
 
 /** What files a comment in the audit log: the preamble has agents start a status note, evidence
@@ -897,11 +933,11 @@ export function auditLog(notes: readonly Comment[], changes: readonly Accountabl
       : after ? `Made ${label(after)} Accountable${was}` : `Put Accountable back to the default${was}`;
   };
   const entries: AuditEntry[] = [
-    ...notes.map((c) => ({ at: Date.parse(c.created_at ?? "") || 0, who: c.author, text: c.text })),
-    ...changes.map((c) => ({ at: c.at, who: c.by, text: accountable(c), change: true as const })),
+    ...notes.map((c) => ({ at: Date.parse(c.created_at ?? "") || 0, who: spelled(c.author), text: c.text })),
+    ...changes.map((c) => ({ at: c.at, who: spelled(c.by), text: accountable(c), change: true as const })),
     ...fields.flatMap((c) => {
       const text = fieldChangeText(c);
-      return text === null ? [] : [{ at: Date.parse(c.at) || 0, who: c.by, text, change: true as const }];
+      return text === null ? [] : [{ at: Date.parse(c.at) || 0, who: spelled(c.by), text, change: true as const }];
     }),
   ];
   const dated = entries.filter((e) => e.at).sort((a, b) => a.at - b.at);

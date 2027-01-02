@@ -15,20 +15,25 @@
 #     and APPLE_API_KEY_PATH (or the APPLE_ID trio), as scripts/notary.sh takes them. The keychain
 #     profile can't be read while the screen is locked; a key file can. So a run with no terminal
 #     (an agent's, or a background job) uses the profile only if NOTARY_PROFILE names it;
+#   - optional: HOG_PERSONAL_API_KEY (PostHog, scope error_tracking:write) and HOG_PROJECT_ID, with
+#     PostHog's `hog` installed, to upload the build's symbol files once the release is finished
 #   - the updater signing key, ~/.yoke-release/updater.key unless TAURI_SIGNING_PRIVATE_KEY_PATH
 #     names another, with its password in TAURI_SIGNING_PRIVATE_KEY_PASSWORD or in the login
 #     keychain as the generic password "yoke-updater-key".
 #
 # Steps: build and sign (Tauri), check the signature, notarize and staple the app, then
 # remake the DMG around the stapled app (Tauri's DMG holds the app as it was before
-# stapling, which a Mac offline at first launch can't check), sign, notarize and staple the
-# DMG, check Gatekeeper accepts both and the app inside the DMG carries its ticket, then make
-# the auto-update files from the stapled app (scripts/updater-artifacts.sh). --install then
-# copies the app to /Applications.
+# stapling, which a Mac offline at first launch can't check), give it the window that shows
+# Yoke beside Applications (scripts/dmg_window.py), sign, notarize and staple the DMG, check
+# Gatekeeper accepts both and the app inside the DMG carries its ticket, then make the
+# auto-update files from the stapled app (scripts/updater-artifacts.sh). --install then
+# copies the app to /Applications. Last, with every file made and the publish steps printed,
+# upload the symbol files; a slow or failed upload only warns.
 #
 # Before building, the release gate (scripts/ci/release-gate.mjs) lists the user-visible changes
 # since the last release and stops the release when the docs, the yoke.is Features page or the
-# changelog didn't catch up. It also lists the relay and Clerk changes since that release and
+# changelog didn't catch up, or when the notes picture fewer new features than the changelog
+# lists. It also lists the relay and Clerk changes since that release and
 # stops until they are checked against the release's scope (--waive switches=…).
 # --waive KEY=REASON (repeatable) lets one gap through; the reason goes into the gate's
 # report, kept as bundle/release-gate.log. Test builds skip the gate.
@@ -112,6 +117,16 @@ if [ -z "$YOKE_CLERK_ISSUER" ] || [ -z "$YOKE_CLERK_CLIENT_ID" ]; then
   echo "release-local: this build can't sign in, so rooms won't work" >&2
 fi
 
+# Where the app sends anonymous usage (src-tauri/src/usage.rs). Without it the app counts and sends
+# none. It holds no PostHog key: yoke.is adds that.
+[ -n "${YOKE_EVENTS_URL:-}" ] || YOKE_EVENTS_URL="$(repo_var YOKE_EVENTS_URL)"
+export YOKE_EVENTS_URL
+case "$YOKE_EVENTS_URL" in
+  '') echo "release-local: WARNING: no YOKE_EVENTS_URL (environment or repository variable): this build can't share anonymous usage" >&2 ;;
+  https://?*) ;;
+  *) echo "release-local: YOKE_EVENTS_URL isn't an https:// address" >&2; exit 1 ;;
+esac
+
 identity="${APPLE_SIGNING_IDENTITY:-}"
 [ -n "$identity" ] || die "set APPLE_SIGNING_IDENTITY to your \"Developer ID Application: NAME (TEAMID)\" identity"
 [[ "$identity" =~ ^Developer\ ID\ Application:\ .+\ \(([A-Z0-9]{10})\)$ ]] || die "APPLE_SIGNING_IDENTITY must look like \"Developer ID Application: NAME (TEAMID)\""
@@ -148,7 +163,7 @@ if [ -z "$test_build" ]; then
   echo "==> Release gate: docs, Features page and changelog…"
   mkdir -p "$bundle"
   rm -f "$bundle/release-gate.log"
-  node scripts/ci/release-gate.mjs --log "$bundle/release-gate.log" ${waivers[@]+"${waivers[@]}"} \
+  node scripts/ci/release-gate.mjs --log "$bundle/release-gate.log" ${notes:+--notes "$notes"} ${waivers[@]+"${waivers[@]}"} \
     || die "the release gate stopped this release (see above; a report, if it ran, is in $bundle/release-gate.log)"
 fi
 
@@ -156,11 +171,13 @@ echo "==> Building and signing (team $team)…"
 scripts/build-tmux.sh >/dev/null
 # Only the keychain identity: Tauri signs and skips its own notarization, which this
 # script does with the notary credentials chosen above. CI=true makes Tauri's DMG script skip the
-# Finder layout step, which needs Automation permission for Finder.
+# Finder layout step, which needs Automation permission for Finder; scripts/dmg_window.py does it below.
 env -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD \
   -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID \
   -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
   -u TAURI_SIGNING_PRIVATE_KEY -u TAURI_SIGNING_PRIVATE_KEY_PATH -u TAURI_SIGNING_PRIVATE_KEY_PASSWORD \
+  -u HOG_PERSONAL_API_KEY \
+  CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed CARGO_PROFILE_RELEASE_STRIP=symbols \
   APPLE_SIGNING_IDENTITY="$identity" CI=true \
   npx tauri build --features voice --config src-tauri/tauri.bundle-tmux.json ${test_config:+--config "$test_config"}
 
@@ -173,6 +190,26 @@ app="${apps[0]}" dmg="${dmgs[0]}"
 
 echo "==> Checking the signature…"
 scripts/verify-bundle.sh --team "$team" "$app" "$dmg"
+
+# The app carries no function names, so a crash can be read only with these files, each kept under
+# its program's build id. They hold this Mac's folder paths: never put them with a release's files.
+echo "==> Keeping the symbol files…"
+build_id() { dwarfdump --uuid "$1" | awk '{ print $2 }'; }
+symbols="$HOME/.yoke-release/symbols" folders=()
+(umask 077 && mkdir -p "$symbols")
+chmod 700 "$symbols" # one made earlier may be open to others
+for program in yoke yoke-session yoked; do
+  dsym="src-tauri/target/release/$program.dSYM"
+  id="$(build_id "$app/Contents/MacOS/$program")" || id=""
+  [ -n "$id" ] && [ "$id" = "$(build_id "$dsym")" ] || die "$dsym isn't the symbol file of the $program in the app"
+  dsym="$(cd -P "$dsym" && pwd)" # Cargo leaves a link to it
+  # Named .zip only once whole, so a full disk or a killed run can't leave a cut-off one.
+  if ! ditto -c -k --keepParent "$dsym" "$symbols/$id.zip.part" || ! mv -f "$symbols/$id.zip.part" "$symbols/$id.zip"; then
+    rm -f "$symbols/$id.zip.part"
+    die "couldn't keep the symbol file of $program in $symbols"
+  fi
+  folders+=("$(dirname "$dsym")")
+done
 
 echo "==> Notarizing with the ${notary_desc}…"
 if ! err="$(notary history 2>&1 >/dev/null)"; then
@@ -214,6 +251,7 @@ rm -f "$dmg"
   --app-drop-link 480 170 --window-size 660 400 --hide-extension "$app_name" --volicon ../dmg/icon.icns \
   --skip-jenkins "$dmg_name" "$app_name")
 mv "$(dirname "$app")/$dmg_name" "$dmg"
+python3 -I scripts/dmg_window.py "$dmg"
 codesign --force --sign "$identity" --timestamp "$dmg"
 scripts/verify-bundle.sh --team "$team" "$app" "$dmg"
 
@@ -235,6 +273,7 @@ if [ "$install" = 1 ]; then
   echo "==> Installed /Applications/Yoke.app"
 fi
 
+q() { printf '%q' "$1"; }
 echo
 echo "Signed, notarized and stapled:"
 echo "  $app"
@@ -250,18 +289,52 @@ else
   tag="v$version"
   sha="$(git rev-parse HEAD 2>/dev/null || echo BUMP_COMMIT_SHA)"
   notes_file="${notes:-docs/releases/$tag.md}"
-  q() { printf '%q' "$1"; }
   echo "To publish it, from this checkout (publishing, the last step, can't be undone):"
-  echo "  gh release create $tag --draft --target $sha --title 'Yoke $tag' --notes-file $(q "$notes_file")"
-  echo "  gh release upload $tag $(q "$dmg") $(q "$bundle/Yoke.dmg") $(q "$bundle/updater")/* --clobber"
-  echo "  gh release view $tag --json assets -q '.assets[].name'   # Yoke.dmg, latest.json, the .app.tar.gz and its .sig"
+  echo "  gh release create $tag --draft --target $sha --title 'Yoke $tag' --notes-file $(q "$notes_file") -R yoke-is/yoke"
+  echo "  gh release upload $tag $(q "$dmg") $(q "$bundle/Yoke.dmg") $(q "$bundle/updater")/* --clobber -R yoke-is/yoke"
+  echo "  gh release view $tag --json assets -q '.assets[].name' -R yoke-is/yoke"
+  echo "That lists the assets: the versioned DMG, Yoke.dmg, latest.json, the .app.tar.gz and its .sig."
   echo "The release email shows this release's banners and demo stills only if yoke.is has them when it"
-  echo "goes out. Export them into a yoke-is/yoke-site checkout, then merge that PR and let it deploy:"
+  echo "goes out. yoke.is ships from yoke-is/yoke-website. Export them into a checkout of it and open a PR there:"
   # shellcheck disable=SC2016 # expanded by the shell check-ui.py starts
   echo '  python3 scripts/check-ui.py --timeout 600 -- sh -c '\''YOKE_APP_DIR="$PWD" YOKE_APP_URL="$YOKE_MOCK_URL" PLAYWRIGHT_MODULE="$PWD/node_modules/playwright-core/index.mjs" node "$@"'\'' sh' \
-    "YOKE_SITE_CHECKOUT/tools/export-release-visuals.mjs $tag $(q "$notes_file")"
+    "YOKE_WEBSITE_CHECKOUT/tools/export-release-visuals.mjs $tag $(q "$notes_file")"
+  echo "In the same PR, list each pictured item of $tag in yoke-website's src/release-changes.js, with the changes"
+  echo "it covers or an empty list (tools/release-visuals.md there says how). Its Test run fails until you do."
+  echo "Merge it. Once yoke-website's Test run has passed on main's tip, deploy that tip, all 40 characters,"
+  echo "with yoke-is/yoke-site's Deploy workflow (it refuses any other commit):"
+  # shellcheck disable=SC2016 # run by the person, who pastes it
+  echo '  sha="$(gh api repos/yoke-is/yoke-website/commits/main -q .sha)" && [ -n "$sha" ] && gh workflow run deploy.yml -R yoke-is/yoke-site -f sha="$sha"'
+  echo "Watch that run until it succeeds; yoke.is/deployed-sha.txt then names the commit:"
+  echo "  gh run list -R yoke-is/yoke-site -w deploy.yml -L 1"
   echo "Publish. This does nothing until yoke.is serves the export made from this commit:"
-  echo "  curl -fsS https://yoke.is/release-visuals/$tag.json | grep -F '\"source\": \"$sha\"' && gh release edit $tag --draft=false"
-  echo "Publishing makes the tag, which starts a release.yml build this release doesn't need. Once"
-  echo "'gh run list --workflow release.yml --branch $tag' shows it, cancel it with 'gh run cancel ID'."
+  echo "  curl -fsS https://yoke.is/release-visuals/$tag.json | grep -F '\"source\": \"$sha\"' && gh release edit $tag --draft=false -R yoke-is/yoke"
+fi
+
+# Last, so nothing above waits for PostHog. macOS has no `timeout`: perl stops the command and
+# whatever it started, which are in a process group of their own. Interrupting the script stops them too.
+limit() { # seconds command…
+  perl -e '
+    my $seconds = shift;
+    my $pid = fork // die "fork: $!\n";
+    if (!$pid) { setpgrp; exec { $ARGV[0] } @ARGV or die "$ARGV[0]: $!\n" }
+    setpgrp $pid, $pid;
+    my $stop = sub { kill KILL => -$pid; waitpid $pid, 0 };
+    $SIG{ALRM} = sub { $stop->(); die "$ARGV[0]: stopped after $seconds seconds\n" };
+    for my $signal (qw(INT TERM HUP)) {
+      $SIG{$signal} = sub { $stop->(); $SIG{$signal} = "DEFAULT"; kill $signal => $$ };
+    }
+    alarm $seconds;
+    waitpid $pid, 0;
+    exit($? ? 1 : 0);
+  ' "$@" </dev/null
+}
+if [ -n "$test_build" ] || [ -z "${HOG_PERSONAL_API_KEY:-}" ]; then
+  echo "release-local: WARNING: symbol files not uploaded to PostHog (a test build, or no HOG_PERSONAL_API_KEY); they're only in $symbols" >&2
+else
+  echo "==> The release is finished. Uploading its symbol files to PostHog…"
+  for folder in "${folders[@]}"; do
+    limit "${SYMBOL_UPLOAD_SECONDS:-600}" hog error-tracking upload "$folder" \
+      || echo "release-local: WARNING: PostHog didn't get the symbol files. To try again before the next build: hog error-tracking upload $(q "$folder")" >&2
+  done
 fi

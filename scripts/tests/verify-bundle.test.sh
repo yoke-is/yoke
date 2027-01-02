@@ -17,7 +17,7 @@ case " $* " in
   *" --entitlements "*) cat <<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/></dict></plist>
+<plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/><key>com.apple.security.device.camera</key><true/></dict></plist>
 XML
   ;;
   # The binary named by OTHER_TEAM reads as signed by another team.
@@ -76,6 +76,9 @@ check "a bundle missing the node, yoked, fails" fail "$(verify "$tmp/good/Yoke.a
 touch "$tmp/good/Yoke.app/Contents/MacOS/yoked"
 check "a yoked signed by another team fails" fail "$(OTHER_TEAM=yoked verify "$tmp/good/Yoke.app" "$tmp/good.dmg")"
 check "the same bundle with every helper signed by the team passes" pass "$(verify "$tmp/good/Yoke.app" "$tmp/good.dmg")"
+echo 'This development build of Yoke never asks for Touch ID or a password.' > "$tmp/good/Yoke.app/Contents/MacOS/yoked"
+check "a development build of yoked, which never asks for Touch ID, fails" fail "$(verify "$tmp/good/Yoke.app" "$tmp/good.dmg")"
+: > "$tmp/good/Yoke.app/Contents/MacOS/yoked"
 touch "$tmp/good/Yoke.app/Contents/MacOS/yoke-roundtrip"
 check "an unexpected development binary fails" fail "$(verify "$tmp/good/Yoke.app" "$tmp/good.dmg")"
 

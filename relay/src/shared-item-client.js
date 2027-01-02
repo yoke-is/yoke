@@ -1,3 +1,4 @@
+import { claims, decodeBase64Url, encodeBase64Url, freshSession, lastsAnother, renewFrom } from './shared-link-session.js';
 const main = document.querySelector('main');
 const status = document.querySelector('[role="status"]');
 const title = document.querySelector('h1');
@@ -6,33 +7,42 @@ const actions = document.querySelector('nav');
 const join = document.querySelector('dialog');
 const banner = document.querySelector('.banner');
 const unavailable = 'This shared item is unavailable. Ask the person who sent the link for a new one.';
-const REQUESTED = 'Requested: the owners will see it in Yoke.';
+const REQUESTED = 'Requested: the owner and Admins will see it in Yoke.';
 const WAITING = 'Waiting for the owner to let you in.';
+const NAME_FIRST = 'Add your name on the shared item page to send the request.';
+const NO_NAME = 'The request wasn\'t sent: this account has no name yet. Request to join again to add one.';
+const BAD_NAME = 'Type a name people can see, up to 40 characters and not an email address.';
 
 /** A signed-in reader who isn't a member: their session, where they stand with the project (`none`,
  *  `requested` or `waiting`, or null before it is read), and whether a Request to join waits on a
- *  fresh sign-in because the session had expired, and its standing's read while one is under way. */
-const asker = { token: null, standing: null, retry: false, reading: null };
+ *  fresh sign-in because the session had expired, its standing's read while one is under way, how
+ *  many times the reader closed the join prompt, and the name they last typed there. */
+const asker = { token: null, standing: null, retry: false, reading: null, dismissals: 0, typed: '' };
 
 /** Whether the item was redacted on the host's Mac (its snapshot says `floor` or `full`): only then are
  *  placeholders in its words drawn as blurs, so no one can forge one in a link that hides nothing. */
 let blurred = false;
+/** Whether the item's tasks and epics go by aliases (`hidden-1`), as a link for anyone with Hide
+ *  sensitive data on seals them: their pills say `task-•••` and open nothing in the app. */
+let hiddenIds = false;
+const isHidden = id => hiddenIds && /^hidden-[0-9]{1,4}$/.test(id);
+/** The id of the item this page shows: only it can be opened by the page's own link. */
+let ownId = null;
+/** The project's name as the snapshot gives it, or '' when it gives none. */
+let projectName = '';
 
 /** A run of the item's words as the page shows them: placeholders as blurs when the item was
  *  redacted. `redactedParts` is `src/redactedText.ts`, which the relay puts before this script. */
 const shown = text => (blurred && text.includes('\uE000') ? redactedParts(text, document) : [text]);
 
-function decodeBase64Url(value) {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) throw new Error();
-  return Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
-}
-
-function encodeBase64Url(bytes) {
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
 function itemTarget({ kind, id }) {
   if (typeof id !== 'string' || id.length > 128) return null;
+  // The app finds a task or epic sealed under an alias by its link, which its host keeps.
+  if (kind !== 'message' && isHidden(id)) {
+    if (id !== ownId) return null;
+    const share = main.dataset.item?.split('/').pop();
+    return share && /^[A-Za-z0-9_-]{1,64}$/.test(share) ? new URLSearchParams({ room: main.dataset.room, kind, share }) : null;
+  }
   const valid = kind === 'message' ? /^[A-Za-z0-9_-]+(?:#[0-9]+)?$/ : /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
   return valid.test(id) ? new URLSearchParams({ room: main.dataset.room, kind, id }) : null;
 }
@@ -53,11 +63,66 @@ function showUnavailable(message = unavailable) {
   content.hidden = true;
   clearPanel();
   actions.replaceChildren();
+  // Whoever could post here before no longer can, so a reply waiting on a sign-in ends too.
+  session = null;
+  postAfterSignIn = false;
   retireReply();
   status.textContent = message;
 }
 
 let currentKey = null;
+/** The link's key as the fragment gave it, for the key of a member's full copy. */
+let linkBytes = null;
+
+/** Opens a sealed item and checks it is one; `bound` is what it was sealed beside, if anything. */
+async function openItem(key, sealed, bound) {
+  const bytes = decodeBase64Url(sealed);
+  if (bytes.length <= 28) throw new Error(); // An AES-GCM nonce and tag surround the item.
+  const cipher = { name: 'AES-GCM', iv: bytes.subarray(0, 12), ...(bound && { additionalData: bound }) };
+  const plain = await crypto.subtle.decrypt(cipher, key, bytes.subarray(12));
+  const item = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain));
+  if (!item || !['message', 'task', 'epic'].includes(item.kind) || typeof item.title !== 'string' ||
+      typeof item.text !== 'string') throw new Error();
+  return item;
+}
+
+/**
+ * A member's full copy of a link that hides sensitive data, or null, and then the page shows the
+ * hidden one. Its key needs the link's key and a half the relay gives only to members; it opens
+ * only for this link, beside the hidden copy `hidden` it was sealed with.
+ */
+async function readFull(token, hidden) {
+  try {
+    const response = await fetch(main.dataset.item + '/full', {
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      headers: { authorization: 'Bearer ' + token },
+    });
+    if (!response.ok) return null;
+    const { sealed, half } = await response.json();
+    const halfBytes = decodeBase64Url(half);
+    if (!linkBytes || halfBytes.length !== 32) return null;
+    const words = new TextEncoder();
+    const both = new Uint8Array(64);
+    both.set(linkBytes);
+    both.set(halfBytes, 32);
+    const base = await crypto.subtle.importKey('raw', both, 'HKDF', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(), info: words.encode('yoke item full copy v1') },
+      base, { name: 'AES-GCM', length: 256 }, false, ['decrypt'],
+    );
+    const id = words.encode(main.dataset.item.split('/').pop());
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', words.encode(hidden)));
+    const bound = new Uint8Array(id.length + digest.length);
+    bound.set(id);
+    bound.set(digest, id.length);
+    return await openItem(key, sealed, bound);
+  } catch {
+    return null;
+  }
+}
 
 async function readItem(key, token) {
   currentKey = key;
@@ -76,22 +141,28 @@ async function readItem(key, token) {
   if (!response.ok) throw new Error();
 
   const { sealed, member } = await response.json();
-  const bytes = decodeBase64Url(sealed);
-  if (bytes.length <= 28) throw new Error(); // An AES-GCM nonce and tag surround the item.
-  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(0, 12) }, key, bytes.subarray(12));
-  const item = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain));
-  if (!item || !['message', 'task', 'epic'].includes(item.kind) || typeof item.title !== 'string' ||
-      typeof item.text !== 'string') throw new Error();
+  let item = await openItem(key, sealed);
+  if (member === true && token && item.level === 'full') {
+    // The full copy is the item as members see it, so its own level, with nothing hidden, draws it.
+    const full = await readFull(token, sealed);
+    if (full?.kind === item.kind) item = full;
+  }
 
   blurred = item.level === 'floor' || item.level === 'full';
+  hiddenIds = item.level === 'full';
+  ownId = item.id;
   title.replaceChildren(...shown(item.title || 'Shared ' + item.kind));
   showItem(item);
   status.textContent = '';
   actions.replaceChildren();
   session = member === true ? token ?? null : null;
+  // As the host's Yoke puts it (`reply_context` in item_shares.rs).
+  replyContext = 'Reply on the shared ' + item.kind + (itemTarget(item) ? ' ' + item.id : '');
   offerReply(key, !!token, member === true && !!session);
   // The sign-in tab says where a reader who isn't a member stands, so it waits for this read.
   if (member !== true && token) asker.reading = offerRequest(token, false);
+  // A member has nothing to ask for, so a request that waited on a sign-in ends here.
+  if (member === true) asker.retry = false;
   const target = itemTarget(item);
   if (!target) return;
   // Yoke for Mac is signed in with its own account and opens the item only in a project it has, so
@@ -117,6 +188,7 @@ const COLOR = { backlog: '#807e77', blocked: '#b05e00', in_progress: '#2a8f52', 
 const NEEDS_YOU = '#a61b1b';
 /** The app's priority chiclets (PRIORITIES in src/boardLogic.ts); P4 is outlined. */
 const PRIORITY = [['Urgent', '#a61b1b'], ['High', '#7c3aed'], ['Medium', '#2563eb'], ['Low', '#6f6d66'], ['Someday', null]];
+// Lucide's layers and message-square icons (ISC, LICENSES/ISC-lucide.txt).
 const LAYERS = ['M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z',
   'M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12', 'M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17'];
 const MESSAGE = ['M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z'];
@@ -154,7 +226,7 @@ function pillOf(raw) {
 }
 
 /** `task-7k2.5` for `yoke-7k2.5`, as the app labels it (beadLabel in src/boardLogic.ts). */
-const labelOf = ({ id, epic }) => (epic ? 'epic-' : 'task-') + id.slice(id.lastIndexOf('-') + 1);
+const labelOf = ({ id, epic }) => (epic ? 'epic-' : 'task-') + (isHidden(id) ? '•••' : id.slice(id.lastIndexOf('-') + 1));
 const wordsOf = ({ status, needsYou, epic }) => {
   const words = status ? COLUMN_NAMES[status] + (needsYou && status !== 'done' ? ', needs you' : '') : 'Status unknown';
   return epic ? 'Epic, ' + words.toLowerCase() : words;
@@ -183,10 +255,11 @@ function beadPill(pill, text) {
   if (pill.priority !== null || pill.size) {
     link.append(el('span', 'badges', pill.priority === null ? null : chiclet(pill.priority), pill.size ? el('span', 'size', pill.size) : null));
   }
-  link.href = appHref(pill.epic ? 'epic' : 'task', pill.id);
+  const hidden = isHidden(pill.id);
+  if (!hidden) link.href = appHref(pill.epic ? 'epic' : 'task', pill.id);
   const details = [wordsOf(pill), pill.priority === null ? null : `P${pill.priority} ${PRIORITY[pill.priority][0]}`, pill.size ? 'Size ' + pill.size : null];
-  link.title = [pill.id, ...details.filter(Boolean), 'open in Yoke for Mac'].join(' · ');
-  link.setAttribute('aria-label', [labelOf(pill), ...details.filter(Boolean), 'Open in Yoke for Mac'].join(' · '));
+  link.title = [hidden ? labelOf(pill) : pill.id, ...details.filter(Boolean), hidden ? null : 'open in Yoke for Mac'].filter(Boolean).join(' · ');
+  link.setAttribute('aria-label', [labelOf(pill), ...details.filter(Boolean), hidden ? null : 'Open in Yoke for Mac'].filter(Boolean).join(' · '));
   return link;
 }
 
@@ -274,9 +347,11 @@ function initials(name) {
  *  and its @-mentions as the app draws them. */
 function withPills(text, refs, mentions = null) {
   const spelled = new Map();
-  for (const ref of refs) for (const spelling of [ref.id, labelOf(ref)]) if (!spelled.has(spelling)) spelled.set(spelling, ref);
+  // A hidden ref's label is the same for every one of them, so only its alias finds it.
+  for (const ref of refs) for (const spelling of isHidden(ref.id) ? [ref.id] : [ref.id, labelOf(ref)]) if (!spelled.has(spelling)) spelled.set(spelling, ref);
   const beads = [...spelled.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp);
-  const message = '(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})';
+  // As MESSAGE_ID in src/messageIdLogic.ts.
+  const message = '(?:Yoke msg |msg-)(s-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?:s-)?[0-7][0-9A-HJKMNP-TV-Z]{25})';
   const pattern = new RegExp(`(?<![\\w./:-])(?:${message}${beads.length ? '|(' + beads.join('|') + ')' : ''})(?![\\w-]|\\.[A-Za-z0-9])`, 'g');
   const parts = [];
   let at = 0;
@@ -314,8 +389,8 @@ function decorated(text, refs, mentions) {
   return parts;
 }
 
-/** `code`, **bold**, *italic* or _italic_, [a link](https://…) and a bare https address, as the
- *  app's Markdown shows them. Code stays as written; bold and italic words keep their pills. */
+/** `code`, **bold**, ~~struck~~, *italic* or _italic_, [a link](https://…) and a bare https address, as the
+ *  app's Markdown shows them. Code stays as written; other formatted words keep their pills. */
 const INLINE = new RegExp([
   '`([^`\\n]+)`',
   '\\*\\*(?=\\S)([^\\n]+?)(?<=\\S)\\*\\*',
@@ -323,6 +398,7 @@ const INLINE = new RegExp([
   '(?<![\\p{L}\\p{N}_./@-])(https://[^\\s<>"`\\uE000\\uE001]+)',
   '(?<![\\p{L}\\p{N}*])\\*(?=[^\\s*])([^*\\n]+?)(?<=[^\\s*])\\*(?![\\p{L}\\p{N}*])',
   '(?<![\\p{L}\\p{N}_])_(?=[^\\s_])([^_\\n]+?)(?<=[^\\s_])_(?![\\p{L}\\p{N}_])',
+  '(?<!~)~~(?=[^\\s~])([^\\n]+?)(?<=\\S)~~',
 ].join('|'), 'gu');
 
 /** A bare address without the sentence punctuation after it, or a closing bracket it doesn't
@@ -366,7 +442,7 @@ function inline(text, refs, mentions) {
   let at = 0;
   for (const match of text.matchAll(INLINE)) {
     parts.push(...decorated(text.slice(at, match.index), refs, mentions));
-    const [, code, bold, label, href, bare, star, under] = match;
+    const [, code, bold, label, href, bare, star, under, struck] = match;
     if (bare !== undefined) {
       const url = trimmedUrl(bare);
       if (openable(url)) {
@@ -382,6 +458,7 @@ function inline(text, refs, mentions) {
     if (code !== undefined) parts.push(el('code', null, ...shown(code)));
     else if (bold !== undefined) parts.push(el('strong', null, ...inline(bold, refs, mentions)));
     else if (label !== undefined) parts.push(mdLink(href, label));
+    else if (struck !== undefined) parts.push(el('del', null, ...inline(struck, refs, mentions)));
     else parts.push(el('em', null, ...inline(star ?? under, refs, mentions)));
     at = match.index + match[0].length;
   }
@@ -572,15 +649,24 @@ function showItem(item) {
 }
 
 function showProject(project) {
-  const name = typeof project === 'string' ? project.trim().slice(0, 80) : '';
-  banner.querySelector('.project').replaceChildren(...shown(name));
+  projectName = typeof project === 'string' ? project.trim().slice(0, 80) : '';
+  banner.querySelector('.project').replaceChildren(...shown(projectName));
 }
 
-/** Who this tab is signed in as, by the name the sign-in tab read from their account. */
+/** The account whose name the banner shows. */
+let named;
+
+/** Who this tab is signed in as, by the name the sign-in tab read from their account. With no name,
+ *  the same account keeps the one shown and any other hides it. */
 function showAccount(name) {
   const shown = typeof name === 'string' ? name.trim().slice(0, 80) : '';
   const account = banner.querySelector('.account');
-  if (!shown) return;
+  const signedIn = claims(asker.token)?.sub;
+  if (!shown) {
+    if (signedIn !== named) account.hidden = true;
+    return;
+  }
+  named = signedIn;
   account.replaceChildren(el('span', 'avatar', [...shown][0].toUpperCase()), el('span', null, shown));
   account.title = 'Signed in as ' + shown;
   account.hidden = false;
@@ -613,22 +699,19 @@ async function readStanding(token) {
 /** Read where a signed-in reader who isn't a member stands, and send a Request to join that waited
  *  on this sign-in. `button` puts Request to join beside the links, for a reader with no reply box. */
 async function offerRequest(token, button) {
-  // Another account starts from nothing known. The same one keeps what was known while the relay
-  // can't be asked; Request to join stays on offer then, and the relay keeps one request per account.
-  if (asker.token !== token) asker.standing = null;
-  asker.token = token;
   const read = await readStanding(token);
   if (asker.token !== token) return;
   if (read) asker.standing = read.standing;
   if (standingNote()) status.textContent = standingNote();
   if (asker.retry && !standingNote()) {
     asker.retry = false;
-    status.textContent = await requestToJoin();
+    status.textContent = await requestToJoin({ pressed: false });
   }
   if (button && !standingNote()) {
     const ask = document.createElement('button');
     ask.type = 'button';
     ask.className = 'primary';
+    ask.dataset.ask = '';
     ask.textContent = 'Request to join';
     ask.addEventListener('click', async () => {
       ask.disabled = true;
@@ -640,46 +723,161 @@ async function offerRequest(token, button) {
   }
 }
 
+/** `token`, or a fresh one of the same account from the sign-in tab when it is about to run out:
+ *  another account signed in since in that tab isn't taken for the one signed in here. */
+async function renewed(token) {
+  if (lastsAnother(token, 30)) return token;
+  const fresh = await freshSession();
+  const account = claims(token)?.sub;
+  return fresh && typeof account === 'string' && claims(fresh)?.sub === account ? fresh : token;
+}
+
+/** The request waits on a fresh sign-in: one link to it, where the reader can reach it: in the
+ *  prompt while it is open, which makes the page behind it inert. */
+function signInAgain() {
+  asker.retry = true;
+  for (const old of document.querySelectorAll('a[data-again]')) old.remove();
+  const again = linkTo(signInHref(currentKey), 'Log in again');
+  again.dataset.signIn = '';
+  again.dataset.again = '';
+  if (join.open) join.querySelector('.choices')?.prepend(again);
+}
+
 /** Ask the owners to let this reader in. Returns what to tell them. An expired session sends them
- *  to sign in again, and the request goes once it comes back. */
-async function requestToJoin() {
+ *  to sign in again, and the request goes once it comes back, unless they closed the prompt meanwhile.
+ *  An account with no name is asked for one first, unless one was `named` just now. A request no one
+ *  `pressed` for only says so: opened by itself, the question would take what they are typing. */
+async function requestToJoin({ named = false, pressed = true } = {}) {
+  const { dismissals, token } = asker;
   let response;
   try {
     response = await fetch(joinPath(), {
       method: 'POST', cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
-      headers: { authorization: 'Bearer ' + asker.token },
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      body: JSON.stringify({ asks_name: true }),
     });
   } catch {
-    return 'Couldn\'t send the request. Check your connection and try again.';
+    return asker.token === token ? 'Couldn\'t send the request. Check your connection and try again.' : status.textContent;
   }
   const { error } = response.ok ? {} : await response.json().catch(() => ({}));
+  // Signed in again meanwhile: what that sign-in put on the page stands.
+  if (asker.token !== token) return status.textContent;
   if (response.ok) {
     asker.standing = 'requested';
     return REQUESTED;
   }
   if (response.status === 401) {
-    asker.retry = true;
-    // One link, where the reader can reach it: in the prompt while it is open, which makes the
-    // page behind it inert.
-    for (const old of document.querySelectorAll('a[data-again]')) old.remove();
-    const again = linkTo(signInHref(currentKey), 'Log in again');
-    again.dataset.signIn = '';
-    again.dataset.again = '';
-    if (join.open) join.querySelector('.choices')?.prepend(again);
+    if (asker.dismissals !== dismissals) return 'Your sign-in here expired, so the request wasn\'t sent.';
+    signInAgain();
     return 'Your sign-in here expired. Log in again in the new tab, and the request goes then.';
+  }
+  if (error === 'name_needed') {
+    if (named) return BAD_NAME;
+    if (!pressed) return NO_NAME;
+    if (asker.dismissals === dismissals) askForName();
+    return NAME_FIRST;
   }
   // Listed already: whether admitted or still waiting for the owner, the relay says on a read.
   if (error === 'already_member') {
-    const token = asker.token;
     const read = await readStanding(token);
-    if (read && asker.token === token) asker.standing = read.standing;
+    if (asker.token !== token) return status.textContent;
+    if (read) asker.standing = read.standing;
     return standingNote() || 'This account is already listed in the project. Open this item in Yoke.';
   }
-  if (error === 'is_host') return 'You host this project. Open this item in Yoke.';
-  if (error === 'requests_full') return 'The owners have too many requests waiting. Ask the person who sent you this link to add you.';
+  if (error === 'is_host') return 'This is your project. Open this item in Yoke.';
+  if (error === 'requests_full') return 'This project has too many requests waiting. Ask the person who sent you this link to add you.';
   if (error === 'rate_limited') return 'Too many requests to join from this network. Try again later.';
   if (response.status === 404) return unavailable;
   return 'Couldn\'t send the request. Try again.';
+}
+
+/** Ask a reader whose account has no name for one, in the join prompt, save it to their account and
+ *  send the request: without it the owner couldn't tell who is asking. Closing the prompt sends nothing. */
+function askForName() {
+  const { dismissals } = asker;
+  const heading = el('h2', null, 'Add your name to ask to join');
+  heading.id = 'join-title';
+  const input = document.createElement('input');
+  Object.assign(input, { name: 'name', autocomplete: 'name', maxLength: 40, value: asker.typed });
+  const said = el('p', 'name-error');
+  said.id = 'name-error';
+  said.setAttribute('role', 'alert');
+  input.setAttribute('aria-describedby', said.id);
+  const save = el('button', 'primary', 'Save and request');
+  const choices = el('div', 'choices', save);
+  const form = el('form', null,
+    el('p', null, 'The owner and Admins see it with your request, and so does everyone in the projects you are in, now or later. It is saved to your Yoke account.'),
+    el('label', 'name-field', 'Name', input), said, choices);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    asker.typed = input.value.trim();
+    said.textContent = asker.typed ? '' : 'Enter a name.';
+    input.removeAttribute('aria-invalid');
+    // Before the button is disabled, which would drop the keyboard out of the prompt.
+    input.focus();
+    if (!asker.typed) return;
+    save.disabled = input.readOnly = true;
+    save.textContent = 'Saving…';
+    let answer = await saveName(asker.typed, dismissals);
+    // null: saved, and the prompt is still open for the same account.
+    if (answer === null) answer = await requestToJoin({ named: true });
+    save.disabled = input.readOnly = false;
+    save.textContent = 'Save and request';
+    if (standingNote()) {
+      status.textContent = standingNote();
+      actions.querySelector('button[data-ask]')?.remove();
+      if (form.isConnected && join.open) {
+        askToJoin(currentKey, true);
+        // The keyboard moves to the X, which reads out what came of it.
+        const close = join.querySelector('.close');
+        close.setAttribute('aria-describedby', 'join-why');
+        close.focus();
+      }
+    // Closed meanwhile: there is no box left to type another name in.
+    } else if (asker.dismissals !== dismissals) status.textContent = answer === BAD_NAME ? NO_NAME : answer;
+    else {
+      said.textContent = answer;
+      if (answer === BAD_NAME) input.setAttribute('aria-invalid', 'true');
+    }
+  });
+  join.replaceChildren(heading, form, closeButton());
+  if (!join.open) join.showModal();
+  input.focus();
+  status.textContent = NAME_FIRST;
+}
+
+/** Saves `name` to the reader's account. Null once saved with the request still wanted, or what to tell them. */
+async function saveName(name, dismissals) {
+  const from = asker.token;
+  const token = await renewed(from);
+  // As in requestToJoin: a newer sign-in stands, and sends the request itself.
+  if (asker.token !== from) return status.textContent;
+  if (asker.dismissals !== dismissals) return NAME_FIRST;
+  asker.token = token;
+  let response;
+  try {
+    response = await fetch('/api/account', {
+      method: 'PATCH', cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+  } catch {
+    return asker.token === token ? 'Couldn\'t save your name. Check your connection and try again.' : status.textContent;
+  }
+  const kept = await response.json().catch(() => ({}));
+  if (asker.token !== token) return status.textContent;
+  if (response.ok) {
+    showAccount(kept?.name);
+    return asker.dismissals === dismissals ? null : 'Your name is saved, but the request wasn\'t sent.';
+  }
+  if (response.status === 401 && asker.dismissals === dismissals) {
+    signInAgain();
+    return 'Your sign-in here expired, so your name wasn\'t saved. Log in again in the new tab.';
+  }
+  if (response.status === 400 || response.status === 422) return BAD_NAME;
+  if (response.status === 429) return 'Too many tries just now. Wait a minute, then try again.';
+  return 'Couldn\'t save your name. Try again.';
 }
 
 function offerApp(target) {
@@ -697,15 +895,14 @@ function offerApp(target) {
 }
 
 let signIn = null;
-/** The channel to the sign-in tab that brought the session. While that tab stays open it hands over
- *  a fresh session token when asked, since each one lasts only about a minute. */
-let refresher = null;
 /** The signed-in member's session, which posts their replies; none for anyone else. */
 let session = null;
 /** Set when a reply's post needed a fresh sign-in: the session it brings posts it. */
 let postAfterSignIn = false;
 /** The reply being posted and its id, kept while it is retried so the host takes it once. */
 let posting = null;
+/** What a reply is about, ahead of its words in a chat on the server. */
+let replyContext = '';
 const REPLY_MAX = 4000;
 /** The most reply the relay takes (SHARE_REPLY_MAX in room.ts, 12 KiB of base64), as UTF-8 JSON before
  *  sealing, less the nonce and tag, with room to spare. */
@@ -725,6 +922,13 @@ function signInHref(key) {
       const token = event.data?.token;
       if (taken || typeof token !== 'string' || !token) return;
       taken = true;
+      // From here on, what was asked for the sign-in before says nothing here. Another account starts
+      // from nothing known. The same one keeps what was known while the relay can't be asked; Request
+      // to join stays on offer then, and the relay keeps one request per account.
+      if (asker.token !== token) asker.standing = null;
+      // A name typed for one account is never offered to another.
+      if (claims(asker.token)?.sub !== claims(token)?.sub) asker.typed = '';
+      asker.token = token;
       showAccount(event.data.name);
       signIn = null;
       for (const link of document.querySelectorAll('a[data-sign-in]')) link.remove();
@@ -739,63 +943,11 @@ function signInHref(key) {
       const links = [...actions.querySelectorAll('a:not([data-sign-in])')]
         .map(link => ({ label: link.textContent, href: link.getAttribute('href') }));
       channel.postMessage({ done: { links, note: status.textContent, reply: !!session } });
-      refresher?.close();
-      refresher = channel;
-    });
-    channel.addEventListener('message', event => {
-      if (event.data?.gone === true && refresher === channel) {
-        refresher = null;
-        channel.close();
-      }
+      renewFrom(channel);
     });
     window.addEventListener('pagehide', () => channel.close(), { once: true });
   }
   return '/s/auth/' + signIn.id;
-}
-
-/** A session token's claims, read without checking them (the relay does), or null. */
-function claims(token) {
-  try {
-    return JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
-  } catch {
-    return null;
-  }
-}
-
-/** Whether a session token's own expiry is more than `seconds` away. A token that isn't a readable JWT
- *  is taken as it is: the relay's answer says whether it still holds. */
-function lastsAnother(token, seconds) {
-  const exp = claims(token)?.exp;
-  return typeof exp !== 'number' || exp * 1000 > Date.now() + seconds * 1000;
-}
-
-/** A fresh session token from the sign-in tab, or null when it is closed or doesn't answer in time. */
-function freshSession(wait = 5000) {
-  const channel = refresher;
-  if (!channel) return Promise.resolve(null);
-  const ask = encodeBase64Url(crypto.getRandomValues(new Uint8Array(12)));
-  return new Promise(resolve => {
-    const finish = token => {
-      clearTimeout(timer);
-      channel.removeEventListener('message', heard);
-      resolve(token);
-    };
-    const heard = event => {
-      if (event.data?.gone === true) finish(null);
-      else if (event.data?.ask === ask) finish(typeof event.data.fresh === 'string' && event.data.fresh ? event.data.fresh : null);
-    };
-    // No answer: the tab went without saying so, and later posts don't wait on it again. A tab only
-    // slow to answer is dropped too; its member then signs in again, as before it was kept open.
-    const timer = setTimeout(() => {
-      if (refresher === channel) {
-        refresher = null;
-        channel.close();
-      }
-      finish(null);
-    }, wait);
-    channel.addEventListener('message', heard);
-    channel.postMessage({ ask });
-  });
 }
 
 function offerSignIn(key, required) {
@@ -808,7 +960,7 @@ function offerSignIn(key, required) {
 }
 
 /** A reply box under the item. A signed-in member's Post sends the reply to the project's chat;
- *  anyone else's explains how to join instead of sending anything, and what they typed stays. */
+ *  anyone else's opens the prompt to join instead of sending anything, and what they typed stays. */
 function offerReply(key, signedIn, member) {
   let reply = document.querySelector('.reply');
   let draft = '';
@@ -843,9 +995,30 @@ function replyNote(text) {
   if (said) said.textContent = text;
 }
 
+const sendReply = body => fetch(main.dataset.item + '/reply', {
+  method: 'POST',
+  cache: 'no-store',
+  credentials: 'omit',
+  redirect: 'error',
+  referrerPolicy: 'no-referrer',
+  headers: { authorization: 'Bearer ' + session, 'content-type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+const refusal = response => response.ok ? undefined : response.json().then(body => body?.error, () => undefined);
+
+/** The reply is in the chat, or on its way: the box is free for another. */
+function took(text) {
+  posting = null;
+  const box = document.querySelector('.reply textarea');
+  if (box?.value.trim() === text) box.value = '';
+  showSent(text);
+}
+
 /** Seals the member's reply with this link's key, which only the host's Yoke also holds, and sends
  *  it. The relay checks who is signed in and passes it on; the host's Yoke opens it and posts it in
- *  the project's chat as theirs. */
+ *  the project's chat as theirs. When the project's chat is on the server instead, the relay says so,
+ *  and the reply goes again in words, for it to post there. */
 async function post(key) {
   const reply = document.querySelector('.reply');
   const box = reply?.querySelector('textarea');
@@ -860,30 +1033,37 @@ async function post(key) {
   button.disabled = true;
   replyNote('Sending…');
   try {
-    if (!lastsAnother(session, 30)) {
-      // Only the account that signed in here posts: another one signed in since in that tab doesn't.
-      const fresh = await freshSession();
-      const account = claims(session)?.sub;
-      if (fresh && typeof account === 'string' && claims(fresh)?.sub === account) session = fresh;
-    }
+    // Only the account that signed in here posts. A sign-in that finished during the wait stands.
+    const from = session;
+    const token = await renewed(from);
+    if (session === from) session = token;
+    // That sign-in was someone who isn't a member: Post now asks them to join.
+    if (!session) return replyNote('');
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
-    const response = await fetch(main.dataset.item + '/reply', {
-      method: 'POST',
-      cache: 'no-store',
-      credentials: 'omit',
-      redirect: 'error',
-      referrerPolicy: 'no-referrer',
-      headers: { authorization: 'Bearer ' + session, 'content-type': 'application/json' },
-      body: JSON.stringify({ id, sealed: encodeBase64Url(new Uint8Array([...iv, ...cipher])) }),
-    });
-    if (response.status === 202) {
-      posting = null;
-      if (box.value.trim() === text) box.value = '';
-      showSent(text);
-      replyNote('Sent to the project. The host\'s Yoke posts it in the chat when it\'s online.');
+    let response = await sendReply({ id, sealed: encodeBase64Url(new Uint8Array([...iv, ...cipher])) });
+    let error = await refusal(response);
+    if (error === 'tasks_on_server' && session) {
+      response = await sendReply({ id, text: replyContext + '\n\n' + text });
+      error = await refusal(response);
+    }
+    if (response.status === 201) {
+      took(text);
+      replyNote('Posted in the project\'s chat.');
       return;
     }
+    // The id is this draft's alone, so another account signed in here before posted these words.
+    if (error === 'id_used') {
+      took(text);
+      return replyNote('Already in the project\'s chat, from the account you used here before.');
+    }
+    if (response.status === 202) {
+      took(text);
+      replyNote('Sent to the project. The owner\'s Yoke posts it in the chat when it\'s online.');
+      return;
+    }
+    // Someone who can't post signed in while it was on its way: what that put on the page stands.
+    if (!session) return replyNote('');
     if (response.status === 401) {
       // The page's sign-in lasts only so long: a new one posts this reply.
       postAfterSignIn = true;
@@ -893,7 +1073,6 @@ async function post(key) {
       }
       return replyNote('Log in again in the new tab to post your reply. It stays here until then.');
     }
-    const error = await response.json().then(body => body?.error, () => undefined);
     if (response.status === 404) return showUnavailable();
     if (error === 'no_host_app') return retireReply('Your draft is kept here to copy. To post it, open this item in Yoke.');
     if (error === 'bad_reply') return replyNote(TOO_LONG);
@@ -939,14 +1118,15 @@ function retireReply(note = 'Your draft is kept here to copy.') {
 function askToJoin(key, signedIn) {
   const heading = document.createElement('h2');
   heading.id = 'join-title';
-  heading.textContent = 'Join this project to take part';
+  heading.append('Join ', el('bdi', null, ...shown(projectName || 'this project')), ' to comment');
   const why = document.createElement('p');
+  why.id = 'join-why';
   const choices = document.createElement('div');
   choices.className = 'choices';
   if (signedIn && standingNote()) {
     why.textContent = asker.standing === 'member' ? MEMBER : standingNote() + ' Once you\'re in, open this item in Yoke to reply.';
   } else if (signedIn) {
-    why.textContent = 'This account isn\'t a member of the project. Request to join and the owners will see it in Yoke, or ask the person who sent you this link to add you.';
+    why.textContent = 'This account isn\'t a member of the project. Request to join and the owner and Admins will see it in Yoke, or ask the person who sent you this link to add you.';
     const ask = document.createElement('button');
     ask.type = 'button';
     ask.className = 'primary';
@@ -960,7 +1140,6 @@ function askToJoin(key, signedIn) {
     });
     choices.append(ask);
   } else {
-    why.textContent = 'Only project members can post here. Sign up for Yoke, or log in if you already have an account.';
     const signUp = document.createElement('a');
     signUp.className = 'primary';
     signUp.textContent = 'Sign up';
@@ -979,23 +1158,29 @@ function askToJoin(key, signedIn) {
     }
     choices.append(signUp, logIn);
   }
+  // The X is last, so the prompt opens with its first action focused.
+  join.replaceChildren(heading, ...(signedIn ? [why] : []), choices, closeButton());
+  if (!join.open) join.showModal();
+}
+
+function closeButton() {
   const close = document.createElement('button');
   close.type = 'button';
-  close.className = 'quiet';
-  close.textContent = 'Not now';
+  close.className = 'close';
+  close.setAttribute('aria-label', 'Close');
+  close.append(icon(['M18 6 6 18', 'M6 6l12 12']));
   close.addEventListener('click', () => {
     dismissJoin();
     join.close();
   });
-  choices.append(close);
-  join.replaceChildren(heading, why, choices);
-  join.showModal();
+  return close;
 }
 
-/** The reader turned the prompt down (Not now, or Esc): a request waiting on a fresh sign-in goes
+/** The reader turned the prompt down (its X, or Esc): a request waiting on a fresh sign-in goes
  *  with it. Sign-in closes the prompt too, but that keeps the request. */
 function dismissJoin() {
   asker.retry = false;
+  asker.dismissals += 1;
   for (const again of document.querySelectorAll('a[data-again]')) again.remove();
 }
 join.addEventListener('cancel', dismissJoin);
@@ -1006,6 +1191,7 @@ async function openSharedItem() {
   try {
     const bytes = decodeBase64Url(encoded);
     if (bytes.length !== 32) throw new Error();
+    linkBytes = bytes;
     // Decrypts the item, and encrypts a member's reply for the host's Yoke.
     const key = await crypto.subtle.importKey('raw', bytes, { name: 'AES-GCM' }, false, ['decrypt', 'encrypt']);
     await readItem(key);

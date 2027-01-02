@@ -20,7 +20,7 @@ describe("the phone shell", () => {
     expect(linkLine(link)).toBe("Signed out, paired with Dan’s MacBook");
     const e = emptyState("projects", link)!;
     expect(e.title).toBe("Log in to reach Dan’s MacBook");
-    expect(e.body).toContain("log in as the person who paired");
+    expect(e.body).toBe("To connect this phone to Dan’s MacBook, log in from Settings with the same Yoke account as on that Mac. The Mac shows the account's email address in its Settings, under Your phone.");
     expect(emptyState("waiting", link)).toEqual(e);
   });
 
@@ -42,12 +42,12 @@ describe("the phone shell", () => {
     });
   });
 
-  it("says when the Mac's owner deleted this phone's room, and what to do", () => {
+  it("says when the Mac's owner deleted this phone's pairing, and what to do", () => {
     const link = { kind: "deleted", mac: "imac" } as const;
-    expect(linkLine(link)).toBe("Room deleted on imac");
+    expect(linkLine(link)).toBe("Pairing deleted on imac");
     expect(emptyState("projects", link)).toEqual({
-      title: "imac's room was deleted",
-      body: "This phone's room on the Mac was deleted, so it won't reconnect. In Settings, unpair, then pair again from Yoke on your Mac.",
+      title: "imac's pairing was deleted",
+      body: "This phone's pairing with the Mac was deleted, so it won't reconnect. In Settings, unpair, then pair again from Yoke on your Mac.",
     });
   });
 
@@ -90,11 +90,11 @@ describe("the phone shell", () => {
     expect(emptyState("waiting", away, said)!.title).toBe("imac isn't answering");
   });
 
-  it("says plainly when the phone is signed in as someone else", () => {
+  it("says plainly when the phone is signed in with a different account, and what to do", () => {
     const e = emptyState("projects", { kind: "mismatch", mac: "imac" })!;
-    expect(e.title).toBe("Signed in as someone else");
-    expect(e.body).toContain("imac");
-    expect(linkLine({ kind: "mismatch", mac: "imac" })).toBe("Signed in as someone else");
+    expect(e.title).toBe("Signed in with a different account");
+    expect(e.body).toBe("This phone is signed in with a different Yoke account from the one imac uses. In Settings, sign out, then log in with the account the Mac shows in its Settings, under Your phone. If it shows none, sign in on the Mac. If it still shows none, unpair all phones there and pair again.");
+    expect(linkLine({ kind: "mismatch", mac: "imac" })).toBe("Signed in with a different account");
   });
 
   it("says when it is connecting and when it can't reach the Mac", () => {
@@ -108,8 +108,8 @@ describe("the phone shell", () => {
   });
 });
 
-it("explains incompatible room versions instead of claiming connectivity or empty projects", () => {
+it("explains incompatible pairing versions instead of claiming connectivity or empty projects", () => {
   const link = { kind: "incompatible", mac: "imac" } as const;
   expect(linkLine(link)).toBe("Update Yoke to connect to imac");
-  expect(emptyState("projects", link)).toEqual({ title: "Update Yoke on both devices", body: "This room uses a different message version. Update Yoke on this phone and imac, then reconnect." });
+  expect(emptyState("projects", link)).toEqual({ title: "Update Yoke on both devices", body: "This pairing uses a different message version. Update Yoke on this phone and imac, then reconnect." });
 });

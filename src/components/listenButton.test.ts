@@ -150,7 +150,7 @@ describe("listenButton", () => {
   });
 
   it("keeps a refusal's notice when the chat redraws and rebuilds the button", async () => {
-    const { listenButton } = await load(ON);
+    const { listenButton, redrawListen } = await load(ON);
     answer(ON, { status: "no_credits" });
     const header = document.createElement("div");
     document.body.append(header);
@@ -162,8 +162,25 @@ describe("listenButton", () => {
     // A render builds the header row anew: the button exists before it is on the page.
     const again = listenButton("p:t#0", () => body("Hello."))!;
     header.replaceChildren(again);
-    await flush();
+    redrawListen(header);
     expect(again.nextElementSibling?.textContent).toBe("Credit-based AI is paused: no credits left. It resumes when credits are added.");
+  });
+
+  it("a button built ahead of its place on the page is brought up to date once there", async () => {
+    const { listenButton, redrawListen } = await load(ON);
+    const header = document.createElement("div");
+    document.body.append(header);
+    header.append(listenButton("p:t#0", () => body("Hello."))!);
+    const ahead = document.createElement("div");
+    ahead.append(listenButton("p:t#0", () => body("Hello."))!);
+    answer(ON, { status: "no_credits" });
+    header.querySelector("button")!.click();
+    await flush();
+    await flush();
+    expect(ahead.querySelector(".listen-notice")).toBeNull();
+    header.replaceWith(ahead);
+    redrawListen(ahead);
+    expect(ahead.querySelector(".listen-notice")?.textContent).toBe("Credit-based AI is paused: no credits left. It resumes when credits are added.");
   });
 
   it("a speech failure partway through a charged reply shows the play-failed notice", async () => {
@@ -285,6 +302,18 @@ describe("listenButton", () => {
     expect(document.querySelector(".listen-notice")).toBeNull();
   });
 
+  it("asks for a verified email address when the account has none", async () => {
+    const { listenButton } = await load(ON);
+    app.call.mockImplementation(async (cmd: string) => (cmd === "ai_status" ? ON : cmd === "tts_charge" ? { status: "verify_email" } : null));
+    const wrap = listenButton("p:t#0", () => body("Hello."))!;
+    document.body.append(wrap);
+    wrap.click();
+    await flush();
+    await flush();
+    expect(spoken()).toEqual([]);
+    expect(wrap.nextElementSibling?.textContent).toBe("To use credits, verify your email address in Settings, under Credits.");
+  });
+
   it("gives the voice menus a preview, which stops a reading and then speaks the fixed line", async () => {
     const { listenButton } = await load(ON);
     const { voicePreview } = await import("../voices");
@@ -327,27 +356,12 @@ describe("listenButton", () => {
   });
 });
 
-it("applies the Speak mute preference to manual Listen too", async () => {
+it("still reads a reply on Listen when Speak's replies are turned off", async () => {
   const { listenButton } = await load(ON), playback = await import("../speech/playback");
-  playback.setSpeakMode(true); playback.setRepliesMuted(true);
-  const button = listenButton("p:muted#0", () => body("Read this quietly."))!;
+  playback.setSpeakMode(true); playback.setSpokenReplies(false);
+  const button = listenButton("p:off#0", () => body("Read this one."))!;
   document.body.append(button); button.click();
   await vi.waitFor(() => expect(spoken()).toHaveLength(1));
-  expect(spoken()[0][1]).toMatchObject({ muted: true });
-  // While it plays, the button says the reading is muted and still uses credits.
-  expect([button.getAttribute("aria-label"), button.dataset.tip, button.title]).toEqual(["Stop (muted)", "Stop (muted)", "Stop reading aloud. It's muted and uses credits as usual."]);
-  playback.setSpeakMode(false);
-});
-
-it("keeps the manual Listen mute context captured before asynchronous status checks", async () => {
-  const { listenButton } = await load(ON), playback = await import("../speech/playback");
-  playback.setSpeakMode(true); playback.setRepliesMuted(true);
-  let release!: (r: unknown) => void;
-  answer(new Promise(resolve => { release = resolve; }));
-  const button = listenButton("delayed", () => body("Keep this private."))!;
-  document.body.append(button); button.click();
-  playback.setSpeakMode(false);
-  release(ON);
-  await vi.waitFor(() => expect(spoken()).toHaveLength(1));
-  expect(spoken()[0][1]).toMatchObject({ muted: true });
+  expect([button.getAttribute("aria-label"), button.dataset.tip, button.title]).toEqual(["Stop", "Stop", "Stop reading aloud"]);
+  playback.setSpokenReplies(true); playback.setSpeakMode(false);
 });

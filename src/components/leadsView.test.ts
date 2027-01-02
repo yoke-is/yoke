@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const jobs = {
   jobs: {
@@ -32,7 +32,6 @@ const openProjectTask = vi.hoisted(() => vi.fn());
 vi.mock("./chatTaskPanel", async () => ({ ...(await vi.importActual<typeof import("./chatTaskPanel")>("./chatTaskPanel")), openProjectTask }));
 // The first test imports the whole panel, which a loaded machine can take seconds over.
 vi.setConfig({ testTimeout: 30_000 });
-afterEach(async () => (await import("./agentPreview")).stopPreviews());
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, subtitle: "the app" };
 const names = (el: HTMLElement) => [...el.querySelectorAll(".agent .name")].map((n) => n.textContent);
@@ -111,6 +110,26 @@ describe("leads view", () => {
     }
   });
 
+  it("passes over an agent that restarts by itself for one that needs you, unless its prompt waits on you", async () => {
+    answers.jobs_list = jobs;
+    answers.jobs_status = status;
+    const st = app.state.status.get("p") as { agents: { name: string; state: string; blocked?: unknown }[] };
+    const held = (name: string, blocked: unknown) => Object.assign(st.agents.find((a) => a.name === name)!, { state: "blocked", blocked });
+    held("rev", { kind: "startup", reason: "rev's Claude is still in a turn. Kitchen restarts it on the delivery mod, with its conversation, when the turn ends." });
+    held("ops", { kind: "approval", reason: "Claude blocked, needs approval: Bash" });
+    const urgent = async () => (await panel()).querySelector(".job .job-line.urgent")?.textContent;
+    expect(await urgent()).toBe("Needs your OK: Bash");
+    // Stopping everything changes only the state.
+    held("rev", st.agents.find((a) => a.name === "rev")!.blocked).state = "stopped";
+    expect(await urgent()).toBe("Needs your OK: Bash");
+    held("rev", st.agents.find((a) => a.name === "rev")!.blocked);
+    const { prompts } = await import("../agentPrompts");
+    prompts.open.set("p", [{ id: "q", project: "p", agent: "rev", question: "Do you want to proceed?", options: ["Yes", "No"] }]);
+    expect(await urgent()).toBe("Waits on your answer");
+    held("rev", st.agents.find((a) => a.name === "rev")!.blocked).state = "exited";
+    expect(await urgent()).toContain("Needs a restart");
+  });
+
   it("shows on the closed row a task that needs you, assigned under the name the person gave the agent", async () => {
     answers.jobs_list = jobs;
     answers.jobs_status = status;
@@ -137,6 +156,17 @@ describe("leads view", () => {
     const job = el.querySelector<HTMLElement>(".job")!;
     expect(job.querySelector(".job-line.urgent")).toBeNull();
     expect(job.textContent).not.toContain("Needs your OK");
+  });
+
+  it("still lists an agent that stopped taking tickets while it is at an optional tip", async () => {
+    answers.jobs_list = jobs;
+    answers.jobs_status = status;
+    const st = app.state.status.get("p") as { agents: { name: string; blocked?: unknown }[] };
+    st.agents.find((a) => a.name === "ops")!.blocked = { reason: "Claude stopped picking up tickets; ticket requeued; restart the cook." };
+    const { prompts } = await import("../agentPrompts");
+    prompts.open.set("p", [{ id: "t1", project: "p", agent: "ops", optional: true } as never]);
+    const el = await panel();
+    expect(el.querySelector(".job .job-line.urgent")?.textContent).toContain("Not taking tickets");
   });
 
   it("gives a guest no Accept exception", async () => {

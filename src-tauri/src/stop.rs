@@ -95,6 +95,10 @@ pub struct KitchenStop {
     /// relaunch or an update shows its age.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed_at: Option<u64>,
+    /// The project's name for this kitchen, when `name` is its id because a namesake has the row
+    /// under that name (`suspend_started`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub called: Option<String>,
 }
 
 impl KitchenStop {
@@ -106,7 +110,14 @@ impl KitchenStop {
     fn names(&self, k: &KitchenRef) -> bool {
         self.host == k.host
             && !k.name.is_empty()
-            && (self.name == k.name || self.id.as_deref() == Some(k.name.as_str()))
+            && (self.name == k.name
+                || self.id.as_deref() == Some(k.name.as_str())
+                || self.called.as_deref() == Some(k.name.as_str()))
+    }
+
+    /// What the person is shown.
+    fn shown(&self) -> &str {
+        self.called.as_deref().unwrap_or(&self.name)
     }
 
     /// Resume reopens only what this stop suspended.
@@ -135,8 +146,22 @@ pub trait Kitchens: Send + Sync {
     fn list(&self, host: &str) -> Result<Vec<KitchenInfo>, BridgeError>;
     /// `kitchen suspend` on kitchen `id` of `host`, within `SUSPEND_TIMEOUT`.
     fn suspend(&self, host: &str, id: &str) -> Result<(), BridgeError>;
-    /// `kitchen open --resume` on `k`, by id when known.
+    /// Start `k` at once, in the kitchen turn, for a provider whose `brings_back` says no.
     fn reopen(&self, k: &KitchenRef, id: Option<&str>) -> Result<(), BridgeError>;
+    /// Whether `bring_back` is to start the agents on `host`, and not `reopen`.
+    fn brings_back(&self, _host: &str) -> Result<bool, BridgeError> {
+        Ok(false)
+    }
+    /// `agents_start::bring_back` on `k`, outside the kitchen turn: it can take a minute. None when
+    /// a stop ended it.
+    fn bring_back(
+        &self,
+        _stop: &Arc<Stop>,
+        _k: &KitchenRef,
+        _id: Option<&str>,
+    ) -> Option<Result<(), String>> {
+        Some(Err("this Kitchen can't".into()))
+    }
 }
 
 /// What the window shows.
@@ -151,8 +176,14 @@ pub struct StopState {
     pub running: Vec<String>,
     /// Each project kitchen and where the stop left it.
     pub kitchens: Vec<KitchenStop>,
-    /// Local cleanup is complete and every kitchen has answered or timed out. Resume may run.
+    /// `swept`, and nothing is still `finishing`. Resume may run.
     pub settled: bool,
+    /// Local cleanup is complete and every kitchen has answered or timed out.
+    #[serde(skip)]
+    pub swept: bool,
+    /// Work that had begun and can't be called back, which the stop waits for.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub finishing: Vec<String>,
     /// A pass over the project kitchens has finished during this stop.
     pub checked: bool,
     /// Why the project kitchens couldn't be found.
@@ -177,7 +208,9 @@ pub struct StopState {
     pub node_unconfirmed: bool,
 }
 
-type Listener = std::sync::Arc<dyn Fn(bool) + Send + Sync>;
+/// The lock is held while the listener is told, so a Stop's word never overtakes a Resume's
+/// still being heard.
+type Listener = Arc<(Mutex<()>, Box<dyn Fn(bool) + Send + Sync>)>;
 type Watcher = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 /// One kitchen job at a time: a stop's suspends wait for an earlier Resume's reopens, so a
@@ -206,6 +239,24 @@ impl Drop for Passing<'_> {
     }
 }
 
+/// Work a stop can't call back once it has begun, named in `StopState::finishing` until dropped: a
+/// stop isn't settled, and Resume waits, while any is held.
+pub struct UnderWay(Arc<Stop>, &'static str);
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        {
+            let mut held = self.0.held();
+            if let Some(i) = held.iter().position(|w| *w == self.1) {
+                held.swap_remove(i);
+            }
+        }
+        if self.0.is_stopped() {
+            self.0.changed();
+        }
+    }
+}
+
 impl Turn {
     fn hold(&self) -> Held<'_> {
         self.take();
@@ -226,10 +277,42 @@ impl Turn {
     }
 }
 
+/// How many agents `Kitchens::bring_back` is starting for a Resume. A stop doesn't wait for these.
+#[derive(Default)]
+struct Starting {
+    count: Mutex<usize>,
+    ended: Condvar,
+}
+
+impl Starting {
+    fn begin(&self) {
+        *self.count.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+    }
+
+    fn wait(&self) {
+        let mut count = self.count.lock().unwrap_or_else(|e| e.into_inner());
+        while *count > 0 {
+            count = self.ended.wait(count).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+/// Counts one that `begin` counted as over when dropped, panic or not.
+struct StartingOne<'a>(&'a Starting);
+
+impl Drop for StartingOne<'_> {
+    fn drop(&mut self) {
+        *self.0.count.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        self.0.ended.notify_all();
+    }
+}
+
 pub struct Stop {
     dir: PathBuf,
     saved: Mutex<Option<Stopped>>,
     flag: AtomicBool,
+    /// How many times everything was stopped since launch.
+    stops: std::sync::atomic::AtomicU64,
     unsaved: AtomicBool,
     listeners: Mutex<Vec<Listener>>,
     /// Held while a governed piece halts or resumes.
@@ -239,9 +322,12 @@ pub struct Stop {
     node_unconfirmed: AtomicBool,
     kitchens: OnceLock<Arc<dyn Kitchens>>,
     kitchen_turn: Turn,
+    starting: Starting,
     cleanup: OnceLock<Watcher>,
     /// Suspend passes and local cleanup still running. Resume waits for both.
     passing: AtomicUsize,
+    /// What each `UnderWay` still held is for. Resume waits for these too.
+    under_way: Mutex<Vec<&'static str>>,
     /// Kitchens a Resume suspended and hasn't reopened yet, as `REOPEN_FILE` holds them: no
     /// problem while a reopen is under way, the reason once one failed.
     reopening: Mutex<Vec<KitchenStop>>,
@@ -251,6 +337,28 @@ pub struct Stop {
     watchers: Mutex<Vec<Watcher>>,
     /// `REOPEN_WAITS`, shortened by tests.
     reopen_waits: Mutex<Vec<Duration>>,
+    /// Run by the next Resume once the stop is cleared, before it tells anyone.
+    #[cfg(test)]
+    before_resume_tells: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+/// The stop as one press sees it (`Stop::pressed`): a Stop after the press ends it for good, so
+/// Resume doesn't let it go on.
+pub struct Pressed<'a> {
+    stop: &'a Stop,
+    before: u64,
+}
+
+impl Pressed<'_> {
+    /// Whether everything is stopped, or was at any time since the press.
+    pub fn is_stopped(&self) -> bool {
+        self.stop.is_stopped() || self.stop.stops.load(Ordering::SeqCst) != self.before
+    }
+
+    /// Whether everything is stopped at this moment.
+    pub fn is_stopped_now(&self) -> bool {
+        self.stop.is_stopped()
+    }
 }
 
 /// The key that stops everything from anywhere, as the global-shortcut plugin reads it: ⌃⌥⌘.
@@ -258,6 +366,12 @@ pub const GLOBAL_KEY: &str = "Control+Option+Command+Period";
 
 /// The app menu's Stop item.
 pub const MENU_ID: &str = "stop-everything";
+
+/// Whether `dir` holds a saved stop, for a tool that only reads: a file it can't read is an error,
+/// left where it is, and the kitchens still to reopen aren't looked at.
+pub fn is_saved(dir: &Path) -> std::io::Result<bool> {
+    Ok(crate::store::read_json::<Stopped>(&dir.join(FILE))?.is_some())
+}
 
 impl Stop {
     /// The state `dir` holds. An unreadable `stopped.json` is kept as `stopped.json.unreadable`
@@ -304,6 +418,7 @@ impl Stop {
         Stop {
             dir: dir.to_path_buf(),
             flag: AtomicBool::new(saved.is_some()),
+            stops: Default::default(),
             unsaved: AtomicBool::new(false),
             turning: Mutex::new(()),
             global_key: AtomicBool::new(false),
@@ -312,22 +427,26 @@ impl Stop {
             listeners: Mutex::new(Vec::new()),
             kitchens: OnceLock::new(),
             kitchen_turn: Turn::default(),
+            starting: Starting::default(),
             cleanup: OnceLock::new(),
             passing: AtomicUsize::new(0),
+            under_way: Mutex::new(Vec::new()),
             reopening: Mutex::new(reopening),
             dropped: Mutex::new(Vec::new()),
             watchers: Mutex::new(Vec::new()),
             reopen_waits: Mutex::new(REOPEN_WAITS.to_vec()),
+            #[cfg(test)]
+            before_resume_tells: Mutex::new(None),
         }
     }
 
     #[cfg(test)]
-    fn set_reopen_waits(&self, waits: &[Duration]) {
+    pub(crate) fn set_reopen_waits(&self, waits: &[Duration]) {
         *self.reopen_waits.lock().unwrap() = waits.to_vec();
     }
 
     /// Sleep for `d`, or less when everything is stopped meanwhile. False when stopped.
-    fn wait_unless_stopped(&self, d: Duration) -> bool {
+    pub(crate) fn wait_unless_stopped(&self, d: Duration) -> bool {
         let end = std::time::Instant::now() + d;
         loop {
             if self.is_stopped() {
@@ -341,15 +460,12 @@ impl Stop {
         }
     }
 
-    /// `kitchen open --resume` on `e`. With `patient`, a Mac that couldn't be reached is tried
-    /// again after each of `reopen_waits`, until it answers or everything is stopped. Only
-    /// "couldn't reach" is retried, and not an unconfirmed host key, which waits on a person.
-    /// That is ssh's own failure (exit 255): usually it never connected, but a connection that
-    /// dropped mid-command ends the same way, after kitchen may already have opened it. So each
-    /// retry first lists the Mac's kitchens: this one running (by its id when known) counts as
-    /// reopened. A list that fails for another reason proves nothing, and the reopen is asked
-    /// as usual. Retry by hand asks kitchen directly.
-    fn reopen_one(&self, k: &dyn Kitchens, e: &KitchenStop, patient: bool) -> Result<(), String> {
+    /// Check whether `e` can come back safely. An older Kitchen refuses without starting
+    /// anything. With `patient`, a Mac that cannot be reached is asked again after each wait,
+    /// until it answers or everything is stopped. A slow capability read is retryable too;
+    /// an unconfirmed host key waits on a person. A running supervisor alone proves nothing
+    /// about whether the saved lead is ready or its waiting work was released.
+    fn reopen_one(&self, k: &dyn Kitchens, e: &KitchenStop, patient: bool) -> Result<bool, String> {
         let waits = if patient {
             self.reopen_waits.lock().unwrap().clone()
         } else {
@@ -360,21 +476,35 @@ impl Stop {
             matches!(err, BridgeError::Unreachable(_))
                 && !crate::bridge::host_key_unconfirmed_error(err)
         };
+        // Asking what its Kitchen can do starts nothing, so one that was only slow is asked again.
+        let slow = |err: &BridgeError| matches!(err, BridgeError::Timeout(_));
+        let mut asking = false;
         let this = |i: &KitchenInfo| match e.id.as_deref() {
             Some(id) => i.id == id,
             None => i.name == e.name,
         };
         let mut retrying = false;
         loop {
-            let answer = match retrying.then(|| k.list(&e.host)) {
-                Some(Ok(list)) if list.iter().any(|i| i.running && this(i)) => {
-                    return Ok(());
-                }
+            let listed = retrying.then(|| k.list(&e.host));
+            let running =
+                matches!(&listed, Some(Ok(list)) if list.iter().any(|i| i.running && this(i)));
+            let answer = match listed {
                 Some(Err(err)) if retryable(&err) => Err(err),
-                _ => k.reopen(&e.kitchen(), e.id.as_deref()),
+                // One that runs may still have its Concierge to start or its work to hand out,
+                // which `bring_back` sees to.
+                _ => match k.brings_back(&e.host) {
+                    // Synchronous providers can confirm their completed start this way.
+                    Ok(false) if running => Ok(false),
+                    Ok(false) => k.reopen(&e.kitchen(), e.id.as_deref()).map(|()| false),
+                    safely => {
+                        asking = true;
+                        safely
+                    }
+                },
             };
             match answer {
-                Err(err) if retryable(&err) => {
+                Err(err) if retryable(&err) || asking && slow(&err) => {
+                    asking = false;
                     let Some(wait) = waits.next() else {
                         return Err(err.to_string());
                     };
@@ -414,16 +544,58 @@ impl Stop {
         self.flag.load(Ordering::SeqCst)
     }
 
+    /// Whether nothing has been stopped since this was called, a stop already resumed included:
+    /// what was asked for before a Stop isn't done after it.
+    pub fn unstopped_since(self: &Arc<Self>) -> impl Fn() -> bool {
+        let (me, before) = (Arc::clone(self), self.stops.load(Ordering::SeqCst));
+        move || !me.is_stopped() && me.stops.load(Ordering::SeqCst) == before
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Vec<&'static str>> {
+        self.under_way.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Count work as under way; `what` names it for people. Take it before asking whether anything
+    /// is stopped: then either the answer is yes, or a stop that comes later isn't settled until
+    /// this is dropped.
+    pub fn under_way(self: &Arc<Self>, what: &'static str) -> UnderWay {
+        self.held().push(what);
+        UnderWay(Arc::clone(self), what)
+    }
+
+    /// The stop as something pressed now sees it, for as long as that takes.
+    pub fn pressed(&self) -> Pressed<'_> {
+        Pressed {
+            stop: self,
+            before: self.stops.load(Ordering::SeqCst),
+        }
+    }
+
+    /// The same Stop fence for an operation that borrows this Stop until it finishes.
+    pub fn unstopped_while_borrowed(&self) -> impl Fn() -> bool + '_ {
+        let before = self.stops.load(Ordering::SeqCst);
+        move || !self.is_stopped() && self.stops.load(Ordering::SeqCst) == before
+    }
+
     pub fn state(&self) -> StopState {
         let saved = self.saved().clone();
         let kitchens = saved
             .as_ref()
             .map(|s| s.kitchens.clone())
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .map(|k| KitchenStop {
+                name: k.shown().to_string(),
+                ..k
+            })
+            .collect::<Vec<_>>();
         let checked = saved.as_ref().is_some_and(|s| s.checked);
         let kitchens_problem = saved.as_ref().and_then(|s| s.kitchens_problem.clone());
-        let settled = self.passing.load(Ordering::SeqCst) == 0
+        let swept = self.passing.load(Ordering::SeqCst) == 0
             && kitchens.iter().all(|k| k.result != Outcome::Pending);
+        let mut finishing: Vec<String> = self.held().iter().map(|w| w.to_string()).collect();
+        finishing.sort();
+        finishing.dedup();
         let reopening = self.reopening().clone();
         StopState {
             stopped: saved.is_some(),
@@ -431,12 +603,21 @@ impl Stop {
             by: saved.map(|s| s.by),
             running: STILL_RUNNING.iter().map(|s| s.to_string()).collect(),
             kitchens,
-            settled,
+            settled: swept && finishing.is_empty(),
+            swept,
+            finishing,
             checked,
             kitchens_problem,
             not_reopened: reopening
                 .iter()
-                .filter_map(|e| Some(format!("{} on {}: {}", e.name, e.host, e.problem.as_ref()?)))
+                .filter_map(|e| {
+                    Some(format!(
+                        "{} on {}: {}",
+                        e.shown(),
+                        e.host,
+                        e.problem.as_ref()?
+                    ))
+                })
                 .collect(),
             not_reopened_at: reopening
                 .iter()
@@ -451,12 +632,12 @@ impl Stop {
         }
     }
 
-    /// Whether `k` (by name or id) is a kitchen this stop has suspended.
+    /// Whether `k` (by name or id) is a kitchen this stop has suspended, with any namesake it
+    /// also has a row for.
     pub fn suspended(&self, k: &KitchenRef) -> bool {
         self.saved().as_ref().is_some_and(|s| {
-            s.kitchens
-                .iter()
-                .any(|e| e.names(k) && e.result == Outcome::Suspended)
+            let mut rows = s.kitchens.iter().filter(|e| e.names(k)).peekable();
+            rows.peek().is_some() && rows.all(|e| e.result == Outcome::Suspended)
         })
     }
 
@@ -486,9 +667,13 @@ impl Stop {
         self.global_key.store(works, Ordering::SeqCst);
     }
 
-    /// `f(true)` on each stop, `f(false)` on each resume.
+    /// `f(true)` on each stop, `f(false)` on each resume, one call at a time. A stop pressed as a
+    /// Resume finishes is the last `f` hears: what that Resume hasn't told yet is left out. The
+    /// stop waits for an `f(false)` under way, so `f` must return soon, and never stop or resume
+    /// itself.
     pub fn subscribe(&self, f: impl Fn(bool) + Send + Sync + 'static) {
-        self.listeners.lock().unwrap().push(std::sync::Arc::new(f));
+        let listener = Arc::new((Mutex::new(()), Box::new(f) as Box<_>));
+        self.listeners.lock().unwrap().push(listener);
     }
 
     /// Stop everything: in-process pieces at once, then every project kitchen in parallel, off
@@ -508,6 +693,7 @@ impl Stop {
                 };
                 *saved = Some(s);
                 self.save(&saved);
+                self.stops.fetch_add(1, Ordering::SeqCst);
                 self.flag.store(true, Ordering::SeqCst);
                 let cleanup = self.cleanup.get().cloned();
                 if cleanup.is_some() {
@@ -521,7 +707,7 @@ impl Stop {
         if first {
             eprintln!("stop: everything stopped ({by})");
             self.dropped.lock().unwrap().clear();
-            self.tell(true);
+            self.tell(|| Some(true));
         }
         if let Some(k) = self.kitchens.get() {
             self.passing.fetch_add(1, Ordering::SeqCst);
@@ -655,12 +841,14 @@ impl Stop {
                         result: Outcome::Pending,
                         problem: None,
                         failed_at: None,
+                        called: None,
                     });
                 }
             }
             let mut todo = Vec::new();
             for e in s.kitchens.iter_mut() {
-                if e.result != Outcome::Suspended && targets.iter().any(|t| e.is(t)) {
+                let asked = targets.iter().any(|t| e.is(t)) || e.called.is_some();
+                if e.result != Outcome::Suspended && asked {
                     e.result = Outcome::Pending;
                     e.problem = None;
                     todo.push(e.clone());
@@ -701,9 +889,9 @@ impl Stop {
                     // one-shot: one suspend per kitchen of this host
                     std::thread::scope(|scope| {
                         for m in mine {
-                            let info = pick(&listed, &m.name);
+                            let listed = &listed;
                             // one-shot: suspends one kitchen, bounded by SUSPEND_TIMEOUT
-                            scope.spawn(move || self.suspend_one(k, m, info));
+                            scope.spawn(move || self.suspend_one(k, m, listed));
                         }
                     });
                 });
@@ -711,14 +899,29 @@ impl Stop {
         });
     }
 
-    fn suspend_one(&self, k: &dyn Kitchens, m: &KitchenStop, info: Option<KitchenInfo>) {
+    /// Suspend the kitchen of `m`: the one with its id once that is known, and only before then
+    /// the one its name means.
+    fn suspend_one(&self, k: &dyn Kitchens, m: &KitchenStop, listed: &[KitchenInfo]) {
         if m.name.is_empty() {
             let why = format!("Yoke couldn't find this project's swarm on {}", m.host);
             self.record(m, None, None, Outcome::Unreachable, Some(why));
             return;
         }
+        let named = pick(listed, &m.name);
+        let info = match &m.id {
+            Some(id) => listed.iter().find(|i| i.id == *id).cloned(),
+            None => named.clone(),
+        };
         let Some(info) = info else {
-            // Nothing by that name on its host: nothing of it runs.
+            if named.is_some_and(|i| i.running) {
+                // Not the one this stop knows, so not its to suspend, nor to call stopped.
+                // The next stop starts without an id, so it goes by the name again.
+                let why =
+                    "other agents with this name run there now; Resume, then Stop, to stop them";
+                self.record(m, None, None, Outcome::Running, Some(why.into()));
+                return;
+            }
+            // Nothing of it on its host: nothing of it runs.
             let why = format!("not found on {}", m.host);
             self.record(
                 m,
@@ -786,23 +989,40 @@ impl Stop {
         self.changed();
     }
 
-    /// Resume, and reopen the kitchens this stop suspended (`kitchen open --resume`), off the
-    /// caller's thread. Refused until every kitchen has answered, and when the saved stop can't
+    /// Resume, and reopen the kitchens this stop suspended, off the caller's thread: in the kitchen
+    /// turn with `Kitchens::reopen`, or outside it with `Kitchens::bring_back` where it can. Refused until every kitchen has answered, and when the saved stop can't
     /// be removed, since a relaunch would then be stopped again without the window saying so.
     /// `ticked` names more kitchens to reopen: after an unreadable `stopped.json` the person
     /// picks them, and only project kitchens are taken.
     pub fn resume(self: &Arc<Self>, ticked: &[KitchenRef]) -> Result<StopState, String> {
+        const NOT_YET: &str = "Wait for Stop to finish, then Resume.";
+        let seen = self.stops.load(Ordering::SeqCst);
+        // Neither of these waits for the turn, which a reopen can hold for minutes.
+        if !self.is_stopped() {
+            return Ok(self.state());
+        }
+        let pending = |s: &Stopped| s.kitchens.iter().any(|k| k.result == Outcome::Pending);
+        if self.passing.load(Ordering::SeqCst) > 0 || self.saved().as_ref().is_some_and(pending) {
+            return Err(NOT_YET.into());
+        }
+        // Taken before the stop clears, so a stop pressed next waits for these reopens, and before
+        // `saved`: whoever holds the turn may need `saved` to finish.
+        let turn = self.kitchen_turn.hold();
         let reopen: Vec<KitchenStop>;
+        let stops;
         {
             let mut saved = self.saved();
             let Some(s) = saved.as_ref() else {
                 drop(saved);
                 return Ok(self.state());
             };
+            // Another stop, pressed while this waited its turn, isn't the one to resume.
             if self.passing.load(Ordering::SeqCst) > 0
-                || s.kitchens.iter().any(|k| k.result == Outcome::Pending)
+                || !self.held().is_empty()
+                || self.stops.load(Ordering::SeqCst) != seen
+                || pending(s)
             {
-                return Err("Wait for Stop to finish, then Resume.".into());
+                return Err(NOT_YET.into());
             }
             let mut r: Vec<KitchenStop> =
                 s.kitchens.iter().filter(|k| k.reopens()).cloned().collect();
@@ -821,6 +1041,7 @@ impl Stop {
                         result: Outcome::Suspended,
                         problem: None,
                         failed_at: None,
+                        called: None,
                     });
                 }
             }
@@ -863,29 +1084,32 @@ impl Stop {
             *self.reopening() = r.clone();
             reopen = r;
             *saved = None;
+            stops = self.stops.load(Ordering::SeqCst);
             self.flag.store(false, Ordering::SeqCst);
             self.unsaved.store(false, Ordering::SeqCst);
-            // Taken before the stop clears, so a stop pressed next waits for these reopens.
-            if !reopen.is_empty() {
-                self.kitchen_turn.take();
-            }
         }
         eprintln!("stop: resumed");
         if let (false, Some(k)) = (reopen.is_empty(), self.kitchens.get()) {
             let (me, k) = (Arc::clone(self), Arc::clone(k));
+            // The thread gives it back.
+            std::mem::forget(turn);
             // one-shot: reopens the kitchens this stop suspended, once each
             std::thread::spawn(move || {
                 {
                     // Taken by `resume` before the stop cleared.
                     let _turn = Held(&me.kitchen_turn);
-                    me.reopen_all(&*k, &reopen, ticked_only(&*k, &reopen), true);
+                    me.reopen_all(&k, &reopen, ticked_only(&*k, &reopen), true);
                 }
                 me.changed();
             });
-        } else if !reopen.is_empty() {
-            self.kitchen_turn.give();
+        } else {
+            drop(turn);
         }
-        self.tell(false);
+        #[cfg(test)]
+        if let Some(f) = self.before_resume_tells.lock().unwrap().take() {
+            f();
+        }
+        self.tell(|| (self.stops.load(Ordering::SeqCst) == stops).then_some(false));
         self.changed();
         Ok(self.state())
     }
@@ -894,6 +1118,152 @@ impl Stop {
     /// it tells anyone, so a piece that waits here in `settle` runs after that Resume's reopens.
     pub fn wait_for_reopens(&self) {
         drop(self.kitchen_turn.hold());
+        self.starting.wait();
+    }
+
+    /// Bring back `e` off the caller's thread and outside the kitchen turn, so a stop pressed
+    /// meanwhile suspends it at once, and it doesn't wait for another Mac that is away.
+    fn bring_back_later(self: &Arc<Self>, k: &Arc<dyn Kitchens>, e: KitchenStop) {
+        self.starting.begin();
+        let (me, k) = (Arc::clone(self), Arc::clone(k));
+        // one-shot: starts one kitchen's agents
+        std::thread::spawn(move || {
+            {
+                let _counted = StartingOne(&me.starting);
+                let answer = loop {
+                    match k.bring_back(&me, &e.kitchen(), e.id.as_deref()) {
+                        Some(answer) => break answer,
+                        // Ended by a stop that was resumed since: this Resume's own stop is over,
+                        // and that one's may have joined the start that ended.
+                        None if !me.is_stopped() => {}
+                        None => break Err("everything was stopped again".into()),
+                    }
+                };
+                match answer {
+                    Ok(()) => me.reopened(&e, Ok(())),
+                    Err(why) => {
+                        eprintln!(
+                            "stop: couldn't bring back kitchen {} on {}: {why}",
+                            e.name, e.host
+                        );
+                        me.not_reopened(&k.targets().ok(), &e, why);
+                    }
+                }
+            }
+            me.changed();
+        });
+    }
+
+    /// Whether Resume still has `k` to reopen: it waits its turn, is being opened, or is on a Mac
+    /// that couldn't be reached and is tried again. Not one whose reopen failed, or one left from
+    /// a run of Yoke that quit.
+    pub fn is_reopening(&self, k: &KitchenRef) -> bool {
+        let owed = |r: &KitchenStop| r.names(k) && r.problem.is_none();
+        let busy = *self
+            .kitchen_turn
+            .busy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        busy && self.reopening().iter().any(owed)
+    }
+
+    /// Run `f`, a kitchen job on `k` outside Stop's own (reopening a kitchen that went down by
+    /// itself), in the kitchen turn, unless everything is stopped or this stop suspended `k`
+    /// once the turn is ours. A stop's pass waits for `f` to finish, as it waits for Resume's
+    /// `Kitchens::reopen`s, then suspends what it opened.
+    pub fn unless_stopped_in_turn<T>(&self, k: &KitchenRef, f: impl FnOnce() -> T) -> Option<T> {
+        let _turn = self.kitchen_turn.hold();
+        (!self.is_stopped() && !self.suspended(k)).then(f)
+    }
+
+    /// A start of `k`, whose kitchen is `id`, that began before this stop may have brought it up
+    /// after the stop's pass found it down. While everything is stopped, ask its Mac about that id,
+    /// never about another kitchen with its name, and record the answer. None when nothing is
+    /// stopped.
+    pub fn suspend_started(&self, k: &KitchenRef, id: &str) -> Option<Outcome> {
+        // It is up already, so a stop pressed from here on finds it. The turn may be held for minutes,
+        // by a Resume that tries a Mac that is away.
+        if !self.is_stopped() {
+            return None;
+        }
+        let _turn = self.kitchen_turn.hold();
+        let row = {
+            let mut saved = self.saved();
+            let s = saved.as_mut()?;
+            // The pass may have taken a namesake for it. That one keeps its row, so Resume still
+            // reopens it, and this one gets a row by its id.
+            let other = |e: &KitchenStop| e.is(k) && e.id.as_deref().is_some_and(|i| i != id);
+            let called = s.kitchens.iter().any(other).then(|| k.name.clone());
+            let row = KitchenRef {
+                host: k.host.clone(),
+                name: if called.is_some() { id } else { &k.name }.to_string(),
+            };
+            // Down when the pass came, and up since: Resume reopens it if it is suspended now.
+            let before = match s.kitchens.iter().position(|e| e.is(&row)) {
+                Some(at) => s.kitchens.remove(at).before,
+                None => None,
+            };
+            let row = KitchenStop {
+                host: row.host,
+                name: row.name,
+                id: Some(id.into()),
+                before: before.filter(|b| *b == Before::Running),
+                result: Outcome::Pending,
+                problem: None,
+                failed_at: None,
+                called,
+            };
+            s.kitchens.push(row.clone());
+            self.save(&saved);
+            row
+        };
+        match self
+            .kitchens
+            .get()
+            .map(|kitchens| (kitchens, kitchens.list(&k.host)))
+        {
+            Some((kitchens, Ok(listed))) => self.suspend_one(&**kitchens, &row, &listed),
+            Some((_, Err(e))) => {
+                self.record(&row, None, None, Outcome::Unreachable, Some(e.to_string()))
+            }
+            None => self.unanswered(),
+        }
+        let saved = self.saved();
+        let mut left = saved.as_ref()?.kitchens.iter();
+        left.find(|e| e.is(&row.kitchen())).map(|e| e.result)
+    }
+
+    /// A start of `k` ended because everything was stopped, before it got as far as Kitchen. The
+    /// stop's pass may have found `k` down, which leaves it down after Resume: have Resume reopen it.
+    pub fn owes(&self, k: &KitchenRef) {
+        // Once the pass is over: it has checked, or said why it couldn't.
+        let over = |s: &Stopped| s.checked || s.kitchens_problem.is_some();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while std::time::Instant::now() < until
+            && (self.passing.load(Ordering::SeqCst) > 0
+                || self.saved().as_ref().is_some_and(|s| !over(s)))
+        {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let mut saved = self.saved();
+        let rows = saved.iter_mut().flat_map(|s| s.kitchens.iter_mut());
+        let mut found = false;
+        for e in rows.filter(|e| e.is(k) && e.result == Outcome::Suspended) {
+            e.before = Some(Before::Running);
+            found = true;
+        }
+        if found {
+            self.save(&saved);
+            drop(saved);
+            self.changed();
+        }
+    }
+
+    /// Hold the kitchen turn until the guard drops: a test's pause between a decision and the
+    /// kitchen job that acts on it.
+    #[cfg(test)]
+    pub(crate) fn hold_kitchen_turn(&self) -> impl Drop + '_ {
+        self.kitchen_turn.hold()
     }
 
     #[cfg(test)]
@@ -901,32 +1271,18 @@ impl Stop {
         !*self.kitchen_turn.busy.lock().unwrap()
     }
 
+    /// Reopen each of `reopen`, or hand it to `bring_back_later` where its Kitchen can bring it back
+    /// safely.
     /// `patient`: a Mac that can't be reached is tried again before its failure shows.
     fn reopen_all(
-        &self,
-        k: &dyn Kitchens,
+        self: &Arc<Self>,
+        k: &Arc<dyn Kitchens>,
         reopen: &[KitchenStop],
         held: Vec<Option<String>>,
         patient: bool,
     ) {
-        // A kitchen no project uses any more isn't kept to reopen: nothing would ever clear it.
         let used = k.targets().ok();
-        let unused = |e: &KitchenStop| used.as_ref().is_some_and(|t| !t.iter().any(|t| e.names(t)));
-        let fail = |e: &KitchenStop, why: String| {
-            if unused(e) {
-                eprintln!(
-                    "stop: no longer reopening kitchen {} on {}: no project uses it now ({why})",
-                    e.name, e.host
-                );
-                self.dropped
-                    .lock()
-                    .unwrap()
-                    .push(format!("{} on {}", e.name, e.host));
-                self.reopened(e, Ok(()));
-            } else {
-                self.reopened(e, Err(why));
-            }
-        };
+        let fail = |e: &KitchenStop, why| self.not_reopened(&used, e, why);
         // one-shot: one reopen per kitchen, in parallel
         std::thread::scope(|scope| {
             for (e, why) in reopen.iter().zip(held) {
@@ -940,8 +1296,9 @@ impl Stop {
                 }
                 let fail = &fail;
                 // one-shot: reopens one kitchen
-                scope.spawn(move || match self.reopen_one(k, e, patient) {
-                    Ok(()) => {
+                scope.spawn(move || match self.reopen_one(&**k, e, patient) {
+                    Ok(true) => self.bring_back_later(k, e.clone()),
+                    Ok(false) => {
                         eprintln!("stop: reopened kitchen {} on {}", e.name, e.host);
                         self.reopened(e, Ok(()));
                     }
@@ -955,6 +1312,26 @@ impl Stop {
                 });
             }
         });
+    }
+
+    /// `e` couldn't be brought back. One that no project uses any more, by `used` when the projects
+    /// could be read, isn't kept to reopen: nothing would ever clear it.
+    fn not_reopened(&self, used: &Option<Vec<KitchenRef>>, e: &KitchenStop, why: String) {
+        if used
+            .as_ref()
+            .is_none_or(|used| used.iter().any(|k| e.names(k)))
+        {
+            return self.reopened(e, Err(why));
+        }
+        eprintln!(
+            "stop: no longer reopening kitchen {} on {}: no project uses it now ({why})",
+            e.name, e.host
+        );
+        self.dropped
+            .lock()
+            .unwrap()
+            .push(format!("{} on {}", e.shown(), e.host));
+        self.reopened(e, Ok(()));
     }
 
     /// One reopen's answer: a reopened kitchen leaves the list, a failed one stays with why.
@@ -1034,7 +1411,7 @@ impl Stop {
                         me.reopened(e, Err("everything was stopped again".into()));
                     }
                 } else {
-                    me.reopen_all(&*k, &retry, ticked_only(&*k, &retry), false);
+                    me.reopen_all(&k, &retry, ticked_only(&*k, &retry), false);
                 }
             }
             me.changed();
@@ -1043,11 +1420,16 @@ impl Stop {
         Ok(self.state())
     }
 
-    fn tell(&self, stopped: bool) {
-        // Called outside the lock, so a listener may subscribe.
+    /// Tell each listener `word()`, asked once it is that listener's turn; nothing on `None`.
+    fn tell(&self, word: impl Fn() -> Option<bool>) {
+        // Called outside the list's lock, so a listener may subscribe.
         let listeners: Vec<Listener> = self.listeners.lock().unwrap().clone();
-        for f in listeners {
-            f(stopped);
+        for l in listeners {
+            let (turn, f) = &*l;
+            let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(stopped) = word() {
+                f(stopped);
+            }
         }
     }
 }
@@ -1063,6 +1445,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("dm_resend", "send a direct message again"),
     ("dm_send", "send a direct message"),
     ("hands_refresh", "checking tasks for the daily checklist"),
+    ("log_link_make", "make a log link"),
     ("pull_request", "read pull request state"),
     (
         "pull_request_stage",
@@ -1084,27 +1467,38 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("bot_send", "ask a bot"),
     ("canvas_send", "send a canvas to agents"),
     ("capacity_estimate", "estimate available room"),
+    ("chat_ask_again", "ask an agent again"),
     ("chat_interrupt", "interrupt an agent"),
     ("chat_send", "send to an agent"),
     ("deploy_note_save", "write the deployment note"),
     ("fleet_read", "read your Macs' agents"),
     ("guest_canvas_ask", "send a canvas to agents"),
+    ("idea_create", "add an idea"),
+    ("idea_reopen", "reopen an idea"),
+    ("idea_set_aside", "set an idea aside"),
+    ("idea_undo", "undo a change to an idea"),
     ("install_knightwatch", "install Knightwatch"),
     ("knightwatch_pulls", "read open pull requests"),
     ("knightwatch_review", "review a pull request"),
     ("knightwatch_setup", "check Knightwatch setup"),
+    ("merge_queue_jump", "move a pull request to the front"),
     ("orphan_previews", "check for previews of removed projects"),
     ("orphan_take_down", "take a preview down"),
     ("page_preview_share", "share a preview"),
     ("person_photo", "load people's photos"),
+    ("product_link_close", "close a product's link"),
+    ("product_link_email", "invite people to a product"),
     ("product_link_make", "add people to a product"),
+    ("product_link_person_remove", "take someone off a link"),
     ("product_link_remove", "remove a product's link"),
     ("product_links", "read a product's links"),
     ("room_canvas_send_for", "send a canvas to agents"),
     ("session_connect", "connect a session"),
+    ("ship_board", "read pull requests from GitHub"),
     ("site_access_set", "change preview access"),
     ("site_deploy", "deploy a preview"),
     ("site_preview_open", "open a preview"),
+    ("site_product_plan", "check what a folder deploys"),
     ("site_roll_back", "roll a preview back"),
     ("site_take_down", "take a preview down"),
     ("start_plow_chat", "ask a bot"),
@@ -1122,13 +1516,18 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("agent_move_back", "move an agent back"),
     ("agent_move_paused", "move agents to another account"),
     ("agent_move_plan", "read which agents can move"),
+    ("agent_restart", "restart an agent"),
     ("agent_retire", "retire an agent"),
+    ("agent_retire_finished", "retire an agent"),
     ("bd_init", "set up beads"),
     ("change_memory_provider", "change memory storage"),
     ("change_task_tracker", "change task trackers"),
+    ("check_in", "tell the project you're here"),
     ("ensure_project_swarms", "prepare project swarms"),
     ("env_backup", "back up to 1Password"),
     ("give_own_team", "prepare a project swarm"),
+    ("guest_answer_agent_ask", "answer a message for your agent"),
+    ("guest_channel_join", "join or leave a channel"),
     ("guest_hire", "add an agent"),
     ("guest_invite", "invite someone"),
     ("guest_join", "join a project"),
@@ -1136,37 +1535,58 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("guest_link_revoke", "manage sharing"),
     ("guest_links", "manage sharing"),
     ("guest_members", "manage sharing"),
+    ("guest_offer_agent", "offer an agent"),
+    ("guest_own_agent_start", "start an agent"),
+    ("guest_withdraw_agent", "withdraw an agent"),
+    ("hand_out_work", "hand out work"),
     ("item_share_create", "share an item"),
+    ("item_share_update", "bring a thread's link up to date"),
     ("item_share_visibility", "change link visibility"),
     ("library_make_memories", "make memories from a Library item"),
     ("library_preview", "draw Library previews"),
-    ("linear_destinations", "load Linear teams and projects"),
     ("machine_pair", "pair a Mac with Yoke's node"),
     ("machine_update", "update Yoke's node on a Mac"),
     ("memory_read", "update Memory"),
     ("node_agent_start", "start an agent"),
     ("node_macs", "list your Macs"),
     ("node_pair", "pair this Mac"),
+    ("node_revoke", "remove one of your Macs"),
     ("node_unpair", "unpair this Mac"),
     ("open_local_web", "open the local web app"),
+    ("owner_agent_ask", "message someone's agent"),
     ("page_preview_open", "load a live page preview"),
     ("phone_pair", "pair a phone"),
     ("reading_retry", "tell the Concierge your answer"),
     ("reveal_file", "show a file in Finder"),
     ("room_act", "manage sharing"),
     ("room_create", "share a project"),
+    ("room_domain_add", "share a project with a domain"),
     ("room_invite", "invite someone"),
     ("room_invite_email", "invite someone"),
     ("room_join_request", "answer a request to join"),
     ("room_link", "invite someone"),
-    ("room_move", "move a shared project"),
+    // Renewing a link that ran out lets people in again.
+    ("room_link_lasts", "invite someone"),
+    ("room_move", "move a project's sharing"),
+    ("screen_video_prepare", "record a video"),
+    ("screen_video_reveal", "show a video in Finder"),
+    ("screen_video_start", "record a video"),
     ("screenshot_take", "take a screenshot"),
-    ("set_environment", "change the project environment"),
+    ("start_agents", "start a project's agents"),
+    // Asks Claude Code and Codex, on the project's Mac, whether they are signed in.
+    ("concierge_model", "check what the Concierge can run on"),
+    ("set_concierge_model", "change what the Concierge runs on"),
     ("set_improving", "change Keep improving"),
     ("setup_install", "install setup tools"),
     ("setup_open", "add a project"),
     ("short_clip_record", "record a short video"),
     ("stream_create", "start a live stream"),
+    ("stream_set_live", "set a live stream live"),
+    ("support_dm_block", "change who can message you"),
+    ("support_dm_list", "read your messages with the Yoke team"),
+    ("support_dm_send", "send a message to the Yoke team"),
+    ("support_dm_team", "find the Yoke team"),
+    ("support_ticket_updates", "read your support tickets"),
     ("sync_project_tasks", "sync tasks"),
     ("tts_charge", "read a reply aloud"),
     ("tts_natural", "read a reply aloud"),
@@ -1183,6 +1603,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ),
     ("env_restore", "restore from 1Password"),
     ("stop_retry_reopen", "reopen a swarm"),
+    ("worker_authorize", "connect a worker Mac"),
     ("worker_contact", "connect a worker Mac"),
     ("worker_contact_undo", "connect a worker Mac"),
     (
@@ -1191,29 +1612,53 @@ pub const REFUSED: &[(&str, &str)] = &[
     ),
     ("worker_folders", "browse a worker Mac's folders"),
     ("worker_trust", "connect a worker Mac"),
+    // Claude logins on the person's other Macs.
+    ("remote_login_remove", "remove an account"),
+    ("remote_signin_code", "sign in an account"),
+    ("remote_signin_start", "sign in an account"),
 ];
 
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Stop ends a video at once; these only say whether it still records and how it ended.
+    "screen_video_recording",
+    "screen_video_stop",
     // Reads this Mac's agent history; a look checks the stop between files and starts nothing.
     "agent_sessions",
     "set_agent_sessions",
+    // Only saves the choice and deletes what was kept; the look itself waits for Resume.
+    "set_commit_sessions",
     // The Builder Index switch and account only read or save the person's choice, the key in the
     // Keychain; they send nothing.
     "forget_builder_index",
     "set_builder_index",
     "set_builder_index_account",
-    // Channels are a view of the thread kept on this Mac; adding one sends nothing.
+    // A Worker's keys are read and changed in this Mac's Keychain; only a deploy sends them.
+    "worker_key_remove",
+    "worker_key_set",
+    "worker_keys",
+    // Channels are a view of the thread kept on this Mac, so adding one sends nothing. In a project
+    // on its server a change goes there, and `project_channels::server_of` refuses it.
     "channel_add",
     "channel_agents",
     "channel_people",
     "channel_remove",
+    "channels_latest",
     "channels_list",
+    "thread_move",
+    "thread_rename",
+    // How long people's messages waited, read from files on this Mac.
+    "message_timing_read",
     // An answer to two asks is saved while stopped; its message to the Concierge waits for Resume.
     "reading_answer",
     "reading_undo",
     "readings_list",
+    // A task's priority here, as `bead_set_priority` changes it: this Mac's own tracker only.
+    "urgent_keep",
+    "urgent_look",
+    "urgent_lower",
+    "urgent_undo",
     // Blogs: reading the list and forgetting one stay on this Mac.
     "blog_disconnect",
     "blog_list",
@@ -1226,11 +1671,19 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "dm_unforget",
     "hands_list",
     "hands_set_done",
+    // Notes to oneself are a file on this Mac and go nowhere.
+    "self_dm_add",
+    "self_dm_delete",
+    "self_dm_list",
+    "self_dm_undelete",
     // Add agent's model list reads a local file and starts nothing.
     "agent_models",
+    // Which saved Codex accounts it can offer: files on this Mac, and kitchen's own list and help.
+    "codex_accounts",
     // The Library is files on this Mac; adding a link fetches nothing.
     "library_add",
     "library_add_attachment",
+    "library_add_sketch",
     "library_content",
     "library_download",
     "library_edit",
@@ -1239,6 +1692,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "library_open",
     "library_remove",
     "library_restore",
+    // Reads whether this Mac is paired from the node's own file.
+    "node_paired",
     // Read-aloud: listing the Mac's voices and stopping speech start nothing.
     "tts_natural_preference",
     "tts_stop",
@@ -1250,19 +1705,30 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "deploy_inspect",
     "deploy_merged_count",
     "deploy_note_read",
+    "merge_queue",
+    "merge_queue_undo",
     "nearby_macs",
     "node_agent_stop",
+    // Ends an agent, as `node_agent_stop` does.
+    "guest_own_agent_stop",
     // Reads the node's list of its agents; it starts nothing, not even the node.
+    "guest_own_agents",
     "node_agents",
+    "own_agents_here",
     // Clears this Mac's list of tasks the bd copy put back; it reads and sends nothing.
     "bd_mirror_seen",
     "site_deploy_state",
+    // Reads one document in the project's folder; it starts nothing.
+    "document_read",
     // Reads deploys.jsonl and the thumbnails beside it.
     "product_thumbnail",
     "products",
     "starter_ci_state",
     // A live stream's stop and narrowing end exposure, so they go while stopped; its state reads
-    // streams.json alone; widening is refused while stopped.
+    // streams.json alone; widening is refused while stopped. Whether one ended by itself, and
+    // dismissing that, touch only the Mac's own file.
+    "stream_dismiss_ended",
+    "stream_ended",
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
@@ -1271,6 +1737,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "autoscale_kept",
     "autoscale_set",
     "autoscale_state",
+    // Reads its own log and the Autonomy setting; it looks at no worktree.
+    "build_cleanup_state",
     // Preferences and local observation stay available; the send boundary checks Stop live.
     "auth_available",
     "auth_cancel_sign_in",
@@ -1300,6 +1768,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "claude_pointer_offer",
     "front_desks",
     "has_beads",
+    "ideas_list",
     "kitchen_status",
     "kitchens_overview",
     "list_kitchens",
@@ -1308,11 +1777,12 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "machine_state",
     "machine_unpair",
     "notify",
-    "project_registry",
     "remove_project",
     "rename_project",
     "set_badge",
     "set_chief",
+    "set_theme",
+    "set_title",
     "team_offer",
     // Writes one line into the project's folder and starts nothing; its Undo works while stopped too.
     "chat_cancel",
@@ -1324,28 +1794,41 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "chat_record",
     "dismiss_project_action",
     "last_project_action",
+    // Saves pictures the window already shows to the person's own Downloads.
+    "picture_download",
     "point_claude_md",
     "team_shared_choice",
     "undo_project_action",
+    // A session's question is over once everything is stopped, and its change checks Stop itself.
+    "repair_answer",
+    "repair_asks",
     // Cancellation stays available; the resend path checks Stop before dispatch.
     "accountable_history",
     "accountable_list",
     "accountable_set",
     "arci_list_set",
     "arci_lists",
+    "audit_download",
     "audit_log",
+    "audit_message",
+    "audit_page",
     "bead_activity",
     "bead_blocked_comments",
     "bead_comments",
+    "bead_create",
     "bead_field_changes",
     "bead_set_priority",
     "bead_show",
     "bead_write",
     "beads_list",
+    "calendar_open",
     "canvas_load",
     "canvas_picture",
     "canvas_save",
     "chat_agent_action",
+    "check_ins",
+    "epic_deploy_target_set",
+    "epic_deploy_targets",
     "jobs_accept",
     "jobs_list",
     "jobs_set",
@@ -1355,6 +1838,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "project_accountable_set",
     "room_accountable",
     "room_memory",
+    "room_pictures",
     "room_task_changes",
     // A person's own drawing on a room's canvas, over a room that is already open.
     "canvas_export",
@@ -1383,28 +1867,43 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "agent_instructions_reset",
     "agent_instructions_set",
     "agent_keep_paused",
+    "agent_owner_assumed",
+    "agent_owner_claim",
     "agent_peek",
     "agent_prompts",
+    "agents_can_start",
     "ai_status",
     "allow_memory_agents",
     "app_mode",
     "app_version",
     "bot_poll",
     "choose_host",
+    "codex_limits",
     "env_list",
     "env_undo_backup",
     "get_settings",
     "guest_canvas_cursor",
     "guest_canvas_send",
     "guest_canvas_take",
-    "instruction_scan_status",
+    "help_tickets",
     "instruction_update_accept",
     "instruction_update_skip",
     "instruction_update_undo",
     "instruction_updates",
     "knightwatch_settings",
     "list_plow_chats",
+    "log_copy_text",
+    "progress_pictures",
+    // The Owner's own setting and links, in files on this Mac: they read and start nothing.
+    "project_link_add",
+    "project_link_remove",
+    "project_links",
+    "project_links_set",
+    // Deleting a link only takes back what was sent; listing reads this Mac's own file.
+    "log_link_delete",
+    "log_links",
     "log_ui",
+    "memories_last",
     "memories_list",
     "memory_feedback",
     "memory_forget",
@@ -1418,11 +1917,15 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "op_vaults",
     "open_in_app",
     "open_spoken_content",
+    "open_storage",
     "open_url",
     "remove_bot_alias",
     "rename_bot_alias",
     "report_preview",
     "report_send",
+    "request_cap",
+    "request_cap_set",
+    "request_cap_undo",
     "room_canvas_cursor",
     "room_invites",
     "room_view",
@@ -1432,7 +1935,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "session_members",
     "set_agent_alias",
     "set_ai_enabled",
-    "set_allocation",
     "set_auto_update",
     "set_autonomy_instructions",
     "set_backlog_sweep",
@@ -1440,6 +1942,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_default_instructions",
     "set_guidelines",
     "set_knightwatch_mode",
+    "set_lead_audit",
     "set_move_paused",
     "set_plow_home",
     "set_replacements",
@@ -1449,16 +1952,31 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_switch_at",
     "set_tool_path",
     "setup_status",
+    "share_hint",
     "share_image",
     "update_restart",
     "update_schedule",
     "voices_get",
     "voices_set",
+    // Sharing usage is the person's choice; nothing is counted or sent while stopped.
+    "usage_count",
+    "usage_day",
+    "usage_noted",
+    "usage_sent_show",
+    "usage_set",
+    "usage_view",
     "whats_new",
     "whats_new_seen",
+    // The person's own support ticket and reply, as with report_send; reads only when asked.
+    "support_team",
+    "support_ticket_create",
+    "support_ticket_read",
+    "support_ticket_send",
+    "support_tickets_mine",
     // The host's own name; it reads config and starts nothing.
     "chat_attach",
     "drawing_save",
+    "dropped_paths",
     "guest_dismiss",
     "guest_leave",
     "guest_view",
@@ -1469,6 +1987,13 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "screenshot_open_settings",
     "screenshot_request_access",
     "sketch_draft",
+    "sketch_history",
+    "sketch_history_keep",
+    "sketch_history_remove",
+    "sketch_history_removed",
+    "sketch_history_restore",
+    "sketch_history_scene",
+    "sketch_scene",
     "take_join_link",
     "take_shared_item_link",
     "terminal_close",
@@ -1489,13 +2014,21 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "item_share_get",
     "item_share_members_apart",
     "item_share_revoke",
+    "item_shares_followed",
     "item_shares_made_before",
     "room_delete",
+    // Removing a domain only ends access; listing them reads only.
+    "room_domain_remove",
+    "room_domains",
     "room_link_revoke",
     "room_links_revoke_all",
     "room_old_link_revoke",
     "room_old_links",
     "room_owned",
+    // Claude logins on the person's other Macs: while stopped the list asks none of them.
+    "remote_logins",
+    "remote_signin_cancel",
+    "remote_signin_poll",
 ];
 
 /// A piece that halts on the stop and starts again on Resume, keeping everything it holds:
@@ -1683,7 +2216,7 @@ pub fn refused(cmd: &str) -> Option<&'static str> {
         .map(|(_, what)| *what)
 }
 
-/// The cause the window may name: the key or the Stop button.
+/// The cause the window may name: the key, or "button" for Emergency Stop… and Retry.
 pub fn by_from_window(by: &str) -> &'static str {
     if by == "key" {
         "key"
@@ -1856,6 +2389,36 @@ mod tests {
         assert_eq!(loops.lock().unwrap().len(), 1);
     }
 
+    /// Where a file's app code ends: at its inline test module, whose tests start threads for
+    /// stand-in servers and run nothing in the app. A test module declared in a file of its own
+    /// (`mod tests;`) ends nothing: that file is read apart, and app code goes on after it.
+    fn app_code_end(lines: &[&str]) -> usize {
+        (1..lines.len())
+            .find(|&i| {
+                let module = lines[i].trim();
+                lines[i - 1].trim() == "#[cfg(test)]"
+                    && (module.starts_with("mod ") || module.starts_with("pub(crate) mod "))
+                    && !module.ends_with(';')
+            })
+            .map_or(lines.len(), |i| i - 1)
+    }
+
+    #[test]
+    fn a_test_module_declared_in_its_own_file_doesnt_end_the_app_code() {
+        let file = [
+            "fn a() {}",
+            "#[cfg(test)]",
+            "mod remote_recovery_tests;",
+            "fn b() { std::thread::spawn(|| {}); }",
+            "#[cfg(test)]",
+            "pub(crate) mod tests {",
+            "    fn t() { std::thread::spawn(|| {}); }",
+            "}",
+        ];
+        assert_eq!(app_code_end(&file), 4);
+        assert_eq!(app_code_end(&file[..3]), 3);
+    }
+
     /// Every thread or task outside `spawn` is marked, on its line or the line above, as
     /// `// one-shot: <reason>` (finite work) or `// process-lifetime: <reason>` (Yoke's own
     /// plumbing, not work), so a new loop can't skip the stop.
@@ -1888,15 +2451,7 @@ mod tests {
         for f in all {
             let text = std::fs::read_to_string(&f).unwrap();
             let lines: Vec<&str> = text.lines().collect();
-            // Tests start threads for stand-in servers; they run nothing in the app.
-            let end = (1..lines.len())
-                .find(|&i| {
-                    let module = lines[i].trim_start();
-                    lines[i - 1].trim() == "#[cfg(test)]"
-                        && (module.starts_with("mod ") || module.starts_with("pub(crate) mod "))
-                })
-                .map_or(lines.len(), |i| i - 1);
-            for (i, l) in lines[..end].iter().enumerate() {
+            for (i, l) in lines[..app_code_end(&lines)].iter().enumerate() {
                 let code = l.split("//").next().unwrap();
                 if !spawns.iter().any(|s| code.contains(s)) {
                     continue;
@@ -1943,6 +2498,15 @@ mod tests {
         unconfirmed_key: Mutex<bool>,
         /// How many reopens open the kitchen, then lose the connection before answering.
         dropped_reopens: Mutex<usize>,
+        /// A Mac that never answers whether its Kitchen brings agents back.
+        gone: Option<String>,
+        /// When set, its Kitchen is to bring agents back itself, and can't.
+        refuses_to_bring_back: bool,
+        /// How many questions in a row whether its Kitchen brings agents back find the Mac away.
+        /// After them it does.
+        away: Mutex<Option<usize>>,
+        /// When set, those questions time out instead.
+        slow: bool,
         /// When set, suspend panics.
         panic: Mutex<bool>,
         /// When set, finding the project kitchens panics.
@@ -1987,6 +2551,39 @@ mod tests {
     }
 
     impl Kitchens for Fake {
+        fn brings_back(&self, host: &str) -> Result<bool, BridgeError> {
+            if self.gone.as_deref() == Some(host) {
+                return Err(BridgeError::Unreachable(format!("{host}: timed out")));
+            }
+            match &mut *self.away.lock().unwrap() {
+                None => Ok(self.refuses_to_bring_back),
+                Some(0) => Ok(true),
+                Some(left) => {
+                    *left -= 1;
+                    let why = "local: timed out".to_string();
+                    Err(if self.slow {
+                        BridgeError::Timeout(why)
+                    } else {
+                        BridgeError::Unreachable(why)
+                    })
+                }
+            }
+        }
+        fn bring_back(
+            &self,
+            _: &Arc<Stop>,
+            k: &KitchenRef,
+            _: Option<&str>,
+        ) -> Option<Result<(), String>> {
+            if self.away.lock().unwrap().is_none() {
+                return Some(Err("this Kitchen can't".into()));
+            }
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("bring back {}", k.name));
+            Some(Ok(()))
+        }
         fn targets(&self) -> Result<Vec<KitchenRef>, String> {
             assert!(
                 !*self.panic_targets.lock().unwrap(),
@@ -2149,6 +2746,7 @@ mod tests {
         until("the stub kitchen reopened", || {
             !root.join("suspended").exists() && stopped.kitchen_turn_free()
         });
+        stopped.wait_for_reopens();
         assert_eq!(tick(360), 2, "one overdue firing after resume");
         assert_eq!(tick(360), 2, "no burst of missed firings");
         assert_eq!(tick(420), 3, "normal cadence resumes");
@@ -2163,14 +2761,14 @@ mod tests {
         assert_eq!(
             calls
                 .lines()
-                .filter(|line| line.starts_with("open "))
+                .filter(|line| line.starts_with("resume-only "))
                 .count(),
             1
         );
         assert!(calls.lines().any(|line| line == "suspend --kitchen-id i1"));
         assert!(calls
             .lines()
-            .any(|line| line == "open --kitchen-id i1 --resume --detach --no-wait"));
+            .any(|line| line == "resume-only --kitchen-id i1"));
         assert!(
             stopped_view.get("unproven").is_none(),
             "verified suspension state has no schedule-disclaimer field"
@@ -2356,6 +2954,7 @@ mod tests {
                     result: Outcome::Pending,
                     problem: None,
                     failed_at: None,
+                    called: None,
                 },
                 KitchenStop {
                     host: "local".into(),
@@ -2365,6 +2964,7 @@ mod tests {
                     result: Outcome::Suspended,
                     problem: None,
                     failed_at: None,
+                    called: None,
                 },
             ],
         };
@@ -2886,13 +3486,20 @@ mod tests {
             .store()
             .add_project(
                 "Pool House iMac",
-                "/work",
+                "/work/chef",
                 KitchenRef {
                     host: "box".into(),
                     name: "chef".into(),
                 },
             )
             .unwrap();
+        std::fs::write(dir.path().join("kitchen-hook"), r#"case "$1" in
+  ls) echo '{"operations":["resume-only","start-delivery"],"kitchens":[{"id":"i1","name":"chef","cwd":"/work/chef","running":false}]}' ;;
+  resume-only) echo '{"code":"resumed","attempt":"a1"}' ;;
+  status) echo '{"agents":[{"alive":true,"agent":{"name":"sous","ready":true}}]}' ;;
+  start-delivery) echo '{"code":"released"}' ;;
+  *) exit 99 ;;
+esac"#).unwrap();
         let state = dir.path().join("stop");
         std::fs::create_dir_all(&state).unwrap();
         let failed = KitchenStop {
@@ -2903,6 +3510,7 @@ mod tests {
             result: Outcome::Suspended,
             problem: Some("can't reach box: ssh: Could not resolve hostname box".into()),
             failed_at: None,
+            called: None,
         };
         crate::store::write_json(&state.join(REOPEN_FILE), &vec![failed]).unwrap();
         let s = Arc::new(Stop::load(&state));
@@ -2914,7 +3522,111 @@ mod tests {
         });
         assert!(s.state().not_reopened.is_empty());
         let log = std::fs::read_to_string(dir.path().join("kitchen.log")).unwrap();
-        assert!(log.contains("open\0--kitchen-id\0i1\0--resume"), "{log:?}");
+        assert!(log.contains("resume-only\0--kitchen-id\0i1"), "{log:?}");
+    }
+
+    #[test]
+    fn a_started_kitchen_is_asked_about_by_its_id_beside_a_namesake() {
+        // The pass takes the namesake that runs, k2, for the project's kitchen.
+        let fake = Arc::new(Fake::with(
+            &[("local", "chef")],
+            &[(
+                "local",
+                vec![info("k2", "chef", true), info("k1", "chef", false)],
+            )],
+        ));
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("the pass ended", || s.state().settled);
+        assert_eq!(fake.calls(), ["suspend local k2"]);
+        // k1 comes up, and won't stop at first.
+        fake.hosts.lock().unwrap().get_mut("local").unwrap()[1].running = true;
+        fake.refuse.lock().unwrap().push("k1".into());
+        fake.calls.lock().unwrap().clear();
+        let chef = kref("local", "chef");
+        assert_eq!(s.suspend_started(&chef, "k1"), Some(Outcome::Running));
+        assert!(!s.suspended(&chef), "k1 still runs");
+        fake.refuse.lock().unwrap().clear();
+        s.stop("key");
+        until("Retry ended", || s.state().settled);
+        assert_eq!(fake.calls(), ["suspend local k1", "suspend local k1"]);
+        for row in s.state().kitchens {
+            let got = (row.name.as_str(), row.before, row.result);
+            assert_eq!(got, ("chef", Some(Before::Running), Outcome::Suspended));
+        }
+        assert!(s.suspended(&chef));
+        fake.calls.lock().unwrap().clear();
+        fake.refuse_reopen.lock().unwrap().push("k1".into());
+        s.resume(&[]).unwrap();
+        until("both were asked", || {
+            fake.calls().len() == 2 && s.kitchen_turn_free()
+        });
+        assert_eq!(fake.calls(), ["reopen local k1", "reopen local k2"]);
+        // One that wouldn't reopen is still the project's, and Retry reopens it.
+        let st = s.state();
+        assert!(st.left_suspended.is_empty(), "{:?}", st.left_suspended);
+        assert_eq!(st.not_reopened.len(), 1);
+        assert!(st.not_reopened[0].starts_with("chef on local"));
+        fake.refuse_reopen.lock().unwrap().clear();
+        s.retry_reopen().unwrap();
+        until("Retry reopened it", || s.state().not_reopened.is_empty());
+    }
+
+    #[test]
+    fn retry_asks_about_the_kitchen_that_was_started_once_its_mac_answers() {
+        let fake = Arc::new(Fake::with(&[("mini", "chef")], &[]));
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("the pass ended", || s.state().settled);
+        let chef = kref("mini", "chef");
+        assert_eq!(s.suspend_started(&chef, "k1"), Some(Outcome::Unreachable));
+        fake.hosts.lock().unwrap().insert(
+            "mini".into(),
+            vec![info("k2", "chef", true), info("k1", "chef", true)],
+        );
+        s.stop("key");
+        until("Retry ended", || s.state().settled);
+        assert_eq!(fake.calls(), ["suspend mini k1"]);
+        assert_eq!(
+            result_of(&s, "chef"),
+            (Some(Before::Running), Outcome::Suspended)
+        );
+    }
+
+    #[test]
+    fn retry_leaves_a_namesake_alone_once_the_recorded_kitchen_is_gone() {
+        for running in [true, false] {
+            let fake = Arc::new(Fake::with(&[("mini", "chef")], &[]));
+            let d = tempfile::tempdir().unwrap();
+            let s = stop_with(d.path(), &fake);
+            s.stop("key");
+            until("the pass ended", || s.state().settled);
+            let chef = kref("mini", "chef");
+            assert_eq!(s.suspend_started(&chef, "k1"), Some(Outcome::Unreachable));
+            let namesake = vec![info("k2", "chef", running)];
+            fake.hosts.lock().unwrap().insert("mini".into(), namesake);
+            s.stop("key");
+            until("Retry ended", || s.state().settled);
+            assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+            let row = s.state().kitchens.remove(0);
+            assert_eq!(row.id.as_deref(), Some("k1"));
+            // One that runs isn't called stopped.
+            let expected = if running {
+                Outcome::Running
+            } else {
+                Outcome::Suspended
+            };
+            assert_eq!(row.result, expected);
+            assert!(!row.reopens());
+            // Resume, then Stop, stops them, as the row says.
+            s.resume(&[]).unwrap();
+            s.stop("key");
+            until("the new stop ended", || s.state().settled);
+            let calls: &[&str] = if running { &["suspend mini k2"] } else { &[] };
+            assert_eq!(fake.calls(), calls);
+        }
     }
 
     #[test]
@@ -3088,6 +3800,12 @@ mod tests {
 
     #[test]
     fn a_kitchen_no_project_uses_is_no_longer_kept_to_reopen() {
+        for refuses_to_bring_back in [false, true] {
+            no_longer_kept_to_reopen(refuses_to_bring_back);
+        }
+    }
+
+    fn no_longer_kept_to_reopen(refuses_to_bring_back: bool) {
         let fake = Arc::new(Fake::with(
             &[("local", "yoke")],
             &[("local", vec![info("k1", "yoke", true)])],
@@ -3104,12 +3822,13 @@ mod tests {
         // The project is removed; its kitchen still won't reopen.
         let mut gone = Fake::with(&[], &[("local", vec![info("k1", "yoke", false)])]);
         gone.refuse_reopen = Mutex::new(vec!["yoke".into()]);
+        gone.refuses_to_bring_back = refuses_to_bring_back;
         let gone = Arc::new(gone);
         let s = stop_with(d.path(), &gone);
         s.retry_reopen().unwrap();
-        until("the retry ran", || {
-            !gone.calls().is_empty() && s.kitchen_turn_free()
-        });
+        until("the retry ran", || !s.state().left_suspended.is_empty());
+        s.wait_for_reopens();
+        assert_eq!(gone.calls().is_empty(), refuses_to_bring_back);
         assert!(s.state().not_reopened.is_empty());
         assert_eq!(s.state().left_suspended, ["yoke on local"]);
         assert!(!d.path().join(REOPEN_FILE).exists());
@@ -3119,6 +3838,113 @@ mod tests {
             s.state().left_suspended.is_empty(),
             "a new stop starts over"
         );
+        until("every kitchen answered", || s.state().settled);
+    }
+
+    #[test]
+    fn a_kitchen_found_running_once_its_mac_answers_is_still_brought_back() {
+        for slow in [false, true] {
+            found_running_is_brought_back(slow);
+        }
+    }
+
+    fn found_running_is_brought_back(slow: bool) {
+        let mut fake = Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        );
+        fake.slow = slow;
+        let fake = Arc::new(fake);
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        // Up again, by a start whose answer was lost: its work may still wait.
+        fake.hosts.lock().unwrap().get_mut("local").unwrap()[0].running = true;
+        *fake.away.lock().unwrap() = Some(1);
+        s.set_reopen_waits(&[std::time::Duration::from_millis(1)]);
+        s.resume(&[]).unwrap();
+        s.wait_for_reopens();
+        assert_eq!(fake.calls(), ["bring back yoke", "suspend local k1"]);
+        assert!(s.state().not_reopened.is_empty());
+    }
+
+    #[test]
+    fn a_mac_that_is_away_holds_up_no_other_macs_agents() {
+        let mut fake = Fake::with(
+            &[("local", "yoke"), ("box", "chef")],
+            &[
+                ("local", vec![info("k1", "yoke", true)]),
+                ("box", vec![info("k2", "chef", true)]),
+            ],
+        );
+        fake.gone = Some("box".into());
+        *fake.away.lock().unwrap() = Some(0);
+        let fake = Arc::new(fake);
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        s.set_reopen_waits(&[std::time::Duration::from_secs(60)]);
+        s.resume(&[]).unwrap();
+        until("the Mac that answers has its agents back", || {
+            fake.calls().contains(&"bring back yoke".to_string())
+        });
+        assert!(!s.kitchen_turn_free(), "the other Mac is still tried");
+        s.stop("key");
+    }
+
+    #[test]
+    fn a_resume_is_refused_at_once_while_a_kitchen_has_yet_to_answer_the_stop() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        ));
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        s.saved().as_mut().unwrap().kitchens[0].result = Outcome::Pending;
+        let turn = s.hold_kitchen_turn();
+        let me = Arc::clone(&s);
+        let resume = std::thread::spawn(move || me.resume(&[]));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let answered = resume.is_finished();
+        drop(turn);
+        assert!(answered);
+        assert!(resume.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn a_resume_waiting_its_turn_keeps_nobody_from_the_saved_stop() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        ));
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        let turn = s.hold_kitchen_turn();
+        let me = Arc::clone(&s);
+        let resume = std::thread::spawn(move || me.resume(&[]));
+        // Long enough for it to wait its turn. Whoever has the turn can still read the stop.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!resume.is_finished());
+        let free = s.saved.try_lock().is_ok();
+        drop(turn);
+        assert!(free);
+        assert!(!resume.join().unwrap().unwrap().stopped);
+        s.wait_for_reopens();
+        assert!(fake.calls().contains(&"reopen local k1".to_string()));
+        // With nothing stopped, another Resume has nothing to wait for.
+        let turn = s.hold_kitchen_turn();
+        let me = Arc::clone(&s);
+        let again = std::thread::spawn(move || me.resume(&[]));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let answered = again.is_finished();
+        drop(turn);
+        assert!(answered);
     }
 
     #[test]
@@ -3263,6 +4089,37 @@ mod tests {
     }
 
     #[test]
+    fn a_look_at_the_saved_stop_changes_no_file() {
+        let d = tempfile::tempdir().unwrap();
+        let put = |name: &str, text: &str| std::fs::write(d.path().join(name), text).unwrap();
+        let kept = || {
+            let mut files: Vec<_> = (std::fs::read_dir(d.path()).unwrap())
+                .map(|f| f.unwrap())
+                .map(|f| {
+                    let text = std::fs::read_to_string(f.path()).unwrap();
+                    (f.file_name().into_string().unwrap(), text)
+                })
+                .collect();
+            files.sort();
+            files
+        };
+        let file = |name: &str, text: &str| (name.to_string(), text.to_string());
+        let list = file("reopening.json", "not json");
+        put("reopening.json", "not json");
+        assert!(!is_saved(d.path()).unwrap());
+        assert_eq!(kept(), std::slice::from_ref(&list));
+
+        put("stopped.json", "{ not json");
+        assert!(is_saved(d.path()).is_err());
+        assert_eq!(kept(), [list.clone(), file("stopped.json", "{ not json")]);
+
+        let stopped = r#"{"at":1,"by":"key"}"#;
+        put("stopped.json", stopped);
+        assert!(is_saved(d.path()).unwrap());
+        assert_eq!(kept(), [list, file("stopped.json", stopped)]);
+    }
+
+    #[test]
     fn a_second_stop_changes_nothing() {
         let d = tempfile::tempdir().unwrap();
         let s = Arc::new(Stop::load(d.path()));
@@ -3307,6 +4164,66 @@ mod tests {
         // Resuming while running is a no-op.
         s.resume(&[]).unwrap();
         assert_eq!(*told.lock().unwrap(), vec![true, false]);
+    }
+
+    #[test]
+    fn a_stop_pressed_before_a_resume_tells_anyone_is_the_last_they_hear() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Arc::new(Stop::load(d.path()));
+        let told: [Arc<Mutex<Vec<bool>>>; 2] = Default::default();
+        for t in &told {
+            let t = Arc::clone(t);
+            s.subscribe(move |on| t.lock().unwrap().push(on));
+        }
+        s.stop("key");
+        let again = Arc::clone(&s);
+        *s.before_resume_tells.lock().unwrap() = Some(Box::new(move || {
+            assert!(!again.is_stopped(), "the Resume has cleared the stop");
+            again.stop("key");
+        }));
+        assert!(s.resume(&[]).unwrap().stopped);
+        for t in &told {
+            assert_eq!(*t.lock().unwrap(), [true, true]);
+        }
+        // The next Resume is told as ever.
+        assert!(!s.resume(&[]).unwrap().stopped);
+        for t in &told {
+            assert_eq!(*t.lock().unwrap(), [true, true, false]);
+        }
+    }
+
+    #[test]
+    fn a_stop_pressed_while_a_resume_tells_its_listeners_is_the_last_they_hear() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Arc::new(Stop::load(d.path()));
+        let told: [Arc<Mutex<Vec<bool>>>; 2] = Default::default();
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let (t, g) = (Arc::clone(&told[0]), Arc::clone(&gate));
+        s.subscribe(move |on| {
+            if !on {
+                g.wait();
+                g.wait();
+            }
+            t.lock().unwrap().push(on);
+        });
+        let t = Arc::clone(&told[1]);
+        s.subscribe(move |on| t.lock().unwrap().push(on));
+        s.stop("key");
+        let waited = std::thread::scope(|scope| {
+            scope.spawn(|| s.resume(&[]).unwrap());
+            gate.wait();
+            // The first listener is hearing the Resume, the second hasn't been told.
+            let stopping = scope.spawn(|| s.stop("key"));
+            until("the second stop began", || s.is_stopped());
+            // Time for a Stop that doesn't wait its turn to be heard first.
+            std::thread::sleep(Duration::from_millis(100));
+            let waited = !stopping.is_finished();
+            gate.wait();
+            waited
+        });
+        assert!(waited, "the Stop waits its turn with the first listener");
+        assert_eq!(*told[0].lock().unwrap(), [true, false, true]);
+        assert_eq!(*told[1].lock().unwrap(), [true, true]);
     }
 
     #[test]
@@ -3367,12 +4284,23 @@ mod tests {
         assert_eq!(refused("agent_hire"), Some("hire an agent"));
         assert_eq!(refused("guest_join"), Some("join a project"));
         assert_eq!(refused("voice_start"), Some("use voice"));
-        for cmd in ["product_links", "product_link_make", "product_link_remove"] {
+        for cmd in ["idea_create", "idea_reopen", "idea_set_aside", "idea_undo"] {
+            assert!(refused(cmd).is_some(), "{cmd}");
+        }
+        for cmd in [
+            "product_links",
+            "product_link_close",
+            "product_link_person_remove",
+            "product_link_email",
+            "product_link_make",
+            "product_link_remove",
+        ] {
             assert!(refused(cmd).is_some(), "{cmd}");
         }
         for cmd in [
             "chat_history",
             "beads_list",
+            "ideas_list",
             "stop_state",
             "resume_all",
             "voice_stop",
