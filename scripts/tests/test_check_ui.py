@@ -326,19 +326,19 @@ server.serve_forever()
             child = spawn(*args, **kwargs)
             wait = child.wait
             def first_early(timeout=None):
-                if child.args not in early:
-                    early.append(child.args)
+                if child not in early:
+                    early.append(child)
                     raise subprocess.TimeoutExpired(child.args, timeout)
                 return wait(timeout=timeout)
             child.wait = first_early
             return child
+        # Both rounds use one port, so their servers have the same arguments and only the child tells them apart.
         for status in (0, 23):
             with self.subTest(status), patch.object(ui.subprocess, "Popen", side_effect=raises_early_once), \
                     patch.object(ui.os, "killpg", wraps=os.killpg) as killed:
                 self.assertEqual(self.run_check(f"import sys; sys.exit({status})", timeout=20), status)
                 self.assertNotIn(signal.SIGKILL, [call.args[1] for call in killed.call_args_list])
             self.assert_server_gone()
-            self.port = self.free_port()
         self.assertEqual(len(early), 4)
 
     def test_port_collision_never_runs_check_or_kills_preexisting_listener(self):

@@ -89,7 +89,7 @@ try {
   const page = await open('small', 'light');
   // WebKit leaves links out of Tab unless Option is held, as Safari does.
   const links = kind === 'webkit' ? [] : ['The Operating Handbook', 'Docs'];
-  assert.deepEqual(await tabbed(page, links.at(-1) ?? 'Join'), ['Start a project', 'Have an invite link?', 'Join', ...links]);
+  assert.deepEqual(await tabbed(page, links.at(-1) ?? 'Join'), ['Start a project', 'Log in', 'Have an invite link?', 'Join', ...links]);
   await setUp(page);
   assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Make a project without agents', 'setup starts on its first button');
   assert.equal(await page.locator('.first-run-parts li').count(), 5);
