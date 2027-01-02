@@ -35,7 +35,7 @@ import {
   underLimits,
   type InviteEmailEnv,
 } from "./inviteEmail";
-import { REPORT_MS, countAwake, fairUseLimits, fairUseMail, type Awake, type FairUseEnv, type FairUseLimits } from "./fairUse";
+import { REPORT_MS, countAwake, fairUseLimits, type Awake, type FairUseEnv } from "./fairUse";
 
 const LIBRARY_REPLY = "library-reply";
 /** One person's sealed message to one other admitted person in the project, the host included. */
@@ -550,9 +550,8 @@ export class Room extends DurableObject<RoomEnv> {
       const now = Date.now();
       // Kept in memory too, so most events read nothing.
       if (now < this.awakeUntil) return;
-      const limits = fairUseLimits(this.env);
       // A deleted account's room counts for no one.
-      if (!limits || this.meta("kind") !== "project" || this.meta("shares_closed")) return;
+      if (!fairUseLimits(this.env) || this.meta("kind") !== "project" || this.meta("shares_closed")) return;
       const kept = this.meta("awake");
       const had: Awake | null = kept ? JSON.parse(kept) : null;
       const next = countAwake(had, now);
@@ -561,25 +560,18 @@ export class Room extends DurableObject<RoomEnv> {
       const tell = now - next.told >= REPORT_MS;
       if (tell) next.told = now;
       this.setMeta("awake", JSON.stringify(next));
-      if (tell) this.ctx.waitUntil(this.tellUse(next, limits).catch(failed));
+      if (tell) this.ctx.waitUntil(this.tellUse(next).catch(failed));
     } catch (e) {
       failed(e);
     }
   }
 
-  private async tellUse(awake: Awake, limits: FairUseLimits): Promise<void> {
+  private async tellUse(awake: Awake): Promise<void> {
     const owner = this.meta("owner")!;
     // An early room doesn't know its id, so its owner's list can't name it.
     const room = this.meta("room");
     if (!room) return;
-    const to = this.sql.exec<{ email: string }>("SELECT email FROM people WHERE id = ?", owner).toArray()[0]?.email;
-    const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner));
-    const { over, ...used } = await directory.roomUse(room, awake.month, awake.ms, this.sql.databaseSize, limits);
-    if (!over.length) return;
-    const sent = to && isEmail(to) ? await sendInviteEmail(this.env, { to, ...fairUseMail(over, used, limits) }) : null;
-    // One that may have arrived counts as sent: better no note this month than the same one twice. An
-    // idempotency key wouldn't do: Resend keeps one a day, and the next try's figures differ.
-    if (!sent?.ok && !sent?.unsure) await directory.fairUseUnsent(over);
+    await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).roomUse(room, awake.month, awake.ms, this.sql.databaseSize);
   }
 
   /** Called once by the Worker when it creates the room for `owner`, a member of `org`. False if the room already exists. */

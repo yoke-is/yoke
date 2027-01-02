@@ -98,8 +98,7 @@ export function addressInviteMail(i: { inviter: string; project: string; role: s
   };
 }
 
-/** `unsure`: Resend may have taken the email all the same, so sending it again could deliver it twice. */
-export type SendResult = { ok: true } | { ok: false; error: "email_unavailable" | "email_failed"; status: number; unsure?: true };
+export type SendResult = { ok: true } | { ok: false; error: "email_unavailable" | "email_failed"; status: number };
 
 /** Hand one email to Resend. No key: email_unavailable. Resend refusing or unreachable: email_failed. */
 export async function sendInviteEmail(
@@ -125,10 +124,9 @@ export async function sendInviteEmail(
     });
     // Only the status is logged: never the address, the link or Resend's body.
     if (!res.ok) console.warn(`invite email: Resend answered ${res.status}`);
-    if (res.ok) return { ok: true };
-    return { ok: false, error: "email_failed", status: 502, ...(res.status >= 500 && { unsure: true }) };
+    return res.ok ? { ok: true } : { ok: false, error: "email_failed", status: 502 };
   } catch {
     console.warn("invite email: Resend unreachable");
-    return { ok: false, error: "email_failed", status: 502, unsure: true };
+    return { ok: false, error: "email_failed", status: 502 };
   }
 }

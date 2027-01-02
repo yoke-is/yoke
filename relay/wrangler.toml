@@ -49,9 +49,8 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # SPEECH_MONTHLY_CHARS is the spending limit, since Google has no hard one: Neural2 costs $16 per
 # million characters, and both relays bill one Google project. Staging's 100,000 and production's
 # 1,400,000 come to $24 a month. Google's month ends some hours after the UTC one counted here.
-# Fair use of free sharing: past FAIR_USE_HOURS (hours a month) or FAIR_USE_BYTES, both positive
-# integers, someone's project rooms get them one note a month per limit, by email. Nothing is refused. Unset,
-# nothing is counted.
+# Fair use of free sharing: FAIR_USE_HOURS (hours a month) and FAIR_USE_BYTES, both positive integers, for one
+# person's project rooms added up. With both set, what the rooms use is counted; nothing is refused or sent.
 # A project's log (optional vars): PROJECT_REQUEST_DAYS (default 7) is how long a request to an agent
 # waits before it expires, and how long one taken has to be done before it ends unconfirmed,
 # PROJECT_ID_DAYS (default 14) how long an id is remembered. Ids are kept as long
