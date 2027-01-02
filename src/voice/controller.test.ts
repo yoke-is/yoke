@@ -1201,6 +1201,7 @@ describe("Push to talk", () => {
     c.setPlayback(false);
     advance(20_000);
     expect(sent.length, "taken off while a reply played").toBe(before);
+    c.typed("");
 
     attached = true;
     await holdSaying(c, fb, "", advance);
