@@ -43,6 +43,7 @@ const REFUSALS: Record<string, { says: (mac: string) => string; fix?: Fix; versi
   lead_not_ready: { says: () => "The Concierge has not confirmed it can take work. Its saved conversation is kept. Try again when it is ready." },
   lead_blocked: { says: () => "The Concierge is back and waiting for attention. Answer its prompt in Agents, then try again to hand out waiting work." },
   lead_paused: { says: () => "The Concierge is back but paused. Resolve its pause in Agents, then try again to hand out waiting work." },
+  repair_open: { says: () => "Fix with Claude is open for these agents. Say yes there when it asks to start them, or close it first." },
   still_exiting: { says: () => "These agents are still closing. Wait a minute, then try again." },
 };
 

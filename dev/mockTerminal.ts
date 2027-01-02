@@ -38,6 +38,15 @@ function run(id: number, s: Session, cmd: string): string {
   return `mock shell: ran ${c}\r\n`;
 }
 
+/** Fix with Claude in the shell's place: what Claude Code might say first. It only echoes. */
+export function repairTerminal(cols: number, rows: number): number {
+  const id = next++;
+  const s: Session = { folder: "/repair", line: "", cols, rows, open: true, pasting: false };
+  sessions.set(id, s);
+  out(id, "\x1b[1mClaude Code\x1b[0m\r\n\r\n\x1b[2m●\x1b[0m I read the problem and ran Yoke's checks.\r\n\r\n  Your agents didn't start because the folder Yoke keeps them in can be\r\n  opened by other users of this Mac. Nothing is lost.\r\n\r\n  I can make it private again. Yoke will ask you first.\r\n\r\n> ");
+  return id;
+}
+
 export function terminalMock(cmd: string, a: Record<string, unknown>): unknown {
   switch (cmd) {
     case "terminal_open": {

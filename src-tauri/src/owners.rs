@@ -194,6 +194,9 @@ pub fn for_window(
     if st.awaiting_release.is_some() {
         v["awaiting_release"] = true.into();
     }
+    if st.sous_works() {
+        v["concierge_ready"] = true.into();
+    }
     if let Some(me) = me {
         // The mark only groups agents under a name: never fail the status for it.
         if let Err(e) = mark_earlier_accounts(store, project, me, &mut v) {
@@ -1818,6 +1821,26 @@ pub(crate) mod tests {
         assert!(shared.get("awaiting_release").is_none());
         let v = for_window(&store().1, "p", st, None).unwrap();
         assert_eq!(v["awaiting_release"], true);
+    }
+
+    #[test]
+    fn the_hosts_window_learns_whether_the_concierge_can_take_work() {
+        let told = |change: fn(&mut crate::bridge::AgentState)| {
+            let mut st = status(&["sous"]);
+            (st.agents[0].role, st.agents[0].state) = ("sous".into(), "idle".into());
+            st.agents[0].ready = true;
+            change(&mut st.agents[0]);
+            let v = for_window(&store().1, "p", st, None).unwrap();
+            v.get("concierge_ready").is_some_and(|r| r == true)
+        };
+        assert!(told(|_| {}));
+        assert!(told(|a| a.state = "busy".into()));
+        assert!(!told(|a| a.ready = false));
+        assert!(!told(|a| a.state = "paused".into()));
+        assert!(!told(|a| a.state = "exited".into()));
+        assert!(!told(|a| a.paused = Some("limit".into())));
+        assert!(!told(|a| a.blocked = Some("a question".into())));
+        assert!(!told(|a| a.role = "eng".into()));
     }
 
     #[test]

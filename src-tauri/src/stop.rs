@@ -1572,6 +1572,9 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("screen_video_start", "record a video"),
     ("screenshot_take", "take a screenshot"),
     ("start_agents", "start a project's agents"),
+    // Both start Claude Code; a stop ends each open session.
+    ("repair_offered", "check whether Fix with Claude can run"),
+    ("repair_open", "open Fix with Claude"),
     // Asks Claude Code and Codex, on the project's Mac, whether they are signed in.
     ("concierge_model", "check what the Concierge can run on"),
     ("set_concierge_model", "change what the Concierge runs on"),
@@ -1801,6 +1804,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // A session's question is over once everything is stopped, and its change checks Stop itself.
     "repair_answer",
     "repair_asks",
+    "repair_close",
+    "repair_sessions",
     // Cancellation stays available; the resend path checks Stop before dispatch.
     "accountable_history",
     "accountable_list",

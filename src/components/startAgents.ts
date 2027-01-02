@@ -6,6 +6,7 @@ import { isRemote, type Project, type UiError } from "../logic";
 import { browserGuest } from "../platform";
 import { withSettingsLinks } from "../settingsLink";
 import { connectionsRunning } from "../stopSignal";
+import { fixButton, forgetOffer } from "./repairSession";
 import { FIX_LABELS, startProblem, type Fix, type Pressed, type StartProblem } from "../startAgentsLogic";
 
 /** Whether a project's Mac can start its agents safely; "unchecked" when asking failed. */
@@ -46,6 +47,7 @@ export function forgetStarted() {
   for (const id of new Set([...asked, ...offers.keys(), ...presses.keys()])) {
     const st = state.status.get(id);
     if (st === "loading" || restartOf(st)) continue;
+    forgetOffer(id);
     asked.delete(id);
     offers.delete(id);
     if (!presses.get(id)?.doing) presses.delete(id);
@@ -64,6 +66,8 @@ async function start(p: Project) {
     next = { ...none, problem: { says: "Yoke couldn't start these agents.", fix: null, details: (e as UiError).message ?? String(e) } };
   }
   presses.set(p.id, next);
+  // Signed in or updated since, Fix with Claude may be possible now.
+  forgetOffer(p.id);
   // Back or not, the status says how they stand now.
   await refreshProject(p.id);
   const ended = next.problem?.says ?? (waits(p) ? HELD : `${p.name}'s agents are back.`);
@@ -89,8 +93,9 @@ async function fix(p: Project, what: Fix) {
 /** What the last press on `p` came to, in words, for the note that says its agents are down. */
 export const startSays = (p: Project): StartProblem | null => presses.get(p.id)?.problem ?? null;
 
-/** The words and buttons that start `p`'s agents. The cause's own fix is the main button. */
-export function startParts(p: Project, place: string): { words: HTMLElement[]; acts: HTMLElement[] } {
+/** The words and buttons that start `p`'s agents. The cause's own fix is the main button, or Fix with
+ *  Claude (`fixable`) after a start that didn't work for a cause without one; `failed` is one Yoke tried. */
+export function startParts(p: Project, place: string, fixable: boolean, failed: boolean): { words: HTMLElement[]; acts: HTMLElement[] } {
   const { doing, problem, fixFailed } = presses.get(p.id) ?? none;
   const act = (what: "start" | Fix, label: string, main: boolean, run: () => void) => {
     const b = withContext(focusKeyed(button(label, run, main ? "btn primary" : "btn"), `restart-${what === "start" ? "start" : "fix"}:${place}:${p.id}`, `restart-start:${place}:${p.id}`), controlContext(`${label}, for ${p.name}'s agents`, p));
@@ -98,6 +103,8 @@ export function startParts(p: Project, place: string): { words: HTMLElement[]; a
     return b;
   };
   const cause = problem?.fix ?? null;
+  // No repair changes a version that doesn't match: the words above say what does.
+  const claude = fixable && !cause && !problem?.version && (failed || !!problem) && doing === null;
   return {
     words: [
       ...(problem ? [h("p", { class: "restart-problem" }, ...withSettingsLinks(problem.says))] : []),
@@ -105,7 +112,9 @@ export function startParts(p: Project, place: string): { words: HTMLElement[]; a
     ],
     acts: [
       ...(cause ? [act(cause, doing === "claude" ? "Installing Claude Code…" : FIX_LABELS[cause], true, () => void fix(p, cause))] : []),
-      act("start", doing === "start" ? "Starting…" : problem ? "Try again" : "Start agents", !cause, () => void start(p)),
+      ...(claude ? [fixButton(p, place, true)] : []),
+      act("start", doing === "start" ? "Starting…" : problem ? "Try again" : "Start agents", !cause && !claude, () => void start(p)),
+      ...(fixable && !claude ? [fixButton(p, place, false)] : []),
     ],
   };
 }

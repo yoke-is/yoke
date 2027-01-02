@@ -792,7 +792,7 @@ fn ask_auth_status(acc: &Account) -> Option<SignIn> {
 }
 
 /// What `ask` prints, if it starts and ends within 10 seconds.
-fn short_answer(ask: &mut std::process::Command) -> Option<String> {
+pub(crate) fn short_answer(ask: &mut std::process::Command) -> Option<String> {
     use std::process::Stdio;
     let mut child = ask
         .stdin(Stdio::null())

@@ -5,6 +5,7 @@ import { isRemote, type Project } from "../logic";
 import { NO_SAFE_RESTART, NOT_RUNNING, RESTART_FAILED, RESTART_STARTING, START_UNCHECKED, VERSION_MISMATCH, restartOf, versionSays, type Restart } from "../kitchenRestartLogic";
 import { browserGuest } from "../platform";
 import { connectionsRunning } from "../stopSignal";
+import { canFix, fixButton, repairNote } from "./repairSession";
 import { openRepairReport, openReport } from "./reportProblem";
 import { canStart, forgetStarted, heldNote, startParts, startSays } from "./startAgents";
 import { openTroubleshoot } from "./troubleshoot";
@@ -64,7 +65,9 @@ const ticketButton = (p: Project, place: string, main: boolean, { version = fals
  *  words it for agents that aren't the panel's own project's. Start agents is offered where that
  *  Mac's Kitchen can bring them back safely, and the last press says there why it didn't work. While
  *  everything is stopped, Resume is what brings them back, so nothing else is offered. Agents from another
- *  version than their Mac's Kitchen get what to do about it, and no start: Kitchen would refuse it. */
+ *  version than their Mac's Kitchen get what to do about it, and no start: Kitchen would refuse it.
+ *  Fix with Claude is there when the Claude Code on this Mac passed its check, else Troubleshoot, words
+ *  to paste. While it is open, the note is about that alone. */
 export function restartNote(p: Project, r: Restart, says = r.state === "starting" ? RESTART_STARTING : r.state === "version" ? VERSION_MISMATCH : r.state === "off" ? NOT_RUNNING : RESTART_FAILED, place: "panel" | "chat" = "panel"): HTMLElement {
   if (r.state === "starting") return h("p", { class: "note restart-note", role: "status" }, says);
   if (r.state === "version") return h("div", { class: "note restart-off restart-version" },
@@ -74,26 +77,30 @@ export function restartNote(p: Project, r: Restart, says = r.state === "starting
       h("div", { class: "restart-acts" }, ticketButton(p, place, r.newer, { version: true })),
     ] : []),
     kitchenDetails(`${place}:${p.id}`, r.details));
+  const repairing = repairNote(p, place);
+  if (repairing) return repairing;
   const stuck = connectionsRunning() && (r.state === "failed" || r.saved);
   const offer = stuck ? canStart(p) : false;
   const can = offer === true;
-  const start = can ? startParts(p, place) : null;
+  const fix = stuck ? canFix(p) : false;
+  const start = can ? startParts(p, place, fix === true, r.state === "failed") : null;
   const problem = can ? startSays(p) : null;
   return h("div", { class: `note restart-${r.state}`, ...(r.state === "failed" ? { "data-failure": failureKey(p.id, r.details) } : {}) },
     h("p", {}, says),
     stuck && (offer === false || offer === "unchecked") ? h("p", { class: "restart-unsafe" }, offer === false ? NO_SAFE_RESTART : START_UNCHECKED) : null,
     ...(start?.words ?? []),
     stuck ? h("div", { class: start ? "restart-acts with-start" : "restart-acts" },
-      ...(start?.acts ?? []),
-      ticketButton(p, place, !start, { version: problem?.version, tried: r.state === "failed" || !!problem }),
+      ...(start?.acts ?? (fix ? [fixButton(p, place, true)] : [])),
+      ticketButton(p, place, !start && !fix, { version: problem?.version, tried: r.state === "failed" || !!problem }),
       // A browser has no diagnostics to give.
-      browserGuest ? null : withContext(focusKeyed(button("Troubleshoot in Claude Code", () => openTroubleshoot({ failed: r.state === "failed", otherMac: isRemote(p.kitchen.host), ...(can ? { tried: problem?.says ?? null } : {}) }), "btn"), `restart-troubleshoot:${place}:${p.id}`), controlContext(`Words to paste into Claude Code about ${p.name}'s agents not running`, p))) : null,
+      browserGuest || fix !== false ? null : withContext(focusKeyed(button("Troubleshoot in Claude Code", () => openTroubleshoot({ failed: r.state === "failed", otherMac: isRemote(p.kitchen.host), ...(can ? { tried: problem?.says ?? null } : {}) }), "btn"), `restart-troubleshoot:${place}:${p.id}`), controlContext(`Words to paste into Claude Code about ${p.name}'s agents not running`, p))) : null,
     kitchenDetails(`${place}:${p.id}`, problem?.details || r.details));
 }
 
 /** The same above the project's chat; null while its agents run and have their work, or can't be read. */
 export function chatRestart(p: Project): HTMLElement | null {
   const r = restartOf(state.status.get(p.id));
-  const note = r ? restartNote(p, r, undefined, "chat") : heldNote(p, "chat");
-  return note && h("div", { class: "restart-chat" }, note);
+  // Work that waits to be handed out needs the person, whatever else is said.
+  const notes = r ? [restartNote(p, r, undefined, "chat")] : [repairNote(p, "chat"), heldNote(p, "chat")].filter((n) => n !== null);
+  return notes.length ? h("div", { class: "restart-chat" }, ...notes) : null;
 }

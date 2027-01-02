@@ -88,6 +88,7 @@ import { loadPerson, signInOverlay, signedIn, signedInPerson } from "./signin";
 import { logUiErrors } from "./uiErrors";
 import { showWindowTitle } from "./windowTitle";
 import { watchRepairs } from "./components/repairDialog";
+import { watchRepairSessions } from "./components/repairSession";
 import { stopBar, watchStop } from "./stop";
 import { watchActions } from "./components/team";
 import { installShortcuts, shortcutSheet } from "./shortcuts";
@@ -554,6 +555,7 @@ async function boot() {
   void startUpdates(updateSafety);
   watchStop();
   watchRepairs();
+  watchRepairSessions();
   watchChannels();
   watchThreads();
   watchActions();

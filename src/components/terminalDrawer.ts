@@ -1,18 +1,20 @@
 // The terminal drawer: the person's own login shell, in tabs, under the chat. The composer's
 // terminal icon opens it. Only this drawer types into a shell or reads what it prints; nothing
-// here sends either anywhere else.
+// here sends either anywhere else. Fix with Claude gets a tab here too, with Claude Code in the
+// shell's place.
 import { listen } from "@tauri-apps/api/event";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { ChevronDown, Plus, SquareChevronRight, SquareTerminal, X } from "lucide";
-import { call, render } from "../app";
+import { call, render, showNotice } from "../app";
 import { focusKeyed, h } from "../dom";
 import { registerTextSelection } from "../drag/textSelection";
-import { plainWords, type Project } from "../logic";
+import { plainSentence, plainWords, type Project } from "../logic";
 import { isGuestIn } from "../role";
 import { afterClose, clampHeight, iconAction, isCommandBlock, pasteFor, startFolder, tabTitle, type Paste } from "../terminalLogic";
 import { icon, iconButton } from "./icons";
+import { closeRepair, repairTabs, type RepairSession } from "./repairSession";
 import type { CodeAction } from "./markdownView";
 import { darkNow, THEME_CHANGED } from "../theme";
 import { isTalkKey } from "../voice/talkKey";
@@ -33,6 +35,8 @@ interface Tab {
   /** It was given an agent's attach line: once run, it shows that agent, not a shell, so no
    *  later paste goes in. */
   attach: boolean;
+  /** It is Fix with Claude, not a shell: its session, once that is open. */
+  repair: { session: RepairSession | null } | null;
   /** Keystrokes go to the shell one after another, in the order typed. */
   writes: Promise<unknown>;
   /** When the shell last printed, and settles once its session is known (or failed). */
@@ -78,7 +82,7 @@ function deliver(e: TermEvent) {
     if (!tab.ended) tab.term.write(e.data);
   } else {
     tab.ended = true;
-    tab.term.write("\r\n\x1b[2mThis shell has ended. Close the tab, or open a new one with +.\x1b[0m\r\n");
+    tab.term.write(`\r\n\x1b[2m${tab.repair ? "Fix with Claude has ended. Close the tab." : "This shell has ended. Close the tab, or open a new one with +."}\x1b[0m\r\n`);
     render();
   }
 }
@@ -116,7 +120,7 @@ function newTab(p: Project): Tab {
   });
   let markStarted = () => {};
   const started = new Promise<void>((r) => (markStarted = r));
-  const tab: Tab = { project: p.id, title: tabTitle(p, drawer.tabs), folder: startFolder(p), id: null, term, fit, host, mounted: false, ended: false, attach: false, writes: Promise.resolve(), lastOutput: 0, started, markStarted };
+  const tab: Tab = { project: p.id, title: tabTitle(p, shells()), folder: startFolder(p), id: null, term, fit, host, mounted: false, ended: false, attach: false, repair: null, writes: Promise.resolve(), lastOutput: 0, started, markStarted };
   term.onData((data) => {
     if (drawer.note) setNote("");
     if (tab.id === null || tab.ended) return;
@@ -129,6 +133,23 @@ function newTab(p: Project): Tab {
   return tab;
 }
 
+/** For a failure to open Fix with Claude that Yoke has no words for. */
+const NOT_OPENED = { from: "Yoke", failed: "Yoke couldn't open Fix with Claude." };
+
+/** Start what `tab` runs, and answer its terminal's id. */
+async function open(tab: Tab, cols: number, rows: number): Promise<number> {
+  if (!tab.repair) return call<number>("terminal_open", { folder: tab.folder, cols, rows });
+  const session = await call<RepairSession>("repair_open", { id: tab.project, terminal: false, cols, rows });
+  tab.repair.session = session;
+  return session.place === "terminal" ? 0 : session.place.drawer.terminal;
+}
+
+/** End what `tab` runs as terminal `id`. */
+function endShell(tab: Tab, id: number) {
+  if (tab.repair?.session) void closeRepair(tab.repair.session);
+  else void call("terminal_close", { id }).catch(() => {});
+}
+
 /** Start the tab's shell once its box is on the page and measured, so it starts at its real size. */
 async function start(tab: Tab) {
   tab.term.open(tab.host);
@@ -138,10 +159,10 @@ async function start(tab: Tab) {
   await listenOnce();
   const [cols, rows] = [tab.term.cols, tab.term.rows];
   try {
-    const id = await call<number>("terminal_open", { folder: tab.folder, cols, rows });
+    const id = await open(tab, cols, rows);
     if (!drawer.tabs.includes(tab)) {
       early.delete(id);
-      void call("terminal_close", { id });
+      endShell(tab, id);
       return;
     }
     tab.id = id;
@@ -152,7 +173,8 @@ async function start(tab: Tab) {
   } catch (err) {
     if (!drawer.tabs.includes(tab)) return;
     tab.ended = true;
-    tab.term.write(`\x1b[2mCouldn't start your shell: ${plainWords(call, err, { from: "Yoke", failed: "something went wrong." })}\x1b[0m\r\n`);
+    const why = tab.repair ? plainSentence(call, err, NOT_OPENED) : `Couldn't start your shell: ${plainWords(call, err, { from: "Yoke", failed: "something went wrong." })}`;
+    tab.term.write(`\x1b[2m${why}\x1b[0m\r\n`);
   } finally {
     tab.markStarted();
   }
@@ -177,16 +199,62 @@ function openNew(p: Project): Tab {
 function closeTab(i: number) {
   const [tab] = drawer.tabs.splice(i, 1);
   tab.markStarted();
-  if (tab.id !== null) void call("terminal_close", { id: tab.id }).catch(() => {});
+  if (tab.id !== null) endShell(tab, tab.id);
+  if (tab.repair) repairTabs.delete(tab.project);
   tab.term.dispose();
   drawer.active = afterClose(drawer.tabs.length + 1, drawer.active, i);
   if (drawer.active < 0) drawer.open = false;
   render();
 }
 
+/** Fix with Claude for `p`'s agents: its tab, opened unless it is there already. */
+export function openRepairTab(p: Project) {
+  const there = drawer.tabs.findIndex((t) => t.repair && t.project === p.id);
+  if (there >= 0 && !drawer.tabs[there].ended) return show(there);
+  if (there >= 0) closeTab(there);
+  const tab = newTab(p);
+  // No command is ever pasted into it.
+  tab.attach = true;
+  tab.repair = { session: null };
+  tab.title = "Fix with Claude";
+  repairTabs.add(p.id);
+  drawer.tabs.push(tab);
+  show(drawer.tabs.length - 1);
+}
+
+/** End `tab`'s session and open a new one in Terminal. */
+async function moveToTerminal(tab: Tab) {
+  const session = tab.repair?.session;
+  if (!session || tab.id === null) return;
+  // Ended first: only one is open at a time.
+  tab.id = null;
+  await closeRepair(session);
+  const i = drawer.tabs.indexOf(tab);
+  if (i >= 0) closeTab(i);
+  try {
+    await call("repair_open", { id: tab.project, terminal: true, cols: 0, rows: 0 });
+  } catch (e) {
+    showNotice(plainSentence(call, e, NOT_OPENED));
+  }
+}
+
+/** What the drawer says over Fix with Claude; null over a shell. */
+function repairBar(tab: Tab): HTMLElement | null {
+  if (!tab.repair || tab.ended) return null;
+  const move = focusKeyed(h("button", { type: "button", class: "link" }, "Open in Terminal instead"), "repair-terminal");
+  move.disabled = tab.id === null;
+  move.addEventListener("click", () => void moveToTerminal(tab));
+  return h("div", { class: "term-repair" },
+    h("span", {}, "If Claude asks whether you trust this folder, choose Yes: Yoke made it for this. Closing Yoke ends this session."), move);
+}
+
+/** The tabs as the person's shells: Fix with Claude is no project's shell, so it neither numbers them
+ *  nor answers the composer's terminal icon. */
+const shells = () => drawer.tabs.map((t) => ({ project: t.repair ? "" : t.project }));
+
 /** What the composer's terminal icon does for project `p`. */
 export function toggleTerminal(p: Project) {
-  const a = iconAction(drawer.open, drawer.tabs, drawer.active, p.id);
+  const a = iconAction(drawer.open, shells(), drawer.active, p.id);
   if (a.kind === "hide") {
     drawer.open = false;
     render();
@@ -325,7 +393,7 @@ export function terminalIcon(project: () => Project | null): HTMLButtonElement {
 /** Keep the icon's pressed state true to the drawer, for project `p`. */
 export function syncTerminalIcon(b: HTMLElement, p: Project) {
   b.hidden = isGuestIn(p.id);
-  b.setAttribute("aria-pressed", String(drawer.open && drawer.tabs[drawer.active]?.project === p.id));
+  b.setAttribute("aria-pressed", String(drawer.open && shells()[drawer.active]?.project === p.id));
 }
 
 /** Draw the drawer `px` high. Its height as drawn: the chat column holds it lower when the message
@@ -352,7 +420,7 @@ function sayHeight(el: HTMLElement) {
   for (const [k, v] of Object.entries(range)) el.querySelector(".term-grip")!.setAttribute(`aria-value${k}`, String(v));
 }
 
-let built: { el: HTMLElement; tabs: HTMLElement; body: HTMLElement; note: HTMLElement } | null = null;
+let built: { el: HTMLElement; tabs: HTMLElement; bar: HTMLElement; body: HTMLElement; note: HTMLElement } | null = null;
 
 /** The drawer for the chat of `p`, or null while it is closed. */
 export function terminalDrawer(p: Project): HTMLElement | null {
@@ -386,6 +454,8 @@ export function terminalDrawer(p: Project): HTMLElement | null {
     t.host.setAttribute("aria-labelledby", `term-tab-${i}`);
   });
   const tab = drawer.tabs[drawer.active];
+  const bar = repairBar(tab);
+  built.bar.replaceChildren(...(bar ? [bar] : []));
   queueMicrotask(() => {
     if (!tab.host.isConnected) return;
     sayHeight(built!.el);
@@ -405,9 +475,10 @@ function build() {
     render();
   }, "term-hide"), "term-hide", ...HANDS_TO);
   const grip = h("div", { class: "term-grip", role: "separator", "aria-orientation": "horizontal", "aria-label": "Resize the terminal", title: "Resize the terminal", tabindex: "0" });
+  const bar = h("div", { class: "term-bar" });
   const body = h("div", { class: "term-body" });
   const head = h("header", { class: "term-head", "data-resize-handle": "" }, icon(SquareTerminal, 14), tabs, h("span", { class: "term-spacer" }), note, hide);
-  const el = h("section", { class: "term-drawer", "aria-label": "Terminal" }, grip, head, body);
+  const el = h("section", { class: "term-drawer", "aria-label": "Terminal" }, grip, head, bar, body);
   // Holding ⌘ here is a shortcut in the shell (⌘C, ⌘V), and the talk key (Fn←, ⌥→) is one too:
   // neither is ever Push to talk.
   el.addEventListener("keydown", (e) => {
@@ -447,7 +518,7 @@ function build() {
     const t = drawer.tabs[drawer.active];
     if (t?.mounted && t.host.isConnected) t.fit.fit();
   }).observe(body);
-  return { el, tabs, body, note };
+  return { el, tabs, bar, body, note };
 }
 
 /** Test hook: forget every tab without asking the backend. */
@@ -456,6 +527,7 @@ export function resetTerminalDrawer() {
   drawer.tabs = [];
   drawer.active = -1;
   drawer.open = false;
+  repairTabs.clear();
   built = null;
   early.clear();
 }

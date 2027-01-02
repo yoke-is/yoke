@@ -1,7 +1,9 @@
 // The person's own terminal: their login shell in a pseudo-terminal, started in the project's
 // folder and shown in the window's terminal drawer. Only that drawer writes to it or reads from
 // it: no agent, room, log or report sees what is typed or printed, and nothing here prints it.
+// `open_exact` shows one named program there instead of the shell (`repair_session`).
 
+use crate::repair_session::Launch;
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -103,9 +105,6 @@ impl Terminals {
         rows: u16,
         sink: Sink,
     ) -> Result<u32, String> {
-        let pair = native_pty_system()
-            .openpty(size(cols, rows))
-            .map_err(|e| format!("couldn't open a terminal: {e}"))?;
         let mut cmd = CommandBuilder::new(&self.shell.program);
         cmd.args(&self.shell.args);
         cmd.cwd(start_folder(cwd));
@@ -116,10 +115,49 @@ impl Terminals {
         if std::env::var_os("LANG").is_none() {
             cmd.env("LANG", "en_US.UTF-8");
         }
+        self.run("your shell", window, cmd, cols, rows, sink)
+    }
+
+    /// Start exactly what `launch` names: no shell, nothing of Yoke's own environment, and no
+    /// other folder when that one is missing.
+    pub fn open_exact(
+        &self,
+        window: &str,
+        launch: &Launch,
+        cols: u16,
+        rows: u16,
+        sink: Sink,
+    ) -> Result<u32, String> {
+        if !launch.folder.is_dir() {
+            return Err("its folder is missing".into());
+        }
+        let mut cmd = CommandBuilder::new(&launch.program);
+        cmd.args(&launch.args);
+        cmd.cwd(&launch.folder);
+        cmd.env_clear();
+        for (name, value) in &launch.env {
+            cmd.env(name, value);
+        }
+        self.run("it", window, cmd, cols, rows, sink)
+    }
+
+    /// `what` names it in an error.
+    fn run(
+        &self,
+        what: &str,
+        window: &str,
+        cmd: CommandBuilder,
+        cols: u16,
+        rows: u16,
+        sink: Sink,
+    ) -> Result<u32, String> {
+        let pair = native_pty_system()
+            .openpty(size(cols, rows))
+            .map_err(|e| format!("couldn't open a terminal: {e}"))?;
         let mut child = pair
             .slave
             .spawn_command(cmd)
-            .map_err(|e| format!("couldn't start your shell: {e}"))?;
+            .map_err(|e| format!("couldn't start {what}: {e}"))?;
         // Only the shell holds the terminal's other end, so its leaving ends the reader.
         drop(pair.slave);
         let mut reader = pair

@@ -38,16 +38,16 @@ const CREDENTIALS: [&str; 5] = [
     "control.json",
 ];
 
-struct Fake {
-    dir: tempfile::TempDir,
-    b: Arc<KitchenBridge>,
-    stop: Arc<Stop>,
-    repairs: Arc<Repairs>,
-    id: String,
+pub(crate) struct Fake {
+    pub(crate) dir: tempfile::TempDir,
+    pub(crate) b: Arc<KitchenBridge>,
+    pub(crate) stop: Arc<Stop>,
+    pub(crate) repairs: Arc<Repairs>,
+    pub(crate) id: String,
 }
 
 impl Fake {
-    fn new() -> Fake {
+    pub(crate) fn new() -> Fake {
         let rig = Rig::new();
         rig.kitchen_cases(KITCHEN);
         let d = rig.dir.path().to_path_buf();
@@ -88,7 +88,7 @@ impl Fake {
         fs::write(self.path("ls.json"), ls.to_string()).unwrap();
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
 
@@ -119,7 +119,7 @@ impl Fake {
         )
     }
 
-    fn starts(&self) -> usize {
+    pub(crate) fn starts(&self) -> usize {
         let asked = fs::read_to_string(self.path("starts")).unwrap_or_default();
         asked.lines().count()
     }

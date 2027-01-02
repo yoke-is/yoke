@@ -589,6 +589,10 @@ pub fn on_down(
         // Resume's own start, or a person's, before its supervisor answers.
         return Down::Starting;
     }
+    if saved && !held && crate::repair_session::open_for(b, k) {
+        // Fix with Claude is looking at them. What is remembered stays for when it closes.
+        return Down::NotRunning(e.to_string());
+    }
     let booted_now = match &remembered {
         Some(s) if saved && !held && s.phase == Phase::Running => read_boot(b, &k.host),
         _ => None,
@@ -1493,6 +1497,24 @@ mod tests {
     #[test]
     fn a_kitchen_a_restart_ended_is_resumed_once_then_reads_normally() {
         restart_reopens_once("local");
+    }
+
+    #[test]
+    fn a_kitchen_a_restart_ended_waits_for_an_open_repair_session() {
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        let open = crate::repair_session::Claim::take(&f.b, &k).unwrap();
+        f.restart();
+        for _ in 0..3 {
+            assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!f.path("up").exists());
+        drop(open);
+        until("it is back", || read(&f, &k).is_ok());
     }
 
     #[test]
