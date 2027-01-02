@@ -160,6 +160,7 @@ pub mod rooms;
 pub mod roundtrip;
 pub mod rule_check;
 pub mod said;
+mod saved_last;
 mod screen_video;
 pub mod seal;
 mod secrets;
@@ -542,6 +543,7 @@ const HOST_ONLY: &[&str] = &[
     "allow_memory_agents",
     "library_make_memories",
     "library_memory_available",
+    "memories_last",
     "memories_list",
     "memory_feedback",
     "memory_forget",
@@ -3607,10 +3609,7 @@ async fn setup_status(b: State<'_, Bridge>) -> R<Vec<setup::Step>> {
 /// Install one host setup step (or start Claude's sign-in).
 #[tauri::command]
 async fn setup_install(b: State<'_, Bridge>, step: String) -> R<()> {
-    blocking(&b, move |b| {
-        Ok(setup::install(b, &step).map_err(bridge::BridgeError::Failed)?)
-    })
-    .await
+    blocking(&b, move |b| Ok(setup::install(b, &step)?)).await
 }
 
 /// The folders inside `path` on a worker Mac, for picking its project folder.
@@ -6224,8 +6223,13 @@ async fn knightwatch_setup(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup> 
 #[tauri::command]
 async fn install_knightwatch(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup> {
     blocking(&b, move |b| {
-        knightwatch_setup::install_tools(b.store().dir(), &|| setup::install(b, "tmux"))
-            .map_err(BridgeError::Failed)?;
+        knightwatch_setup::install_tools(b.store().dir(), &|| {
+            setup::install(b, "tmux").map_err(|e| match e {
+                BridgeError::Failed(said) | BridgeError::Refused(said) => said,
+                e => e.to_string(),
+            })
+        })
+        .map_err(BridgeError::Failed)?;
         Ok(knightwatch_setup::check_this_mac(b.store().dir())?)
     })
     .await
@@ -7343,9 +7347,17 @@ async fn library_make_memories(
 #[tauri::command]
 async fn memories_list(b: State<'_, Bridge>, id: String) -> R<Vec<beads::SavedMemory>> {
     blocking(&b, move |b| {
-        Ok(beads::memories(b, &b.store().get_project(&id)?)?)
+        Ok(saved_last::read(b.store(), &id, || {
+            beads::memories(b, &b.store().get_project(&id)?)
+        })?)
     })
     .await
+}
+
+/// The project's saved memories as last read, to show while `memories_list` reads them again.
+#[tauri::command]
+async fn memories_last(b: State<'_, Bridge>, id: String) -> R<Option<Vec<beads::SavedMemory>>> {
+    blocking(&b, move |b| Ok(saved_last::last(b.store(), &id))).await
 }
 
 /// Save a memory's text and priority in the project's beads, under the host's name; it keeps
@@ -7362,15 +7374,17 @@ async fn memory_save(
     blocking(&b, move |b| {
         let actor = b.host_author().name;
         Ok(b.store().with_memory(&id, provider, || {
-            beads::remember(
-                b,
-                &b.store().get_project(&id)?,
-                &key,
-                &text,
-                priority,
-                &actor,
-                chat::now_ms(),
-            )
+            saved_last::change(b.store(), &id, || {
+                beads::remember(
+                    b,
+                    &b.store().get_project(&id)?,
+                    &key,
+                    &text,
+                    priority,
+                    &actor,
+                    chat::now_ms(),
+                )
+            })
         })?)
     })
     .await
@@ -7387,7 +7401,9 @@ async fn memory_forget(
     blocking(&b, move |b| {
         let actor = b.host_author().name;
         Ok(b.store().with_memory(&id, provider, || {
-            beads::forget(b, &b.store().get_project(&id)?, &key, &actor)
+            saved_last::change(b.store(), &id, || {
+                beads::forget(b, &b.store().get_project(&id)?, &key, &actor)
+            })
         })?)
     })
     .await
@@ -7404,7 +7420,9 @@ async fn memory_restore(
     blocking(&b, move |b| {
         let actor = b.host_author().name;
         Ok(b.store().with_memory(&id, provider, || {
-            beads::restore(b, &b.store().get_project(&id)?, &memory, &actor)
+            saved_last::change(b.store(), &id, || {
+                beads::restore(b, &b.store().get_project(&id)?, &memory, &actor)
+            })
         })?)
     })
     .await
@@ -10085,15 +10103,7 @@ async fn agent_move_back(
 ) -> R<limit_move::Outcome> {
     let (s, t) = (Arc::clone(&s), Arc::clone(&t));
     blocking(&b, move |b| {
-        let last = limit_move::last_move(b.store())?
-            .filter(|l| l.moved.project == project && l.moved.cook == cook)
-            .ok_or_else(|| limit_move::failed("that move isn't the latest one any more"))?;
-        let live = limit_move::Live {
-            b,
-            stop: &s,
-            threads: Some(&t),
-        };
-        Ok(limit_move::move_back(&live, &last.moved)?)
+        Ok(limit_move::undo_last(b, &s, Some(&t), &project, &cook)?)
     })
     .await
 }
@@ -10144,35 +10154,49 @@ async fn agent_hire(
     .await
 }
 
-/// Start `name` through this Mac's node for project `id`, in `folder`, with the default
-/// instructions, on `backend` (Claude Code when none is named), and log it: the agent's id.
-fn start_on_node(
+/// The runtime, model, effort and account an agent on this Mac's node is asked to start with.
+type NodeChoice<'a> = (
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
+/// What this Mac's node is asked, to start `name` for project `id` in `folder` with the default
+/// instructions, on `backend` (Claude Code when none is named).
+fn node_start(
     b: &KitchenBridge,
     id: &str,
     name: &str,
     folder: &str,
-    (backend, model, effort): (Option<&str>, Option<&str>, Option<&str>),
-    by: audit::Actor,
-    unstopped: &dyn Fn() -> bool,
-) -> R<String> {
+    (backend, model, effort, account): NodeChoice,
+) -> R<serde_json::Value> {
     let prompt = instructions::default_text(b.store())?;
     // What the agent may do without asking follows its level here, never its runtime's
     // own settings; risk levels that can't be read start nothing.
     let defs = risk::for_ticket(b.store().dir()).map_err(BridgeError::Failed)?;
     let level = agent_autonomy::node_level(b.store().dir(), &defs, id, name)?;
-    let started = node_local::start_agent(
-        &store::home(),
-        id,
-        name,
-        folder,
-        backend.unwrap_or("claude"),
-        &prompt,
-        model,
-        effort,
-        level,
-        unstopped,
+    let agent = serde_json::json!({"name": name, "project": id, "folder": folder, "prompt": prompt, "autonomy": level});
+    let (runtime, account) = (backend.unwrap_or("claude"), accounts::saved_id(account));
+    Ok(
+        node_local::start_params(agent, runtime, model, effort, account)
+            .map_err(BridgeError::Failed)?,
     )
-    .map_err(BridgeError::Failed)?;
+}
+
+/// Start `name` through this Mac's node, as [`node_start`] asks, and log it: the agent's id.
+fn start_on_node(
+    b: &KitchenBridge,
+    id: &str,
+    name: &str,
+    folder: &str,
+    on: NodeChoice,
+    by: audit::Actor,
+    unstopped: &dyn Fn() -> bool,
+) -> R<String> {
+    let params = node_start(b, id, name, folder, on)?;
+    let started =
+        node_local::start_agent(&store::home(), params, unstopped).map_err(BridgeError::Failed)?;
     let mut fact = audit::Fact::now(
         "start",
         format!("Started {name} on this Mac's node; Stop it ends it"),
@@ -10210,6 +10234,7 @@ async fn node_agent_start(
     backend: Option<String>,
     model: Option<String>,
     effort: Option<String>,
+    account: Option<String>,
 ) -> R<String> {
     let unstopped = s.unstopped_since();
     blocking(&b, move |b| {
@@ -10231,7 +10256,12 @@ async fn node_agent_start(
             &id,
             &name,
             folder,
-            (backend.as_deref(), model.as_deref(), effort.as_deref()),
+            (
+                backend.as_deref(),
+                model.as_deref(),
+                effort.as_deref(),
+                account.as_deref(),
+            ),
             host_actor(b),
             &unstopped,
         )
@@ -10464,9 +10494,10 @@ struct OwnStarted {
 }
 
 /// An Owner's own agent for joined project `id`: started through this Mac's node, on this person's
-/// own Claude or, when `backend` says so, Codex login, in the `folder` they picked or a new one
-/// named after the project. The project hears of it only once they offer it.
+/// own Claude or, when `backend` says so, Codex login (the saved `account`, else this Mac's own), in
+/// the `folder` they picked or a new one named after the project. The project hears of it only once they offer it.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn guest_own_agent_start(
     b: State<'_, Bridge>,
     g: GuestState<'_>,
@@ -10475,6 +10506,7 @@ async fn guest_own_agent_start(
     name: String,
     folder: String,
     backend: Option<String>,
+    account: Option<String>,
 ) -> R<OwnStarted> {
     let unstopped = s.unstopped_since();
     let g = Arc::clone(g.inner());
@@ -10482,7 +10514,7 @@ async fn guest_own_agent_start(
         let me = from_room(g.with(&id, own_actor))?;
         let _held = g.own_agents();
         let folder = from_room(g.work_in(&id, &store::home(), &folder))?;
-        let on = (backend.as_deref(), None, None);
+        let on = (backend.as_deref(), None, None, account.as_deref());
         let agent = start_on_node(b, &id, &name, &folder, on, me, &unstopped)?;
         from_room(g.with(&id, |r| r.worked_in()))?;
         Ok(OwnStarted { agent, folder })
@@ -12689,6 +12721,7 @@ pub fn run() {
             library_make_memories,
             memory_read,
             room_memory,
+            memories_last,
             memories_list,
             memory_save,
             memory_forget,
@@ -12966,6 +12999,22 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_start_on_this_macs_node_names_the_saved_account_it_was_given() {
+        let rig = crate::bridge::tests::Rig::new();
+        let sent = |account| {
+            let on = (Some("codex"), None, Some("high"), account);
+            super::node_start(&rig.bridge, "p1", "scout", "/garden", on).unwrap()
+        };
+        let params = sent(Some("acc-9"));
+        let got = ["account", "runtime", "effort", "project"].map(|k| params[k].as_str().unwrap());
+        assert_eq!(got, ["acc-9", "codex", "high", "p1"]);
+        // This Mac's own login is what a start that names no account runs on.
+        for own in [None, Some("codex-default")] {
+            assert!(sent(own).get("account").is_none(), "{own:?}");
+        }
+    }
+
     #[test]
     fn a_kitchen_that_is_down_reaches_the_window_by_kind() {
         use super::{kitchen_revive::Down, BridgeError};
