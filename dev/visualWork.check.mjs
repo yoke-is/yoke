@@ -100,7 +100,7 @@ try{
  await media.getByRole('button',{name:/^msg-\w{7}\. Show Yoke message /}).first().click();await card.waitFor();
  await page.setViewportSize({width:800,height:900});await page.screenshot({path:out+'/'+engine+'-compact.png'});
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
- assert.deepEqual(errors,[]);
+ assert.deepEqual(errors, []);
  console.log(engine+': PASS media, opaque frame, redraw/expand/reload, Stop/Resume, disk draft, editable attachment, task media/source and compact layout');
 }finally{await browser.close();}
 }

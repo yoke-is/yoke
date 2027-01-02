@@ -105,6 +105,19 @@ try {
   await only('channel-settings');
   await page.keyboard.press('Escape');
   await only('support-dm');
+
+  // That conversation shows in every project. Settings open over it close when another is chosen, and
+  // don't come back with the first.
+  await gear.click();
+  await only('channel-settings');
+  const projects = await page.evaluate(async () => (await import('/src/app.ts')).state.projects.map((p) => p.id));
+  const go = (id) => page.evaluate(async (id) => (await import('/src/app.ts')).select(id), id);
+  await go(projects.find((id) => id !== '01SEEDLOCAL'));
+  await only('support-dm');
+  await go('01SEEDLOCAL');
+  await gear.waitFor();
+  await only('support-dm');
+  assert.equal(await open(), 'false');
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {

@@ -1,10 +1,11 @@
-import { verifyToken } from "./clerk";
+import { userNames, verifyToken } from "./clerk";
 import { creditAccount, noVerifiedEmail } from "./creditAccount";
 import type { Env } from "./index";
 import { DEPLOY_CREDITS_PER_MONTH } from "./deployPrice";
 import { DEPLOY_ACCESS, PREVIEW_ACCESS_WORKER, type DeployAccess } from "./deployAccess";
 import type { DeployMeter } from "./deployMeter";
 import { jsonWithin } from "./body";
+import { hostsName } from "./text";
 
 /** Deploying a person's static site to a preview URL. Off unless DEPLOY_ENABLED is "1", and only
  * for the Clerk user ids in DEPLOY_ALLOWED_USERS: until user sites have an account and domain of
@@ -521,28 +522,38 @@ export async function rollBack(env: DeployEnv, name: string): Promise<string | n
 }
 
 /** /api/deploys/<project>/links: GET lists the links that let people outside the project open the
- * caller's preview, POST makes one, and DELETE …/links/<id> takes one back. `<project>` is the
+ * caller's preview, POST makes one, for several people with `{"shared":true}`, and DELETE …/links/<id>
+ * takes one back. For one of those, POST …/links/<id>/close lets nobody new in, and DELETE
+ * …/links/<id>/people/<person> takes one person off it. `<project>` is the
  * project's own preview, or `<project>.<product>` for a named product's. The preview is named by
  * the caller's own id, so nobody reaches another person's. */
-async function links(request: Request, env: Env, project: string, id?: string): Promise<Response> {
-  if (id ? request.method !== "DELETE" : !["GET", "POST"].includes(request.method)) return json({ error: "method_not_allowed" }, 405);
+async function links(request: Request, env: Env, project: string, id?: string, close?: string, someone?: string): Promise<Response> {
+  if (id ? request.method !== (close ? "POST" : "DELETE") : !["GET", "POST"].includes(request.method)) return json({ error: "method_not_allowed" }, 405);
   const person = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], env);
   if (!person) return json({ error: "unauthorized" }, 401);
   const name = await scriptName(person.user, project);
   const meter = env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name));
   try {
     // Taking someone's way in back is never held up by the allowlist, the switch or the limiter.
-    if (id) return await meter.removeLink(id) ? json({ ok: true }, 200) : json({ error: "no_link" }, 404);
-    if (request.method === "GET") return json({ links: await meter.listLinks() }, 200);
+    if (someone) return await meter.removePerson(id!, someone) ? json({ ok: true }, 200) : json({ error: "no_person" }, 404);
+    if (id) return await (close ? meter.closeLink(id) : meter.removeLink(id)) ? json({ ok: true }, 200) : json({ error: "no_link" }, 404);
+    if (request.method === "GET") {
+      const listed = await meter.listLinks();
+      const names = await userNames(env, listed.flatMap((l) => (l.people ?? []).map((p) => p.user)));
+      return json({ links: listed.map((l) => (l.people ? { ...l, people: l.people.map(({ id, user, at }) => ({ id, at, name: names.has(user) ? hostsName(names.get(user)!) : null })) } : l)) }, 200);
+    }
     if (!allowed(env, person.user)) return json({ error: "not_allowed" }, 403);
     if (env.DEPLOY_ENABLED !== "1") return json({ error: "deploys_off" }, 503);
     if (!env.DEPLOY_LOGIN_ORIGIN) return json({ error: "access_not_configured" }, 503);
     if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `preview-link:${person.user}` })).success) return json({ error: "rate_limited" }, 429);
     if (await env.CREDITS.get(env.CREDITS.idFromName(person.user)).deployBlocked()) return json({ error: "blocked" }, 403);
-    const made = await meter.makeLink(person.user);
+    const read = await jsonWithin<{ shared?: unknown }>(request);
+    if (read instanceof Response) return read;
+    const several = read.body?.shared === true;
+    const made = await meter.makeLink(person.user, several);
     if (!made.ok) return json({ error: made.error }, made.error === "nothing_live" ? 404 : 409);
     // In the fragment, which browsers never send, so the secret is in no request address or log.
-    return json({ id: made.id, url: `${env.DEPLOY_LOGIN_ORIGIN}/preview/${name}#link=${made.secret}`, expires: made.expires }, 200);
+    return json({ id: made.id, url: `${env.DEPLOY_LOGIN_ORIGIN}/preview/${name}#link=${made.secret}`, expires: made.expires, ...(several ? { shared: true } : {}) }, 200);
   } catch (e) {
     console.error("preview links failed", e instanceof Error ? e.message : e);
     return json({ error: "links_unavailable" }, 502);
@@ -580,8 +591,8 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
   if (path === "") return hosted(request, env);
   const blocked = path.match(/^\/block\/(user_[A-Za-z0-9]{1,64})$/)?.[1];
   if (blocked) return block(request, env, blocked);
-  const [, shared, id] = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)\/links(?:\/([0-9a-f]{32}))?$/) ?? [];
-  if (shared) return links(request, env, shared, id);
+  const [, shared, id, close, someone] = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)\/links(?:\/([0-9a-f]{32})(?:\/(close)|\/people\/([0-9a-f]{32}))?)?$/) ?? [];
+  if (shared) return links(request, env, shared, id, close, someone);
   const [, project, action] = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)(\/(?:rollback|access|grant))?$/) ?? [];
   const rollback = action === "/rollback";
   if (!project) return json({ error: "not_found" }, 404);
@@ -705,7 +716,7 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     }
     if (!paid.ok) {
       if (!quota.was_live) await account.setDeployLive(project, false);
-      return json({ error: paid.error, price_credits: DEPLOY_CREDITS_PER_MONTH }, paid.error === "not_project_owner" ? 403 : 402);
+      return json({ error: paid.error, price_credits: DEPLOY_CREDITS_PER_MONTH }, paid.error === "not_project_owner" ? 403 : paid.error === "billing_hold" ? 409 : 402);
     }
     let url: string;
     const made: { worker: boolean; script?: string; tenant?: string; uncertain?: boolean } = { worker: false };

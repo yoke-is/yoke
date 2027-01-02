@@ -253,6 +253,30 @@ it("opening an agent's session from an Inbox task leaves the Inbox for that proj
   }
 });
 
+it.each(["closed", "left open in the chat"])("pressing an agent's @name in an Inbox task leaves the Inbox, where no panel shows, and opens the agent's, %s before", async (before) => {
+  const { chat } = await import("../chat");
+  app.state.status.set("q", { agents: [{ name: "vale", role: "eng", state: "idle", backend: "claude" }] });
+  chat.threads.set("q", [{ type: "sent", id: "01MADQTHXVTZV6469905F58PJ6", at: 1, text: "re: demo-1 could @vale look?", to: "q", label: "vale", cook: "vale" }] as never);
+  try {
+    const { panel } = await overInbox(task);
+    const { agentPanelFor, openAgentPanel, closeSidePanels } = await import("./agentPanel");
+    closeSidePanels("q");
+    if (before !== "closed") {
+      app.state.selected = "q";
+      openAgentPanel({ ...p, id: "q", name: "Atlas" }, "vale");
+      expect(agentPanelFor("q")).toMatchObject({ project: "q", cook: "vale" });
+    }
+    const pill = () => panel.querySelector<HTMLButtonElement>(".discussion-list .text button.agent-pill");
+    await vi.waitFor(() => expect(pill()?.textContent).toBe("@vale"));
+    pill()!.click();
+    expect([app.state.mode.kind, app.state.selected]).toEqual(["view", "q"]);
+    expect(agentPanelFor("q")).toMatchObject({ project: "q", cook: "vale" });
+  } finally {
+    chat.threads.delete("q");
+    app.state.status.clear();
+  }
+});
+
 /** A task that asks to merge PR #50, whose state GitHub gives as `state`; an error when it can't be read. */
 const asksMerge = { ...task, status: "blocked", labels: ["needs-you"] };
 const mergeNote = { author: "vale", text: "Unblock: approve merging PR #50.", created_at: "2026-12-17T10:00:00Z" };
