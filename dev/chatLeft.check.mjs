@@ -23,7 +23,8 @@ function events(now) {
     done('pause', 38, 'I filed yoke-7k2.6 to extend the countdown.'),
     sent('stop', 27, 'Does Stop still end the recording immediately?\n\nI want to be **sure** before the demo.'),
     done('stop', 24, 'Yes. The button and shortcut both stop recording immediately.', 'Bo'),
-    posted('note1', 20, 'The countdown change is in review.'),
+    // A question, since plain news before another post folds under one line.
+    posted('note1', 20, 'The countdown change is in review. Want to try it?'),
     posted('note2', 18, 'The review passed. It ships with the next release.'),
     sent('build', 12, 'I tried the new build on my laptop. Two seconds feels right.', sam),
     done('build', 10, 'The headset kept recording through a two-second pause.', 'Atlas'),

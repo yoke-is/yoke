@@ -5,6 +5,7 @@
 //! session's inbox.
 
 use super::*;
+use crate::preamble::MAYBE_SENT;
 use std::collections::BTreeMap;
 use std::sync::TryLockError;
 
@@ -571,8 +572,9 @@ impl Threads {
     /// [`crate::waiting`]: forgets a message that joined a person's queued one once it is answered
     /// or cancelled, and sends it again as a ticket of its own once the ticket it joined is over
     /// without an answer to it, so a turn cut short or a restart never loses it. Nothing goes
-    /// while everything is stopped: kept messages stay kept until Resume.
-    pub(super) fn settle_waiting(
+    /// while everything is stopped: kept messages stay kept until Resume, also one a Stop cut off on
+    /// its way, which then says it may be a second copy.
+    pub(crate) fn settle_waiting(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
@@ -760,7 +762,7 @@ impl Threads {
                         note(e, &format!("not sent again, that couldn't be kept: {err}"));
                         continue;
                     }
-                    let back = || {
+                    let back = |e: &waiting::Entry| {
                         if let Err(err) = waiting::keep(dir, e.clone()) {
                             note(e, &format!("not sent again, and not kept to be: {err}"));
                         }
@@ -771,9 +773,10 @@ impl Threads {
                         recorded(self.restore(thread, &e.id, attempt, state, ticket));
                     };
                     if !line(Delivered::Sending, None) {
-                        back();
+                        back(e);
                         continue;
                     }
+                    let mut may_have_gone = true;
                     // Its file goes first, so the agent never has two copies to answer.
                     if let Err(err) = bridge.delete_waiting(&k, e) {
                         note(
@@ -781,7 +784,7 @@ impl Threads {
                             &format!("not sent again, its file couldn't be removed: {err}"),
                         );
                         restore();
-                        back();
+                        back(e);
                         continue;
                     }
                     let ticket = match bridge.resend_waiting(&project, e) {
@@ -790,11 +793,31 @@ impl Threads {
                         Err(BridgeError::NotDelivered(err) | BridgeError::Unreachable(err)) => {
                             note(e, &format!("not sent again yet: {err}"));
                             restore();
-                            back();
+                            back(e);
                             continue;
                         }
-                        // It may have been queued, so it isn't sent a second time.
+                        // Cut off by a Stop, it may have arrived. The ticket it joined can count
+                        // as delivered, so Yoke's own retry could be only a reminder of words its
+                        // agent never got: it stays kept, to go again whole.
+                        Err(BridgeError::Unconfirmed(err))
+                            if crate::remote_recovery::running(bridge).is_err() =>
+                        {
+                            note(e, &format!("cut off by Stop, to be sent again: {err}"));
+                            restore();
+                            let mut again = e.clone();
+                            if !again.body.starts_with(MAYBE_SENT) {
+                                again.body = format!("{MAYBE_SENT}\n\n{}", e.body);
+                            }
+                            back(&again);
+                            continue;
+                        }
+                        // It may have been queued, so it isn't sent a second time. One the swarm
+                        // refused wasn't, and is left to Yoke's own retries.
                         Err(err) => {
+                            may_have_gone = matches!(
+                                err,
+                                BridgeError::Unconfirmed(_) | BridgeError::Timeout(_)
+                            );
                             note(e, &format!("sent again, unconfirmed: {err}"));
                             None
                         }
@@ -807,9 +830,9 @@ impl Threads {
                     // Its agent may have read the file it joined with, or got a copy nothing
                     // confirmed, so any later one has to say so.
                     self.may_have_arrived(thread, &e.id);
-                    if let Some(t) = &ticket {
-                        if let Err(err) = self.sent_from_list(thread, &e.id, t, now) {
-                            note(e, &format!("its new ticket isn't in the thread: {err}"));
+                    if may_have_gone {
+                        if let Err(err) = self.sent_from_list(thread, &e.id, ticket.clone(), now) {
+                            note(e, &format!("the thread doesn't say it went again: {err}"));
                         }
                     }
                     let again = waiting::Entry {
@@ -906,10 +929,17 @@ impl Threads {
     }
 
     /// Records that message `id` went again from the waiting list as `ticket`, which its delivery
-    /// line says too. This line also starts the wait for Yoke's next retry over, tells a later copy,
-    /// after a restart, to say the message may have reached its agent before, and is what the audit
-    /// log calls sent again.
-    fn sent_from_list(&self, thread: &str, id: &str, ticket: &str, now: u64) -> Result<()> {
+    /// line says too. With none, nothing confirmed that it went, and the ticket it had still counts.
+    /// This line also starts the wait for Yoke's next retry over, tells a later copy, after a
+    /// restart, to say the message may have reached its agent before, and is what the audit log
+    /// calls sent again.
+    fn sent_from_list(
+        &self,
+        thread: &str,
+        id: &str,
+        ticket: Option<String>,
+        now: u64,
+    ) -> Result<()> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
         self.append(
             thread,
@@ -917,7 +947,7 @@ impl Threads {
                 id: id.into(),
                 at: now,
                 resent: true,
-                ticket: Some(ticket.into()),
+                ticket,
                 retry: Some(FROM_LIST),
                 author: ask_again::yoke(),
             }],
@@ -2526,6 +2556,61 @@ pub(crate) mod tests {
         assert_eq!(retries, [(Some("t2"), Some(0)), (Some("t3"), Some(1))]);
     }
 
+    /// The copy of m2 that Yoke sends by itself after a restart, and the one a person's Ask again
+    /// sends, once its second send met `answer` and the ticket it had joined ended `became`.
+    fn sent_again_then_restarted(answer: &str, became: &str) -> [String; 2] {
+        [true, false].map(|by_itself| {
+            let s = Swarm::on(LOCAL);
+            let at = about_to_go_again(&s);
+            s.rig.kitchen_cases(answer);
+            settle(&s, at);
+            assert_eq!(tickets_sent(&s).len(), 2, "it was sent again once");
+            s.says(&[("sous", idle())], &[("t1", "sous", became)]);
+            s.rig
+                .kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t3"}' ;;"#);
+            // Yoke restarts: only what's on disk is left.
+            let t = Threads::new(s.rig.bridge.store().dir());
+            let thread = t.load(&s.project.id).unwrap();
+            assert_eq!(ticket_of(&thread, "m2"), Some("t1"));
+            if by_itself {
+                // The waiting list lets go of it first.
+                let nobody = HashSet::new();
+                for later in [at + 2 * MINUTE, at + 4 * MINUTE] {
+                    t.settle_waiting(&s.rig.bridge, &s.project.id, &nobody, later);
+                }
+                t.ask_again_on_its_own();
+                t.retry_unanswered(&s.rig.bridge, &s.project.id, &nobody, at + 4 * MINUTE);
+            } else {
+                t.ask_again(&s.rig.bridge, &s.project.id, "m2", "second", None)
+                    .unwrap();
+            }
+            let sent = tickets_sent(&s);
+            assert_eq!(sent.len(), 3, "by itself: {by_itself}");
+            sent[2].clone()
+        })
+    }
+
+    #[test]
+    fn after_a_restart_a_copy_says_that_an_unconfirmed_second_send_may_have_arrived() {
+        use crate::preamble::MAYBE_SENT;
+        // Lost on the way, or taken by a swarm that named no ticket.
+        for answer in [LOST, "  ticket) echo ok ;;"] {
+            for sent in sent_again_then_restarted(answer, "failed") {
+                assert!(sent.contains(MAYBE_SENT), "{answer}: {sent}");
+                assert!(!sent.contains("Reminder:"), "{answer}: {sent}");
+            }
+            // The ticket it joined still says whether its agent has it.
+            for sent in sent_again_then_restarted(answer, "completed") {
+                assert!(sent.contains("Reminder: msg-m2"), "{answer}: {sent}");
+            }
+        }
+        // It certainly didn't go, so there is no other copy to speak of.
+        for sent in sent_again_then_restarted(REFUSED, "failed") {
+            assert!(!sent.contains(MAYBE_SENT), "{sent}");
+            assert!(!sent.contains("Reminder:"), "{sent}");
+        }
+    }
+
     #[test]
     fn a_joined_message_sent_again_after_an_interrupt_still_waits_for_the_person_to_ask() {
         let s = Swarm::on(LOCAL);
@@ -2543,15 +2628,26 @@ pub(crate) mod tests {
             s.threads.open_index(&s.project.id, due).unwrap()
         };
         assert_eq!(due(&s), 0);
-        s.add(Event::AskedAgain {
-            id: "m2".into(),
-            at: s.sent + 2000,
-            resent: true,
-            ticket: Some("t2".into()),
-            retry: Some(0),
-            author: Author::default(),
-        });
-        assert_eq!(due(&s), 0);
+        let ticket_now = |s: &Swarm| {
+            let of = |i: &mut OpenIndex| {
+                let m = i.asked.iter().find(|m| m.id == "m2").unwrap();
+                m.ticket.clone()
+            };
+            s.threads.open_index(&s.project.id, of).unwrap()
+        };
+        // Confirmed or not. The ticket it joined counts until there is a new one.
+        for (ticket, now) in [(None, "t1"), (Some("t2".into()), "t2")] {
+            s.add(Event::AskedAgain {
+                id: "m2".into(),
+                at: s.sent + 2000,
+                resent: true,
+                ticket,
+                retry: Some(0),
+                author: Author::default(),
+            });
+            assert_eq!(due(&s), 0);
+            assert_eq!(ticket_now(&s).as_deref(), Some(now));
+        }
     }
 
     #[test]

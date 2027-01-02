@@ -28,8 +28,17 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) for (
     await page.getByRole('button', { name: 'Draw on a canvas', exact: true }).click();
     const sketch = page.locator('.inline-sketch');
     await sketch.locator('.excalidraw').waitFor();
-    await sketch.getByLabel('Sketch note', { exact: true }).fill('Give the title more room');
     await page.waitForFunction(() => document.querySelector('.inline-sketch.expanded'));
+    // The way to past sketches takes no row of its own, whatever the status beside it says.
+    const oneRow = async (when) => {
+      if (width < 760) return;
+      const [past, send] = await Promise.all(['View all past sketches', 'Send to chat'].map((name) => sketch.getByRole('button', { name, exact: true }).boundingBox()));
+      assert.ok(Math.abs(past.y + past.height / 2 - send.y - send.height / 2) < 4, `${when}: past sketches and Send share a row, got ${JSON.stringify([past, send])}`);
+    };
+    // The longest status there is before anything is drawn or written.
+    await sketch.getByText('Draft · not sent. Undo and Clear are in the canvas tools.', { exact: true }).waitFor();
+    await oneRow('untouched');
+    await sketch.getByLabel('Sketch note', { exact: true }).fill('Give the title more room');
     const strip = sketch.locator('.sketch-history');
     if (kept) {
       await strip.waitFor();
@@ -49,6 +58,7 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) for (
     await page.mouse.move(box.x + 460, box.y + box.height * 0.6, { steps: 12 });
     await page.mouse.up();
     await sketch.getByRole('button', { name: 'Add snapshot to library', exact: true }).click();
+    await oneRow('after drawing');
     const toast = page.locator('.toast', { hasText: 'Kept Give the title more room.png in the Library.' });
     await toast.waitFor();
     await page.screenshot({ path: `${out}/${engine}-${width}x${height}${kept ? '-kept' : ''}${removed}-${tag}-expanded-toast.png` });
@@ -81,6 +91,7 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) for (
       assert.equal(await page.evaluate(() => !!document.activeElement.closest('.inline-sketch')), true, 'the keyboard stays in the sketch');
       await page.keyboard.press('Escape');
       assert.equal(await sketch.evaluate((el) => el.classList.contains('expanded')), false, 'Escape then collapses it');
+      assert.equal(await sketch.getByRole('button', { name: 'View all past sketches', exact: true }).count(), 0, 'collapsed, past sketches is not in the footer');
     }
     assert.deepEqual(errors, []);
     console.log(`${engine} ${width}x${height}, ${kept} kept, ${removed.slice(1) || 'none removed'}: PASS toast over the expanded sketch, over no control`);

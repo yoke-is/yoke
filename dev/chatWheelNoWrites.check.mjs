@@ -27,7 +27,8 @@ const STEP_PX = -20;
 const DURING_MS = 200;
 
 const events = Array.from({ length: TURNS }, (_, i) => [
-  { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}\n\nAnswer ${i}.\n\n${'A long paragraph of the answer. '.repeat(20)}` },
+  // Questions, since plain news from an agent folds under one line.
+  { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}?\n\nAnswer ${i}.\n\n${'A long paragraph of the answer. '.repeat(20)}` },
   // Turns still being worked on, above where the reader reads. An answer adds a thread's line to each.
   ...(i >= ABOVE - WAITING && i < ABOVE ? [{ type: 'sent', id: `w${i}`, at: 1_002 + i * 10, to: ID, label: 'Concierge', text: `Still waiting on ${i}` }] : []),
 ]).flat();
@@ -76,6 +77,9 @@ async function run(engine) {
       t.scrollTop = w.getBoundingClientRect().top - t.getBoundingClientRect().top + t.scrollTop + 3000;
       window.__harness = false;
     }, `w${ABOVE - 1}`);
+    // The chat opened with its newest 30 turns. It draws the older ones, the first waiting turns among
+    // them, once the reader has left the end and is still: over a second later on a busy machine.
+    await page.locator(`.thread [data-msg="w${ABOVE - WAITING}"]`).waitFor({ state: 'attached' });
     await page.waitForTimeout(800);
     const above = await page.evaluate((last) => { const t = document.querySelector('.thread'); return t.querySelector(`[data-msg="${last}"]`).getBoundingClientRect().bottom < t.getBoundingClientRect().top; }, `w${ABOVE - 1}`);
     assert.ok(above, `${engine.name()}: the waiting turns start above the view`);
