@@ -612,23 +612,33 @@ fn a_run_the_node_took_as_yoke_closed_is_neither_sent_nor_asked_about_again() {
     );
 }
 
+/// Wherever in the list they are, and however many.
 #[test]
-fn a_message_the_node_cant_account_for_doesnt_hold_up_the_agents_next() {
+fn messages_the_node_cant_account_for_dont_hold_up_the_agents_others() {
     let mut t = Two::new();
-    let node = FakeNode::new(true);
-    *node.taken.borrow_mut() = Taken::Later;
-    t.kim_asks("first", None).unwrap();
-    t.step(&node);
+    let node = FakeNode::new(false);
+    let waits = t.kim_asks("waits", None).unwrap();
+    t.kim_asks("one", None).unwrap();
+    t.kim_asks("two", None).unwrap();
+    let path = t.g.lock().unwrap().path.clone();
+    let mut file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    // Each was being sent when Yoke closed.
+    for at in [1, 2] {
+        file["asks"][at]["step"] = serde_json::json!({"step": "running", "taken": false});
+    }
+    std::fs::write(&path, file.to_string()).unwrap();
     t.sams_yoke_restarts();
-    *node.taken.borrow_mut() = Taken::Yes;
     *node.said.borrow_mut() = Some(Said::Unsure);
-    t.kim_asks("second", None).unwrap();
     t.step(&node);
-    assert_eq!(node.words(), ["first", "second"]);
-    // The agent has one at a time: the next waits for the second to end.
-    t.kim_asks("third", None).unwrap();
+    t.g.lock().unwrap().answer_held(&waits, true).unwrap();
     t.step(&node);
-    assert_eq!(node.words(), ["first", "second"]);
+    assert_eq!(node.words(), ["waits"]);
+    // The agent still has one at a time.
+    node.lets.set(true);
+    t.kim_asks("next", None).unwrap();
+    t.step(&node);
+    assert_eq!(node.words(), ["waits"]);
 }
 
 /// Kim asks scout "just us" in Plans, `private` to Kim and Sam or not, while Sam's Yoke is closed;

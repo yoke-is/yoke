@@ -54,6 +54,9 @@ pub(super) struct HeldAsk {
     /// again. Nor is one under their own name that this Mac can't tell they sent.
     #[serde(skip)]
     vouched: bool,
+    /// Its node last said it can't tell whether it took it: the agent isn't at work on it.
+    #[serde(skip)]
+    unsure: bool,
     /// How it stands went to the host's app on this connection.
     #[serde(skip)]
     told: bool,
@@ -301,6 +304,7 @@ impl GuestRoom {
             mine,
             halt: false,
             vouched,
+            unsure: false,
             told: false,
             silent: 0,
             unanswered: false,
@@ -504,6 +508,7 @@ impl GuestRoom {
         a.told &= a.step.state() == to.state();
         a.step = to;
         a.silent = 0;
+        a.unsure = false;
         let ask = a.ask.clone();
         // It must be kept before the node hears of it, or a restart could lose what runs.
         if let Err(e) = self.save() {
@@ -607,7 +612,10 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
             _ => waited || !r.maybe_private(&a.ask.id),
         };
         let open = || (r.j.asks.iter()).filter(|a| !a.step.ended()).filter(ready);
-        let running = |a: &&HeldAsk| matches!(a.step, Step::Running { .. });
+        let running = |a: &&HeldAsk| match a.step {
+            Step::Running { taken } => taken || !a.unsure,
+            _ => false,
+        };
         busy.extend(open().filter(running).map(|a| a.ask.agent.clone()));
         // One that waits again after Admit still has its prompt up.
         let prompt = (r.j.asks.iter()).find(|a| a.unanswered && !a.step.ended());
@@ -700,15 +708,11 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
                         done.troubled = true;
                         continue;
                     }
-                    // It may have run: asking about it, or calling it over, could be wrong. It isn't
-                    // running now, so the agent's other messages needn't wait for it.
+                    // It may have run: asking about it, or calling it over, could be wrong.
                     Some(Said::Unsure) => {
                         done.troubled = true;
-                        let running = |o: &HeldAsk| {
-                            matches!(o.step, Step::Running { .. }) && o.ask.agent == a.ask.agent
-                        };
-                        if !(lock().j.asks.iter()).any(|o| o.ask.id != id && running(o)) {
-                            busy.remove(&a.ask.agent);
+                        if let Some(a) = lock().j.asks.iter_mut().find(|a| a.ask.id == id) {
+                            a.unsure = true;
                         }
                         continue;
                     }
