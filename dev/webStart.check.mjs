@@ -11,10 +11,10 @@ import { createServer } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
-import { collectErrors, webBuild } from './webBuild.mjs';
+import { collectErrors, noNetwork, webBuild } from './webBuild.mjs';
 
 const out = process.argv[2];
-const dist = webBuild();
+const dist = webBuild(), proxy = await noNetwork();
 const asset = async (request) => {
   const file = resolve(dist, `.${decodeURIComponent(new URL(request.url ?? request).pathname)}`);
   if (!file.startsWith(`${dist}${sep}`)) return new Response('Not found', { status: 404 });
@@ -88,7 +88,7 @@ const press = (page, label) => page.locator('.web-welcome button', { hasText: la
 const shot = (page, name) => out ? page.screenshot({ path: `${out}/web-start-${name}.png`, fullPage: true }) : null;
 
 for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]]) {
-  const browser = await engine.launch({ headless: true });
+  const browser = await engine.launch({ headless: true, proxy });
   try {
     for (const [width, viewport, phone] of [['desktop', { width: 1280, height: 800 }, false], ['phone', { width: 390, height: 844 }, true]]) {
       const where = `${engineName} ${width}`;
