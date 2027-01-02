@@ -713,8 +713,10 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
         let sent = Step::Running { taken: false };
         {
             let mut r = lock();
-            // The connection can drop while the node is asked, for this one or the one before.
-            if !r.ready(&a) {
+            // While the node is asked, for this one or the one before, the connection can drop, the
+            // message can be over and the agent can leave the project.
+            let on = (r.j.asks.iter()).any(|a| a.ask.id == id && a.step == at && !a.halt);
+            if !on || !r.offered(&a.ask.agent) || !r.ready(&a) {
                 continue;
             }
             if at == Step::Queued && !r.move_ask(&id, &at, sent.clone(), "start", None) {
