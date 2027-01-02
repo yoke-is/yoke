@@ -1223,6 +1223,16 @@ mod tests {
         assert_eq!(after(&hires(&rig)[0], "--role"), "reviewer");
     }
 
+    /// Waits until the fake Mac has made its `asked` file. `run` may first wait for other tests'
+    /// moves, which take turns, so only its end without asking is a failure, not the time it takes.
+    fn until_asked<T>(rig: &Rig, run: &std::thread::ScopedJoinHandle<T>) {
+        let asked = rig.dir.path().join("asked");
+        while !asked.exists() && !run.is_finished() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(asked.exists(), "it ended before that Mac was asked");
+    }
+
     /// Presses Stop while that Mac is still answering the call `arm` handles, and returns the
     /// hires it was sent and what [`hire_there`] said.
     fn stopped_during(arm: &str, role: Option<&str>) -> (Vec<Vec<String>>, String) {
@@ -1250,10 +1260,7 @@ mod tests {
                     &stop,
                 )
             });
-            let until = Instant::now() + Duration::from_secs(10);
-            while !d.join("asked").exists() && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            until_asked(&rig, &hiring);
             stop.stop("test");
             fs::write(d.join("go"), "").unwrap();
             hiring.join().unwrap()
@@ -1444,19 +1451,16 @@ mod tests {
         // The new agent is ready, but its kitchen says so only once Stop is on.
         let d = rig.dir.path().to_str().unwrap();
         let hired_answer = format!("elif [ -e {d}/hired ]; then");
-        let wait = format!("{hired_answer} while [ ! -e {d}/go ]; do sleep 0.02; done;");
+        let wait =
+            format!("{hired_answer} : > {d}/asked; while [ ! -e {d}/go ]; do sleep 0.02; done;");
         answer_instead(&rig, &hired_answer, &wait);
         let stop = std::sync::Arc::new(stop(&rig));
-        let hired = rig.dir.path().join("hired");
         std::thread::scope(|s| {
             let run = s.spawn(|| {
                 let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
                 super::super::move_next(&remote, super::super::now_secs(), "button").is_err()
             });
-            let until = Instant::now() + Duration::from_secs(10);
-            while !hired.exists() && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            until_asked(&rig, &run);
             stop.stop("test");
             fs::write(rig.dir.path().join("go"), "").unwrap();
             assert!(run.join().unwrap());
