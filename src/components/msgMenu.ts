@@ -18,6 +18,8 @@ export const openIn = (app: DesktopApp, text: string | Promise<string> | null) =
 
 export interface MessageMenuReference {
   key: string;
+  /** False where the menu offers no draft in an app of this Mac's. */
+  drafts?: false;
   show: (key: string) => void;
 }
 
@@ -55,7 +57,8 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     return h("div", { class: "message-menu-id", role: "none" }, idPill, copyId);
   };
   const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
-  const items = h("div", { class: "items", role: "menu", "aria-label": "More" }, item("grok"), item("codex"));
+  const items = h("div", { class: "items", role: "menu", "aria-label": "More" }, ...(reference?.drafts !== false ? [item("grok"), item("codex")] : []));
+  let built = false;
   const menu = h("details", { class: "msg-menu" }, summary, items) as HTMLDetailsElement;
   pressKeepsFocus(items);
   // Each opening starts over, here and not in the late "toggle", which can come after Move to channel was pressed.
@@ -66,8 +69,9 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
   // A long thread has one menu per message; the rest of its markup is built on opening.
   menu.addEventListener("toggle", () => {
     if (!menu.open) return;
-    if (!items.querySelector(".draft-label")) {
-      items.prepend(h("p", { class: "draft-label", role: "none" }, "Draft in…"));
+    if (!built) {
+      built = true;
+      if (reference?.drafts !== false) items.prepend(h("p", { class: "draft-label", role: "none" }, "Draft in…"));
       for (const b of items.querySelectorAll<HTMLButtonElement>("button[data-app]")) b.prepend(agentTypeIcon(b.dataset.app as DesktopApp));
       if (remove) {
         const del = button([icon(Trash2, 14), remove.cancels?.label ?? "Delete"], () => { close(); if (remove.allowed()) remove.run(); }, "item delete-message");

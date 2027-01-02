@@ -170,7 +170,7 @@ jobs:
             fi
             # What the web project check runs: the web app, the relay under wrangler dev and the check.
             web_project=false
-            if printf '%s\n' "$files" | grep -E '^(src/|web/|relay/|public/|web\.html$|dev/webProject\.check\.mjs$|vite\.(web\.)?config\.ts$|tsconfig[^/]*\.json$|scripts/(check-web-build\.mjs|web-bundle-origin\.ts|screenshots/install-chromium\.sh)$|package(-lock)?\.json$|\.github/workflows/ci\.yml$)' > /dev/null; then
+            if printf '%s\n' "$files" | grep -E '^(src/|web/|relay/|public/|web\.html$|dev/(webProject|streamViewer)\.check\.mjs$|vite\.(web\.)?config\.ts$|tsconfig[^/]*\.json$|scripts/(check-web-build\.mjs|web-bundle-origin\.ts|screenshots/install-chromium\.sh)$|package(-lock)?\.json$|\.github/workflows/ci\.yml$)' > /dev/null; then
               web_project=true
             fi
             macos=$(printf '%s\n' "$files" | scripts/ci/needs-macos.sh)
@@ -370,7 +370,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.web_project == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -395,8 +395,19 @@ jobs:
           restore-keys: npm-relay-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci
         working-directory: relay
+      # The relay under wrangler dev holds the Mac's redactor, built to WebAssembly.
+      - uses: ./.github/actions/rust
+        if: matrix.part == 'project'
+        with:
+          targets: wasm32-unknown-unknown
+      - run: npm run build:redact
+        if: matrix.part == 'project'
+        working-directory: relay
       - run: bash scripts/screenshots/install-chromium.sh webkit
       - run: npm run build:web
+      - name: Live stream check
+        if: matrix.part == 'project'
+        run: node dev/streamViewer.check.mjs "$RUNNER_TEMP/live-stream"
       - name: Web app checks
         if: matrix.part == 'app'
         run: |
@@ -419,6 +430,7 @@ jobs:
           path: |
             ${{ runner.temp }}/web-app
             ${{ runner.temp }}/web-project
+            ${{ runner.temp }}/live-stream
           retention-days: 7
           if-no-files-found: ignore
 

@@ -2164,6 +2164,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     events: () => chat.threads.get(p.id) ?? [],
     choose: (ref) => replyTo(p, ref),
     thread: !isHelpTurn(t),
+    readOnly: !!joinedIn(p.id)?.stream,
     show: (key) => showInChat(p.id, key),
   };
   // A posted message has no asker: it is this project's Concierge speaking.

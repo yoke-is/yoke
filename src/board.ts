@@ -3939,6 +3939,8 @@ export function openSharedBead(project: string, id: string, kind: "task" | "epic
 }
 
 window.addEventListener("focus", () => current?.refresh());
+/** Reads the tasks now, for a window that is told when one changed, instead of at the next poll. */
+export const readTasksNow = () => void current?.refresh();
 
 function workersKey(m: ReadonlyMap<string, Worker[]>): string {
   return JSON.stringify([...m]);

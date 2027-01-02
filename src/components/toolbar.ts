@@ -20,7 +20,7 @@ import { inviteOffer } from "./inviteOffer";
 import { memberAvatars, type Member } from "../room";
 import { personPanelOpen, togglePersonPanel } from "./personPanel";
 import type { Author } from "../thread";
-import { admittedOwner, featuresIn, guestHere, guestShutOut, joinedIn } from "../role";
+import { admittedOwner, featuresIn, guestHere, guestShutOut, joinedIn, watchingStream } from "../role";
 import { roleName } from "../roleNames";
 import { shownPerson } from "./directoryView";
 import { memoryViewSwitch } from "./memoryView";
@@ -74,7 +74,7 @@ export function toolbar(): HTMLElement {
         : h("h1", { class: "visually-hidden" }, p.name)),
     toggle,
     h("div", { class: "bar-side bar-end" },
-      guest && room ? h("span", { class: "meta" }, h("span", { class: "meta-name" }, `You're ${spelled(room.name)}`), room.access ? `, ${roleName(room.access)}` : null) : null,
+      guest && room && !watchingStream(p.id) ? h("span", { class: "meta" }, h("span", { class: "meta-name" }, `You're ${spelled(room.name)}`), room.access ? `, ${roleName(room.access)}` : null) : null,
       guest ? null : memberAvatars(p, {
         open: (m) => togglePersonPanel(p, memberAuthor(m)),
         pressed: (m) => personPanelOpen(p.id, memberAuthor(m)),

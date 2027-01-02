@@ -39,6 +39,7 @@ with `--ignore-scripts`, which skips that same build (`npm run deploy:staging --
 npm ci
 npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
+npm run build:redact   # run it yourself before `wrangler dev`, which `../dev/webProject.check.mjs` starts too
 npm run test:workerd   # the project server on plain workerd, with its data in a folder
 npm run package:selfhost  # dist-selfhost/yoke-server-<version>.tar.gz: the server to run yourself (selfhost/)
 npm run test:selfhost  # that download unpacked and run: its safe defaults, and two people across a restart
@@ -944,6 +945,44 @@ project takes them out of its private channels.
 Keep the highest `seq` received from an event, `more` or `live`, and reconnect with it. The socket only
 reads; writes go through the routes above.
 
+### Live streams
+
+A project's creator starts a live stream from their Mac (`/api/rooms/<room id>/streams`), and whoever holds its
+link watches the project without being in it. The link's token (32 bytes, as 64 hex characters; the server keeps the SHA-256 of the bytes) opens
+the routes and socket below and nothing else, and none of them changes anything. What they answer is redacted
+at the stream's level: anyone with the link sees it with Hide sensitive data on, and members, on a members' stream, as it is.
+Private channels are in none of it (`src/streamView.ts`, `src/streamSocket.ts`).
+
+`GET /api/projects/<room id>/streams/<stream id>/` and one of `tasks`, `tasks/<id>`, `channels`,
+`channels/<id>/messages?before=<seq>` and `members`. The token goes in `X-Yoke-Stream-Token`, whose name has Cloudflare hide its value in the Worker's logs; a members' stream also
+takes a member's Clerk access token in `Authorization`. 404 `ended` for a stream that is over, was never
+there or has another token; then 423 `paused`, 401 `sign_in`, 403 `members_only`, 503 `identity_unavailable`.
+
+The socket is `/api/projects/<room id>/streams/<stream id>/ws`:
+
+1. Within 5 s, send `{"type":"watch","token","since"?,"auth"?}`, `auth` being the Clerk access token a members' stream takes.
+2. The server answers `{"type":"hello","stream","name","host","level","visibility","state"}`, then what came after
+   `since`, in pages that end in `more` or `live` as the project's socket does. Without `since` it starts from now.
+3. Then each event as it happens. `{"type":"state","state","visibility","level"}` says the stream was paused, resumed
+   or opened to others: at another `level`, read everything again. `{"type":"channels"}` says to read the channels again, since one
+   may no longer be readable, and `{"type":"truncated"}` that too much was missed to send, so read the project again.
+
+While a stream is paused an open socket gets nothing after that `state`, and at the Resume what it missed. A viewer
+may send only `attach` and `{"type":"ping"}` (answered `{"type":"pong"}`) after `watch`; anything else closes it with 1008.
+At most 100 watch one stream at once.
+
+| Close | Why |
+|---|---|
+| 4002 | The member's sign-in ran out: connect again with a new one |
+| 4003 | They were taken out of the project, or left it |
+| 4010 | Stopped, over, deleted, never there, or the wrong token |
+| 4011 | 100 are watching |
+| 4012, 4014 | A members' stream: sign in; signed in, but not a member |
+| 4013 | Clerk couldn't be asked: try again |
+| 4015 | No `watch` in time |
+| 4017 | Paused: try again later |
+| 1011, 1013 | The server failed, or too many are connecting: try again |
+
 ### On plain workerd
 
 `npm run test:workerd` (`scripts/workerd-local.mjs`) runs the same Worker on the open-source `workerd` binary, with no
@@ -964,10 +1003,11 @@ client's through. Either way an IPv6 client goes on as its /64 (`2001:db8:aa:1::
 holds whole, so the limits per address count it once (`clientKey`, which the hosted relay uses too). `ROOMS_RL`, `SPEECH_RL` and `LINK_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
 same limits, counted in memory. Set `NODE_SERVER_ORIGIN` to the origin nodes dial (`https://yoke.example`): workerd
 takes any `Host` a caller sends, so with it set `front.mjs` answers any other `Host` with 421.
-The launcher embeds a `.wasm` module as `wasm` and the bundle's other extra modules as `text`. The redactor isn't in
-the bundle yet, and packaging refuses it until its notices are added.
+The launcher embeds a `.wasm` module as `wasm` and the bundle's other extra modules as `text`. Packaging
+needs Rust, for the redactor (`redact.wasm`) and its notices.
 `THIRD-PARTY-LICENSES.txt` holds the license notices of the packages, lists and icons the bundle includes. npm packages
-are found from the build itself; `noticesFor` lists the rest, and packaging fails on an icon file or `.wasm` module it
+are found from the build itself, and the redactor's crates from Cargo. `COPYRIGHT-library.html`, beside it, holds those of
+Rust's own library, from the toolchain; `noticesFor` lists the rest, and packaging fails on an icon file or `.wasm` module it
 doesn't list. It can't see work pasted into Yoke's own files, so add that there by hand.
 `npm run test:selfhost` packages it, unpacks the tarball and runs it as a self-hoster would.
 

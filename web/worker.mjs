@@ -58,7 +58,7 @@ export default {
     } else if (url.pathname === "/web-config.json") {
       response = Response.json(config, { headers: { "Cache-Control": "no-store" } });
     } else {
-      if (url.pathname === "/" || url.pathname === "/oauth/callback" || /^\/join\/[0-9a-f]{32}\/?$/.test(url.pathname)) {
+      if (url.pathname === "/" || url.pathname === "/oauth/callback" || /^\/(join\/[0-9a-f]{32}|live\/[0-9a-f]{32}\/[0-9a-f]{32})\/?$/.test(url.pathname)) {
         // Only the app's entry points serve its HTML. The asset request needs no callback query.
         url.pathname = "/index.html";
         url.search = "";

@@ -37,8 +37,8 @@ let place: Place | null = null;
 /** The project whose Catch up opened what is on screen now, for the way back. */
 let left: string | null = null;
 
-/** Whether the viewer can catch up on `p`: someone waiting to be let in, or shut out, can't. */
-export const catchUpShown = (p: Project): boolean => !isRemoteAgent(p) && !guestShutOut(p.id) && (!isGuestIn(p.id) || !!joinedIn(p.id)?.admitted);
+/** Whether the viewer can catch up on `p`: someone waiting to be let in, shut out, or watching a live stream can't. */
+export const catchUpShown = (p: Project): boolean => !isRemoteAgent(p) && !guestShutOut(p.id) && !joinedIn(p.id)?.stream && (!isGuestIn(p.id) || !!joinedIn(p.id)?.admitted);
 
 /** Open the page from its top. */
 export function openCatchUp() {

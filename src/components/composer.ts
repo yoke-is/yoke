@@ -242,6 +242,8 @@ function greyed(why: string, name = why, above: HTMLElement | null = null): HTML
 /** `place`: the thread to write in. The one box moves to the open thread, so the channel says so. */
 export function composer(p: Project, place = ""): HTMLElement {
   const joined = isGuestIn(p.id) ? joinedIn(p.id) : undefined;
+  // Nobody watching a live stream can write in it.
+  if (joined?.stream) return Object.assign(h("div"), { hidden: true });
   const ended = joined && shutOutWhy(joined);
   if (ended) return greyed(callOwner(ended, p.id));
   if (joined?.access === "viewer") return greyed("You can view only", "you can view only", whereFor(p, false));

@@ -8,7 +8,7 @@
 // fake-clerk.mjs stands in for Clerk. Nothing leaves this machine. node-local.mjs uses the same server.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { constants, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -174,6 +174,16 @@ export async function twoPeopleAcrossRestart({ base, host, guest, start, call })
   const { members } = await call(guest, "GET", `/api/projects/${room}/members`);
   assert.deepEqual(members.map((m) => [m.name, m.role]), [["Hana Host", "owner"], ["Vera Visitor", "collaborator"]]);
   after.ws.close();
+
+  // A live stream's read goes through the redactor's WebAssembly.
+  const [stream, token] = [randomBytes(16).toString("hex"), randomBytes(32).toString("hex")];
+  await write(host, "POST", "/messages", { text: "Write to zoe@example.com" });
+  await call(host, "PUT", `/api/rooms/${room}/streams/${stream}`, { visibility: "anyone", hide: true, token_hash: createHash("sha256").update(Buffer.from(token, "hex")).digest("hex") });
+  const read = await fetch(`${base}/api/projects/${room}/streams/${stream}/channels/general/messages`, { headers: { "x-yoke-stream-token": token } });
+  const shown = await read.text();
+  assert.equal(read.status, 200, shown);
+  assert.match(shown, /Write to /);
+  assert(!shown.includes("zoe@example.com"), "a live stream hides an email address");
 }
 
 async function check() {

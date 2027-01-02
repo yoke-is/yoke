@@ -6,8 +6,9 @@
 // anything shaped like a key: every setting comes from the environment of whoever runs it.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const relay = resolve(import.meta.dirname, "..");
@@ -34,12 +35,33 @@ function licensesIn(folder, name) {
   return files.map((f) => readFileSync(join(folder, f), "utf8").trim()).join("\n\n");
 }
 
+/** Runs one of Rust's tools, looked for where cargo-slot.sh looks, and answers what it printed. */
+function rust(tool, args) {
+  const PATH = [process.env.PATH, join(homedir(), ".cargo/bin")].join(delimiter);
+  const run = spawnSync(tool, args, { cwd: join(relay, "redact-wasm"), encoding: "utf8", env: { ...process.env, PATH }, maxBuffer: 64 * 1024 * 1024 });
+  assert.equal(run.status, 0, `${tool} ${args.join(" ")}: ${run.error?.message ?? run.stderr}`);
+  return run.stdout.trim();
+}
+
+/** The notices of the crates the redactor (redact.wasm) is built from, by what Cargo says they are. */
+function redactorNotices() {
+  const { packages } = JSON.parse(rust("cargo", ["metadata", "--format-version", "1", "--locked", "--filter-platform", "wasm32-unknown-unknown"]));
+  return packages.filter((p) => p.source).map((p) => {
+    const folder = dirname(p.manifest_path);
+    // The Unicode tables regex-syntax holds have a license of their own, beside them.
+    const tables = join(folder, "src", "unicode_tables");
+    return [`${p.name} ${p.version}`, [licensesIn(folder, p.name), ...(existsSync(tables) ? [licensesIn(tables, `${p.name}'s Unicode tables`)] : [])].join("\n\n")];
+  });
+}
+
+/** What Rust's own library, which is in the redactor too, asks to be shipped with it. */
+const RUST_LIBRARY = "COPYRIGHT-library.html";
+const isRedactor = (f) => f.endsWith("-redact.wasm");
+
 /**
  * The notices of the third-party works in the bundle, as [name, text] pairs. `inputs` are the
  * files wrangler built index.js from, and `files` the modules it wrote beside it. An icon or a wasm
- * module this doesn't know fails the build, so neither ships without its notice. The redactor
- * (redact.wasm) is one: bundling it needs the notices of its crates (regex-syntax has a second one
- * in src/unicode_tables/) and of Rust's standard library (COPYRIGHT-library.html in the toolchain).
+ * module this doesn't know fails the build, so neither ships without its notice.
  * Work pasted into Yoke's own files can't be seen from here: list it by hand, as Lucide is.
  */
 export function noticesFor(inputs, files) {
@@ -59,8 +81,9 @@ export function noticesFor(inputs, files) {
   const notices = [...found.values()];
   const others = files.filter((f) => /\.(svg|wasm)$/.test(f) && !f.endsWith("-yoke-logo.svg"));
   const icons = others.filter((f) => /-(antigravity|claudecode|codex|gemini|grok|muse)\.svg$/.test(f));
-  assert.deepEqual(others.filter((f) => !icons.includes(f)), [], "the bundle holds files with no license notice listed in noticesFor");
+  assert.deepEqual(others.filter((f) => !icons.includes(f) && !isRedactor(f)), [], "the bundle holds files with no license notice listed in noticesFor");
   if (icons.length) notices.push(["LobeHub icons", repoLicense("MIT-lobehub-icons.txt")]);
+  if (files.some(isRedactor)) notices.push(...redactorNotices(), ["The Rust standard library", `See ${RUST_LIBRARY}, beside this file.`]);
   if (files.some((f) => f.endsWith("-shared-item-client.js"))) notices.push(["Lucide icons", repoLicense("ISC-lucide.txt")]);
   return notices;
 }
@@ -88,6 +111,7 @@ export function packageServer(out = join(relay, "dist-selfhost")) {
   const { outputs } = JSON.parse(readFileSync(metafile, "utf8"));
   const inputs = Object.values(outputs).flatMap((o) => Object.entries(o.inputs)).filter(([, i]) => i.bytesInOutput > 0).map(([f]) => f);
   const notices = noticesFor(inputs, readdirSync(bundle));
+  if (readdirSync(bundle).some(isRedactor)) copyFileSync(join(rust("rustc", ["--print", "sysroot"]), "share", "doc", "rust", RUST_LIBRARY), join(root, RUST_LIBRARY));
   for (const old of [bundle, metafile]) rmSync(old, { recursive: true, force: true });
   copyFileSync(join(relay, "selfhost", "ratelimit.js"), join(worker, "ratelimit.js"));
   writeFileSync(join(worker, "manifest.json"), JSON.stringify({ version, ...manifestFrom(readFileSync(join(relay, "wrangler.toml"), "utf8")) }, null, 2) + "\n");

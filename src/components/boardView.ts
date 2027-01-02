@@ -14,7 +14,7 @@ import { openLinear } from "./dialogs";
 import { button, focusKeyed, h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
 import { peopleOnly, type Project, type UiError } from "../logic";
-import { callOwner, accessIn, isGuestIn, joinedIn, onServer, roleIn, viewerIn } from "../role";
+import { callOwner, accessIn, isGuestIn, joinedIn, onServer, roleIn, viewerIn, watchingStream } from "../role";
 import { newMessageId } from "../messageIdLogic";
 import { listedOwnerAgents } from "./ownerAgents";
 import { authoredMentions, beadMentions, mentionKey } from "../thread";
@@ -164,6 +164,8 @@ function content(p: Project, presentation?: DetailPresentation) {
       referTo(p, id);
     },
     secretLink: (read) => secretLinkButton(p.id, read),
+    // Nobody watching a live stream can write in its chat.
+    ...(watchingStream(p.id) && { refer: undefined }),
     memory: isGuestIn(p.id) ? undefined : (key) => { presentation?.leave?.(); focusMemory(key); setView("memory"); },
     omittedBeads: () => (isGuestIn(p.id) ? (joinedIn(p.id)?.omitted_open_beads ?? joinedIn(p.id)?.omitted_beads ?? 0) : 0),
     tasksLeftOut: () => isGuestIn(p.id) && !!joinedIn(p.id)?.omitted_beads,
@@ -281,7 +283,7 @@ function copyNote(p: Project): HTMLElement | null {
 export function boardView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const omitted = isGuestIn(p.id) ? (joinedIn(p.id)?.omitted_beads ?? 0) : 0;
-  const note = omitted ? h("p", { class: "notice" }, `${omitted} more task${omitted === 1 ? "" : "s"} on ${callOwner("the owner", p.id)}'s board didn't fit and aren't shown here.`) : null;
+  const note = omitted ? h("p", { class: "notice" }, watchingStream(p.id) ? `${omitted} more task${omitted === 1 ? "" : "s"} not in the live stream` : `${omitted} more task${omitted === 1 ? "" : "s"} on ${callOwner("the owner", p.id)}'s board didn't fit and aren't shown here.`) : null;
   const linear = p.task_tracker === "linear";
   const tracker = isGuestIn(p.id) ? null :
     h("div", { class: "board-tracker" }, linear ? "Tasks in Linear" : p.task_tracker === "postgres" ? "Tasks in Postgres" : "Tasks in Beads",

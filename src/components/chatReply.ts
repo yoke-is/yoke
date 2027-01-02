@@ -17,6 +17,8 @@ export interface ReplyThread {
   choose: (ref: ReplyReference) => void;
   /** Whether a reply here opens a thread; Help's messages have none. */
   thread?: boolean;
+  /** Nobody here can write, so no Reply is offered, nor a draft in an app of this Mac's. */
+  readOnly?: boolean;
   show: (anchor: string) => void;
 }
 
@@ -27,6 +29,8 @@ export function replyActions(
   key: string, text: () => string | Promise<string>, thread: ReplyThread,
   { share, addToLibrary, remove, move }: { share?: HTMLButtonElement | null; addToLibrary?: (() => void) | null; remove?: MessageMenuDelete | null; move?: MessageMenuMove | null } = {},
 ): HTMLElement[] {
+  if (thread.readOnly) return [msgMenu(text, { key, show: thread.show, drafts: false })];
+
   // The icon is a CSS mask (--reply-icon): one element per message, not an SVG.
   const reply = button([], () => {
     const ref = sourceAt(thread.events(), key);
