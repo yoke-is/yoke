@@ -754,7 +754,7 @@ export async function interruptCook(p: Project, to: string, cook: string, key: s
 }
 
 /** Show line `e`, which a command just saved, unless a read of the thread already brought it. */
-function showSaved(id: string, e: ChatEvent) {
+export function showSaved(id: string, e: ChatEvent) {
   const current = chat.threads.get(id) ?? [];
   if (!current.some((item) => eventKey(item) === eventKey(e))) chat.threads.set(id, [...current, e]);
 }

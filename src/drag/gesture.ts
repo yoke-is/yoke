@@ -18,13 +18,13 @@ import { h } from "../dom";
 import { bugReport, conciergeUp } from "../help";
 import { HOST_ONLY, hostOnlyIds, repeatsHostOnly } from "../imessageLogic";
 import type { Project } from "../logic";
-import { chat } from "../chat";
+import { chat, savedThread } from "../chat";
 import { openPopover, type Popover } from "./popover";
 import { setAskAbout } from "./askAbout";
 import { captureNote, dragCaptureOn } from "./capturePreference";
 import { attachQuestionImage } from "./questionImage";
 import { installTextSelection } from "./textSelection";
-import { guestHere, isGuestIn, roleIn } from "../role";
+import { guestHere, isGuestIn, ownProjects, roleIn } from "../role";
 import { contextBlock, intersects, isDrag, mayStartDrag, pick, pressOnText, rectOf, selectionFor, startsAsk, textUnder, type Point, type Rect } from "./selection";
 
 /** Why neither a box nor selected words over something only the host sees can be asked about. */
@@ -46,8 +46,13 @@ function inAskScope(el: Element | null, project: string | null): boolean {
     el?.closest<HTMLElement>("[data-ask-project]")?.dataset.askProject === project);
 }
 
-/** Whether `text` repeats a message only the host sees: many views draw a thread's words. */
-const hostOnlyWords = (text: string): boolean => [...chat.threads.values()].some((events) => repeatsHostOnly(events, text));
+/** Whether every chat that can hold a message only the host sees has been read: a joined project's never does.
+ *  By its saved copy, since a message sent before the first read is already in `chat.threads`. */
+const chatsRead = (): boolean => ownProjects().every((p) => savedThread(p.id));
+const NOT_READ = "Yoke hasn't read all your chats yet, so this can't go in a message";
+
+/** Whether `text` repeats a message only the host sees, or could: many views draw a thread's words. */
+const hostOnlyWords = (text: string): boolean => !chatsRead() || [...chat.threads.values()].some((events) => repeatsHostOnly(events, text));
 
 /** What a click presses. Rows and cards that take one show the hand instead. */
 const CLICKED = "button, a, label, summary, [role='button']";
@@ -113,7 +118,7 @@ function visibleText(sel: Rect, max?: number, skip?: string, within: Element = t
  *  beside such a pill would go with its short label, not the id that keeps the message private. */
 function hostOnlyParts(root: ParentNode): Element[] {
   const threads = [...chat.threads.values()].map(hostOnlyIds);
-  const cited = [...root.querySelectorAll<HTMLElement>("[data-cites]")].filter((pill) => threads.some((ids) => ids.has(pill.dataset.cites!)));
+  const cited = [...root.querySelectorAll<HTMLElement>("[data-cites]")].filter((pill) => !chatsRead() || threads.some((ids) => ids.has(pill.dataset.cites!)));
   return [...root.querySelectorAll(`[${HOST_ONLY}]`), ...cited];
 }
 
@@ -192,6 +197,7 @@ export function installDragToChat(): void {
     const project = selectedProject();
     if (!project) return "Open a project to ask about this";
     if (!inAskScope(origin, project.id)) return "Yoke can't tell if this is from the project, so it can't go in a message";
+    if (!chatsRead()) return NOT_READ;
     if (selectsHostOnly(origin, text)) return HOST_ONLY_REFUSED;
     const block = contextBlock([{ kind: "region", text }], where());
     return () => {
@@ -434,7 +440,7 @@ export function installDragToChat(): void {
       endDrag();
       swallowClick();
       const p = selectedProject();
-      if (p?.id === project) void showSelection(p, sel, kept);
+      if (p?.id === project) void (chatsRead() ? showSelection(p, sel, kept) : captureFailed(kept, NOT_READ));
     },
     true,
   );

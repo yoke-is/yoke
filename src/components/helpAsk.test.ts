@@ -16,6 +16,7 @@ vi.mock("./toast", () => ({ toast: (...a: unknown[]) => toasted(...a) }));
 let installed = false;
 async function setup() {
   const gesture = await import("../drag/gesture");
+  (await import("../chat")).replaceThread("p", []);
   if (!installed) gesture.installDragToChat();
   installed = true;
   const { withHelpAsk } = await import("./helpAsk");

@@ -5,7 +5,7 @@ import { captureNote } from "./capturePreference";
 import { registerTextSelection } from "./textSelection";
 
 const project = { id: "p", name: "Demo", folder: "/demo", kitchen: { host: "local", name: "demo" } };
-const app = vi.hoisted(() => ({ call: vi.fn(), state: { status: new Map<string, unknown>(), role: "host", joined: [] as unknown[], selected: "p", mode: { kind: "view" }, view: "chat" } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), state: { projects: [] as unknown[], status: new Map<string, unknown>(), role: "host", joined: [] as unknown[], selected: "p", mode: { kind: "view" }, view: "chat" } }));
 vi.mock("../app", () => ({ selectedProject: () => project.id === app.state.selected ? project : undefined, ...app }));
 const ask = vi.fn((..._args: unknown[]) => ({ el: document.createElement("div"), close: async () => {} }));
 vi.mock("./popover", () => ({ openPopover: (...args: unknown[]) => ask(...args) }));
@@ -20,6 +20,7 @@ beforeEach(() => {
   ask.mockClear();
   view.mockClear();
   app.call.mockReset().mockResolvedValue(picture);
+  Object.assign(app.state, { role: "host", projects: [] });
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); document.body.replaceChildren(); });
 // Its listeners stay on the window for the whole file: install them once.
@@ -499,6 +500,51 @@ it("offers no message made of words selected in a row only the host sees, alone 
   // In a chat row anyone there can read, they are that row's own words.
   expect(select(open, open)).toEqual([false, true]);
   chat.threads.delete("p");
+});
+
+it("sends no words from the window until each of this person's own chats has been read", async () => {
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => {}) }, configurable: true });
+  const { chat, forgetThread, replaceThread } = await import("../chat");
+  await installed();
+  const { askAbout } = await import("./askAbout");
+  const rect = { left: 10, top: 10, right: 60, bottom: 30, width: 50, height: 20 } as DOMRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(rect);
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [rect] });
+  const refused = "Yoke hasn't read all your chats yet, so this can't go in a message";
+  /** What refuses each: selected words, a selected chat row that cites a message, quoting that row in a reply, a selected row that cites none, a box, a help icon. */
+  const refusals = async () => {
+    document.body.innerHTML = '<p class="plain">Pack the car</p><p class="plain msg" data-msg="m1">See <a data-cites="i1">this</a></p><p class="plain msg" data-msg="m3">Pack the car</p><p>Pack the car</p>';
+    const [words, row, uncited, p] = document.querySelectorAll("p");
+    const press = (el: Element, type: string, at: number) => el.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, buttons: 1, clientX: at, clientY: at }));
+    const select = (el: Element) => {
+      press(el, "mousedown", 10);
+      window.getSelection()!.selectAllChildren(el);
+      press(el, "mouseup", 60);
+      return document.querySelector<HTMLButtonElement>(".yk-copy-ask")!.disabled && document.querySelector(".yk-copy")!.textContent!.includes(refused);
+    };
+    const selected = [select(words!), select(row!), !document.querySelector(".yk-quote-reply"), select(uncited!)];
+    for (const [type, at] of [["pointerdown", 10], ["pointermove", 50], ["pointerup", 50]] as const) press(p!, type, at);
+    await new Promise((r) => setTimeout(r, 5));
+    const boxed = document.querySelector(".yk-box-note")?.textContent === refused;
+    // With no pill by it, the help icon is held back by the words alone.
+    row!.remove();
+    ask.mockClear();
+    askAbout(p!, "the Blocked lane");
+    await vi.waitFor(() => expect(ask).toHaveBeenCalled(), 2000);
+    return [...selected, boxed, !String(ask.mock.lastCall?.[2]).includes("Pack the car")];
+  };
+  app.state.projects = [project, { ...project, id: "q" }];
+  replaceThread("p", []);
+  // A message sent before the first read isn't the chat.
+  chat.threads.set("q", [{ type: "sent", id: "m2", at: 1, to: "q", label: "AD", text: "Hi" }]);
+  expect(await refusals()).toEqual([true, true, true, true, true, true]);
+  // An invited person's chats never hold a private line.
+  app.state.role = "guest";
+  expect(await refusals()).toEqual([false, false, false, false, false, false]);
+  app.state.role = "host";
+  replaceThread("q", []);
+  expect(await refusals()).toEqual([false, false, false, false, false, false]);
+  for (const id of ["p", "q"]) forgetThread(id);
 });
 
 it("says why selected words can't be asked about, and nothing when they can", async () => {
