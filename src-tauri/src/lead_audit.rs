@@ -62,11 +62,15 @@ pub(crate) enum Speaker {
     Concierge,
 }
 
-/// The project's thread without what the auditor may not read: what was written in a private
+/// The project's thread without what another agent, as the auditor or a reviewer, may not read: what was written in a private
 /// channel, the host's iMessages and what quotes them (`privateIds` in `src/threadLogic.ts`), and
 /// deleted messages, each with its answers. An error when the channels can't be read, so nothing
 /// is sent rather than too much.
-fn heard(dir: &Path, threads: &crate::chat::Threads, project: &str) -> Result<Vec<Event>> {
+pub(crate) fn heard(
+    dir: &Path,
+    threads: &crate::chat::Threads,
+    project: &str,
+) -> Result<Vec<Event>> {
     let events = threads.load(project)?;
     // Read after the thread: a message is in its channel before it is in the thread.
     let view = crate::channels::view(dir, project)?;

@@ -599,10 +599,7 @@ mod tests {
         );
         assert_eq!(
             state(&rig, "choice"),
-            (
-                true,
-                Some("The Concierge decided it: Kept the default.".into())
-            )
+            (true, Some("An agent decided it: Kept the default.".into()))
         );
         for id in ["sign-in", "unanswered", "undone", "t", "q"] {
             assert_eq!(state(&rig, id), (false, None), "{id}");
@@ -1200,7 +1197,7 @@ pub(crate) fn apply_rechecks(
         changed = true;
         let reason = match answer.verdict {
             Found::Settled => line,
-            Found::Decided if may_decide => format!("The Concierge decided it: {line}"),
+            Found::Decided if may_decide => format!("An agent decided it: {line}"),
             Found::Decided => continue,
             Found::Person => {
                 item.todo = Some(line);
