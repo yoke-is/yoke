@@ -28,6 +28,7 @@ impl Reach for Macs {
             swarms.entry(swarm).or_default().push(agent(&state));
         }
         let status = |(id, agents): (&str, _)| KitchenStatus {
+            awaiting_release: None,
             kitchen_id: id.into(),
             agents,
         };

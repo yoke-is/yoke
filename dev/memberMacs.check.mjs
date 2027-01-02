@@ -60,11 +60,13 @@ try {
 
   await open('&mode=guest');
   await page.locator('.panel .shared-mac', { hasText: 'Old iMac' }).waitFor();
+  // An agent whose task is blocked turns red once the tasks are read, just after the first draw.
+  await page.locator('.panel .mac-head', { hasText: 'Studio' }).getByRole('img', { name: '2 need you' }).waitFor();
   const guest = await tree();
   await shot(page.locator('.panel'), `${out}/member-macs-2-guest.png`);
   assert.equal(guest[1], "Sam's MacBook | No agents", 'the viewer\'s own Mac comes first');
   assert.equal(guest[2], '# Marlow');
-  assert.equal(guest[3], 'Studio | 4 working, 3 idle, 1 waiting, 1 needs you', 'its agents in every project');
+  assert.equal(guest[3], 'Studio | 3 working, 3 idle, 1 waiting, 2 need you', 'its agents in every project');
   assert.deepEqual(guest.slice(4, 6), ['Attic iMac | 1 working, 1 idle', 'Bravo | Runs CI']);
   assert.deepEqual(guest.slice(-4), ['# Priya Nair', ...priya]);
   await fits();
@@ -83,6 +85,17 @@ try {
   await page.setViewportSize({ width: 1000, height: 1000 });
   await fits();
   await page.setViewportSize({ width: 1280, height: 1000 });
+
+  // A project without agents says so above everyone's Macs, whose agents all count with their person.
+  await open('&mode=guest&guestagentless');
+  await page.locator('.panel .shared-mac', { hasText: 'Old iMac' }).waitFor();
+  const empty = await tree();
+  await shot(page.locator('.panel'), `${out}/member-macs-5-guest-no-agents.png`);
+  assert.deepEqual(empty.slice(2, 4), ['# Marlow', 'Studio | 4 working, 3 idle, 2 waiting']);
+  assert.equal(await page.locator('.panel .owner-head', { hasText: 'Marlow' }).locator('.agent-counts').getAttribute('aria-label'), '5 working, 4 idle, 2 waiting');
+  const note = await page.locator('.panel .no-agents').boundingBox();
+  assert.ok(note.y < (await page.locator('.panel .owner-head').first().boundingBox()).y, 'the note comes first');
+  await fits();
 
   await open('');
   await openSettings(page);

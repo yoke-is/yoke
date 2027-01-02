@@ -151,7 +151,10 @@ function swarmAgents(p: Project): HTMLElement {
     // The agents of other projects on that Mac, without those the person's other Macs' rows count.
     const project = agentCounts(p, ordered);
     const swarms = macs.filter((r) => r.kitchen.host === p.kitchen.host).map(swarmId).filter((id) => id !== swarmId(p));
-    const elsewhere = agentsElsewhere(here, swarms);
+    // Without a swarm of its own running, the project has none of the agents there, so its host can't
+    // say which are others': they all are.
+    const noneHere = !swarmId(p) && !ordered.length;
+    const elsewhere = agentsElsewhere(noneHere && here ? { ...here, others: here.agents } : here, swarms);
     // With the host's Yoke away an invited person's list is the last one sent, which counts nothing now.
     const away = guest && !joinedIn(p.id)?.host_online;
     for (const g of groups) {

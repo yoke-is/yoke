@@ -2628,7 +2628,7 @@ mockIPC(async (cmd, args) => {
       };
       const theirs = guestIn(a.id) && params.has("guestowneragent") ? { owner_agents: [{ member: "m-ana", owner: "Ana Ruiz", name: "finch", runtime: "codex" }] } : {};
       const macs = params.has("membermacs") && a.id === "01SEEDLOCAL" ? { macs: guestIn(a.id) ? [...hostMacs, ...memberMacs] : [...hostMacs.filter((x) => !x.by_hand), ...macsListed.map((x) => ({ ...x, by_hand: true }))] } : {};
-      if (guestIn(a.id) && params.has("guestagentless")) return { kitchen_id: "", agents: [], without_agents: true, ...macs };
+      if (guestIn(a.id) && params.has("guestagentless")) return { kitchen_id: "", agents: [], without_agents: true, ...(macs.macs ? { macs: macs.macs.map((m) => ({ ...m, others: undefined })) } : {}) };
       const waits = (p?.kitchen.host === "local" && mockRestart === "held") || (p?.id === "01SEEDREMOTE" && mockRestart === "mac-held") ? { awaiting_release: true } : {};
       return { ...(remoteSample(a.id) ? remoteStatus : status), ...theirs, ...macs, ...waits, agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
     }

@@ -14,7 +14,7 @@ import { icon } from "./icons";
  *  status and the others' from the room. */
 export function sharedMacs(p: Project): SharedMac[] {
   const st = state.status.get(p.id);
-  const sent = st && typeof st === "object" && "agents" in st ? (st.macs ?? []) : [];
+  const sent = st && typeof st === "object" ? (st.macs ?? []) : [];
   if (!isGuestIn(p.id)) return [...sent, ...hostMemberMacs(p)];
   // Only the host's Yoke takes counts back once they are old, so with it away none of them holds.
   return joinedIn(p.id)?.host_online ? sent : sent.map(({ agents: _, others: __, ...m }) => m);

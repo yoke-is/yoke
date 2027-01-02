@@ -150,8 +150,29 @@ it("counts a person's agents beside their name once an Admin's own agents are in
   app.call.mockImplementation(async (cmd: unknown) => cmd === "room_view" ? room : null);
   const mine = { ...agent, owner: { name: "Hana", this_mac: true } };
   app.state.status = new Map([["p", { kitchen_id: "k", agents: [mine], macs: hosts }]]);
-  expect((await tree())[0]).toBe("# You 0 working, 1 idle");
+  expect((await tree())[0]).toBe("# Hana 0 working, 1 idle");
   room.owner_agents = [];
   vi.resetModules();
-  expect((await tree())[0]).toBe("# You");
+  expect((await tree())[0]).toBe("# Hana");
+});
+
+it.each([
+  ["has no agents", { kitchen_id: "", agents: [], without_agents: true }],
+  ["has none running", { kind: "agents_closed", message: "This project's agents aren't running right now." }],
+])("counts every agent on the host's Mac as another project's when this one %s", async (_, status) => {
+  guest();
+  // With no swarm of the project's, its host sends no `others`.
+  const macs = [{ name: "Studio", here: true, agents: { ...none, working: 3 } }, { name: "Attic", agents: { ...none, working: 2 } }, others[0]];
+  app.state.status = new Map([["p", { ...status, macs }]]);
+  expect(await tree()).toEqual(["# You 2 working, 0 idle", "Sam's Mac 2 working, 0 idle", "# Hana 5 working, 0 idle", "Studio 3 working, 0 idle", "Attic 2 working, 0 idle"]);
+});
+
+it("counts the agents on This Mac in the host's own window of a project without agents", async () => {
+  const empty = { ...project, kitchen: { host: "local", name: "no-swarm:p" } };
+  app.state.projects = [empty];
+  app.state.status = new Map([["p", { kitchen_id: "", agents: [], macs: [{ name: "Studio", here: true, agents: { ...none, working: 3 } }] }]]);
+  const { agentsPanel } = await import("./agentsPanel");
+  await tree();
+  const says = [...agentsPanel(empty as never).querySelectorAll(".owner-head, .mac-head")].slice(0, 2).map((r) => r.querySelector(".agent-counts")?.getAttribute("aria-label"));
+  expect(says).toEqual(["3 working, 0 idle", "3 working, 0 idle"]);
 });

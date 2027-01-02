@@ -28,7 +28,7 @@ it("keeps the only person's counts on their own row once the total holds someone
   channel = null;
   const project = { id: "r2", name: "Rocket", kitchen: { host: "local", name: "rocket" } } as never;
   const finch = { member: "m1", owner: "Sam Ortiz", name: "finch", runtime: "codex" };
-  Object.assign(state, { role: "host", projects: [], selected: "r2", joined: [{ room: "r2", member: "m2", name: "Ana Lee", access: "owner", admitted: true }] });
+  Object.assign(state, { role: "host", projects: [], selected: "r2", joined: [{ room: "r2", member: "m2", name: "Ana Lee", access: "owner", admitted: true, host_online: true }] });
   const rowCounts = (owner_agents: unknown[]) => {
     state.status.set("r2", { agents: [{ name: "app", role: "eng", state: "idle", owner: { name: "Ana Lee", user_id: "u2" } }], owner_agents } as never);
     const rows = [...agentsPanel(project).querySelectorAll(".owner-head")];

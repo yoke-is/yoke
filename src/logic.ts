@@ -88,6 +88,8 @@ export interface UiError {
   /** With `agents_closed`, an invited person's status while the project's agents aren't running:
    *  Owners' own agents, which run on their Macs and so still show. */
   owner_agents?: SharedOwnerAgent[];
+  /** With it too: everyone's Macs. */
+  macs?: SharedMac[];
   /** Kitchen's own text, when `message` is Yoke's words for it (`kitchenWorded`): shown only under Details. */
   details?: string;
 }
