@@ -1088,6 +1088,130 @@ describe("Push to talk", () => {
     expect(c.view().draft).toBe("Ship the memo to Bob.");
   });
 
+  it("the first press's last words, arriving after the second, don't send either", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    c.pttDown();
+    await flush();
+    c.pttUp();
+    await flush();
+    c.pttDown();
+    await flush();
+    c.pttUp();
+    await flush();
+    fb.emit({ type: "partial", text: "Ship the memo to Bob." });
+    fb.emit({ type: "final", text: "Ship the memo to Bob." });
+    await flush();
+    await flush();
+    fb.emit({ type: "final", text: "" });
+    await flush();
+    await flush();
+    advance(60_000);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("Ship the memo to Bob.");
+  });
+
+  it("nor when a slow Mac takes longer over them than the wait for a final", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    c.pttDown();
+    await flush();
+    let closed = () => {};
+    const stop = fb.backend.stop;
+    fb.backend.stop = () => new Promise((r) => (closed = () => r("")));
+    vi.useFakeTimers();
+    try {
+      c.pttUp();
+      c.pttDown();
+      c.pttUp();
+      await vi.advanceTimersByTimeAsync(FINAL_WAIT_MS + 1_000);
+      fb.emit({ type: "partial", text: "Ship the memo to Bob." });
+      fb.emit({ type: "final", text: "Ship the memo to Bob." });
+      fb.backend.stop = stop;
+      closed();
+      await vi.advanceTimersByTimeAsync(FINAL_WAIT_MS);
+    } finally {
+      vi.useRealTimers();
+    }
+    advance(60_000);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("Ship the memo to Bob.");
+  });
+
+  it("words said on the second press send both, when the first's come late", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    c.pttDown();
+    await flush();
+    c.pttUp();
+    await flush();
+    c.pttDown();
+    await flush();
+    fb.emit({ type: "partial", text: "Ship the memo to Bob." });
+    fb.emit({ type: "final", text: "Ship the memo to Bob." });
+    c.pttUp();
+    await flush();
+    await flush();
+    expect(c.view().countdown).toBeNull();
+    fb.emit({ type: "partial", text: "Then tell Ana." });
+    fb.emit({ type: "final", text: "Then tell Ana." });
+    await flush();
+    await flush();
+    advance(3_000);
+    expect(sent).toEqual(["Ship the memo to Bob. Then tell Ana."]);
+  });
+
+  it("something attached with no words counts down too, and the key stops it", async () => {
+    let attached = true;
+    const fb = fakeBackend();
+    let now = 1_000_000;
+    const sent: string[] = [];
+    const c = new VoiceController({ backend: fb.backend, send: (t) => void (sent.push(t), (attached = false)), now: () => now, prefs: prefs("ptt"), canSendEmpty: () => attached });
+    await c.init();
+    await flush();
+    const advance = (ms: number) => {
+      for (let t = 0; t < ms; t += 100) {
+        now += 100;
+        c.tick();
+      }
+    };
+    await holdSaying(c, fb, "", advance);
+    expect(barState(c.view()).caption).toBe("Sending in 3s");
+    await holdSaying(c, fb, "", advance);
+    advance(20_000);
+    expect(sent).toEqual([]);
+    await holdSaying(c, fb, "", advance);
+    advance(3_000);
+    expect(sent).toEqual([""]);
+    await holdSaying(c, fb, "", advance);
+    expect(c.view().countdown, "nothing to send").toBeNull();
+  });
+
+  it.each([
+    ["a switch from Speak", (c: VoiceController) => c.setMode("ptt"), "Ship the memo to Bob."],
+    ["words handed back", (c: VoiceController) => c.handBack("Ask Ana first."), "Ask Ana first. Ship the memo to Bob."],
+    ["a place change", (c: VoiceController) => c.holdSend(), "Ship the memo to Bob."],
+  ] as const)("a Speak countdown that reply audio held doesn't send after %s", async (_, act, draft) => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Ship the memo to Bob." });
+    fb.emit({ type: "speech-end" });
+    c.setPlayback(true);
+    act(c);
+    c.setPlayback(false);
+    advance(60_000);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe(draft);
+  });
+
+  it("nor does the next conversation's draft, after a hand-off during reply audio", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    await holdSaying(c, fb, "Ship the memo to Bob.", advance);
+    c.setPlayback(true);
+    expect(await c.handOff()).toBe("Ship the memo to Bob.");
+    c.typed("Another project's draft.");
+    c.setPlayback(false);
+    advance(60_000);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("Another project's draft.");
+  });
+
   it("the key pressed as part of a shortcut stops the send too", async () => {
     const { c, fb, sent, advance } = await setup("ptt");
     await holdSaying(c, fb, "Ship the memo to Bob.", advance);
