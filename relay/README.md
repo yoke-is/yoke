@@ -187,7 +187,8 @@ refused, slowed, charged or sent for it (`src/fairUse.ts`).
   Control rooms aren't counted, nor is the time of a request that runs longer.
 - **Kept per person:** a room in use tells its owner's `Directory` its month's total and its database's
   size at most once an hour. So the last part of an hour before a room goes quiet can be missed. A
-  deleted room's hours stay until the month ends. The owner's video links are in the same `Directory`.
+  deleted room's size goes at once; its hours go when another of the owner's rooms tells in a later month.
+  The owner's video links are in the same `Directory`.
 - **Off unless both are set:** `FAIR_USE_HOURS` (1,000 a month on yoke.is) and `FAIR_USE_BYTES` (1 GB),
   the fair use of one person's projects added up, as positive integers in `wrangler.toml`. Setting them
   only turns counting on: nothing compares use with them yet. A server you run yourself takes neither, so
