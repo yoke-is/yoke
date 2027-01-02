@@ -287,14 +287,18 @@ async function libraryOf(list: () => unknown) {
 }
 const cardsIn = (el: Element) => [...el.querySelectorAll<HTMLElement>(".bubble .lib-tile")];
 
-it.each(shelf)("shows a sent $title as a card that opens it, and leaves the words as sent", async ({ id, title }) => {
+it.each(shelf)("shows a sent $title as a card that opens it, and leaves the words as sent", async ({ id, title, kind }) => {
   await libraryOf(() => shelf);
   const text = `Look at lib-${id} and lib-${id}, not \`lib-${ULID}9\``;
   const c = chatOf(null, asked("a", 1, text), asked("b", 2, `lib-${id} `));
   await vi.waitFor(() => expect(cardsIn(c.msg("a")).map((x) => x.querySelector(".lib-tile-name")!.textContent)).toEqual([title]));
-  expect(c.msg("a").querySelector(".bubble")!.textContent).toContain(`Look at ${title} and ${title}, not lib-${ULID}9`);
-  // A message of the item alone is its card, with no pill saying it again.
-  expect([cardsIn(c.msg("b")).length, c.msg("b").querySelectorAll(".lib-pill").length]).toEqual([1, 0]);
+  // A recording's pill has Play beside it.
+  const shown = title + (kind === "audio" ? "Play" : "");
+  expect(c.msg("a").querySelector(".bubble")!.textContent).toContain(`Look at ${shown} and ${shown}, not lib-${ULID}9`);
+  // A message of the item alone is its card, with no pill saying it again unless the pill plays it.
+  const said = kind === "audio" ? 1 : 0;
+  expect([".lib-pill", ".lib-audio-play"].map((of) => c.msg("b").querySelectorAll(of).length)).toEqual([said, said]);
+  expect(cardsIn(c.msg("b")).length).toBe(1);
   const { writeText } = navigator.clipboard;
   const copied = vi.fn(async () => {});
   navigator.clipboard.writeText = copied;

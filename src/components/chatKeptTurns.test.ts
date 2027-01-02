@@ -316,3 +316,21 @@ it("gives each agent's message the mark of what runs it, and a dot once it has l
   app.state.status.set("p", { kitchen_id: "k", agents: [] });
   expect([face().getAttribute("aria-label"), face().childElementCount]).toEqual(["Agent", 0]);
 });
+
+it("goes on playing a recording in a kept message while the chat redraws", async () => {
+  const { msg } = await setup([asked("a", 1, "Hear lib-01JZZZZZZZZZZZZZZZZZZZZZZZ"), answer("a", 2, "Heard")]);
+  const note = { id: "01JZZZZZZZZZZZZZZZZZZZZZZZ", kind: "audio", title: "Voice note 0:12", mime: "audio/mp4", size: 1000, excerpt: "", added_by: "AD", added_at: 1 };
+  app.call.mockImplementation((async (cmd: string) => (cmd === "library_list" ? [note] : cmd === "library_content" ? { mime: "audio/mp4", data: "AAAA" } : null)) as never);
+  const plays = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  try {
+    await vi.waitFor(() => expect(msg("a")!.querySelector(".lib-audio-play")).not.toBeNull());
+    msg("a")!.querySelector<HTMLButtonElement>(".lib-audio-play")!.click();
+    await vi.waitFor(() => expect(plays).toHaveBeenCalled());
+    const player = msg("a")!.querySelector("audio");
+    expect(player?.getAttribute("src")).toBe("data:audio/mp4;base64,AAAA");
+    expect(msg("a")!.querySelector("audio")).toBe(player);
+  } finally {
+    plays.mockRestore();
+    app.call.mockImplementation(async () => null);
+  }
+});

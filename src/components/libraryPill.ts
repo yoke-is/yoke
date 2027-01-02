@@ -1,6 +1,8 @@
 // A Library item named in a message or a memory (`lib-<id>`), shown as a pill: the item's
 // kind icon and title. Clicking it opens the item in the project's Library.
-import { Library } from "lucide";
+import { Library, Play } from "lucide";
+import { call } from "../app";
+import { browserGuest } from "../platform";
 import { button, h } from "../dom";
 import { kindWord } from "../libraryLogic";
 import type { Project } from "../logic";
@@ -27,7 +29,30 @@ export function libraryPill(project: string, id: string): HTMLElement {
   // Inside a message bubble or a memory row, the click opens the item and nothing else.
   pill.addEventListener("pointerdown", (e) => e.stopPropagation());
   pill.addEventListener("click", (e) => e.stopPropagation());
-  return pill;
+  return known?.kind === "audio" && !browserGuest ? withPlayer(project, id, pill, label) : pill;
+}
+
+/** A recording's pill with a Play button beside it, which loads the recording and plays it there. */
+function withPlayer(project: string, id: string, pill: HTMLElement, label: string): HTMLElement {
+  const wrap = h("span", { class: "lib-audio" }, pill);
+  const play = button([icon(Play, 12), "Play"], () => {
+    play.disabled = true;
+    void call<{ mime: string; data: string }>("library_content", { id: project, item: id }).then(
+      (got) => {
+        const audio = h("audio", { controls: "", src: `data:${got.mime};base64,${got.data}`, class: "lib-audio-player", "aria-label": `Play ${label}` }) as HTMLAudioElement;
+        play.replaceWith(audio);
+        void audio.play().catch(() => {});
+      },
+      () => {
+        play.disabled = false;
+        play.title = "Couldn't load the recording. Try again.";
+      },
+    );
+  }, "lib-audio-play");
+  play.setAttribute("aria-label", `Play ${label}`);
+  for (const type of ["pointerdown", "click"]) play.addEventListener(type, (e) => e.stopPropagation());
+  wrap.append(play);
+  return wrap;
 }
 
 /** The item as a card in a sent message. One not read yet, or that can't be shown, takes the same

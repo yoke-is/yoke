@@ -5,6 +5,7 @@ import { talkKeyShort } from "./talkKey";
 
 export const BACKGROUND = "Paused while Yoke is in the background";
 export const ELSEWHERE = "Paused. Click this box to talk here";
+export const NOTE_RECORDS = "Paused while a voice note records";
 export const OUTPUT_PAUSED = "Paused while Yoke speaks";
 /** Speak reads replies aloud, which uses credits whether or not reply audio is muted. */
 export const SPEAK_TIP = "Talk hands-free. Replies are read aloud and use credits, also while muted.";

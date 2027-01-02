@@ -12,7 +12,7 @@ import { button, focusAgain, focusKeyed, onLeave } from "./dom";
 import { browserGuest } from "./platform";
 import { holdWhileSelecting, selectingDone } from "./pressHold";
 import { ARCI, ARCI_HELP } from "./arciLogic";
-import { cardComposer, type CardComposer, type CardMentions } from "./cardComposer";
+import { cardComposer, joined, type CardComposer, type CardMentions } from "./cardComposer";
 import { voiceMoved } from "./voice/holder";
 import { newItem, newItemForm, type NewKind } from "./components/newItem";
 import { holderPicker, statusPicker } from "./components/serverTask";
@@ -192,6 +192,10 @@ export interface ChatLinks {
   cardFiles?: (id: string, epic: boolean) => HTMLElement | null;
   /** What that section shows, so an open card redraws when it changes. */
   cardFilesKey?: (id: string) => string;
+  /** The voice note control for a card's message box; `insert` adds the note's words to it. */
+  voiceNote?: (id: string, insert: (words: string) => void) => (HTMLElement & { said: HTMLElement }) | null;
+  /** `text` with each Library reference as its pill (a recording's plays where it is). */
+  library?: (text: string) => (HTMLElement | string)[];
   /** A tile for each file added on a task or epic, to list them on another card. */
   cardTiles?: (id: string) => HTMLElement[];
   /** The way to the session of the agent that worked on a task, or why there is none. */
@@ -2574,6 +2578,9 @@ class Board {
    *  this run speaks of pull requests. `agent`: an agent wrote it, as `markdown` in markdownView.ts takes it. */
   private references(text: string, prs = false, agent = false): (HTMLElement | Text | string)[] {
     const { byId, ids } = this.known();
+    const library = this.links.library;
+    const withLibrary = (plain: string, rest: (s: string) => (HTMLElement | Text | string)[]): (HTMLElement | Text | string)[] =>
+      library ? library(plain).flatMap((x) => (typeof x === "string" ? rest(x) : [x])) : rest(plain);
     const decorate = (plain: string) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, ids).map((run) => {
       if (run.kind === "text") return run.text;
       if (run.kind === "code") return codeChip(run.text);
@@ -2585,7 +2592,7 @@ class Board {
       pill.classList.add("task-reference");
       return pill;
     }), this.project.id);
-    return codeRuns(text, (plain) => agent ? prText(plain, this.project.id, decorate, this.call, prs, true) : prText(plain, this.project.id, decorate, this.call, prs));
+    return codeRuns(text, (plain) => withLibrary(plain, (part) => agent ? prText(part, this.project.id, decorate, this.call, prs, true) : prText(part, this.project.id, decorate, this.call, prs)));
   }
 
   /** One task's card. `refresh()` draws the lanes again only when its `changed` check sees a
@@ -3670,6 +3677,13 @@ class Board {
       empty, lines.length ? list : null);
   }
 
+  /** Adds a voice note's words to the box of card `id`; false when that box isn't open. */
+  addWords(id: string, words: string): boolean {
+    if (this.composer?.card !== id) return false;
+    this.composer.addWords(words);
+    return true;
+  }
+
   /** What a redraw of the discussion compares: its lines, and who has each message. Clocks count on by themselves. */
   private discussionKey(lines: DiscussionLine[]): string {
     const status = lines.flatMap((l) => (l.sends ? this.links.messageStatus?.(l.sends) ?? [] : []));
@@ -3709,6 +3723,7 @@ class Board {
     const stand = this.draftsStand = cardDraftsStand(this.project.id);
     const made: CardComposer = cardComposer({
       project: this.project.id, card: id, epic, draft: cardDraft(this.project.id, id), mentions: this.links.cardMentions,
+      voiceNote: this.links.voiceNote?.(id, (words) => { if (stand()) addVoiceWords(this.project.id, id, words); }) ?? null,
       keep: (words) => {
         if (stand()) keepCardDraft(this.project.id, id, words);
       },
@@ -3846,6 +3861,13 @@ function when(iso: string): string {
 }
 
 let current: Board | null = null;
+/** A voice note's words go in its card's box, or its draft until that opens: the note can outlast the
+ *  card, and the Board it was recorded on. */
+function addVoiceWords(project: string, id: string, words: string) {
+  if (current?.project.id === project && current.addWords(id, words)) return;
+  keepCardDraft(project, id, joined(cardDraft(project, id), words));
+}
+
 /** The card the next board to list its beads opens on: from an invite link's `b=`, or ⌘← going back to it. */
 let landing: string | null = null;
 /** Whether `landing` came from an invite, whose canvas opens with the card. */
