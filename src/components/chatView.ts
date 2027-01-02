@@ -2390,7 +2390,7 @@ export function messageStatus(p: Project, ids: readonly string[]): { words: stri
   if (!sent.length) return null;
   const events = chat.threads.get(p.id) ?? [];
   const said = sent.map((t) => {
-    const name = answererOf(p, t);
+    const name = answererApart(t, p.id, [p, ...state.projects]);
     const lines = [...waitNodes(p, t, name, sent.length > 1).children] as HTMLElement[];
     const words = t.replies.some((r) => r.isFinal && !r.note) ? `Answered by ${name}` : t.cancelled || server || t.sending || t.notSent ? "" : pickupConfirmed(events, t.id) ? `Picked up by ${name}` : `Sent to ${name}`;
     return { words, lines };
