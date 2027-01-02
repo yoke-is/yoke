@@ -47,10 +47,12 @@ export function signinPanel(o: SigninPanelOptions): { el: HTMLElement; begin: ()
   const me = {};
   const settle = () => {
     if (owners[on] === me) owners[on] = null;
-    if (active) o.onActive?.(false);
+    const was = active;
     active = false;
     window.clearInterval(timer);
     timer = undefined;
+    // Last, so what hears it finds `active()` already false.
+    if (was) o.onActive?.(false);
   };
   /** Run a sign-in command and draw its answer, unless a newer sign-in or a cancel came since.
    * With `transient`, an error is skipped (the next poll asks again) instead of ending it. */

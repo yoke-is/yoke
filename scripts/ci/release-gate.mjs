@@ -245,8 +245,9 @@ export async function missingRelayRoutes(routes, get) {
 }
 
 // What a pull request's text says it must ship with: for each line of its own starting `Release needs
-// this with`, the number of the yoke-is/yoke pull request it names, or null for anything else. A line in
-// a quote, a code block or an HTML comment doesn't count.
+// this with`, the number of the yoke-is/yoke pull request it names, or null for anything else. It may be
+// a list item, a checkbox or a heading, in bold or italics. A line in a quote, a code block or an HTML
+// comment doesn't count.
 export function neededWith(text) {
   const found = [];
   let fence = "", comment = "";
@@ -260,18 +261,24 @@ export function neededWith(text) {
     } else if (marks && !(marks[0] === "`" && info.includes("`"))) fence = marks;
     else if (/<!--(?!.*-->)/.test(line.replace(/`[^`]*`/g, ""))) comment = /^\s*<!--/.test(line) ? "block" : "inline";
     else {
-      const rest = /^ {0,3}(?:[-*+] +)?Release needs this with\b(.*)$/i.exec(line)?.[1].trim();
-      if (rest !== undefined) found.push(Number(/^yoke-is\/yoke#(\d{1,9})$/i.exec(rest)?.[1] ?? 0) || null);
+      const rest = /^ {0,3}(?:(?:[-*+]|\d+[.)]|#{1,6}|\[[ x]\]) {1,4})*[*_]*Release\s+needs\s+this\s+with(?![a-z0-9])(.*)$/i.exec(line)?.[1];
+      if (rest !== undefined) found.push(Number(/^[\s*_]*yoke-is\/yoke#(\d{1,9})[\s*_]*$/i.exec(rest)?.[1] ?? 0) || null);
     }
   }
   return found;
 }
 
 // Every pull request of REPO, open or not: with only the open ones, one that closed while the pages were
-// read would move another off the page about to be read. `gh` fails when any page does.
+// read would move another off the page about to be read. `gh` fails when any page does, and one cut off
+// at its time limit fails too, so a partial list is never used. 3,752 took 17 s on 2026-12-29.
+const PULLS_MS = 300_000;
 export function readPulls(gh, repo) {
-  const out = gh(["api", "--paginate", `repos/${repo}/pulls?state=all&per_page=100`,
-    "--jq", ".[] | {number, open: (.state == \"open\"), mergedAt: .merged_at, sha: .merge_commit_sha, author: .user.login, text: (.body // \"\")}"]);
+  let out;
+  try { out = gh(["api", "--paginate", `repos/${repo}/pulls?state=all&per_page=100`,
+    "--jq", ".[] | {number, open: (.state == \"open\"), mergedAt: .merged_at, sha: .merge_commit_sha, author: .user.login, text: (.body // \"\")}"], PULLS_MS); } catch (err) {
+    if (err.code !== "ETIMEDOUT") throw err;
+    throw new Error(`reading the pull requests of ${repo} took over ${PULLS_MS / 60_000} minutes. No --waive skips this: run the gate again on a faster connection, or raise PULLS_MS in scripts/ci/release-gate.mjs`);
+  }
   const pulls = out.split("\n").filter(Boolean).map((l) => ({ repo, ...JSON.parse(l) }));
   if (!pulls.length) throw new Error(`${repo}: GitHub listed no pull requests`);
   return pulls;
@@ -408,8 +415,8 @@ function gapLines(gaps, waivers) {
 
 // ---- Gathering the facts ----------------------------------------------------------------------------------
 
-const run = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
-const gh = (args) => run("gh", args);
+export const run = (cmd, args, timeout = 60_000) => execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], timeout });
+const gh = (args, timeout) => run("gh", args, timeout);
 
 // The site's commits in SHA's history since DATE touching any of PATHS, as "sha7 subject", newest first,
 // asked through `gh` (gh's arguments in, its output out). A commit with no parent, the copy that

@@ -16,7 +16,7 @@ function fixture(over: Partial<Listed> = {}) {
   };
   const writes: { path: string; body: any }[] = [], reads: string[] = [];
   const sockets: any[] = [];
-  const net = { now: 1000, refuse: null as null | { status: number; error: string }, down: false, reply: {}, mine: { projects: [] as object[], invites: [] } };
+  const net = { now: 1000, refuse: null as null | { status: number; error: string; membership?: string | null }, down: false, reply: {}, mine: { projects: [] as object[], invites: [] } };
   const env = {
     token: async () => 'token', now: () => net.now, changed: vi.fn(), persist: async () => {}, stale: () => {},
     socket: () => { const s = { send: vi.fn(), close: vi.fn() }; sockets.push(s); return s as unknown as WebSocket; },
@@ -26,7 +26,7 @@ function fixture(over: Partial<Listed> = {}) {
       if (init.method === 'GET') { reads.push(path); const answer = await answers[path]; return answer ? Response.json(answer) : Response.json({ error: 'not_found' }, { status: 404 }); }
       writes.push({ path, body: JSON.parse(String(init.body)) });
       if (net.down) throw new Error('offline');
-      return net.refuse ? Response.json({ error: net.refuse.error }, { status: net.refuse.status }) : Response.json(net.reply, { status: 201 });
+      return net.refuse ? Response.json({ error: net.refuse.error, membership: net.refuse.membership }, { status: net.refuse.status }) : Response.json(net.reply, { status: 201 });
     }) as typeof fetch,
   };
   const p = new ServerProject(new ProjectApi(env as any, RELAY), { id: ME, name: 'Me Myself' }, { ...listed, ...over }, env as any);
@@ -37,6 +37,49 @@ function fixture(over: Partial<Listed> = {}) {
 }
 const open: ServerProject[] = [];
 afterEach(() => open.splice(0).forEach(p => p.stop()));
+
+it('an unknown saved join keeps the legacy leave request rather than inventing an empty id', async () => {
+  const f = fixture(); await f.start();
+  await f.p.leave(f.p.membership(), async () => {});
+  expect(f.writes.at(-1)?.body).not.toHaveProperty('membership');
+});
+
+it('a waiting server join names its returned membership on the room route and refreshes after refusal', async () => {
+  const first = '1'.repeat(32), newer = '2'.repeat(32), writes: any[] = [];
+  const env = { token: async () => 'token', fetch: (async (url: string, init: RequestInit) => {
+    writes.push({ url, body: JSON.parse(String(init.body)) });
+    return writes.length === 1 ? Response.json({ error: 'joined_again', membership: newer }, { status: 409 }) : new Response(null, { status: 204 });
+  }) as typeof fetch };
+  const p = new ServerProject(new ProjectApi(env, RELAY), { id: ME, name: 'Me' }, { ...listed, admitted: false, membership: first }, env as any);
+  await expect(p.leave(p.membership(), async () => {})).rejects.toMatchObject({ code: 'joined_again' });
+  await p.leave(p.membership(), async () => {});
+  expect(writes.map(w => [w.url, w.body.membership])).toEqual([
+    [`${RELAY}/api/rooms/${listed.project}/leave`, first], [`${RELAY}/api/rooms/${listed.project}/leave`, newer],
+  ]);
+});
+
+it('a member read already under way never overwrites the join learned from a refused Leave', async () => {
+  const f = fixture();
+  const first = '1'.repeat(32), newer = '2'.repeat(32);
+  f.answers['/members'].membership = first;
+  await f.start();
+  const old = f.answers['/members'];
+  let release!: (value: object) => void;
+  f.answers['/members'] = new Promise<object>(r => { release = r; });
+  vi.mocked(f.p.env.changed).mockClear();
+  f.say({ type: 'event', kind: 'member', seq: 6, at: 6, by: ME, ref: ME, data: {} });
+  await vi.waitFor(() => expect(f.reads.filter(p => p === '/members')).toHaveLength(2));
+  f.net.refuse = { status: 409, error: 'joined_again', membership: newer };
+  await expect(f.p.leave(f.p.membership(), async () => {})).rejects.toMatchObject({ code: 'joined_again' });
+  release({ ...old, former: [{ id: 'user_rio', name: 'Rio' }] });
+  await vi.waitFor(() => expect(f.p.env.changed).toHaveBeenCalled());
+  expect(f.p.membership()).toBe(newer);
+  expect(f.p.view().channels?.names?.user_rio).toBe('Rio');
+  expect(f.p.members().some(person => person.id === 'user_rio')).toBe(false);
+  f.net.refuse = null;
+  await f.p.leave(f.p.membership(), async () => {});
+  expect(f.writes.at(-1)?.body.membership).toBe(newer);
+});
 
 it('reads the project, then keeps it current from its events', async () => {
   const f = fixture(); await f.start();
@@ -198,8 +241,14 @@ it("shows a change at once, and still takes someone else's from just before it",
   await f.p.change('t1', { kind: 'status', status: 'in_progress' });
   expect(f.p.beads()[0]).toMatchObject({ status: 'in_progress' });
   f.say({ type: 'event', seq: 7, at: 7, by: 'user_hana', kind: 'task', ref: 't1', data: { title: 'Plant roses' } });
-  f.say({ type: 'event', seq: 8, at: 8, by: ME, kind: 'task', ref: 't1', data: { status: 'in_progress' } });
+  f.say({ type: 'event', seq: 8, at: 8, by: ME, kind: 'task', ref: 't1', data: { status: 'in_progress', labels: ['needs-you'] } });
   await vi.waitFor(() => expect(f.p.beads()[0]).toMatchObject({ title: 'Plant roses', status: 'in_progress' }));
+  // A move to Blocked, or one the server refuses, leaves needs-you on.
+  f.net.reply = { id: 't1', seq: 9 };
+  await f.p.change('t1', { kind: 'status', status: 'blocked' });
+  f.net.refuse = { status: 403, error: 'viewer' };
+  await expect(f.p.change('t1', { kind: 'status', status: 'open' })).rejects.toMatchObject({ code: 'viewer' });
+  expect([f.writes.length, f.p.beads()[0]]).toEqual([3, expect.objectContaining({ status: 'blocked', labels: ['needs-you'] })]);
 });
 
 it('adds a task once, whole when its event comes', async () => {
@@ -262,6 +311,28 @@ it('connects again after a minute of silence without waiting for the browser to 
     f.say({ type: 'live', seq: 5 }, f.sockets[0]); await pass(19_000);
     expect(f.sockets).toHaveLength(3);
   } finally { vi.useRealTimers(); }
+});
+
+it("names someone taken out on what they wrote, until their account is deleted", async () => {
+  const f = fixture();
+  f.answers['/channels/general/messages'] = { messages: [message(1, 'general', 'hi', {}, undefined, 'user_rio')] };
+  f.answers['/members'].former = [{ id: 'user_rio', name: 'Rio' }];
+  await f.start();
+  const writer = () => (f.p.thread()[0] as any).author.name;
+  expect(writer()).toBe('Rio');
+  // Named on what they wrote, and nowhere as someone still here.
+  expect(f.p.members().map(m => m.name)).toEqual(['Hana', 'Me']);
+  f.answers['/members'] = { ...f.answers['/members'], former: [] };
+  f.say({ type: 'event', seq: 9, at: 9, by: 'server', kind: 'member', ref: 'user_rio', data: { role: null } });
+  await vi.waitFor(() => expect(writer()).toBe('Someone who left'));
+});
+
+it("keeps the name of someone who goes while the project is open, from a server that doesn't say who left", async () => {
+  const f = fixture(); await f.start();
+  f.say({ type: 'event', ...message(6, 'general', 'bye', {}, undefined, 'user_rio') });
+  f.say({ type: 'event', seq: 7, at: 7, by: 'server', kind: 'member', ref: 'user_rio', data: { role: 'viewer', name: 'Rio' } });
+  f.say({ type: 'event', seq: 8, at: 8, by: 'server', kind: 'member', ref: 'user_rio', data: { role: null } });
+  await vi.waitFor(() => expect((f.p.thread().at(-1) as any).author.name).toBe('Rio'));
 });
 
 const lease = (over: object = {}) => ({ task: 't1', state: 'leased', user: 'user_hana', node: 'n1', agent: 'app', requester: ME, expires: 9, outcome: null, ...over });

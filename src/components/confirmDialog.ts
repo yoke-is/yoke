@@ -6,10 +6,11 @@ import { closeX } from "./closeX";
 import "./confirmDialog.css";
 
 /** `look` names the dialog's classes (`look`, `look-card`, `look-yes`…), so a question styled
- *  its own way, with its own `art` above the title, can ask alongside a plain one.
+ *  its own way, with its own `art` above the title, can ask alongside a plain one. `no` runs when
+ *  the answer is no, however it was given.
  *  Returns what answers no from outside, or nothing when that kind of question is already up;
  *  once the question is answered, it does nothing. */
-export function confirmDialog(o: { title: string; detail?: string; yes: string; from: HTMLElement | null; act: () => void; look?: string; art?: string }): (() => void) | undefined {
+export function confirmDialog(o: { title: string; detail?: string; yes: string; from: HTMLElement | null; act: () => void; no?: () => void; look?: string; art?: string }): (() => void) | undefined {
   const look = o.look ?? "confirm-dialog";
   // A dialog something else took off the page no longer counts as asking.
   if (document.querySelector(`dialog.${look}`)) return;
@@ -23,6 +24,7 @@ export function confirmDialog(o: { title: string; detail?: string; yes: string; 
     dialog.remove();
     if (o.from) focusAgain(o.from);
     if (go) o.act();
+    else o.no?.();
   };
   const cancel = button("Cancel", () => finish(false), `${look}-cancel`);
   const yes = button(o.yes, () => finish(true), `${look}-yes danger`);
