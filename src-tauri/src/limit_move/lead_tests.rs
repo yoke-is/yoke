@@ -951,7 +951,7 @@ fn the_move_and_how_it_ended_are_in_the_log() {
             project: &s.project,
             under_way: RefCell::default(),
         };
-        let out = attempt(&t, m.clone(), how);
+        let out = attempt(&t, m.clone(), how, now_secs());
         let pending = if worked {
             LEAD_PENDING
         } else {

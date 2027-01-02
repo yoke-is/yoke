@@ -10020,15 +10020,7 @@ async fn agent_move_back(
 ) -> R<limit_move::Outcome> {
     let (s, t) = (Arc::clone(&s), Arc::clone(&t));
     blocking(&b, move |b| {
-        let last = limit_move::last_move(b.store())?
-            .filter(|l| l.moved.project == project && l.moved.cook == cook)
-            .ok_or_else(|| limit_move::failed("that move isn't the latest one any more"))?;
-        let live = limit_move::Live {
-            b,
-            stop: &s,
-            threads: Some(&t),
-        };
-        Ok(limit_move::move_back(&live, &last.moved)?)
+        Ok(limit_move::undo_last(b, &s, Some(&t), &project, &cook)?)
     })
     .await
 }
