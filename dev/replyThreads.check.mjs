@@ -227,6 +227,18 @@ async function move(browser, name, window) {
   await said.getByRole('button', { name: 'Undo' }).click();
   await shows('a,p#0,e,d');
 
+  // Undone beside New chat, by someone who had scrolled up to it: in its place once they come back.
+  await more('a').press('Enter');
+  await menu('a').locator('.move-message').press('Enter');
+  await list.getByText('#launch').press('Enter');
+  await shows('p#0,e,d');
+  await page.locator('.new-chat').first().click();
+  await page.locator('.new-chat-page').waitFor();
+  await said.getByRole('button', { name: 'Undo' }).press('Enter');
+  await said.waitFor({ state: 'detached' });
+  await row('general').press('Enter');
+  await shows('a,p#0,e,d');
+
   // From the keyboard, and refused.
   await page.evaluate(() => {
     const internals = window.__TAURI_INTERNALS__, invoke = internals.invoke.bind(internals);

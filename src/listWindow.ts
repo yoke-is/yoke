@@ -18,9 +18,12 @@ export interface ListWindow {
   /** The newest drawn row, when the window was moved up to a row far from the end (`showAround`);
    *  null draws to the end. */
   last: string | null;
+  /** The list's first row, when it was the oldest drawn and was taken out: put back (an undone move),
+   *  it is drawn again rather than hidden above the window. */
+  lost: string | null;
 }
 
-export const listWindow = (page: number, opening = page): ListWindow => ({ page, opening, shown: opening, first: null, atBottom: true, pressed: false, last: null });
+export const listWindow = (page: number, opening = page): ListWindow => ({ page, opening, shown: opening, first: null, atBottom: true, pressed: false, last: null, lost: null });
 
 /** The index of the first row to draw. `include` lists rows that must be drawn, such as one the
  *  person asked to be shown or a question still waiting on them; the window grows to reach the
@@ -29,10 +32,12 @@ export function windowStart(w: ListWindow, ids: string[], include: string[] = []
   // Back at the newest row, the window shrinks to what it opened with (still reaching any `include`).
   if (w.atBottom) {
     w.shown = w.opening;
-    w.last = null;
+    w.last = w.lost = null;
   }
   const kept = w.atBottom || !w.first ? -1 : ids.indexOf(w.first);
   let start = kept >= 0 ? kept : Math.max(0, ids.length - w.shown);
+  if (!w.atBottom && w.first && kept < 0 && !start) w.lost = w.first;
+  else if (start && ids[start - 1] === w.lost) start--;
   const wanted = new Set(include);
   const needed = wanted.size ? ids.findIndex((id) => wanted.has(id)) : -1;
   if (needed >= 0 && needed < start) start = needed;

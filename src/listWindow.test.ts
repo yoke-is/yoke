@@ -38,6 +38,17 @@ it("starts over when the oldest drawn row is gone", () => {
   expect(windowStart(w, ids(40, 100))).toBe(30);
 });
 
+it("draws the list's first row again when it is put back, for a reader who scrolled up", () => {
+  const w = listWindow(10);
+  windowStart(w, ids(4));
+  w.atBottom = false;
+  expect(windowStart(w, ids(3, 1))).toBe(0);
+  expect(windowStart(w, ids(3, 1))).toBe(0);
+  expect(windowStart(w, ids(4))).toBe(0);
+  // Older rows arriving above are still left out.
+  expect(windowStart(w, ["older", ...ids(4)])).toBe(1);
+});
+
 it("keeps a jump's reach even at the bottom", () => {
   const w = listWindow(10);
   expect(windowStart(w, ids(100), ["r3"])).toBe(3);
