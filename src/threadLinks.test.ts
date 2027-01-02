@@ -84,7 +84,7 @@ it("sends a thread again when its name or its people change, and until the Mac c
   await refreshThreadLinks();
   await refreshThreadLinks();
   expect(sends()).toHaveLength(2);
-  await renameThread("p", "a", "Summer menu", false);
+  await renameThread("p", "a", "Summer menu", "", false);
   await refreshThreadLinks();
   await refreshThreadLinks();
   expect(sends()).toHaveLength(3);

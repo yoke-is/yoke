@@ -1537,6 +1537,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("guest_members", "manage sharing"),
     ("guest_offer_agent", "offer an agent"),
     ("guest_own_agent_start", "start an agent"),
+    ("guest_thread_rename", "rename a thread"),
     ("guest_withdraw_agent", "withdraw an agent"),
     ("hand_out_work", "hand out work"),
     ("item_share_create", "share an item"),

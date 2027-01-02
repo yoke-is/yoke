@@ -780,7 +780,7 @@ pub struct Room {
     /// How long the thread was when sharing began: what came before stays the host's. A room saved
     /// before this was kept counts from what it had been sent when it is first set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    shared_from: Option<usize>,
+    pub(crate) shared_from: Option<usize>,
 }
 
 /// How many messages sent before that the room's people are told the channel of, newest first, so
@@ -1299,6 +1299,8 @@ pub trait Sous {
     }
     /// The room's thread after collecting replies.
     fn thread(&self) -> Result<Vec<Event>, String>;
+    /// The room's thread as this Mac has it, collecting nothing: quick enough with the room held.
+    fn recorded(&self) -> Result<Vec<Event>, String>;
     /// Whether the project moved to its server, which then carries its chat
     /// (`project_chat`): the room shares none of its thread, so there is one copy of it.
     fn on_server(&self) -> bool {
@@ -1705,6 +1707,18 @@ pub enum OwnerAsk {
     LeaveChannel {
         channel: String,
     },
+    /// Name the thread under `message` (blank: as its answers name it), if its name is still what
+    /// it `was` in the asker's window. An Owner's or a Collaborator's; asked twice, it changes
+    /// nothing more.
+    NameThread {
+        message: String,
+        name: String,
+        was: String,
+        /// Whether it is the Undo of a name they gave, which sets back the one before with the
+        /// readers that one had.
+        #[serde(default)]
+        undo: bool,
+    },
     /// The project's links to the host's other projects, as an Owner may see them.
     ProjectLinks,
     /// Let the project's agents read `source`, another of the host's projects, where the asker is
@@ -1760,6 +1774,15 @@ impl OwnerLog {
         }
         if let Ok(Answer::AgentJoined(agent)) = done {
             line["undo"] = format!("remove the agent {agent}").into();
+        }
+        if let (Ok(Answer::ThreadNamed { before }), OwnerAsk::NameThread { name, .. }) =
+            (done, &self.ask)
+        {
+            line["before"] = before.clone().into();
+            // One that had that name already leaves nothing to undo.
+            if before.as_deref().unwrap_or_default() != crate::channels::clean_thread(name) {
+                line["undo"] = "set the thread's name back to before".into();
+            }
         }
         self.append(line);
     }
@@ -1901,6 +1924,10 @@ pub enum Answer {
         channel: String,
         joined: bool,
     },
+    /// The thread has its new name; `before` is the one a person had given it, for Undo.
+    ThreadNamed {
+        before: Option<String>,
+    },
     /// The project's links after the ask (`project_links::ProjectLinks::view`).
     ProjectLinks(serde_json::Value),
 }
@@ -2023,6 +2050,15 @@ const NOT_IN_PROJECT: &str = "You aren't in this project any more.";
 /// host can't tell who may read it, or its writer isn't one of them.
 pub const WRITTEN_PRIVATE: &str =
     "This may have been written while its channel was private for other people than now, so it didn't go. Send it again if everyone in the channel may read it.";
+/// Why the host turns down a thread's new name from anyone but an admitted Owner or Collaborator.
+pub const NAME_THREAD_ROLE: &str =
+    "Only an Admin or Collaborator who has been let in can rename a thread";
+/// Why a thread can't be renamed: there is none, or it is in a channel the asker can't read. A
+/// refusal reaches everyone let in, so it never says which.
+pub const THREAD_GONE: &str = "That thread is gone";
+pub(crate) const THREAD_MOVED: &str =
+    "This project's chat moved to Yoke's server, where its threads can't be renamed yet";
+const THREAD_UNSAVED: &str = "The owner's Yoke couldn't rename this thread. Try again";
 const CHANNEL_AGENTS: &str =
     "That agent can't be asked in this channel. Write to one that is in it, or send this in General.";
 /// Why the host turns down joining or leaving a channel from anyone it hasn't let in.
@@ -3688,6 +3724,7 @@ impl HostRoom {
         }
         let accountable = matches!(a.ask, OwnerAsk::Accountable { .. });
         let cancel = matches!(a.ask, OwnerAsk::Cancel { .. });
+        let names = matches!(a.ask, OwnerAsk::NameThread { .. });
         let people = matches!(
             a.ask,
             OwnerAsk::Invite { .. }
@@ -3698,8 +3735,8 @@ impl HostRoom {
                 | OwnerAsk::Links
                 | OwnerAsk::RevokeLink { .. }
         );
-        // Who is Accountable is a Collaborator's (or Team lead's) to change too, and so is
-        // cancelling their own message; inviting, admitting and removing people is a Team
+        // Who is Accountable is a Collaborator's (or Team lead's) to change too, and so are
+        // cancelling their own message and a thread's name; inviting, admitting and removing people is a Team
         // lead's too, within the checks below; joining or leaving a channel is anyone's who is
         // let in; every other ask is an Owner's.
         let seat = matches!(
@@ -3713,7 +3750,7 @@ impl HostRoom {
             h.member(member).is_some_and(|m| {
                 m.admitted
                     && (m.role == RoomRole::Owner
-                        || ((accountable || cancel)
+                        || ((accountable || cancel || names)
                             && matches!(m.role, RoomRole::Lead | RoomRole::Collaborator))
                         || (people && m.role == RoomRole::Lead))
             })
@@ -3741,6 +3778,8 @@ impl HostRoom {
                 ACCOUNTABLE_ROLE
             } else if cancel {
                 CANCEL_ROLE
+            } else if names {
+                NAME_THREAD_ROLE
             } else if steer {
                 OWNERS_STEER
             } else if jobs {
@@ -4144,6 +4183,7 @@ impl HostRoom {
                 OwnerAsk::LeaveChannel { channel } => {
                     (Vec::new(), self.set_joined(member, channel, false))
                 }
+                OwnerAsk::NameThread { .. } => self.name_thread(member, &a.ask, sous),
                 OwnerAsk::ProjectLinks
                 | OwnerAsk::LinkProject { .. }
                 | OwnerAsk::UnlinkProject { .. } => {
@@ -4209,6 +4249,77 @@ impl HostRoom {
             channel: id.into(),
             joined,
         })
+    }
+
+    /// Name the thread under `message` for `member`, under their name as the host knows it, and
+    /// hand the name to everyone who can read the thread ahead of the answer. Only a thread whose
+    /// first message the room was sent can be named, as only its name is handed out.
+    fn name_thread(
+        &mut self,
+        member: &str,
+        ask: &OwnerAsk,
+        sous: &dyn Sous,
+    ) -> (Vec<Frame>, Result<Answer, String>) {
+        let refused = |why: &str| (Vec::new(), Err(why.to_string()));
+        let OwnerAsk::NameThread {
+            message,
+            name,
+            was,
+            undo,
+        } = ask
+        else {
+            return refused(THREAD_GONE);
+        };
+        if sous.on_server() {
+            return refused(THREAD_MOVED);
+        }
+        let events = match sous.recorded() {
+            Ok(events) => events,
+            Err(e) => {
+                eprintln!("yoke: a thread's new name waits on the chat: {e}");
+                return refused(THREAD_UNSAVED);
+            }
+        };
+        let (dir, project) = (&self.store_dir, &self.room.project);
+        let read = crate::channels::view(dir, project)
+            .and_then(|view| Ok((crate::channels::written(dir, project)?, view)));
+        let hidden = match read {
+            Ok((written, view)) => {
+                let written = written.through(&view, &events);
+                hidden_messages(&view, &written, &events, member)
+            }
+            Err(e) => {
+                eprintln!("yoke: a thread's new name waits on the project's channels: {e}");
+                return refused(THREAD_UNSAVED);
+            }
+        };
+        let shown = &events[..self.room.shown.min(events.len())];
+        let since = self.room.shared_from.unwrap_or(shown.len());
+        let asked = BTreeMap::from([(message.to_string(), String::new())]);
+        let sent = sent_threads(&shown[since.min(shown.len())..], &asked);
+        if hidden.contains(message) || !sent.contains(message) {
+            return refused(THREAD_GONE);
+        }
+        let by = self.name_of(member);
+        use crate::bridge::BridgeError::{Invalid, Refused};
+        let asker = Some((member, was.as_str()));
+        let done =
+            match crate::channels::name_thread_from(dir, project, message, name, &by, *undo, asker)
+            {
+                Ok((_, before)) => Ok(Answer::ThreadNamed { before }),
+                // They are handed the name it has now, below.
+                Err(Invalid(why)) if why == crate::channels::THREAD_RENAMED => Err(why),
+                Err(Invalid(why) | Refused(why)) => return refused(&why),
+                Err(e) => {
+                    eprintln!("yoke: an invited person's thread name couldn't be saved: {e}");
+                    return refused(THREAD_UNSAVED);
+                }
+            };
+        // As the next round would hand it out, sooner. Every line still to go waits for that round,
+        // which first makes its pictures small enough to send (`Gathered::shrink`).
+        let frames = self.share_thread(shown, Some(&BTreeSet::new()));
+        self.persist();
+        (frames, done)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -8965,6 +9076,9 @@ impl Sous for AppSous<'_> {
             .map(|p| p.events)
             .map_err(|e| e.to_string())
     }
+    fn recorded(&self) -> Result<Vec<Event>, String> {
+        self.threads.load(&self.project).map_err(|e| e.to_string())
+    }
     fn on_server(&self) -> bool {
         // bd is read-only from the start of a move that can still fail, so the server's own word is
         // needed too, which the chat's first pass there gets.
@@ -9972,6 +10086,8 @@ pub(crate) mod tests {
         /// What `send_to` got: the agent, the text and who sent it.
         pub to_cook: RefCell<Vec<(String, String, Author)>>,
         pub events: RefCell<Vec<Event>>,
+        /// How many times replies were collected.
+        pub collected: std::cell::Cell<usize>,
         pub beads: RefCell<serde_json::Value>,
         /// Set: what the host does while `beads` is read.
         pub meanwhile: RefCell<Option<Box<dyn Fn()>>>,
@@ -10312,6 +10428,10 @@ pub(crate) mod tests {
             })
         }
         fn thread(&self) -> Result<Vec<Event>, String> {
+            self.collected.set(self.collected.get() + 1);
+            Ok(self.events.borrow().clone())
+        }
+        fn recorded(&self) -> Result<Vec<Event>, String> {
             Ok(self.events.borrow().clone())
         }
         fn beads(&self) -> Result<serde_json::Value, String> {

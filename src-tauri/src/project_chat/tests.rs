@@ -778,6 +778,9 @@ impl crate::room::Sous for OneMessage {
     ) -> Result<Event, crate::room::Undelivered> {
         unreachable!()
     }
+    fn recorded(&self) -> Result<Vec<Event>, String> {
+        self.thread()
+    }
     fn thread(&self) -> Result<Vec<Event>, String> {
         Ok(vec![host_message(ASKED, "Hi", None)])
     }

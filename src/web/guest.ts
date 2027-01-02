@@ -529,6 +529,18 @@ export class GuestRoom {
     return joined;
   }
 
+  /** Names the thread under `message` (blank: as its answers name it) while its name is still what it
+   *  `was` here (`name_thread` in room.rs). The name a person had given it before, which `undo` sets back; null for none. */
+  async renameThread(message: string, name: string, was: string, undo: boolean): Promise<string | null> {
+    if (!['owner', 'lead', 'collaborator'].includes(this.record.access ?? '')) throw new Error('Only an Admin or Collaborator can rename a thread.');
+    return this.askHost({ do: 'name_thread', message, name, was, undo }, answer => {
+      const named = answer?.thread_named, before = named?.before ?? null;
+      return named && (before === null || typeof before === 'string') ? before as string | null : undefined;
+    }, { tooOld: "The owner's Yoke needs an update before you can rename a thread.",
+      failed: "The owner's Yoke couldn't rename this thread. Try again.",
+      unreadable: "The owner's Yoke answered with something else; try again." });
+  }
+
   /** Asks the host's app to do `ask` for this person and gives what `read` makes of its answer,
    *  sealed with a key only the two hold. `owner`: the host does it only for an Owner. */
   private async askHost<T>(ask: object, read: (answer: any) => T | undefined, { owner = false, tooOld, failed, unreadable }: { owner?: boolean; tooOld: string; failed: string; unreadable: string }): Promise<T> {

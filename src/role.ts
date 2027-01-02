@@ -50,6 +50,15 @@ export function admittedOwner(id: Id): GuestView | null {
     && !room.removed && !room.deleted && !room.left_org ? room : null;
 }
 
+/** Whether the person can rename the threads they see in project `id`: the host, or someone let in who
+ *  isn't a Viewer, through the host's app. A project on the server has none to ask. */
+export function mayNameThreads(id: Id): boolean {
+  if (!isGuestIn(id)) return true;
+  const room = joinedIn(id);
+  return !!room && room.admitted && !shutOut(room) && !room.server
+    && (room.access === "owner" || room.access === "lead" || room.access === "collaborator");
+}
+
 /** Why this guest can't get back in to a project, when only leaving it is left; null when they aren't shut out. */
 export function shutOutWhy(v: GuestView): string | null {
   if (v.deleted) return v.server ? "This project was deleted" : "The owner stopped sharing this project";

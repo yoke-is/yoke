@@ -32,7 +32,7 @@
 //! Adding a channel, its undo (removing it while nothing was sent in it), and each change of its
 //! agents or people are lines in `channels/<project>.jsonl`, deleted with the project.
 //!
-//! The names the host gave reply threads are kept here too (`name_thread`), since a thread belongs
+//! The names people gave reply threads are kept here too (`name_thread`), since a thread belongs
 //! to its first message's channel: a member is handed only those of channels they can read, and only
 //! once the room was sent that message (`sent_threads` in `room.rs`). A name has the readers of a message
 //! written when it was given; anyone else keeps the last one they could read. The name
@@ -60,6 +60,9 @@ const MAX_AGENTS: usize = 50;
 const MAX_PEOPLE: usize = 200;
 /// A thread's name, in characters.
 const MAX_THREAD_NAME: usize = 140;
+/// Why a thread isn't renamed over a name the asker hadn't seen.
+pub const THREAD_RENAMED: &str =
+    "Someone else just renamed this thread. Look at its name now before you change it.";
 /// Why nothing moves in a project on its server.
 pub(crate) const MOVES_NOT_ON_SERVER: &str =
     "Yoke can't move messages yet in a project that is on its server.";
@@ -192,7 +195,7 @@ struct Saved {
     /// Channels the server won't take, which aren't asked about again.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     refused: BTreeSet<String>,
-    /// A thread's first message → the name the host gave the thread.
+    /// A thread's first message → the name a person gave the thread.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     threads: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -551,7 +554,7 @@ pub struct View {
     /// was for isn't known (`Private::lost`, `Private::old`, `Ended::unsure`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub host_only: BTreeMap<String, u64>,
-    /// A thread's first message → the name the host gave the thread.
+    /// A thread's first message → the name a person gave the thread.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub threads: BTreeMap<String, String>,
     /// Each message ever moved to another channel → which move did it last (`move_messages`).
@@ -2007,8 +2010,8 @@ fn membership(
     Ok(view_of(dir, project, saved))
 }
 
-/// Name the thread under message `root` of `project`, as `by`; blank takes the host's name off, so
-/// the one from its answers shows again. The channels after it, and the name the host had given it
+/// Name the thread under message `root` of `project`, as `by`; blank takes the given name off, so
+/// the one from its answers shows again. The channels after it, and the name it had been given
 /// before, which its `undo` sets back, with the readers it had.
 pub fn name_thread(
     dir: &Path,
@@ -2018,12 +2021,35 @@ pub fn name_thread(
     by: &str,
     undo: bool,
 ) -> Result<(View, Option<String>)> {
+    name_thread_from(dir, project, root, name, by, undo, None)
+}
+
+/// A thread's name as it is kept: its words, single-spaced, without characters that don't show.
+pub(crate) fn clean_thread(name: &str) -> String {
+    let seen = name.replace(crate::chat::invisible, " ");
+    seen.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `name_thread`, for an invited `asker`: their member id, and what the thread's name was in their
+/// window (blank for none). Their ask takes a moment to come, and must not undo a newer name, so it
+/// is done only while that is still the name they can read. One that already has it changes nothing,
+/// so it can be asked again and leaves nothing to undo. The name before is the one they could read:
+/// neither it nor a refusal tells of one they can't.
+pub fn name_thread_from(
+    dir: &Path,
+    project: &str,
+    root: &str,
+    name: &str,
+    by: &str,
+    undo: bool,
+    asker: Option<(&str, &str)>,
+) -> Result<(View, Option<String>)> {
     // Any id a reply can quote (`decodeReply` in src/replyLogic.ts), as a thread can hang from it.
     let known = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
     if root.is_empty() || root.len() > 128 || !root.chars().all(known) {
         return Err(BridgeError::Invalid("That thread is gone.".into()));
     }
-    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = clean_thread(name);
     if name.chars().count() > MAX_THREAD_NAME {
         return Err(BridgeError::Invalid(format!(
             "A thread's name can be at most {MAX_THREAD_NAME} characters."
@@ -2032,13 +2058,50 @@ pub fn name_thread(
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
     let now = saved.placed.get(root).and_then(|c| saved.list_now(c));
-    let names = saved.names.entry(root.into()).or_default();
-    match names.iter().rposition(|(n, _)| undo && *n == name) {
-        Some(at) => names.truncate(at + 1),
-        // The first name undone: the thread had none.
-        None if undo && name.is_empty() => names.clear(),
-        None => names.push((name.clone(), now)),
+    let mut answer = None;
+    if let Some((member, was)) = asker {
+        let view = view_of(dir, project, saved.clone());
+        let channels = shared_with(&view, member, |_| true);
+        let mut names = saved.names.get(root).cloned().unwrap_or_default();
+        let mut all = Written(saved.private.clone(), Names::new());
+        let mut read = |names: &[_]| {
+            all.1.insert(root.into(), names.to_vec());
+            let mut shared = threads_shared(&view, &all, &channels, member);
+            shared.remove(root).unwrap_or_default()
+        };
+        let seen = read(&names);
+        let before = Some(seen.clone()).filter(|n| !n.is_empty());
+        if seen == name {
+            return Ok((view, before));
+        }
+        if undo {
+            // Only the name they gave: one under it that they can't read stays the host's.
+            if let Some(at) = names.iter().rposition(|(n, _)| *n == seen) {
+                names.remove(at);
+            }
+        }
+        if seen != clean_thread(was) || (undo && read(&names) != name) {
+            return Err(BridgeError::Invalid(THREAD_RENAMED.into()));
+        }
+        saved.names.insert(root.into(), names);
+        answer = Some(before);
     }
+    let names = saved.names.entry(root.into()).or_default();
+    if asker.is_none() && undo {
+        match names.iter().rposition(|(n, _)| *n == name) {
+            Some(at) => names.truncate(at + 1),
+            // The first name undone: the thread had none.
+            None if name.is_empty() => names.clear(),
+            // Another Undo dropped it, and with it who could read it: the host's only.
+            None => {
+                names.pop();
+                names.push((name.clone(), Some((UNKNOWN, 0))));
+            }
+        }
+    } else if !undo {
+        names.push((name.clone(), now));
+    }
+    let name = names.last().map_or(String::new(), |(n, _)| n.clone());
     let before = if name.is_empty() {
         saved.threads.remove(root)
     } else {
@@ -2056,7 +2119,7 @@ pub fn name_thread(
         "undo": "set the thread's name back to before",
     });
     log_saved(dir, project, &line);
-    Ok((view_of(dir, project, saved), before))
+    Ok((view_of(dir, project, saved), answer.unwrap_or(before)))
 }
 
 /// The last name `member` may read of each thread in General and the channels visible now; the room
@@ -3731,6 +3794,114 @@ mod tests {
         assert_eq!(line["name"], "Card payments");
         assert_eq!(line["before"], "Checkout crash");
         assert_eq!(line["by"], "Dan");
+    }
+
+    #[test]
+    fn a_thread_is_renamed_only_over_the_name_the_asker_saw() {
+        let d = tempfile::tempdir().unwrap();
+        let from = |was: &str, to: &str| {
+            name_thread_from(d.path(), "P", "M1", to, "Sam", false, Some(("m1", was)))
+                .map(|(v, before)| (v.threads.get("M1").cloned(), before))
+                .map_err(|e| e.to_string())
+        };
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            from("", "Checkout crash"),
+            Ok((some("Checkout crash"), None))
+        );
+        let renamed = Err(THREAD_RENAMED.to_string());
+        assert_eq!(from("", "Card payments"), renamed);
+        // Asked again after its answer was lost: nothing changes, so there is nothing to undo.
+        let lines = || std::fs::read_to_string(d.path().join("channels/P.jsonl")).unwrap();
+        let logged = lines();
+        assert_eq!(
+            from("Old name", "Checkout crash"),
+            Ok((some("Checkout crash"), some("Checkout crash")))
+        );
+        assert_eq!(lines(), logged);
+        // An Undo that comes after someone else's rename leaves theirs.
+        name_thread(d.path(), "P", "M1", "The host's", "Dan", false).unwrap();
+        assert_eq!(from("Checkout crash", ""), renamed);
+        assert_eq!(from("The host's", ""), Ok((None, some("The host's"))));
+        // Characters that don't show, or turn the text around, are left out.
+        assert_eq!(
+            from("", "Pay\u{202E}roll\u{200B}\nplan"),
+            Ok((some("Pay roll plan"), None))
+        );
+    }
+
+    #[test]
+    fn an_invited_persons_rename_and_its_undo_tell_and_open_no_private_name() {
+        let d = tempfile::tempdir().unwrap();
+        let (c, _) = add(d.path(), "P", "Plans", None, None, "Ana").unwrap();
+        place(d.path(), "P", "M1", &c.id).unwrap();
+        let turn = |to: Option<&str>| {
+            let people = to.map(|m| vec![m.to_string()]);
+            set_people(d.path(), "P", &c.id, people, "Ana").unwrap();
+        };
+        let host = |to: &str, undo| {
+            name_thread(d.path(), "P", "M1", to, "Ana", undo).unwrap();
+        };
+        let ask = |who: &str, was: &str, to: &str, undo| {
+            name_thread_from(d.path(), "P", "M1", to, "Sam", undo, Some((who, was)))
+                .map(|(_, before)| before.unwrap_or_default())
+                .map_err(|e| e.to_string())
+        };
+        // What the host reads, then two members.
+        let read = || {
+            let v = view(d.path(), "P").unwrap();
+            let w = written(d.path(), "P").unwrap();
+            let member = |m| {
+                let channels = shared_with(&v, m, |_| true);
+                threads_shared(&v, &w, &channels, m).remove("M1")
+            };
+            [v.threads.get("M1").cloned(), member("m1"), member("m2")]
+                .map(Option::unwrap_or_default)
+        };
+        let done = |s: &str| Ok::<_, String>(s.to_string());
+        host("Launch", false);
+        turn(Some("m1"));
+        host("Layoffs", false);
+        turn(None);
+        assert_eq!(read(), ["Layoffs", "Layoffs", "Launch"]);
+
+        // Someone who can't read the newest name isn't told of it, and their Undo leaves it.
+        assert_eq!(ask("m2", "Launch", "Go", false), done("Launch"));
+        assert_eq!(read(), ["Go", "Go", "Go"]);
+        assert_eq!(ask("m2", "Go", "Launch", true), done("Go"));
+        assert_eq!(read(), ["Layoffs", "Layoffs", "Launch"]);
+
+        // Someone who can read it sets it back for those who could, and no one else.
+        assert_eq!(ask("m1", "Layoffs", "Go", false), done("Layoffs"));
+        assert_eq!(ask("m1", "Go", "Layoffs", true), done("Go"));
+        assert_eq!(read(), ["Layoffs", "Layoffs", "Launch"]);
+
+        // The host's Undo to it, after another Undo dropped it, is the host's only.
+        host("Go", false);
+        host("Launch", true);
+        host("Later", false);
+        host("Layoffs", true);
+        assert_eq!(read(), ["Layoffs", "Launch", "Launch"]);
+
+        // An invited person's Undo to a name that is no longer under theirs is refused.
+        assert_eq!(ask("m1", "Launch", "Go", false), done("Launch"));
+        let renamed = Err(THREAD_RENAMED.to_string());
+        assert_eq!(ask("m1", "Go", "Layoffs", true), renamed);
+        assert_eq!(read(), ["Go", "Go", "Go"]);
+        // As is one to no name, where theirs was the first.
+        host("", false);
+        assert_eq!(ask("m1", "", "First", false), done(""));
+        assert_eq!(ask("m1", "First", "", true), done("First"));
+        assert_eq!(read(), ["", "", ""]);
+
+        // Past the threads whose names are handed out, one still has its own.
+        host("Old", false);
+        for n in 0..=MAX_SHARED_THREADS {
+            name_thread(d.path(), "P", &format!("N{n}"), "Later", "Ana", false).unwrap();
+        }
+        assert_eq!(ask("m1", "Old", "New", false), done("Old"));
+        assert_eq!(ask("m1", "New", "Old", true), done("New"));
+        assert_eq!(view(d.path(), "P").unwrap().threads["M1"], "Old");
     }
 
     #[test]

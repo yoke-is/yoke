@@ -1,5 +1,6 @@
 // An invited person's Channels panel: the channels they can read and no other, each with only its
-// own messages, and a message sent in one stays there. With an older host it says why it lists none.
+// own messages, and a message sent in one stays there. They rename a thread there, unless they are a
+// Viewer. With an older host it says why it lists none.
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 
@@ -50,6 +51,26 @@ try {
   await said.waitFor({ state: "detached" });
   await panel.locator('[data-channel="c-launch"]').click();
   await said.waitFor();
+
+  // He renames a thread through the host's app, sees the name at once, and can take it back.
+  const row = page.locator('.thread [data-msg="01MSGLAUNCH1"]').first();
+  await row.hover();
+  await row.locator(".message-reply").first().click();
+  const side = page.locator(".thread-panel");
+  const heading = side.locator(".thread-name h3");
+  const first = await heading.innerText();
+  const pencil = side.getByRole("button", { name: "Rename thread" });
+  await pencil.click();
+  const field = side.getByRole("textbox", { name: "Thread name" });
+  await field.fill("Launch checklist");
+  await field.press("Enter");
+  await side.getByText("Renamed.").waitFor();
+  assert.equal(await heading.innerText(), "Launch checklist");
+  await shot(page, "guest-thread-renamed");
+  await side.getByRole("button", { name: "Undo", exact: true }).click();
+  await page.waitForFunction((was) => document.querySelector(".thread-name h3")?.textContent === was, first);
+  await page.keyboard.press("Escape");
+  await side.waitFor({ state: "detached" });
 
   // A narrow window has the channels above the thread, which still scrolls and fills it.
   await page.setViewportSize({ width: 400, height: 800 });
@@ -113,6 +134,20 @@ try {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.evaluate(() => localStorage.clear());
 
+  // A Viewer reads a thread's name and has no way to change it.
+  await open("mode=guest&access=viewer");
+  await panel.locator('[data-channel="c-launch"]').click();
+  await page.locator('.thread [data-msg="01MSGLAUNCH1"]').first().waitFor();
+  await page.evaluate(async () => {
+    const [{ setThread }, { state, render }] = await Promise.all([import("/src/threadOpen.ts"), import("/src/app.ts")]);
+    setThread(state.selected, "01MSGLAUNCH1");
+    render();
+  });
+  await heading.waitFor();
+  assert.equal(await pencil.count(), 0, "a Viewer can't rename a thread");
+  await shot(page, "guest-thread-viewer");
+  await page.evaluate(() => localStorage.clear());
+
   await open("mode=guest&oldhost");
   await page.locator(".thread").getByText("Launch is Thursday").waitFor();
   await panel.getByText("The channel list hasn't arrived yet").waitFor();
@@ -123,7 +158,7 @@ try {
   const [note, whole] = [await panel.boundingBox(), await page.locator(".thread-box > .thread").boundingBox()];
   assert.ok(note.y + note.height <= whole.y + 1 && note.height < 120 && whole.height > 200, `the note takes the thread's room: ${JSON.stringify([note, whole])}`);
   await shot(page, "guest-no-channels-narrow");
-  console.log("Guest channels: a Viewer joins and leaves one too, General, launch and design listed, hiring never named, a message sent in launch stays there, build lists and writes to its one agent, engineering is joined and left, and a panel that says why it lists none with an older host.");
+  console.log("Guest channels: a Viewer joins and leaves one too, General, launch and design listed, hiring never named, a message sent in launch stays there, a thread there renamed and put back, but not by a Viewer, build lists and writes to its one agent, engineering is joined and left, and a panel that says why it lists none with an older host.");
 } finally {
   await browser.close();
 }

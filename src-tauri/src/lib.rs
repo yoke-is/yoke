@@ -705,6 +705,7 @@ const GUEST_SAFE: &[&str] = &[
     "guest_link_revoke",
     "guest_links",
     "guest_members",
+    "guest_thread_rename",
     // An Owner guest's own agents, offered to the host's project from this Mac.
     "guest_answer_agent_ask",
     "guest_offer_agent",
@@ -1998,6 +1999,26 @@ async fn guest_channel_join(
 ) -> R<()> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| from_room(g.set_joined(&id, &channel, join))).await
+}
+
+/// Name the thread under `message` of a joined project (blank: as its answers name it), done by the
+/// host's app for an Owner or Collaborator while its name is still what it `was`. Its Undo is this
+/// again with the name it answers, and `undo`.
+#[tauri::command]
+async fn guest_thread_rename(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    message: String,
+    name: String,
+    was: String,
+    undo: bool,
+) -> R<Option<String>> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        from_room(g.name_thread(&id, &message, &name, &was, undo))
+    })
+    .await
 }
 
 /// This Mac's own agents that may still run, for their own person's window alone: each one's name
@@ -12893,6 +12914,7 @@ pub fn run() {
             guest_own_agents,
             owner_agent_ask,
             guest_withdraw_agent,
+            guest_thread_rename,
             own_agents_here,
             guest_link,
             guest_links,

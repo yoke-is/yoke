@@ -1,4 +1,4 @@
-// What a thread is called, over its panel, and the box the host renames it in. The box stays while
+// What a thread is called, over its panel, and the box a person renames it in. The box stays while
 // the panel redraws around it.
 import { Pencil } from "lucide";
 import { render } from "../app";
@@ -7,7 +7,7 @@ import { button, h, mount } from "../dom";
 import { HOST_ONLY, hostOnlyIds } from "../imessageLogic";
 import type { Project, UiError } from "../logic";
 import { THREAD_NAME_MAX } from "../threadLogic";
-import { renameThread } from "./channelsPanel";
+import { renameThread, threadNamed } from "./channelsPanel";
 import { threadTitle } from "./chatView";
 import { iconButton } from "./icons";
 
@@ -24,12 +24,12 @@ export function threadName(project: string, root: string): ThreadName {
   const el = h("div", { class: "thread-name-slot" }, row, note);
   const say = (...what: (Node | string)[]) => mount(note, what.map((x) => (typeof x === "string" ? document.createTextNode(x) : x)));
 
-  /** Names it `name`; why it couldn't, else null. */
-  async function rename(name: string, undoing = false): Promise<string | null> {
+  /** Names it `name`, given the name it `was`; why it couldn't, else null. */
+  async function rename(name: string, was: string, undoing = false): Promise<string | null> {
     try {
-      const before = await renameThread(project, root, name, undoing);
+      const before = await renameThread(project, root, name, was, undoing);
       if (undoing || before === name) say();
-      else say("Renamed. ", button("Undo", () => void rename(before, true), "link"));
+      else say("Renamed. ", button("Undo", () => void rename(before, name, true), "link"));
     } catch (e) {
       const why = (e as UiError | null)?.message ?? "Couldn't rename the thread.";
       say(why);
@@ -42,6 +42,7 @@ export function threadName(project: string, root: string): ThreadName {
 
   function edit() {
     const shown = words.textContent ?? "";
+    const was = threadNamed(project, root);
     const input = h("input", { value: shown, "aria-label": "Thread name", maxlength: String(THREAD_NAME_MAX), placeholder: "As its answers name it" });
     let open = true;
     const back = (focus: boolean) => {
@@ -56,9 +57,10 @@ export function threadName(project: string, root: string): ThreadName {
       if (name === shown) return back(focus);
       open = false;
       input.disabled = true;
-      const why = await rename(name);
+      const why = await rename(name, was);
       input.disabled = false;
-      if (!why) return back(focus);
+      // Someone else's newer name shows in place of the box, which would hide it.
+      if (!why || threadNamed(project, root) !== was) return back(focus);
       // What was typed stays, to change and try again.
       open = true;
       if (focus) input.focus();

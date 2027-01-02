@@ -171,7 +171,7 @@ pub struct SharedChannels {
     /// says, General when it says nothing, whatever channel they came with.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub moved: std::collections::BTreeSet<String>,
-    /// A thread's first message → the name the host gave it, for threads in General and in those
+    /// A thread's first message → the name a person gave it, for threads in General and in those
     /// channels.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub threads: std::collections::BTreeMap<String, String>,
