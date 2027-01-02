@@ -960,7 +960,17 @@ pub fn inside(folder: &Path, project: &Path) -> bool {
 
 /// End the node agent `agent`'s whole process tree: the node's outcome.
 pub fn stop_agent(home: &Path, agent: &str) -> Result<String, String> {
-    let body = ask(&contract::dir(home), "agent.stop", json!({"agent": agent})).map_err(|e| {
+    stop_agent_within(home, agent, None)
+}
+
+/// [`stop_agent`], giving up after `limit` when that is sooner.
+pub fn stop_agent_within(
+    home: &Path,
+    agent: &str,
+    limit: Option<Duration>,
+) -> Result<String, String> {
+    let (dir, params) = (contract::dir(home), json!({"agent": agent}));
+    let body = ask_within(&dir, "agent.stop", params, limit).map_err(|e| {
         // Processes that outlived the stop are the agent's state, not a fault of the node.
         match e.strip_prefix(REFUSED) {
             Some(why)
@@ -1590,21 +1600,38 @@ fn follow(
     }
 }
 
-/// A stand-in node in `home` that refuses what one caller asks.
+/// A stand-in node in `home` that refuses every request.
 #[cfg(test)]
 pub(crate) fn stand_in_refusing(home: &Path) {
+    stand_in_node(home, |_| Err("not now"));
+}
+
+/// A stand-in node in `home` that lists `agents`.
+#[cfg(test)]
+pub(crate) fn stand_in_listing(home: &Path, agents: Value) {
+    stand_in_node(home, move |_| Ok(json!({"agents": agents})));
+}
+
+/// A stand-in node in `home`, for any number of callers: `answer` has each request's id, which
+/// holds the last word of its method.
+#[cfg(test)]
+pub(crate) fn stand_in_node(
+    home: &Path,
+    answer: impl Fn(&str) -> Result<Value, &'static str> + Send + 'static,
+) {
     let dir = contract::dir(home);
     std::fs::create_dir_all(&dir).unwrap();
     let _ = std::fs::remove_file(dir.join(contract::CALL_SOCKET));
-    tests::stand_in(&dir, |id| Message::error(id, "not now"));
-}
-
-/// A stand-in node in `home` that lists `agents` to one caller.
-#[cfg(test)]
-pub(crate) fn stand_in_listing(home: &Path, agents: Value) {
-    let dir = contract::dir(home);
-    std::fs::create_dir_all(&dir).unwrap();
-    tests::stand_in(&dir, move |id| Message::ok(id, json!({"agents": agents})));
+    let l = std::os::unix::net::UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
+    // one-shot: a test's stand-in node, gone with the test program.
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            tests::serve(c.unwrap(), None, &|id| match answer(id) {
+                Ok(body) => Message::ok(id, body),
+                Err(why) => Message::error(id, why),
+            });
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1657,21 +1684,28 @@ mod tests {
         let l = UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
         // one-shot: a test's stand-in node, for one connection.
         std::thread::spawn(move || {
-            let (c, _) = l.accept().unwrap();
-            let mut out = c.try_clone().unwrap();
-            for line in BufReader::new(c).lines() {
-                let Ok(Message::Request { id, method, .. }) = Message::parse(&line.unwrap()) else {
-                    continue;
-                };
-                writeln!(out, "{}", Message::Ping.to_line()).unwrap();
-                let m = if method == "connect" {
-                    Message::ok(&id, json!({"version": 1, "key": key}))
-                } else {
-                    answer(&id)
-                };
-                writeln!(out, "{}", m.to_line()).unwrap();
-            }
+            serve(l.accept().unwrap().0, key, &answer);
         });
+    }
+
+    /// Answers one caller until it hangs up.
+    pub(super) fn serve(c: UnixStream, key: Option<&str>, answer: &dyn Fn(&str) -> Message) {
+        let mut out = c.try_clone().unwrap();
+        for line in BufReader::new(c).lines() {
+            let Ok(Message::Request { id, method, .. }) = Message::parse(&line.unwrap()) else {
+                continue;
+            };
+            writeln!(out, "{}", Message::Ping.to_line()).unwrap();
+            let m = if method == "connect" {
+                Message::ok(&id, json!({"version": 1, "key": key}))
+            } else {
+                answer(&id)
+            };
+            // A caller whose time ran out has hung up.
+            if writeln!(out, "{}", m.to_line()).is_err() {
+                return;
+            }
+        }
     }
 
     #[test]

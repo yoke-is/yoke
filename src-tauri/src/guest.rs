@@ -677,13 +677,16 @@ pub struct Moving {
     secret: String,
 }
 
-const NOT_JOINED: &str = "You haven't joined a project.";
+pub const NOT_JOINED: &str = "You haven't joined a project.";
 /// Said until the host first sends its tasks.
 pub const TASKS_NOT_SENT: &str = "This project hasn't sent its tasks to this Mac yet.";
 /// The host sends its tasks ahead of its agents, so these are ones it couldn't read.
 pub const TASKS_LEFT_OUT: &str = "This project has sent its agents, but not its tasks. If they don't come soon, ask the person who shared it to open its Board on their Mac.";
 const ALREADY_IN: &str =
     "You're already in this project. To use a new invite to it, leave the project first.";
+/// How long Leave waits in all for this person's agents to end: a join, or following a project that
+/// moved, waits for it.
+const ENDING_AGENTS: Duration = Duration::from_secs(60);
 const JOINED_AGAIN: &str = "You joined this project again, so Yoke didn't leave it.";
 
 /// How long a connection to the old room lasts while a move waits to be followed.
@@ -4173,6 +4176,45 @@ pub struct Guest {
     own_agents: Mutex<()>,
 }
 
+/// Ends this person's own agent with this id, within this long.
+type EndAgent<'a> = dyn Fn(&str, Duration) -> Result<(), String> + 'a;
+
+/// The id and name of each agent this person started for the project in `room` that may still run
+/// on the node in `home`. A node that doesn't answer holds up only someone who may have any.
+fn running_own_agents(
+    room: &Mutex<GuestRoom>,
+    home: &Path,
+) -> Result<Vec<(String, String)>, String> {
+    let (projects, may_have_agents) = {
+        let r = lock_room(room);
+        (r.j.own_agent_projects(), r.j.may_have_agents())
+    };
+    match crate::node_local::running_in_projects(home, &projects) {
+        Err(_) if !may_have_agents => Ok(Vec::new()),
+        read => read,
+    }
+}
+
+/// End each of [`running_own_agents`] with `end`, all `within` that long. On an error: the name of
+/// the agent that didn't end, none when they couldn't be read, and why.
+fn end_own_agents(
+    room: &Mutex<GuestRoom>,
+    home: &Path,
+    end: &EndAgent,
+    within: Duration,
+) -> Result<(), (Option<String>, String)> {
+    let until = Instant::now() + within;
+    for (id, name) in running_own_agents(room, home).map_err(|e| (None, e))? {
+        let left = until.saturating_duration_since(Instant::now());
+        let ended = match left.is_zero() {
+            true => Err("the others took too long to stop".into()),
+            false => end(&id, left),
+        };
+        ended.map_err(|e| (Some(name), e))?;
+    }
+    Ok(())
+}
+
 impl Guest {
     pub fn new(dir: PathBuf) -> Guest {
         let mode = launch_mode(&dir);
@@ -4486,11 +4528,22 @@ impl Guest {
 
     /// Leave room `id`: stop its connection, forget it (its key), and tell the room, unless
     /// everything is stopped. The room is forgotten here whether or not the relay hears.
-    pub fn leave(&self, id: &str) -> Result<(), String> {
-        self.leave_with(id, crate::relay::clerk_token())
+    ///
+    /// Each agent this person started for it, on the node in `home`, is ended first with `end`,
+    /// given its id and the time left: afterwards nothing would list them. That waits until the
+    /// relay hasn't refused, so a refused leave ends none, and one that doesn't end keeps the room.
+    pub fn leave(&self, id: &str, home: &Path, end: &EndAgent) -> Result<(), String> {
+        self.leave_within(id, crate::relay::clerk_token(), home, end, ENDING_AGENTS)
     }
 
-    fn leave_with(&self, id: &str, token: crate::relay::Token) -> Result<(), String> {
+    fn leave_within(
+        &self,
+        id: &str,
+        token: crate::relay::Token,
+        home: &Path,
+        end: &EndAgent,
+        within: Duration,
+    ) -> Result<(), String> {
         let (path, asked) = {
             let list = self.rooms.lock().unwrap();
             let l = list.iter().find(|l| l.id == id).ok_or(NOT_JOINED)?;
@@ -4514,9 +4567,16 @@ impl Guest {
             let r = lock_room(&room);
             (r.j.relay.clone(), r.j.membership.clone())
         };
-        // A rejoin may finish while sign-in or the relay waits. Its file is checked again below.
+        // A rejoin may finish while the node, sign-in or the relay waits. Its file is checked again
+        // below.
         drop(one);
-        let told = if self.halted.load(Ordering::SeqCst) {
+        let unsaid = |e: String| {
+            let e = e.trim_end_matches('.');
+            format!("Yoke couldn't check your agents on this Mac, so you haven't left: {e}.")
+        };
+        running_own_agents(&room, home).map_err(unsaid)?;
+        let halted = self.halted.load(Ordering::SeqCst);
+        let told = if halted {
             Ok(crate::relay::LeaveRoom::Left)
         } else {
             crate::relay::leave_room(&relay, &token, id, membership.as_deref())
@@ -4533,6 +4593,16 @@ impl Guest {
             Err(e) => eprintln!("yoke: telling the room we left: {e}"),
             Ok(crate::relay::LeaveRoom::Left) => {}
         }
+        // Once the relay was asked it may have let them go, so only this Mac keeps the project.
+        end_own_agents(&room, home, end, within).map_err(|(who, e)| {
+            let e = e.trim_end_matches('.');
+            match who {
+                None if halted => unsaid(e.into()),
+                None => format!("Yoke couldn't check your agents on this Mac, so this project stays here: {e}. Try Leave again."),
+                Some(name) if halted => format!("{name} didn't stop, so you haven't left: {e}."),
+                Some(name) => format!("{name} didn't stop, so this project stays on this Mac: {e}. Try Leave again."),
+            }
+        })?;
         let live = {
             let mut list = self.rooms.lock().unwrap();
             let at = list.iter().position(|l| l.path == path);
@@ -4985,38 +5055,6 @@ impl Guest {
     /// come from the host's agent snapshot.
     pub fn own_agent_projects(&self, room: &str) -> Result<Vec<String>, String> {
         self.with(room, |r| r.j.own_agent_projects())
-    }
-
-    /// End, with `end` (its id), each agent this person started for joined project `room`, before
-    /// they leave it: afterwards nothing would list them. Leave only once all have ended, so one
-    /// that hasn't keeps its Stop.
-    pub fn end_own_agents(
-        &self,
-        room: &str,
-        home: &Path,
-        end: &dyn Fn(&str) -> Result<(), String>,
-    ) -> Result<(), String> {
-        let Ok((projects, may_have_agents)) =
-            self.with(room, |r| (r.j.own_agent_projects(), r.j.may_have_agents()))
-        else {
-            return Ok(());
-        };
-        let sentence = |e: String| format!("{}.", e.trim_end_matches('.'));
-        let running = match crate::node_local::running_in_projects(home, &projects) {
-            Ok(running) => running,
-            // With no folder or earlier rooms, a node that does not answer does not hold up Leave.
-            Err(_) if !may_have_agents => return Ok(()),
-            Err(e) => {
-                return Err(sentence(format!(
-                    "Yoke couldn't check your agents on this Mac, so you haven't left: {e}"
-                )))
-            }
-        };
-        for (id, name) in running {
-            end(&id)
-                .map_err(|e| sentence(format!("{name} didn't stop, so you haven't left: {e}")))?;
-        }
-        Ok(())
     }
 
     /// The folder an agent of this person's own starts in for joined project `room`
@@ -8638,7 +8676,7 @@ pub(crate) mod tests {
         hear("again");
 
         if me == "Gus" {
-            guest.leave(ROOM).unwrap();
+            guest.leave_with(ROOM, crate::relay::clerk_token()).unwrap();
             assert_eq!((guest.mode(), guest.projects().len()), (Mode::Host, 0));
             tell("left", "");
             approve(&rooms, "Hana 3");
@@ -8972,6 +9010,12 @@ pub(crate) mod tests {
     }
 
     impl Guest {
+        /// Leave on a Mac with no node.
+        fn leave_with(&self, id: &str, token: crate::relay::Token) -> Result<(), String> {
+            let end = |_: &str, _| panic!("no agents run here");
+            self.leave_within(id, token, Path::new("/no-node"), &end, ENDING_AGENTS)
+        }
+
         /// `r` as a joined room with no connection.
         fn put(&self, r: GuestRoom) {
             self.rooms.lock().unwrap().push(Live {
@@ -10792,52 +10836,175 @@ pub(crate) mod tests {
         assert_eq!(again.view("").unwrap().room, ROOM);
     }
 
+    fn agent(id: &str, name: &str, project: &str) -> serde_json::Value {
+        serde_json::json!({"id": id, "name": name, "life": "running", "project": project})
+    }
+
+    /// A joined room whose next leave its relay answers with `status` and `answer`.
+    fn leaving(d: &Path, status: u16, answer: &'static str) -> Guest {
+        let g = Guest::new(d.join("guest"));
+        g.put(joined_room(d));
+        relay_says(&g, status, answer);
+        g
+    }
+
+    fn relay_says(g: &Guest, status: u16, answer: &'static str) {
+        let relay = http_once(status, answer).0;
+        g.with(ROOM, |r| r.j.relay = relay).unwrap();
+    }
+
     #[test]
-    fn leaving_first_ends_the_agents_started_for_the_project() {
-        use std::cell::RefCell;
+    fn leaving_ends_only_the_agents_started_for_the_project_and_waits_for_them() {
         let d = tempfile::tempdir().unwrap();
         let (g, _) = host_that_joined(d.path());
-        let ended = RefCell::new(Vec::new());
-        let end = |id: &str| {
+        let ended = std::cell::RefCell::new(Vec::new());
+        let end = |id: &str, _| {
+            assert!(g.view(ROOM).is_some(), "it is forgotten only after them");
             ended.borrow_mut().push(id.to_string());
             match id {
                 "a2" => Err("still running".to_string()),
                 _ => Ok(()),
             }
         };
-        let home = |agents: serde_json::Value| {
-            let home = tempfile::tempdir().unwrap();
-            crate::node_local::stand_in_listing(home.path(), agents);
-            home
-        };
-        let a = |id: &str, name: &str, project: &str| serde_json::json!({"id": id, "name": name, "life": "running", "project": project});
-        let all = serde_json::json!([
-            a("a1", "scout", ROOM),
-            a("b1", "own", "mine"),
-            a("c1", "other", SECOND)
-        ]);
-        // Joined anew, the project's file doesn't know of a folder, but its agents still end.
-        g.end_own_agents(ROOM, home(all).path(), &end).unwrap();
-        assert_eq!(ended.take(), ["a1"]);
-        // One that doesn't end says so by name, and its person stays in the project.
-        let stuck = serde_json::json!([a("a2", "probe", ROOM)]);
-        let e = g
-            .end_own_agents(ROOM, home(stuck).path(), &end)
-            .unwrap_err();
+        let leave = |home: &Path| g.leave_within(ROOM, tokens(), home, &end, ENDING_AGENTS);
+        let home = tempfile::tempdir().unwrap();
+        // Everything is stopped here, so the relay isn't asked and nobody has left. One that doesn't
+        // end says so by name.
+        let stuck = serde_json::json!([agent("a2", "probe", ROOM)]);
+        crate::node_local::stand_in_listing(home.path(), stuck);
+        let e = leave(home.path()).unwrap_err();
         assert_eq!(e, "probe didn't stop, so you haven't left: still running.");
-        // A node that can't say holds only someone who started an agent here.
-        let broken = tempfile::tempdir().unwrap();
-        crate::node_local::stand_in_refusing(broken.path());
-        g.end_own_agents(ROOM, broken.path(), &end).unwrap();
+        // A node that can't say holds someone who started an agent here.
         g.with(ROOM, |r| r.j.folder = Some("/tmp/x".into()))
             .unwrap();
-        crate::node_local::stand_in_refusing(broken.path());
-        let e = g.end_own_agents(ROOM, broken.path(), &end).unwrap_err();
+        crate::node_local::stand_in_refusing(home.path());
+        let e = leave(home.path()).unwrap_err();
         assert!(
             e.starts_with("Yoke couldn't check your agents on this Mac, so you haven't left: "),
             "{e}"
         );
-        assert_eq!(g.view("").unwrap().room, ROOM);
+        // Joined anew, the project's file doesn't know of a folder, but its agents still end.
+        g.with(ROOM, |r| r.j.folder = None).unwrap();
+        let all = serde_json::json!([
+            agent("a1", "scout", ROOM),
+            agent("b1", "own", "mine"),
+            agent("c1", "other", SECOND)
+        ]);
+        crate::node_local::stand_in_listing(home.path(), all);
+        ended.take();
+        leave(home.path()).unwrap();
+        assert_eq!(ended.take(), ["a1"]);
+        assert!(g.view(ROOM).is_none());
+        // Pressed twice, the second finds it gone.
+        assert_eq!(leave(home.path()).unwrap_err(), super::NOT_JOINED);
+    }
+
+    #[test]
+    fn a_leave_the_relay_refuses_ends_no_agent() {
+        let d = tempfile::tempdir().unwrap();
+        let g = leaving(
+            d.path(),
+            409,
+            r#"{"error":"joined_again","membership":"2"}"#,
+        );
+        let home = tempfile::tempdir().unwrap();
+        let agents = serde_json::json!([agent("a1", "scout", ROOM)]);
+        crate::node_local::stand_in_listing(home.path(), agents);
+        let ended = std::cell::Cell::new(0);
+        let end = |_: &str, _| {
+            ended.set(ended.get() + 1);
+            Ok(())
+        };
+        let leave = || g.leave_within(ROOM, tokens(), home.path(), &end, ENDING_AGENTS);
+        assert_eq!(leave().unwrap_err(), super::JOINED_AGAIN);
+        assert_eq!((ended.get(), g.view(ROOM).is_some()), (0, true));
+        relay_says(&g, 204, "");
+        leave().unwrap();
+        assert_eq!((ended.get(), g.view(ROOM).is_some()), (1, false));
+    }
+
+    #[test]
+    fn agents_that_dont_end_after_the_relay_was_asked_keep_the_project_for_another_leave() {
+        let d = tempfile::tempdir().unwrap();
+        let g = leaving(d.path(), 204, "");
+        g.with(ROOM, |r| r.j.folder = Some("/tmp/x".into()))
+            .unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let two = serde_json::json!([agent("a1", "scout", ROOM), agent("a2", "probe", ROOM)]);
+        let leave = |end: &EndAgent, within| {
+            let left = g.leave_within(ROOM, tokens(), home.path(), end, within);
+            assert_eq!(g.view(ROOM).is_some(), left.is_err());
+            assert!(g.joining.try_lock().is_ok(), "a join can go on");
+            left
+        };
+        // The node lists them, then hangs at the stop.
+        let (listed, (hang, hung)) = (two.clone(), mpsc::channel::<()>());
+        crate::node_local::stand_in_node(home.path(), move |id| {
+            if id.contains("-stop-") {
+                let _ = hung.recv();
+            }
+            Ok(serde_json::json!({"agents": listed}))
+        });
+        let stop = |id: &str, left| {
+            crate::node_local::stop_agent_within(home.path(), id, Some(left)).map(drop)
+        };
+        let began = Instant::now();
+        let e = leave(&stop, Duration::from_millis(500)).unwrap_err();
+        assert_eq!(e, "scout didn't stop, so this project stays on this Mac: This Mac's Yoke node didn't answer in time. Try Leave again.");
+        assert!(began.elapsed() < Duration::from_secs(20));
+        drop(hang);
+        // All of them share the time.
+        relay_says(&g, 204, "");
+        let slow = |_: &str, left| {
+            std::thread::sleep(left);
+            Ok(())
+        };
+        let e = leave(&slow, Duration::from_millis(500)).unwrap_err();
+        assert_eq!(e, "probe didn't stop, so this project stays on this Mac: the others took too long to stop. Try Leave again.");
+        // The node answers before the relay is asked, and not after.
+        relay_says(&g, 204, "");
+        let asked = AtomicBool::new(false);
+        let listed = two.clone();
+        crate::node_local::stand_in_node(home.path(), move |_| {
+            match asked.swap(true, Ordering::SeqCst) {
+                false => Ok(serde_json::json!({"agents": listed})),
+                true => Err("not now"),
+            }
+        });
+        let none = |_: &str, _| panic!("none were listed");
+        let e = leave(&none, ENDING_AGENTS).unwrap_err();
+        assert_eq!(e, "Yoke couldn't check your agents on this Mac, so this project stays here: This Mac's Yoke node refused: not now. Try Leave again.");
+        // Pressed again with no relay to ask, as offline.
+        crate::node_local::stand_in_listing(home.path(), two);
+        leave(&|_, _| Ok(()), ENDING_AGENTS).unwrap();
+    }
+
+    #[test]
+    fn a_leave_follows_a_project_that_moved_while_the_relay_was_asked() {
+        let d = tempfile::tempdir().unwrap();
+        let g = Arc::new(leaving(d.path(), 204, ""));
+        let home = tempfile::tempdir().unwrap();
+        let agents =
+            serde_json::json!([agent("a1", "scout", ROOM), agent("a2", "probe", NEW_ROOM)]);
+        crate::node_local::stand_in_listing(home.path(), agents);
+        let moving = Arc::clone(&g);
+        let token: crate::relay::Token = Arc::new(move |_| {
+            let mut list = moving.rooms.lock().unwrap();
+            list[0].id = NEW_ROOM.into();
+            let mut r = lock_room(&list[0].room);
+            r.j.room = NEW_ROOM.into();
+            r.j.keep_agent_rooms(vec![ROOM.into()]);
+            Ok("guest-tok".into())
+        });
+        let ended = std::cell::RefCell::new(Vec::new());
+        let end = |id: &str, _| {
+            ended.borrow_mut().push(id.to_string());
+            Ok(())
+        };
+        g.leave_within(ROOM, token, home.path(), &end, ENDING_AGENTS)
+            .unwrap();
+        assert_eq!(ended.take(), ["a1", "a2"]);
+        assert!(g.views().is_empty());
     }
 
     #[test]
@@ -15352,20 +15519,18 @@ pub(crate) mod tests {
             let ended = std::cell::RefCell::new(Vec::new());
             let home = tempfile::tempdir().unwrap();
             crate::node_local::stand_in_listing(home.path(), agents);
+            let end = |id: &str, _| {
+                ended.borrow_mut().push(id.to_string());
+                Ok(())
+            };
             again
-                .end_own_agents(NEW_ROOM, home.path(), &|id| {
-                    ended.borrow_mut().push(id.to_string());
-                    Ok(())
-                })
+                .leave_within(NEW_ROOM, tokens(), home.path(), &end, ENDING_AGENTS)
                 .unwrap();
             assert_eq!(
                 *ended.borrow(),
                 ["old-agent", "new-agent"],
                 "beside={beside}"
             );
-            again
-                .leave_with(NEW_ROOM, Arc::new(|_| Err("signed out".into())))
-                .unwrap();
             assert!(again.view(NEW_ROOM).is_none());
         }
     }
@@ -15403,8 +15568,9 @@ pub(crate) mod tests {
         // Leave orphan an agent that can still belong to an earlier room.
         let down = tempfile::tempdir().unwrap();
         crate::node_local::stand_in_refusing(down.path());
+        let end = |_: &str, _| panic!("node gave no list");
         assert!(again
-            .end_own_agents(NEW_ROOM, down.path(), &|_| panic!("node gave no list"))
+            .leave_within(NEW_ROOM, tokens(), down.path(), &end, ENDING_AGENTS)
             .is_err());
         assert!(again.view(NEW_ROOM).is_some());
     }
@@ -15421,11 +15587,9 @@ pub(crate) mod tests {
         assert_eq!(again.own_agent_projects(NEW_ROOM).unwrap(), [NEW_ROOM]);
         let down = tempfile::tempdir().unwrap();
         crate::node_local::stand_in_refusing(down.path());
+        let end = |_: &str, _| panic!("no agents were listed");
         again
-            .end_own_agents(NEW_ROOM, down.path(), &|_| panic!("no agents were listed"))
-            .unwrap();
-        again
-            .leave_with(NEW_ROOM, Arc::new(|_| Err("signed out".into())))
+            .leave_within(NEW_ROOM, tokens(), down.path(), &end, ENDING_AGENTS)
             .unwrap();
         assert!(again.view(NEW_ROOM).is_none());
     }

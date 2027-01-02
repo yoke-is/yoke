@@ -1854,20 +1854,11 @@ async fn guest_leave(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<(
     let g = Arc::clone(g.inner());
     blocking(&b, move |b| {
         let _held = g.own_agents();
-        if let Ok(me) = g.with(&id, own_actor) {
-            from_room(
-                g.end_own_agents(&id, &store::home(), &|agent| match stop_on_node(
-                    b,
-                    &id,
-                    agent,
-                    me.clone(),
-                ) {
-                    Ok(_) => Ok(()),
-                    Err(e) => Err(why_failed(&e)),
-                }),
-            )?;
-        }
-        from_room(g.leave(&id))
+        let me = from_room(g.with(&id, own_actor).map_err(|_| guest::NOT_JOINED.into()))?;
+        from_room(g.leave(&id, &store::home(), &|agent, within| {
+            (stop_on_node(b, &id, agent, me.clone(), Some(within)).map(drop))
+                .map_err(|e| why_failed(&e))
+        }))
     })
     .await
 }
@@ -10549,7 +10540,7 @@ async fn guest_own_agent_stop(
         let projects = from_room(g.own_agent_projects(&id))?;
         node_local::must_be_in_projects(&store::home(), &projects, &agent)
             .map_err(BridgeError::Invalid)?;
-        stop_on_node(b, &id, &agent, me)
+        stop_on_node(b, &id, &agent, me, None)
     })
     .await
 }
@@ -10558,12 +10549,23 @@ async fn guest_own_agent_stop(
 /// node's outcome: cancelled, already_finished, not_found or unconfirmed.
 #[tauri::command]
 async fn node_agent_stop(b: State<'_, Bridge>, id: String, agent: String) -> R<String> {
-    blocking(&b, move |b| stop_on_node(b, &id, &agent, host_actor(b))).await
+    blocking(&b, move |b| {
+        stop_on_node(b, &id, &agent, host_actor(b), None)
+    })
+    .await
 }
 
 /// End `agent`'s whole process tree on this Mac's node, and log it in project `id`: the outcome.
-fn stop_on_node(b: &KitchenBridge, id: &str, agent: &str, by: audit::Actor) -> R<String> {
-    let outcome = node_local::stop_agent(&store::home(), agent).map_err(BridgeError::Failed)?;
+/// Gives up after `within` when that is sooner than the node's own limit.
+fn stop_on_node(
+    b: &KitchenBridge,
+    id: &str,
+    agent: &str,
+    by: audit::Actor,
+    within: Option<std::time::Duration>,
+) -> R<String> {
+    let outcome = node_local::stop_agent_within(&store::home(), agent, within)
+        .map_err(BridgeError::Failed)?;
     let mut fact = audit::Fact::now(
         "stop",
         format!("Stopped an agent on this Mac's node ({outcome})"),
