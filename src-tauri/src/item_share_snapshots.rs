@@ -453,6 +453,10 @@ pub fn thread_open(dir: &std::path::Path, project: &str, target: &Target) -> Res
         let events = crate::chat::Threads::new(dir).load(project)?;
         // Read after the thread: a message is in its channel before it is in the thread.
         let view = crate::channels::view(dir, project)?;
+        // With a channel missing, where its messages were written isn't known.
+        if crate::channels::behind_log(dir, project, &view)? {
+            return Ok(false);
+        }
         // Without the room's keys, a lost record can't tell what was private.
         crate::room::keyed(dir, project)?;
         let written = crate::channels::written(dir, project)?.through(&view, &events);
@@ -793,6 +797,13 @@ mod tests {
             "nothing says it was never private before"
         );
         std::fs::write(&log, kept).unwrap();
+        assert_eq!(open("X"), Ok(true));
+
+        let record = d.path().join("channels/P.json");
+        let kept = std::fs::read(&record).unwrap();
+        std::fs::remove_file(&record).unwrap();
+        assert_eq!(open("A"), Ok(false), "its channels are missing");
+        std::fs::write(&record, kept).unwrap();
         assert_eq!(open("X"), Ok(true));
 
         let thread = d.path().join("threads/P.jsonl");
