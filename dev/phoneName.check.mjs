@@ -69,7 +69,7 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
   await ask.getByRole('button', { name: 'Not now' }).click();
   await ask.waitFor({ state: 'detached' });
   await page.getByText('Garden plan').waitFor();
-  await tab(page, 'Waiting');
+  await tab(page, 'Inbox');
   await tab(page, 'Projects');
   await ask.waitFor();
   await looked(page, 2);
@@ -100,7 +100,7 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
   // A project opened while the server is still answering: the question waits for the list.
   const chat = await open(null);
   await looked(chat, 1);
-  await tab(chat, 'Waiting');
+  await tab(chat, 'Inbox');
   await chat.evaluate(() => { window.core.needed = 'u1'; window.core.held = new Promise((r) => { window.core.answer = r; }); });
   await tab(chat, 'Projects');
   await looked(chat, 2);

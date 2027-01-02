@@ -35,7 +35,7 @@ final class DemoTests: XCTestCase {
         tap("Try a demo")
         XCTAssertTrue(button("Bakery website").waitForExistence(timeout: 30), "the demo lists no projects")
         shot("demo-projects")
-        tap("Waiting")
+        tap("Inbox")
         XCTAssertTrue(button("Should the order form").waitForExistence(timeout: 30), "the demo has no question")
         shot("demo-waiting")
         tap("Should the order form")

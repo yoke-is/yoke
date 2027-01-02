@@ -1736,6 +1736,7 @@ exit $rc"#,
                 bridge: std::sync::Arc::new(bridge),
                 threads: std::sync::Arc::new(Threads::new(&store)),
                 stop: std::sync::Arc::new(crate::stop::Stop::load(&store)),
+                inbox: Default::default(),
             };
             let id = crate::store::new_id();
             quits_at(at, || host.send(&p.id, "Ship it", &id));

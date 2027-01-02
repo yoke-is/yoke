@@ -6,8 +6,8 @@ import { APPROVED, UNBLOCK, WITHDRAWN, commentTicket, type Bead, type Comment } 
 import { tellConcierge } from "../chat";
 import { isUnconfirmed, peopleOnly, type Project } from "../logic";
 
-/** `ok`: the comment is on the task. `reached`: its Concierge knows too. */
-export interface Answered { ok: boolean; reached: boolean; note: string }
+/** `ok`: the comment is on the task. `reached`: its Concierge knows too. `actor`: whose name an approval went under. */
+export interface Answered { ok: boolean; reached: boolean; note: string; actor?: string }
 
 /** Notes approved from this window, by `noteKey`, with whose name each went under. A task blocked anew
  *  has a new note, so its approval is posted again. */
@@ -16,6 +16,8 @@ const here = new Map<string, string>();
 const untold = new Set<string>();
 /** Notes being answered now. */
 const sending = new Set<string>();
+/** Approvals on their way: one pressed on the phone meanwhile gets the same answer. */
+const approving = new Map<string, Promise<Answered>>();
 
 /** Which note of which task an approval answers: the one `unblockPlan` reads, found the same way. */
 export function noteKey(project: string, task: string, comments: readonly Comment[]): string {
@@ -42,7 +44,9 @@ async function alone(key: string, answer: () => Promise<Answered>): Promise<Answ
 
 export function approveTask(p: Project, bead: Bead, comments: readonly Comment[]): Promise<Answered> {
   const key = noteKey(p.id, bead.id, comments);
-  return alone(key, async () => {
+  const pending = approving.get(key);
+  if (pending) return pending;
+  const work = alone(key, async () => {
     let actor = untold.has(key) ? here.get(key) : undefined;
     try {
       actor ??= await post(p, bead, APPROVED);
@@ -55,8 +59,10 @@ export function approveTask(p: Project, bead: Bead, comments: readonly Comment[]
     untold.add(key);
     const reached = await tell(p, bead, actor, APPROVED);
     if (reached) untold.delete(key);
-    return { ok: true, reached, note: reached ? "" : "Approved on the task, but the Concierge wasn't told. Open it on the Board and tell its agent." };
-  });
+    return { ok: true, reached, actor, note: reached ? "" : "Approved on the task, but the Concierge wasn't told. Open it on the Board and tell its agent." };
+  }).finally(() => approving.delete(key));
+  approving.set(key, work);
+  return work;
 }
 
 /** Undo of an approval made here. It stops nothing by itself: the agents are told. */

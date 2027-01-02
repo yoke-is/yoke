@@ -1,6 +1,9 @@
 // What the paired Mac has said, as the app core keeps it: followed through its `control`
 // events and read once at the start, so a page that opened late still shows all of it.
 
+import type { PhoneInboxItem } from "../phoneInboxLogic";
+import type { Account } from "./accountLogic";
+
 /** One project in the Mac's roster. */
 export interface Project {
   id: string;
@@ -19,6 +22,11 @@ export interface Ask {
 
 /** The app core's copy (`control_state`, and the `control` event). */
 export interface Mirror {
+  /** Missing/null on an older Mac or before its Inbox has been read. */
+  inbox?: PhoneInboxItem[] | null;
+  inbox_owner?: string | null;
+  /** Snapshots read by the Mac after these completed commands. */
+  inbox_receipts?: string[];
   /** Goes up on every change. */
   version: number;
   /** Null until the Mac has sent its roster. */
@@ -26,6 +34,11 @@ export interface Mirror {
   boards: Record<string, unknown>;
   threads: Record<string, unknown[]>;
   asks: Ask[];
+}
+
+/** Only the signed-in owner sees this control room's cached Inbox. */
+export function inboxFor(account: Account | null, mirror: Mirror | null): PhoneInboxItem[] | null {
+  return account?.kind === "signed_in" && mirror?.inbox_owner === account.person.sub ? mirror.inbox ?? null : null;
 }
 
 export interface ControlDeps {

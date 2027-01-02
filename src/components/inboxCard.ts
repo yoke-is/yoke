@@ -270,6 +270,13 @@ async function cardChannel(p: Project, source: CardSource, toLead = false): Prom
 const isHostOnly = (source: CardSource): boolean =>
   source.kind === "ask" && hostOnlyIds(chat.threads.get(source.item.project) ?? []).has(source.item.key.split("#")[0]!);
 
+/** The paired phone's Approve on a task: the Mac card's own, throwing when nothing was saved. */
+export async function approveTaskDetail(p: Project, detail: BeadDetail): Promise<{ reached: boolean; note: string; actor: string }> {
+  const { ok, reached, note, actor } = await approveTask(p, detail.bead, detail.comments);
+  if (!ok || actor === undefined) throw new Error(note || "This task is already being answered on the Mac.");
+  return { reached, note, actor };
+}
+
 /** Record the approval: in the chat for a question, as a task comment for a blocked task. */
 export async function approve(source: CardSource): Promise<boolean> {
   if (posting !== null) return false;

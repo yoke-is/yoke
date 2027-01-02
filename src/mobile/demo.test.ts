@@ -54,16 +54,17 @@ describe("the demo", () => {
     tap("Try a demo");
     expect(text()).toContain("Demo. These projects are samples, and you can only look.");
     expect(document.querySelectorAll(".rows li")).toHaveLength(3);
-    tap("Waiting");
+    tap("Inbox");
     expect(document.querySelectorAll(".rows li")).toHaveLength(1);
     tap("Should the order form");
     expect(document.querySelector("h1")!.textContent).toBe("Bakery website");
     expect(document.querySelectorAll(".demo-chat li")).toHaveLength(4);
     tap("Back");
-    expect(document.querySelector("h1")!.textContent).toBe("Waiting");
+    expect(document.querySelector("h1")!.textContent).toBe("Inbox");
     tap("Leave demo");
     expect(text()).toContain("Pair with your Mac");
     expect(text()).not.toContain("Demo.");
+    expect(document.querySelector(".demo")).toBeNull();
   });
 
   it.each([false, true])("makes no network call and asks the app core for nothing, wherever the person goes in it (usage shared: %s)", async (shared) => {
@@ -79,7 +80,7 @@ describe("the demo", () => {
       await launch();
       core.invoke.mockClear();
       tap("Try a demo");
-      for (const tab of ["Projects", "Waiting"]) {
+      for (const tab of ["Projects", "Inbox"]) {
         tap(tab);
         const rows = document.querySelectorAll(".rows li").length;
         expect(rows).toBeGreaterThan(0);

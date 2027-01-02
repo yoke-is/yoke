@@ -414,8 +414,10 @@ export function readableTurns<T extends { id: string }>(project: string, turns: 
 /** The channel message `key` (a message id, or a reply's `id#n`) is in, reading the channels first
  *  when they weren't yet; null when they can't be read, or its channel is gone. */
 export async function channelOfMessage(project: string, key: string): Promise<string | null> {
-  if (!views.has(project)) await loadChannels(project);
-  const view = views.get(project);
+  const guest = isGuestIn(project);
+  if (!guest && !views.has(project)) await loadChannels(project);
+  // A joined project's come from its host's app; until they have, where the message is isn't known.
+  const view = guest && !hasChannels(project) ? undefined : known(project);
   const id = key.split("#")[0];
   if (!view || (view.placed[id] && channelGone(project, view.placed[id]))) return null;
   return channelOf({ id }, view);

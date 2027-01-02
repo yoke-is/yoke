@@ -1,5 +1,6 @@
 import { pageDrawn, startUsage, usageNote } from "./usage";
 import { markNarrowChat } from "./chatNarrow";
+import { startPhoneInbox } from "./phoneInbox";
 import { installPressHold } from "./pressHold";
 import { startHandsPolling } from "./components/hands";
 import { notePlace } from "./nav";
@@ -458,6 +459,7 @@ function start() {
   startPolling();
   startCheckIns();
   startDmPolling();
+  void startPhoneInbox().catch(() => {});
   provideTicket(roomForTicket);
   provideSelectionTicket(roomForTicket);
   // The browser's web app can't reach these commands (src/web/tauri.ts), so it offers none.

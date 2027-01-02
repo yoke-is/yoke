@@ -6,7 +6,7 @@ export type Tab = "projects" | "waiting" | "settings";
 
 export const TABS: { id: Tab; label: string }[] = [
   { id: "projects", label: "Projects" },
-  { id: "waiting", label: "Waiting" },
+  { id: "waiting", label: "Inbox" },
   { id: "settings", label: "Settings" },
 ];
 
@@ -86,20 +86,24 @@ export function emptyState(tab: Tab, link: Link, control: Mirror | null = null):
 function heard(tab: Tab, link: Extract<Link, { kind: "connected" | "away" }>, control: Mirror | null): Empty | null {
   const projects = control?.projects ?? null;
   if (tab === "projects" && projects?.length) return null;
-  if (tab === "waiting" && control?.asks.length) return null;
+  if (tab === "waiting" && control?.inbox?.some((i) => i.listed !== false)) return null;
   if (link.kind === "away") {
     return {
       title: `${link.mac} isn't answering`,
       body: "Yoke is closed there, or the Mac is asleep or offline. This phone picks up as soon as it's back.",
     };
   }
+  if (tab === "waiting" && !control?.inbox) return {
+    title: "Waiting for the Mac's Inbox",
+    body: "Update Yoke on the Mac if its Inbox doesn't appear here. The phone can't read a complete Inbox from older versions.",
+  };
   if (!projects) {
     return {
       title: `Connected to ${link.mac}`,
       body: tab === "waiting" ? "What waits on you will show here." : "Its projects will show here.",
     };
   }
-  if (tab === "waiting") return { title: "Nothing is waiting on you", body: "When an agent needs an answer, it shows here." };
+  if (tab === "waiting") return { title: "Nothing needs you right now.", body: "Your Mac's Inbox items show here." };
   return { title: `No projects on ${link.mac}`, body: "Projects open in Yoke on the Mac show here." };
 }
 

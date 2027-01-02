@@ -3,8 +3,8 @@ import { emptyState, linkLine, TABS } from "./shellLogic";
 import type { Mirror } from "./controlLogic";
 
 describe("the phone shell", () => {
-  it("has Projects, Waiting and Settings tabs, in that order", () => {
-    expect(TABS.map((t) => t.label)).toEqual(["Projects", "Waiting", "Settings"]);
+  it("has Projects, Inbox and Settings tabs, in that order", () => {
+    expect(TABS.map((t) => t.label)).toEqual(["Projects", "Inbox", "Settings"]);
   });
 
   it("asks to pair before anything else", () => {
@@ -56,8 +56,8 @@ describe("the phone shell", () => {
     expect(linkLine({ kind: "offline", mac: "imac" })).toBe("Not connected to imac");
     // Connected, but nothing the Mac sends is shown yet: no claim that there is nothing.
     expect(emptyState("waiting", { kind: "connected", mac: "imac" })).toEqual({
-      title: "Connected to imac",
-      body: "What waits on you will show here.",
+      title: "Waiting for the Mac's Inbox",
+      body: "Update Yoke on the Mac if its Inbox doesn't appear here. The phone can't read a complete Inbox from older versions.",
     });
     expect(emptyState("projects", { kind: "connected", mac: "imac" })!.body).toBe("Its projects will show here.");
   });
@@ -70,14 +70,15 @@ describe("the phone shell", () => {
       boards: {},
       threads: {},
       asks,
+      inbox: asks.map((a) => ({ id: a.id, revision: "r1", project: a.project, section: "Needs you", title: a.question, body: a.question, actions: [] })),
     });
     const one = [{ id: "p1", name: "yoke", agents: [] }];
     expect(emptyState("projects", connected, mirror(one))).toBeNull();
     expect(emptyState("projects", connected, mirror([]))!.title).toBe("No projects on imac");
-    expect(emptyState("waiting", connected, mirror(one))!.title).toBe("Nothing is waiting on you");
+    expect(emptyState("waiting", connected, mirror(one))!.title).toBe("Nothing needs you right now.");
     expect(emptyState("waiting", connected, mirror(one, [{ id: "a1", project: "p1", question: "Run it?" }]))).toBeNull();
     // Before the roster arrives nothing is claimed either way.
-    expect(emptyState("waiting", connected, mirror(null))!.title).toBe("Connected to imac");
+    expect(emptyState("waiting", connected, { ...mirror(null), inbox: null })!.title).toBe("Waiting for the Mac's Inbox");
   });
 
   it("doesn't call the phone connected while the Mac itself isn't there", () => {

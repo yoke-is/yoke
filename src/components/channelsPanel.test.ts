@@ -692,6 +692,13 @@ describe("an invited person's Channels panel", () => {
     expect(panel.channelTurns("r", all).map((t) => t.id)).toEqual(["m1", "o2"]);
   });
 
+  it("says which channel a message is in, and none for a channel taken from them or before the list came", async () => {
+    app.state.joined = [joined({ ...shared, placed: { m2: launch.id, m7: "c-removed" } })];
+    expect(await Promise.all(["m2#0", "m1", "m7"].map((key) => panel.channelOfMessage("r", key)))).toEqual([launch.id, "general", null]);
+    app.state.joined = [joined(null as never)];
+    expect(await panel.channelOfMessage("r", "m2")).toBeNull();
+  });
+
   it("keeps a steer in its channel until the host's app says where it is", () => {
     app.state.joined = [joined(shared)];
     panel.placeSent("r", "s1", launch.id);

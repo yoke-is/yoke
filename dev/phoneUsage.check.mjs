@@ -116,7 +116,7 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
   await page.getByText('Saved. Yoke stopped').waitFor();
   assert.equal(await box.isChecked(), false);
   const before = (await told(page)).length;
-  await tab(page, 'Waiting');
+  await tab(page, 'Inbox');
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   assert.equal((await told(page)).length, before, 'nothing is told while it is off');
 

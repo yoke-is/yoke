@@ -5,7 +5,7 @@ import { AGENT_LINE } from "./epicDiscussionLogic";
 import { parseMarkdown } from "./markdown";
 import { quoteText, compactQuote, MAX_QUOTE, type ReplyReference } from "./replyLogic";
 
-type Row = Omit<ReplyReference, "text"> & { anchor: string; part: Turn | ReplyPart };
+type Row = Omit<ReplyReference, "text"> & { anchor: string; part: Turn | ReplyPart; event?: ChatEvent };
 
 const fingerprint = (text: string): string => {
   let hash = 2166136261;
@@ -43,13 +43,13 @@ function rowsOf(events: ChatEvent[], id: string): Row[] {
   if (found) return found;
   const result: Row[] = [];
   for (const turn of index.turns.get(id) ?? []) {
-    if (!turn.posted) result.push({ id, source: `message|${id}`, from: authorName(turn.author), part: turn, anchor: id });
+    if (!turn.posted) result.push({ id, source: `message|${id}`, from: authorName(turn.author), part: turn, anchor: id, event: eventOf(turn) });
     turn.replies.forEach((part, n) => {
       if (part.note) return;
       const event = eventOf(part);
       if (event?.type !== "reply" && event?.type !== "posted" && event?.type !== "bot") return;
       const source = event.type === "bot" ? `bot|${event.id}|${event.at}|${JSON.stringify(event.from)}|${fingerprint(event.text)}` : eventKey(event);
-      result.push({ id, source, from: part.from || turn.label || "Concierge", part, anchor: `${id}#${n}` });
+      result.push({ id, source, from: part.from || turn.label || "Concierge", part, anchor: `${id}#${n}`, event });
     });
   }
   index.rows.set(id, result);
@@ -69,6 +69,14 @@ export function sourceAt(events: ChatEvent[], anchor: string): ReplyReference | 
   if (row) return { id: row.id, source: row.source, from: row.from, text: readPart(row.part, "quote", (text) => compactQuote(quoteText(text))) };
   const line = agentLine(events, anchor);
   return line ? { id: line.id, source: eventKey(line), from: line.from.name, text: compactQuote(quoteText(line.text)) } : null;
+}
+
+/** Resolve an event from this thread through the same rows as a drawn chat quote. */
+export function sourceOf(events: ChatEvent[], event: ChatEvent): ReplyReference | null {
+  const row = rowsOf(events, event.id).find((row) => row.event && eventKey(row.event) === eventKey(event)
+    && "text" in row.event && "text" in event && row.event.text === event.text
+    && (event.type !== "bot" || (row.event.type === "bot" && row.event.from === event.from)));
+  return row ? sourceAt(events, row.anchor) : null;
 }
 
 /** The quoted message as it was written, for a quote to draw as the chat draws it; null for a quote of
