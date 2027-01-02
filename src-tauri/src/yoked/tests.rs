@@ -9,6 +9,7 @@ mod output;
 use super::agents::{Agent, Life};
 use super::call::{self, Timing};
 use super::contract::{Message, PROTOCOL_MAX, PROTOCOL_MIN};
+use super::done::State;
 use super::kitchen::Kitchen;
 use super::server::{Server, Step, REPLACING, STOPPED};
 use super::{agents, Shared};
@@ -23,7 +24,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+mod caller;
 mod front;
+mod raise;
 mod wake;
 mod work;
 
@@ -46,12 +50,12 @@ impl Kitchen for StandInKitchen {
     fn status(&self, _: &str) -> Result<String, String> {
         Ok(r#"{"kitchen_id":"k1","agents":[{"name":"eng1","role":"eng","state":"busy"}]}"#.into())
     }
-    fn suspend(&self, id: &str) -> Result<(), String> {
+    fn stop(&self) -> (State, String) {
         while self.hold.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        self.suspended.lock().unwrap().push(id.into());
-        Ok(())
+        self.suspended.lock().unwrap().push("k1".into());
+        (State::Done, "Stopped 1 swarms.".into())
     }
     fn version(&self) -> Option<String> {
         Some("kitchen 0.0.0".into())
@@ -80,6 +84,17 @@ fn node_keyed(
     timing: Timing,
     new_key: fn() -> Result<super::key::NodeKey, super::key::KeyError>,
 ) -> Node {
+    node_checking(yoke, kitchen, timing, new_key, super::caller::allowed)
+}
+
+/// [`node_keyed`], taking an agent's start or message only from a caller `may_start` allows.
+fn node_checking(
+    yoke: &Path,
+    kitchen: Arc<StandInKitchen>,
+    timing: Timing,
+    new_key: fn() -> Result<super::key::NodeKey, super::key::KeyError>,
+    may_start: fn(&UnixStream) -> bool,
+) -> Node {
     let confirm = Arc::new(super::confirm::StandIn::new(true));
     let shared = Arc::new(Shared {
         server: Mutex::new(Server::open(yoke, kitchen.version()).unwrap()),
@@ -92,6 +107,7 @@ fn node_keyed(
         ),
         grace: Duration::from_millis(500),
         confirm: confirm.clone(),
+        may_start,
         new_key,
         budget: Mutex::new(super::budget::Budget::new(16)),
         talks: Mutex::default(),
@@ -173,14 +189,8 @@ impl Client {
         params: &Value,
         may_run: &dyn Fn(&Value) -> bool,
     ) -> Message {
-        for _ in 1..20 {
-            let r = self.ask(id, method, params.clone());
-            if !may_run(&body(&r)) {
-                return r;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        self.ask(id, method, params.clone())
+        let ask = |_| self.ask(id, method, params.clone());
+        once_read(ask, |r| may_run(&body(r)))
     }
 
     fn next(&mut self, want: &dyn Fn(&Message) -> bool) -> Message {
@@ -224,6 +234,20 @@ impl Client {
 
 fn body(m: &Message) -> Value {
     m.to_value()
+}
+
+/// What `answer` gives, asked again, up to 20 times, while it is `unread`: that some process on this
+/// Mac couldn't be read, as one that is exiting can't, whoever's it is. `answer` is told which try
+/// this is, since the node remembers a failed Stop under its request id.
+fn once_read<T>(mut answer: impl FnMut(usize) -> T, unread: impl Fn(&T) -> bool) -> T {
+    for n in 1..20 {
+        let r = answer(n);
+        if !unread(&r) {
+            return r;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    answer(20)
 }
 
 fn event(m: &Message) -> bool {
@@ -913,12 +937,21 @@ fn agent_node(home: &Path) -> Node {
 }
 
 fn agent_node_with(home: &Path, kitchen: Arc<StandInKitchen>) -> Node {
+    agent_node_checking(home, kitchen, super::caller::allowed)
+}
+
+fn agent_node_checking(
+    home: &Path,
+    kitchen: Arc<StandInKitchen>,
+    may_start: fn(&UnixStream) -> bool,
+) -> Node {
     use std::os::unix::fs::PermissionsExt;
     let bin = home.join("bin");
     fs::create_dir_all(&bin).unwrap();
     fs::write(bin.join("claude"), FAKE_CLAUDE).unwrap();
     fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
-    node(home, kitchen, Timing::default())
+    let key = || Ok(super::key::for_test());
+    node_checking(home, kitchen, Timing::default(), key, may_start)
 }
 
 /// `f` once it ends with a newline. A stand-in that writes a file of several lines for this to
@@ -5001,6 +5034,8 @@ fn a_stop_while_the_runtime_is_checked_wins_even_once_resumed() {
         let mut c = Client::connected(&n);
         let params = json!({"name": "a1", "project": "p1", "folder": &work, "prompt": "work", "autonomy": "teammate"});
         c.send(&Message::request("a1", "agent.start", params));
+        let checking = home.path().join("checking");
+        wait_for("the runtime's check", &|| checking.exists());
         let (method, params) = stop;
         let r = c.ask("s1", method, params.clone());
         assert_eq!(body(&r)["ok"], true, "{method}: {r:?}");
@@ -5442,43 +5477,47 @@ fn stop_ends_what_an_agent_that_may_not_have_started_left_running() {
     // Of this test run alone, so another checkout's run of it can't end this one's processes.
     let tag = &format!("{id}.{}", std::process::id());
     unconfirmed(home.path(), id, Some(tag));
-    let mut spawned = tagged_sleep(home.path(), tag);
-    let guard = Kill(spawned.id() as i32);
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.get(id).unwrap().life, Life::Unconfirmed);
-    let (outcome, ended) = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
-    let survived = spawned.try_wait().unwrap().is_none();
-    let _ = spawned.kill();
-    let _ = spawned.wait();
-    // Reaped: its pid may belong to someone else now.
-    std::mem::forget(guard);
-    assert_eq!((outcome, ended), (Outcome::Cancelled, true));
-    assert!(
-        !survived,
-        "what an unconfirmed agent's spawn started outlived Stop"
-    );
+    let stop = |_| {
+        let mut spawned = tagged_sleep(home.path(), tag);
+        let guard = Kill(spawned.id() as i32);
+        let stopped = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
+        let survived = spawned.try_wait().unwrap().is_none();
+        let _ = spawned.kill();
+        let _ = spawned.wait();
+        // Reaped: its pid may belong to someone else now.
+        std::mem::forget(guard);
+        assert!(
+            !survived,
+            "what an unconfirmed agent's spawn started outlived Stop, which answered {stopped:?}"
+        );
+        stopped
+    };
+    let stopped = once_read(stop, |r| *r == (Outcome::Cancelled, false));
+    assert_eq!(stopped, (Outcome::Cancelled, true));
 }
 
 #[test]
 fn stop_of_an_agent_that_may_not_have_started_ends_its_whole_session() {
     use super::agents::Outcome;
-    ends_a_tagged_session("t-unconfirmed-session", None, Outcome::Cancelled);
+    let stop = |_| ends_a_tagged_session("t-unconfirmed-session", None);
+    let stopped = once_read(stop, |r| *r == (Outcome::Cancelled, false));
+    assert_eq!(stopped, (Outcome::Cancelled, true));
 }
 
 #[test]
 fn stop_of_an_agent_that_ended_ends_the_whole_session_it_left_elsewhere() {
     use super::agents::Outcome;
     // No process has this pid: past the most macOS and Linux give out.
-    ends_a_tagged_session(
-        "t-exited-session",
-        Some(99_999_999),
-        Outcome::AlreadyFinished,
-    );
+    let stopped = ends_a_tagged_session("t-exited-session", Some(99_999_999));
+    assert_eq!(stopped, (Outcome::AlreadyFinished, true));
 }
 
 /// Stop the agent `id`, saved as unconfirmed or, with a `pid`, as exited, while a session of
-/// its own that isn't `pid`'s runs with its tag, and check that all of that session ends.
-fn ends_a_tagged_session(id: &str, pid: Option<i32>, expected: super::agents::Outcome) {
+/// its own that isn't `pid`'s runs with its tag, and check that all of that session ends. Answers
+/// what the Stop did.
+fn ends_a_tagged_session(id: &str, pid: Option<i32>) -> (super::agents::Outcome, bool) {
     use super::agents::{self, Agents};
     use std::os::unix::process::CommandExt;
     let home = tempfile::tempdir().unwrap();
@@ -5516,7 +5555,7 @@ fn ends_a_tagged_session(id: &str, pid: Option<i32>, expected: super::agents::Ou
     let mut leader = cmd.spawn().unwrap();
     let guard = Kill(-(leader.id() as i32));
     let untagged = pid_in(&home.path().join("untagged.pid"));
-    pid_in(&home.path().join("tagged.pid"));
+    let tagged = pid_in(&home.path().join("tagged.pid"));
     // One it started, tagged too, leads a session of its own: newer, so it is listed first.
     let apart = pid_in(&home.path().join("apart.pid"));
     let _apart = Kill(apart);
@@ -5539,18 +5578,20 @@ fn ends_a_tagged_session(id: &str, pid: Option<i32>, expected: super::agents::Ou
         std::thread::sleep(Duration::from_millis(10));
     }
     let after = Agents::open(&home.path().join("yoked")).unwrap();
-    let (outcome, ended) = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
+    let stopped = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
+    let left = [leader.id() as i32, tagged, apart].map(super::tree::running);
     let survived = super::tree::running(untagged);
     let _ = leader.wait();
     drop(guard);
     if survived {
         unsafe { libc::kill(untagged, libc::SIGKILL) };
     }
-    assert_eq!((outcome, ended), (expected, true));
     assert!(
         !survived,
-        "Stop left an untagged process in the agent's session"
+        "Stop left an untagged process in the agent's session and answered {stopped:?}"
     );
+    assert_eq!(left, [false; 3], "leader, tagged, apart: {stopped:?}");
+    stopped
 }
 
 #[test]
@@ -5626,7 +5667,9 @@ fn global_stop_counts_no_agent_it_found_nothing_of() {
     unconfirmed(home.path(), "t-none-global", Some("t-none-global.t1"));
     let n = node(home.path(), Arc::default(), Timing::default());
     let mut c = Client::connected(&n);
-    let r = c.ask("x1", "stop", json!({"agents_only": true}));
+    let stop = |n| c.ask(&format!("x{n}"), "stop", json!({"agents_only": true}));
+    let unread = "May still be running: t-none-global.";
+    let r = once_read(stop, |r| body(r)["error"] == unread);
     assert_eq!(body(&r)["result"], "Stopped 0 agents.", "{r:?}");
     assert_eq!(life_of(&mut c, "t-none-global"), "stopped");
 }
@@ -5637,7 +5680,7 @@ fn an_agent_a_stop_left_running_keeps_its_stop_until_nothing_is_left() {
     // It ran: its own process's end is recorded, and something in its session outlived the Stop.
     let home = tempfile::tempdir().unwrap();
     let pid = survivor(home.path(), "sleep 60 & echo $! > child.pid; wait\n");
-    pid_in(&home.path().join("child.pid"));
+    let child = pid_in(&home.path().join("child.pid"));
     let guard = Kill(-pid);
     let n = node(home.path(), Arc::default(), Timing::default());
     let mut c = Client::connected(&n);
@@ -5660,7 +5703,9 @@ fn an_agent_a_stop_left_running_keeps_its_stop_until_nothing_is_left() {
     }
     assert_eq!(life_of(&mut c, "a1"), "running", "its session still runs");
     let r = c.ask("s1", "agent.stop", json!({"agent": "a1"}));
+    let survived = super::tree::running(child);
     drop(guard);
+    assert!(!survived, "Stop left its session running: {r:?}");
     assert_eq!(body(&r)["result"], "cancelled", "{r:?}");
     let saved = || n.shared.lock().agents.get("a1").unwrap().life.clone();
     assert_eq!(saved(), Life::Stopped);
@@ -5675,7 +5720,8 @@ fn an_agent_a_stop_left_running_keeps_its_stop_until_nothing_is_left() {
         .agents
         .set("a1", Life::Running, None, code)
         .unwrap();
-    let r = c.ask("s2", "agent.stop", json!({"agent": "a1"}));
+    let stop = |n| c.ask(&format!("again{n}"), "agent.stop", json!({"agent": "a1"}));
+    let r = once_read(stop, |r| body(r)["error"] == super::agents::UNREAD_LEFT);
     assert_eq!(body(&r)["result"], "already_finished", "{r:?}");
     assert_eq!(saved(), Life::Exited);
     assert_eq!(n.shared.lock().agents.get("a1").unwrap().code, code);
@@ -5720,6 +5766,82 @@ fn an_agent_a_stop_left_suspended_says_so_until_a_stop_ends_all_of_it() {
     assert_eq!(body(&r)["result"], "Stopped 1 agents.", "{r:?}");
     assert!(!super::tree::running(left), "global Stop skipped it");
     assert_eq!(said(&row()), (json!("stopped"), Value::Null));
+}
+
+/// A node restarted after a Stop left agent `id`, saved with `edit`, suspended: with its pid.
+fn half_stopped(id: &str, edit: Value) -> (Node, i32, EndSession, tempfile::TempDir) {
+    let home = tempfile::tempdir().unwrap();
+    let (pid, _) = survivor_as(home.path(), id);
+    // SAFETY: kill only sends a signal, to a process the test started.
+    unsafe { libc::kill(pid, libc::SIGSTOP) };
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    saved[id]["unstopped"] = json!(true);
+    (saved[id].as_object_mut().unwrap()).extend(edit.as_object().unwrap().clone());
+    fs::write(&file, saved.to_string()).unwrap();
+    let n = node(home.path(), Arc::default(), Timing::default());
+    let s = n.shared.clone();
+    // one-shot: a test's loop, which ends with the test process.
+    std::thread::spawn(move || super::work::work_loop(&s, &NEVER));
+    (n, pid, EndSession(pid), home)
+}
+
+#[test]
+fn a_stop_that_failed_partway_is_gone_on_with_after_a_restart_up_to_a_limit() {
+    let (n, pid, _end, _home) = half_stopped("t-retry", json!({}));
+    let next = |at| (n.shared.lock().retries.values_mut()).for_each(|r| r.1 = at);
+    let tries = || (n.shared.lock().retries.values()).any(|r| r.0 >= super::RETRIES);
+    n.shared.lock().agents.set_listing(unlisted);
+    wait_for("its last try", &tries);
+    let row = body(&Client::connected(&n).ask("l", "agent.list", json!({})));
+    assert_eq!(row["agents"][0]["unstopped"], true, "{row}");
+    n.shared.lock().agents.set_listing(super::tree::listed);
+    next(Instant::now());
+    std::thread::sleep(n.shared.grace * 2);
+    assert!(super::tree::running(pid), "it went on past its limit");
+    // A person's Stop that fails too is gone on with again.
+    super::tree::with_listing(unlisted, || {
+        let (state, _) = super::stop_agent(&n.shared, "t-retry");
+        assert_eq!(state, super::State::Failed);
+    });
+    wait_for("its end", &|| !super::tree::running(pid));
+}
+
+#[test]
+fn a_stop_gone_on_with_ends_nothing_it_cant_tell_is_that_agents() {
+    // No start or tag saved, or a pid that another program has now.
+    for edit in [
+        json!({"started": null}),
+        json!({"tag": null}),
+        json!({"started": 1}),
+    ] {
+        let (n, pid, _end, _home) = half_stopped("t-unsure", edit.clone());
+        std::thread::sleep(n.shared.grace * 4);
+        assert!(super::tree::running(pid), "{edit}");
+    }
+}
+
+#[test]
+fn a_try_under_way_changes_nothing_of_a_persons_stop_or_an_agent_started_since() {
+    let id = "t-since";
+    let (n, _, _end, home) = half_stopped(id, json!({}));
+    let old = n.shared.lock().agents.get(id).cloned().unwrap();
+    assert_eq!(super::stop_agent(&n.shared, id).0, super::State::Done);
+    super::record_stop(&n.shared, &old, agents::Outcome::Cancelled, true);
+    let log = n.shared.lock().events_after(0).unwrap();
+    let kinds: Vec<_> = log.iter().map(|m| body(m)["kind"].clone()).collect();
+    assert_eq!(kinds, ["agent.stopped"]);
+    // Started again, under the same id.
+    let start = json!({"name": id, "project": "p1", "folder": "/", "prompt": "go"});
+    let start = serde_json::from_value(start).unwrap();
+    let tag = n.shared.lock().agents.begin(id, &start).unwrap();
+    let pid = tagged_sleep(home.path(), &tag).id() as i32;
+    let _new = EndSession(pid);
+    let set = |life| n.shared.lock().agents.set(id, life, Some(pid), None);
+    set(Life::Running).unwrap();
+    super::retry_stop(&n.shared, &old);
+    assert!(super::tree::running(pid), "it ended another agent");
+    assert_eq!(n.shared.lock().agents.get(id).unwrap().life, Life::Running);
 }
 
 #[test]
@@ -5891,9 +6013,9 @@ fn stop_of_an_agent_that_may_not_have_started_ends_nothing_else() {
         Some("t-unconfirmed-none.t1"),
     );
     let after = Agents::open(&home.path().join("yoked")).unwrap();
-    let outcome =
-        agents::stop(after.get("t-unconfirmed-none"), Duration::from_millis(500)).unwrap();
-    assert_eq!(outcome, (Outcome::AlreadyFinished, true));
+    let stop = |_| agents::stop(after.get("t-unconfirmed-none"), Duration::from_millis(500));
+    let stopped = once_read(stop, |r| *r == Err(agents::UNREAD));
+    assert_eq!(stopped, Ok((Outcome::AlreadyFinished, true)));
     // Saved before each spawn had a tag of its own: its bare id could be another agent's, here or
     // on another node, so a process carrying it is left alone.
     let id = "t-unconfirmed-untagged";
@@ -6333,6 +6455,7 @@ fn an_agent(id: &str) -> Agent {
         unstopped: false,
         model: None,
         effort: None,
+        account: None,
         session: None,
         was: Vec::new(),
         at: 0,
@@ -7156,7 +7279,8 @@ fn a_stop_ends_a_running_agent_the_listing_skipped() {
     assert_eq!(stop(), Ok((Outcome::Cancelled, true)));
     assert!(!super::tree::running(pid));
     // Once it has ended, the same listing says so.
-    assert_eq!(stop(), Ok((Outcome::AlreadyFinished, true)));
+    let stopped = once_read(|_| stop(), |r| *r == Err(agents::UNREAD_LEFT));
+    assert_eq!(stopped, Ok((Outcome::AlreadyFinished, true)));
 }
 
 #[test]
@@ -7228,18 +7352,22 @@ fn a_stop_ends_an_agent_that_may_not_have_started_though_the_listing_skipped_it(
     let id = "t-unconfirmed-skipped";
     let tag = &format!("{id}.{}", std::process::id());
     unconfirmed(home.path(), id, Some(tag));
-    let mut spawned = tagged_sleep(home.path(), tag);
-    let _end = EndSession(spawned.id() as i32);
     let n = node(home.path(), Arc::default(), Timing::default());
     // Every listing of this Stop skips it, the one that looks for its leader included.
     let skipping = || Some(vec![super::tree::info(std::process::id() as i32)?]);
     n.shared.lock().agents.set_listing(skipping);
-    let mut stopped = String::new();
-    super::tree::with_listing(skipping, || stopped = super::stop_agent(&n.shared, id).1);
-    let survived = spawned.try_wait().unwrap().is_none();
-    let _ = spawned.kill();
-    let _ = spawned.wait();
-    assert!(!survived, "Stop left it running and answered {stopped:?}");
+    let stop = |_| {
+        let mut spawned = tagged_sleep(home.path(), tag);
+        let _end = EndSession(spawned.id() as i32);
+        let mut stopped = String::new();
+        super::tree::with_listing(skipping, || stopped = super::stop_agent(&n.shared, id).1);
+        let survived = spawned.try_wait().unwrap().is_none();
+        let _ = spawned.kill();
+        let _ = spawned.wait();
+        assert!(!survived, "Stop left it running and answered {stopped:?}");
+        stopped
+    };
+    let stopped = once_read(stop, |r| r == super::contract::STILL_RUNNING);
     assert_eq!(stopped, "cancelled");
     let life = n.shared.lock().agents.get(id).unwrap().life.clone();
     assert_eq!(life, super::agents::Life::Stopped);
@@ -7653,7 +7781,14 @@ fn the_node_records_stopped_an_agent_that_may_not_have_started_once_nothing_of_i
         agents.into_iter().find(|a| a["id"] == id).unwrap()["life"].clone()
     };
 
-    let r = c.ask("s1", "agent.stop", json!({"agent": "t-gone"}));
+    let stop = |n| {
+        c.ask(
+            &format!("gone{n}"),
+            "agent.stop",
+            json!({"agent": "t-gone"}),
+        )
+    };
+    let r = once_read(stop, |r| body(r)["error"] == super::agents::UNREAD);
     assert_eq!(body(&r)["result"], "already_finished", "{r:?}");
     // Its Stop has nothing more to end, so it isn't offered again.
     assert_eq!(life(&mut c, "t-gone"), "stopped");

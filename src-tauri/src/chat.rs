@@ -19,7 +19,9 @@ mod live_line;
 mod saved_handoff;
 pub(crate) use activity::OBSERVED_NOTE;
 pub(crate) use front_desk::{pick_researcher, HANDOFF, RESEARCHER};
+pub use instant_replies::{HostMessage, InstantReplies, FRONT_LINE_OFF};
 pub use live_line::{FrontText, HandoffLine};
+pub(crate) use people::{not_for_model, NOT_FOR_YOU};
 pub use saved_handoff::NewMessage;
 pub(crate) mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
@@ -31,6 +33,7 @@ pub(crate) mod agent_limits {
         MAX_AGENT_POSTS_IN_A_ROW, MAX_OPEN_THREAD_COPIES, MAX_THREAD_MENTIONS,
     };
 }
+pub(crate) use agent::{is_line_break, ACK_MARKER};
 mod agent_control;
 pub(crate) mod channel_post;
 mod deliver;
@@ -38,6 +41,7 @@ mod deliver;
 pub(crate) use deliver::shown;
 pub use deliver::Fate;
 mod front_desk;
+mod instant_replies;
 mod outbox_index;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
@@ -48,6 +52,7 @@ pub(crate) use people::{asked_no_agent, context_for_agents, given_to_no_agent};
 mod reaction;
 mod reply_model;
 mod secret_link;
+pub(crate) use people::{names_to_mention, to_people};
 pub use reaction::EMOJI as REACTIONS;
 pub use secret_link::{LinkAsk, LinkMade, LinkRefusal, Links};
 
@@ -138,7 +143,7 @@ pub(crate) fn private_ids(events: &[Event]) -> std::collections::HashSet<&str> {
 }
 
 /// The id of the message `e` is about, when it is an answer, cancel, interruption, asking again or
-/// delivery of one, a reaction to one, or Yoke's note about one. A new kind of event about a
+/// delivery of one, a reaction to one, or Yoke's note about one or that what it asked for shipped. A new kind of event about a
 /// message belongs here, so that `host_only` covers it.
 pub(crate) fn about_message(e: &Event) -> Option<&str> {
     match e {
@@ -149,7 +154,9 @@ pub(crate) fn about_message(e: &Event) -> Option<&str> {
         | Event::Delivery { id, .. }
         | Event::Model { id, .. } => Some(id),
         Event::AgentChat { reply_to, .. } => reply_to.as_deref(),
-        Event::Posted { file, .. } => send_note_about(file),
+        Event::Posted { file, .. } => {
+            send_note_about(file).or_else(|| shipped_post(file).map(|(id, _)| id))
+        }
         // `message|id`, `reply|id|file` or `posted|id`.
         Event::Reaction { target, .. } => target.split('|').nth(1),
         _ => None,
@@ -1079,6 +1086,8 @@ type Changed = Box<dyn Fn(&str) + Send + Sync>;
 
 pub struct Threads {
     dir: PathBuf,
+    /// When this was made, in Unix milliseconds.
+    started: u64,
     write: Mutex<()>,
     /// Projects whose agent activity is being read now; each is read by one poll at a time.
     audit: Mutex<HashSet<String>>,
@@ -1123,6 +1132,8 @@ pub struct Threads {
     local_activity: Mutex<HashMap<String, std::time::Instant>>,
     /// When each project whose swarm wasn't open may have its agent activity read again.
     closed_swarms: Mutex<HashMap<String, std::time::Instant>>,
+    /// When each project whose swarm didn't take an answer may next be given one.
+    answers_paused: Mutex<HashMap<String, std::time::Instant>>,
     /// When each thread's ended front-desk messages were last swept for reply files left behind.
     desk_swept: Mutex<HashMap<String, std::time::Instant>>,
     /// Each project's latest failure to read its agents' activity, until a read works.
@@ -1202,6 +1213,7 @@ impl Threads {
     pub fn new(app_dir: &Path) -> Self {
         Threads {
             dir: app_dir.join("threads"),
+            started: now_ms(),
             write: Mutex::new(()),
             audit: Mutex::new(HashSet::new()),
             polling: Mutex::new(HashSet::new()),
@@ -1223,6 +1235,7 @@ impl Threads {
             leads: Mutex::new(HashMap::new()),
             local_activity: Mutex::new(HashMap::new()),
             closed_swarms: Mutex::new(HashMap::new()),
+            answers_paused: Mutex::new(HashMap::new()),
             desk_swept: Mutex::new(HashMap::new()),
             activity_errors: Mutex::new(HashMap::new()),
             activity_stale: Mutex::new(HashSet::new()),
@@ -1587,6 +1600,48 @@ impl Threads {
         }
     }
 
+    /// Move the thread under message `root` of `project` to channel `to`, as `by`
+    /// (`channels::move_messages`). `asked` are the messages an Owner's own agent is answering,
+    /// which keep the channel they were asked in.
+    pub fn move_thread(
+        &self,
+        project: &str,
+        root: &str,
+        to: &str,
+        by: &str,
+        asked: &[String],
+    ) -> Result<(crate::channels::View, String)> {
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        let events = self.load(project)?;
+        let view = crate::channels::view(self.app_dir(), project)?;
+        let refused = |why: &str| Err(BridgeError::Invalid(why.into()));
+        if view.moved {
+            return Err(BridgeError::Invalid(
+                crate::channels::MOVES_NOT_ON_SERVER.into(),
+            ));
+        }
+        let thread = thread_under(&events, &view, root).or_else(refused)?;
+        if asked.iter().any(|m| thread.contains(m)) {
+            refused("Someone's own agent is still answering in this thread. Move it once it has answered.")?;
+        }
+        let open = self.open_messages(project)?;
+        let open = |id: &String| open.iter().any(|(o, _)| o == id);
+        // No agent has one with no label: it was kept for people (`keep_for_people`).
+        let asks = |label: &str, id| !label.is_empty() && thread.contains(id) && open(id);
+        let working: Vec<Option<&str>> = (events.iter())
+            .filter_map(|e| match e {
+                Event::Sent {
+                    id, cook, label, ..
+                } if asks(label, id) => Some(cook.as_deref()),
+                _ => None,
+            })
+            .collect();
+        let (dir, thread) = (self.app_dir(), (root, &thread));
+        let done = crate::channels::move_messages(dir, project, &events, thread, to, &working, by)?;
+        self.tell_changed(project);
+        Ok(done)
+    }
+
     pub(crate) fn append(&self, thread: &str, events: &[Event]) -> io::Result<()> {
         self.append_unaudited(thread, events)?;
         self.audit(thread, events);
@@ -1598,6 +1653,13 @@ impl Threads {
         check_name(thread)?;
         if events.is_empty() {
             return Ok(());
+        }
+        let answers: Vec<(&str, String)> = (events.iter())
+            .filter_map(|e| Some((crate::channels::shown_by(e)?, answered_by(e)?)))
+            .collect();
+        // Where it goes matters less than keeping it: an agent may have it already.
+        if crate::channels::follow(self.app_dir(), thread, &answers).is_err() {
+            eprintln!("yoke: a reply to a moved message stays in the channel it was written in");
         }
         fs::create_dir_all(&self.dir)?;
         let mut buf = String::new();
@@ -2423,6 +2485,46 @@ impl Threads {
         Ok(event)
     }
 
+    /// Yoke's post in the thread of `message`, which asked for the tasks `beads`, that they are
+    /// out. It is in the message's channel, which it is placed in before it is in the thread, as
+    /// `send_placed` does. One that answers what was written in private is for the same people,
+    /// though the channel is open, or for others, by now.
+    pub(crate) fn post_shipped(
+        &self,
+        app_dir: &Path,
+        thread: &str,
+        message: &str,
+        beads: &[&str],
+        text: String,
+    ) -> Result<()> {
+        use crate::channels;
+        let events = self.load(thread)?;
+        let view = channels::view(app_dir, thread)?;
+        let written = channels::written(app_dir, thread)?.through(&view, &events);
+        let mut lines = events.iter().enumerate();
+        let ask = lines.find(|(_, e)| channels::message_of(e) == Some(message));
+        let channel = ask.and_then(|(_, e)| channels::added_of(&view, e));
+        let spell = ask.and_then(|(at, e)| channels::private_at(&view, &written, at, e));
+        let id = channels::place_held(
+            app_dir,
+            thread,
+            channel.map(|c| c.id.as_str()),
+            spell.is_some(),
+            spell.map(|s| s.nth),
+        )?
+        .unwrap_or_else(crate::store::new_id);
+        let event = Event::Posted {
+            id,
+            at: now_ms(),
+            file: format!("{SHIPPED}{message}-{}.md", beads.join("+")),
+            text,
+            by_concierge: false,
+            answers: Some(message.to_string()),
+        };
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(self.append(thread, &[event])?)
+    }
+
     /// Fetch new replies for the thread's open messages, record them, then move
     /// their files aside. One message that can't be checked (host down, project
     /// gone) doesn't hold back the others. A second poll of the same thread
@@ -2908,8 +3010,10 @@ impl Threads {
                         let brief = crate::storage::brief(bridge.store(), project)
                             .map_err(|e| memory::Unsaved::NoAnswer(e.to_string()))?;
                         let server = memory::server_of(bridge.store().dir(), &project.id, &brief)?;
-                        crate::project_tasks::remember(&server, id, Some(agent), key, text)
-                            .map_err(memory::unsaved)
+                        crate::saved_last::change(bridge.store(), &project.id, || {
+                            crate::project_tasks::remember(&server, id, Some(agent), key, text)
+                        })
+                        .map_err(memory::unsaved)
                     };
                     match self.agent_memory(thread, &project.id, &post, &known, &save) {
                         Ok(()) => files.push(post.file),
@@ -3350,6 +3454,75 @@ fn replied(events: &[Event], sends: &[String]) -> bool {
     })
 }
 
+/// The message `e` answers: the one a person's quotes, or an agent's post names.
+fn answered_by(e: &Event) -> Option<String> {
+    match e {
+        Event::Sent { context, .. } => Some(quote_of(context.as_deref()?)?.id),
+        Event::Posted { answers, file, .. } => {
+            (answers.clone()).or_else(|| send_note_about(file).map(str::to_string))
+        }
+        _ => None,
+    }
+}
+
+/// The messages of the thread under `root`, itself among them, grouped as the window does
+/// (`threadsIn` in src/threadLogic.ts), or why it can't be moved.
+fn thread_under(
+    events: &[Event],
+    view: &crate::channels::View,
+    root: &str,
+) -> std::result::Result<std::collections::BTreeSet<String>, &'static str> {
+    let gone = deleted_messages(events);
+    // Yoke's note about a message is in that one's channel, wherever it shows.
+    let channel = |e| crate::channels::message_of(e).and_then(|m| view.placed.get(m));
+    let first = |e: &&Event| crate::channels::shown_by(e) == Some(root);
+    let home = events.iter().find(first).and_then(channel);
+    // Each message's thread, and when the message was written; each group's first message.
+    let mut top: HashMap<&str, (&str, u64)> = HashMap::new();
+    let mut groups: HashMap<&str, &str> = HashMap::new();
+    for e in events {
+        let (id, at, group) = match e {
+            Event::Sent {
+                id, at, group_id, ..
+            } => (id, *at, group_id.as_deref()),
+            Event::Posted { id, at, .. }
+            | Event::Steered { id, at, .. }
+            | Event::Interrupted { id, at, .. } => (id, *at, None),
+            Event::Bot { id, at, role, .. } if role == "me" => (id, *at, None),
+            _ => continue,
+        };
+        // Nothing hangs from Help's talk, or from a message in another channel.
+        let help = match e {
+            Event::Sent { text, .. } => crate::preamble::is_help(text),
+            Event::Bot { alias, .. } => alias == "help",
+            _ => false,
+        };
+        if gone.contains(id) || channel(e) != home {
+            continue;
+        }
+        let first = group.map(|g| *groups.entry(g).or_insert(id));
+        let of = match first.filter(|first| first != id) {
+            Some(first) => top.get(first).copied(),
+            None => answered_by(e)
+                .and_then(|of| top.get(of.as_str()).copied())
+                .filter(|(_, then)| matches!(e, Event::Posted { .. }) || *then <= at)
+                .map(|(thread, _)| (thread, at)),
+        };
+        if !help || id == root {
+            top.insert(id, of.unwrap_or((id, at)));
+        }
+    }
+    match top.get(root) {
+        None => return Err("That message is gone."),
+        Some((thread, _)) if *thread != root => {
+            return Err("Only a thread's first message can be moved. Its replies go with it.")
+        }
+        _ => {}
+    }
+    let theirs = top.iter().filter(|(_, (thread, _))| *thread == root);
+    Ok(theirs.map(|(id, _)| id.to_string()).collect())
+}
+
 /// The ids of messages their sender deleted, which no one sees any more. One that went to several
 /// agents is gone only once every send of it is deleted, as in the window. A reviewer's edit of a
 /// deleted answer or post is gone with it, and so is an edit of that edit.
@@ -3577,9 +3750,11 @@ struct OpenIndex {
     noted: HashSet<String>,
     /// Messages whose pickup is settled: the agent has replied on it, or Yoke's last word stands.
     settled: HashSet<String>,
-    /// Answers to connected sessions (event id, when, session), until one is known to be in its
-    /// inbox.
-    answers: Vec<(String, u64, String)>,
+    /// Requests that agents, not sessions, sent to another project's, outside the agent thread.
+    asked_elsewhere: HashSet<String>,
+    /// Answers to give to who asked (event id, when, who): a connected session's, and an agent's
+    /// from another project. Each is kept until it is known to have been given.
+    answers: Vec<(String, u64, AgentPeer)>,
     /// The thread is a moved project's, whose messages read from its server no agent here was
     /// given (`project_chat`).
     on_server: bool,
@@ -3641,13 +3816,32 @@ impl OpenIndex {
             id,
             at,
             to,
-            reply_to: Some(_),
+            reply_to: Some(request),
             file: Some(_),
+            is_final,
+            text,
             ..
         } = event
         {
-            if to.session {
-                self.answers.push((id.clone(), *at, to.name.clone()));
+            let wanted = *is_final
+                && self.asked_elsewhere.contains(request)
+                && !agent::only_acknowledges(text);
+            if to.session || wanted {
+                self.answers.push((id.clone(), *at, to.clone()));
+            }
+        }
+        if let Event::AgentChat {
+            id,
+            from,
+            to,
+            reply_to: None,
+            activity: None,
+            thread: None,
+            ..
+        } = event
+        {
+            if !from.session && from.project != to.project {
+                self.asked_elsewhere.insert(id.clone());
             }
         }
         match event {
@@ -3877,15 +4071,19 @@ impl OpenIndex {
             .collect()
     }
 
-    /// The answers to connected sessions that aren't `known` to be in their inbox, each with its
-    /// session's name.
-    fn unsent(&mut self, now: u64, known: impl Fn(&str) -> bool) -> HashMap<String, String> {
-        self.answers
-            .retain(|(id, at, _)| now.saturating_sub(*at) < POLL_FOR_MS && !known(id));
+    /// The answers not `known` to have been given to who asked, each with who that is. An agent's
+    /// from before `since` are left out.
+    fn unsent(
+        &mut self,
+        now: u64,
+        since: u64,
+        known: impl Fn(&str) -> bool,
+    ) -> HashMap<String, AgentPeer> {
+        self.answers.retain(|(id, at, to)| {
+            now.saturating_sub(*at) < POLL_FOR_MS && (to.session || *at >= since) && !known(id)
+        });
         let unsent = self.answers.iter();
-        unsent
-            .map(|(id, _, name)| (id.clone(), name.clone()))
-            .collect()
+        unsent.map(|(id, _, to)| (id.clone(), to.clone())).collect()
     }
 }
 
@@ -4105,6 +4303,18 @@ fn send_note_about(file: &str) -> Option<&str> {
     (file.strip_prefix(UNCONFIRMED))
         .or_else(|| file.strip_prefix(REFUSED))?
         .strip_suffix(".md")
+}
+
+/// How the file name of Yoke's post that an ask is out starts.
+const SHIPPED: &str = "shipped-";
+
+/// The message such a post answers and the ids of the tasks it names, joined with "+"
+/// (`post_shipped`). None for any other post.
+pub(crate) fn shipped_post(file: &str) -> Option<(&str, &str)> {
+    let (message, beads) = (file.strip_prefix(SHIPPED)?)
+        .strip_suffix(".md")?
+        .split_once('-')?;
+    (!beads.is_empty() && check_name(message).is_ok()).then_some((message, beads))
 }
 
 pub(crate) fn unconfirmed_note(label: &str) -> String {
@@ -6405,7 +6615,13 @@ exit 5
                 .len(),
             4
         );
-        assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
+        let tickets = |kitchen: &str| {
+            let calls = rig.calls();
+            let to = calls.iter().filter(|a| a[0] == "ticket" && a[2] == kitchen);
+            to.count()
+        };
+        assert_eq!(tickets("ap"), 1);
+        assert_eq!(tickets("ad"), 1, "the answer, to the agent that asked");
     }
 
     #[test]
@@ -6550,6 +6766,202 @@ exit 5
             fs::remove_file(outbox.join("sent/post.md.msg")).unwrap();
         }
         assert_eq!(posted(&rig, &p, &t).len(), 8);
+    }
+
+    /// `channel_rig`, for moving threads: channels go by name.
+    struct Moving(crate::bridge::tests::Rig, Project, PathBuf, Threads);
+
+    /// A message that answers `of`, or with `+` was sent to several agents with the others of `of`.
+    fn answering(id: &str, of: &str) -> Event {
+        let mut line = serde_json::to_value(sent(id, now_ms())).unwrap();
+        line["group_id"] = of.strip_prefix('+').into();
+        line["context"] = format!("[Quoted Yoke message]\n{{\"id\":\"{of}\"}}").into();
+        serde_json::from_value(line).unwrap()
+    }
+
+    /// Yoke's note, itself `id`, that message `of` couldn't be sent.
+    fn refused(id: &str, of: &str) -> Event {
+        Event::Posted {
+            id: id.into(),
+            at: now_ms(),
+            file: refused_file(of),
+            text: "Yoke couldn't send a message.".into(),
+            by_concierge: false,
+            answers: None,
+        }
+    }
+
+    impl Moving {
+        fn new() -> Moving {
+            let (rig, p, outbox, t) = channel_rig();
+            Moving(rig, p, outbox, t)
+        }
+
+        fn view(&self) -> crate::channels::View {
+            crate::channels::view(self.3.app_dir(), &self.1.id).unwrap()
+        }
+
+        fn id(&self, name: &str) -> String {
+            let found = self.view().channels.into_iter().find(|c| c.name == name);
+            found.map_or(name.into(), |c| c.id)
+        }
+
+        fn name(&self, id: Option<&String>) -> String {
+            let found = (self.view().channels.into_iter()).find(|c| Some(&c.id) == id);
+            found.map_or("General".into(), |c| c.name)
+        }
+
+        fn say(&self, id: &str, at: &str, of: &str) {
+            crate::channels::place(self.3.app_dir(), &self.1.id, id, &self.id(at)).unwrap();
+            self.3.append(&self.1.id, &[answering(id, of)]).unwrap();
+        }
+
+        /// Where the thread was, or why it stayed there. After a restart each time.
+        fn go(&self, root: &str, to: &str, asked: &[String]) -> String {
+            let t = Threads::new(self.3.app_dir());
+            let moved = t.move_thread(&self.1.id, root, &self.id(to), "Ana", asked);
+            moved.map_or_else(|e| e.to_string(), |(_, before)| self.name(Some(&before)))
+        }
+
+        fn at(&self, ids: &[&str]) -> String {
+            let placed = self.view().placed;
+            let names = ids.iter().map(|id| self.name(placed.get(*id)));
+            names.collect::<Vec<_>>().join(" ")
+        }
+    }
+
+    #[test]
+    fn a_thread_moves_with_its_replies_and_undo_puts_it_back() {
+        let m = Moving::new();
+        m.say("ROOT", "General", "");
+        m.say("G1", "General", "+g");
+        m.say("G2", "General", "+g");
+        m.say("DEEP", "General", "ROOT");
+        m.say("DEEPER", "General", "DEEP");
+        m.say("TOG", "General", "G2");
+        m.say("APART", "Product", "ROOT");
+        fs::write(m.2.join("a.md"), "<!-- yoke:answers msg-ROOT -->\nDone.").unwrap();
+        (m.3.poll_outbox(&m.0.bridge, &m.1.id, &m.1, false, &|| true)).unwrap();
+        let events = m.3.load(&m.1.id).unwrap();
+        let post = crate::channels::message_of(events.last().unwrap()).unwrap();
+        let (one, two) = (["ROOT", "DEEP", "DEEPER", post], ["G1", "G2", "TOG"]);
+
+        assert_eq!(m.at(&["APART"]), "Product");
+        assert_eq!(m.go("ROOT", "Product", &[]), "General");
+        assert_eq!(m.at(&one), "Product Product Product Product");
+        assert_eq!(m.at(&two), "General General General");
+        assert_eq!(m.go("G1", "Product", &[]), "General");
+        assert_eq!(m.at(&two), "Product Product Product");
+        let log =
+            fs::read_to_string(m.3.app_dir().join(format!("channels/{}.jsonl", m.1.id))).unwrap();
+        assert!(log.contains(r#""from":"general""#) && log.contains(r#""thread":"ROOT""#));
+
+        let first = "Only a thread's first message can be moved. Its replies go with it.";
+        for (root, to, why) in [
+            ("DEEP", "General", first),
+            ("NONE", "General", "That message is gone."),
+            ("ROOT", "gone", "That channel is gone. Choose another one."),
+            ("ROOT", "Product", "That thread is already in Product."),
+        ] {
+            assert_eq!(m.go(root, to, &[]), why);
+        }
+
+        // Written by someone who still had it in the channel it left.
+        m.say("LATE", "General", "ROOT");
+        assert_eq!(m.at(&["LATE"]), "Product");
+        // The one that was already in Product isn't in the thread's old channel, so it stays.
+        crate::channels::place(m.3.app_dir(), &m.1.id, "APART", &m.id("Plans")).unwrap();
+        assert_eq!(m.go("ROOT", "General", &[]), "Product");
+        assert_eq!(m.at(&one), "General General General General");
+        m.say("LATER", "Product", "DEEP");
+        assert_eq!(
+            m.at(&["LATE", "LATER", "G1", "APART"]),
+            "General General Product Plans"
+        );
+
+        // Yoke's note that a moved message couldn't be sent, written after the move.
+        m.3.append(&m.1.id, &[refused("NOTE", "G1")]).unwrap();
+        assert_eq!(m.at(&["NOTE"]), "Product");
+        // One about a message sent in a named channel goes along too, and never without it.
+        m.say("THERE", "Product", "");
+        (m.3.append(&m.1.id, &[refused("ABOUT", "THERE")])).unwrap();
+        assert_eq!(m.go("ABOUT", "General", &[]), first);
+        assert_eq!(m.go("THERE", "General", &[]), "Product");
+        assert!(m.view().moves.contains_key("ABOUT"));
+    }
+
+    #[test]
+    fn a_thread_never_moves_in_or_out_of_what_was_private() {
+        let m = Moving::new();
+        let turn = |people: Option<Vec<String>>| {
+            let product = m.id("Product");
+            crate::channels::set_people(m.3.app_dir(), &m.1.id, &product, people, "Ana").unwrap();
+        };
+        let stays = |root: &str, to: &str| {
+            assert_eq!(m.go(root, to, &[]), format!("Yoke can't move this to {to}. It can't move messages into or out of a channel that is private or may once have been, messages written while either channel was private, or a thread that was named while its channel was private."), "{root}");
+        };
+        m.say("OPEN", "General", "");
+        m.say("SECRET", "Plans", "");
+        stays("OPEN", "Plans");
+        stays("SECRET", "General");
+        assert_eq!(m.go("OPEN", "Product", &[]), "General");
+        turn(Some(vec!["m1".into()]));
+        stays("OPEN", "General");
+        m.say("MEANT", "Product", "");
+        m.say("MEANWHILE", "General", "");
+        // What a private channel's people were told stays with them, late or not.
+        m.say("ASIDE", "Plans", "OPEN");
+        crate::channels::place(m.3.app_dir(), &m.1.id, "HELD", &m.id("Product")).unwrap();
+        turn(None);
+        stays("MEANT", "General");
+        stays("MEANWHILE", "Product");
+        assert_eq!(m.go("OPEN", "General", &[]), "Product");
+        m.say("HELD", "Product", "OPEN");
+        assert_eq!(m.at(&["OPEN", "ASIDE", "HELD"]), "General Plans Product");
+    }
+
+    #[test]
+    fn a_thread_waits_for_the_agents_working_on_it_and_stays_in_a_project_on_its_server() {
+        let m = Moving::new();
+        let only = Some(vec!["ada".to_string()]);
+        crate::channels::set_agents(m.3.app_dir(), &m.1.id, &m.id("Product"), only, "Ana").unwrap();
+        m.say("ROOT", "General", "");
+        assert_eq!(m.go("ROOT", "Product", &[]), "An agent that isn't in Product is still working on this thread. Move it once it has answered.");
+        let asked = m.3.load(&m.1.id).unwrap();
+        let answer = new_replies(&asked, "ROOT", vec![reply("R.md", true)], 2);
+        m.3.append(&m.1.id, &answer).unwrap();
+        assert_eq!(
+            m.go("ROOT", "Product", &["ROOT".into()]),
+            "Someone's own agent is still answering in this thread. Move it once it has answered."
+        );
+        assert_eq!(m.go("ROOT", "Product", &[]), "General");
+        // Kept for people while the project had no agents, so none is working on it.
+        let (b, who) = (&m.0.bridge, Author::guest("m1", "Sam"));
+        (m.3.keep_for_people(b, &m.1.id, "Hi", None, &who, Some("KEPT".into()))).unwrap();
+        assert_eq!(m.go("KEPT", "Product", &[]), "General");
+        let file = m.3.app_dir().join(format!("channels/{}.json", m.1.id));
+        // A log cut short, or without Product's adding, can't tell whether it was ever private.
+        for log in ["{", ""] {
+            fs::write(file.with_extension("jsonl"), log).unwrap();
+            assert!(m.go("ROOT", "General", &[]).contains("may once have been"));
+        }
+        let kept = fs::read_to_string(&file).unwrap();
+        let mut kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+        kept["moves"] = (0..1000).map(|n| (n.to_string(), n)).collect();
+        fs::write(&file, kept.to_string()).unwrap();
+        assert_eq!(
+            m.go("ROOT", "General", &[]),
+            "Too many messages in this project have been moved to move more."
+        );
+        kept["on_server"][m.id("Product")] = "s1".into();
+        fs::write(&file, kept.to_string()).unwrap();
+        assert_eq!(
+            m.go("ROOT", "General", &[]),
+            "Yoke can't move messages yet in a project that is on its server."
+        );
+        // A reply an agent may have already is kept, even where its place can't be read.
+        fs::write(&file, "{").unwrap();
+        (m.3.append(&m.1.id, &[answering("LATE", "ROOT")])).unwrap();
     }
 
     #[test]

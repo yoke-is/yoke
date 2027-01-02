@@ -108,6 +108,7 @@ async function backend(cmd: string, args: Record<string, unknown>): Promise<unkn
     case "accounts_list": return [];
     case "agent_aliases": return { projects: {} };
     case "chat_image": return PNG;
+    case "dm_conversations": return { me: null, conversations: [] };
     default: return null;
   }
 }
@@ -509,6 +510,8 @@ describe("a Mac in two shared projects at once", TESTS, () => {
     const front = [vi.spyOn(document, "hasFocus").mockReturnValue(true), vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible")];
     const role = state.role;
     try {
+      // The sidebar's direct-message row is drawn from this read, which can end before or after it.
+      await (await import("./dm")).refreshDms();
       // A Mac with no project of its own has the same several rooms.
       state.role = "guest";
       await open("Comet");

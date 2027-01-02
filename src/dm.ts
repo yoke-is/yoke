@@ -101,6 +101,9 @@ async function readThread(): Promise<void> {
   }
 }
 
+/** What was said with `other` in `project`, whichever conversation is open. */
+export const readDm = (project: string, other: string): Promise<DmThread> => call<DmThread>("dm_conversation", { id: project, with: other, have: [] });
+
 /** Read every shared project's conversations now, and the open one; the rest of the window draws
  *  from what was last read. */
 export async function refreshDms(): Promise<void> {
@@ -210,8 +213,11 @@ export async function unforgetDm(): Promise<string | null> {
 /** This person has seen the open conversation up to `at` (a message's `when`); false when that
  *  couldn't be saved, so it is tried again. */
 export async function markDmRead(at: number): Promise<boolean> {
-  if (!open) return false;
-  const { project, with: other } = open;
+  return open ? markReadWith(open.project, open.with, at) : false;
+}
+
+/** The same for the conversation with `other` in `project`, whichever is open. */
+export async function markReadWith(project: string, other: string, at: number): Promise<boolean> {
   try {
     await call("dm_read", { id: project, with: other, at });
   } catch {

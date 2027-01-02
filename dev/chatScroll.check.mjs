@@ -55,7 +55,7 @@ try {
   };
 
   await page.locator('[data-mode="speak"]').click();
-  await page.locator('.vc-mute').waitFor();
+  await page.locator('[data-mode="speak"][aria-pressed="true"]').waitFor();
   let n = 0;
   const cases = {
     polls: async () => afterPolls(2),

@@ -143,9 +143,15 @@ pub(crate) fn file_token(
         was = Some(s.clone());
         s.renewing = Some(new_id());
     });
-    // For `renewed_before`, should this be cut off and an older Yoke then drop the record.
-    if renewing.is_ok() && acc.keychain {
-        renewing = write_token_log(store, id, &acc.label, "renew token started");
+    // For `renewed_before`, should this be cut off and an older Yoke then drop the record, and
+    // for `drop_leftover_tokens`, should the account be gone by then.
+    if renewing.is_ok() {
+        let action = if acc.keychain {
+            "renew token started"
+        } else {
+            SAVE_STARTED
+        };
+        renewing = log_unless_removed(store, id, &acc.label, action);
     }
     // The Keychain's own write can outlast a power cut that these, not yet on the disk, don't.
     let ours = [FILE, TOKEN_LOG].map(|f| store.dir().join(f));

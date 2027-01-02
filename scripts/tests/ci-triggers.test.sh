@@ -132,9 +132,9 @@ classify_case merge_group docs/ci.md false false
 classify_case merge_group AGENTS.md false false
 classify_case merge_group "AGENTS.md src-tauri/src/lib.rs" true false
 classify_case merge_group relay/src/worker.ts false false
-# The legs build-and-test runs then: both Rust feature sets with the script tests on one of them, or
-# one leg of script tests with no Rust when only scripts, other workflows or package files changed.
-rust_legs='[{"name":"default features","ui":true,"rust":true,"features":"--features dev-tools,update-e2e"},{"name":"voice","rust":true,"features":"--features voice,dev-tools"}]'
+# The legs build-and-test runs then: both Rust feature sets and the script tests, or
+# the script tests alone when only scripts, other workflows or package files changed.
+rust_legs='[{"name":"default features","rust":true,"rest":true,"features":"--features dev-tools,update-e2e"},{"name":"voice","rust":true,"features":"--features voice,dev-tools"},{"name":"scripts","ui":true}]'
 script_legs='[{"name":"scripts","ui":true}]'
 legs_case() { # event, changed paths, want macos, want macos_legs
   : > "$output"
@@ -182,11 +182,11 @@ for step in "Rust build" "Install bd" "List this build's Rust tests" actions/upl
 done
 step_case Swatinem/rust-cache@v2 "matrix.rust && runner.environment == 'github-hosted'"
 # Between them these two run in every leg with Rust.
-step_case "Rust tests" "matrix.ui && matrix.rust"
-step_case "Rust tests of the voice leg" "matrix.rust && !matrix.ui"
+step_case "Rust tests" matrix.rest
+step_case "Rust tests of the voice leg" "matrix.rust && !matrix.rest"
 for step in "Release script tests" "Script tests under bash 3.2"; do step_case "$step" matrix.ui; done
 # The tests that mount real disk images run in one step of one leg, and nothing else switches them on.
-step_case "Private image on the real hdiutil" "matrix.ui && matrix.rust"
+step_case "Private image on the real hdiutil" matrix.rest
 switches=$(grep -rn 'YOKE_REAL_HDIUTIL' .github | grep -v '^[^:]*:[0-9]*:[[:space:]]*#')
 if [ "$(grep -c . <<<"$switches")" = 1 ] && grep -q "^.github/workflows/ci.yml:.*YOKE_REAL_HDIUTIL: '1'" <<<"$switches"; then
   echo "ok   one step switches the real hdiutil tests on"
@@ -280,15 +280,15 @@ app_checks_case() { # the check that fails, or none; then the status the step sh
   ) > /dev/null
   local got=$? ran
   ran=$(sort "$output" | paste -sd' ' -)
-  if [ "$got" = "$2" ] && [ "$ran" = "webArrival.check webInvite.check webMacBanner.check webPhoneTaps.check webShell.check webStart.check" ]; then
-    echo "ok   web app checks with $1 broken: all six run, exit $2"
+  if [ "$got" = "$2" ] && [ "$ran" = "webArrival.check webInvite.check webMacBanner.check webPhone.check webPhoneTaps.check webShell.check webStart.check" ]; then
+    echo "ok   web app checks with $1 broken: all seven run, exit $2"
   else
-    echo "FAIL web app checks with $1 broken must run all six and exit $2, ran [$ran] and exited $got"
+    echo "FAIL web app checks with $1 broken must run all seven and exit $2, ran [$ran] and exited $got"
     fail=1
   fi
 }
 app_checks_case none 0
-for name in webMacBanner webStart webPhoneTaps webArrival webShell webInvite; do app_checks_case "$name" 1; done
+for name in webMacBanner webStart webPhone webPhoneTaps webArrival webShell webInvite; do app_checks_case "$name" 1; done
 # One job for both parts came near its time limit in the queue, so each part has a leg. The slowest
 # check needs the relay and stays in the merge queue, which keeps a PR's run short.
 web_leg() { # what it does, then a line the job must have, then the line right after it, if that matters
@@ -361,8 +361,8 @@ web_project_case() { # event, changed paths, want web_project
 # A PR runs the job only for the web app's own files, so a break in them shows before queueing. The
 # app's shared code (src/) changes in about a third of PRs, so it waits for the queue.
 for changed in src/web/main.ts src/web/shell.css src/guest.ts web/worker.mjs web.html vite.web.config.ts \
-  dev/webArrival.check.mjs dev/webInvite.check.mjs dev/webMacBanner.check.mjs dev/webPhoneTaps.check.mjs dev/webProject.check.mjs \
-  dev/webShell.check.mjs dev/webStart.check.mjs dev/webBuild.mjs "docs/ci.md src/guest.ts"; do
+  dev/webArrival.check.mjs dev/webInvite.check.mjs dev/webMacBanner.check.mjs dev/webPhone.check.mjs dev/webPhoneTaps.check.mjs dev/webProject.check.mjs \
+  dev/webShell.check.mjs dev/webStart.check.mjs dev/webBuild.mjs dev/screenshotFolder.mjs "docs/ci.md src/guest.ts"; do
   web_project_case pull_request "$changed" true
   web_project_case merge_group "$changed" true
 done

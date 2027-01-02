@@ -20,6 +20,12 @@ const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2, colorScheme: 'light' });
   page.setDefaultTimeout(10_000);
+  // A redraw can replace the element while its shot is taken, which fails with either message: find it and try again.
+  const locators = Object.getPrototypeOf(page.locator('html')), take = locators.screenshot;
+  locators.screenshot = async function (options, tries = 5) {
+    try { return await take.call(this, options); }
+    catch (e) { if (tries < 2 || !/not attached|not visible or not an HTMLElement/.test(e.message)) throw e; return this.screenshot(options, tries - 1); }
+  };
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(mockUrl.href);
@@ -29,7 +35,7 @@ try {
   await group.waitFor();
   const owner = (await group.locator('.owner-agents-head .owner-name').innerText()).trim();
   console.log(`Owner: ${JSON.stringify(owner)}`);
-  assert.equal(owner, 'Sam Ortiz');
+  assert.equal(owner, "Sam Ortiz's agents");
   assert.equal(await group.locator('.owner-agents-head').count(), 1, "one Owner's group");
   const rows = await group.locator('.owner-agent').allInnerTexts();
   console.log(`Rows: ${JSON.stringify(rows)}`);
@@ -75,6 +81,22 @@ try {
   await dialog.locator('.confirm-dialog-yes').click();
   await group.locator('.owner-agent', { hasText: 'finch' }).waitFor({ state: 'detached' });
   assert.deepEqual((await group.locator('.owner-agent .name').allInnerTexts()), ['scout']);
+
+  // Several people: a whole heading each, inside the panel at its usual width and at its narrowest.
+  mockUrl.searchParams.set('manyowners', '1');
+  await page.goto(mockUrl.href);
+  for (const [width, panel] of [[1280, 300], [640, 196]]) {
+    await page.setViewportSize({ width, height: 820 });
+    const heads = await page.waitForFunction((w) => {
+      const all = [...document.querySelectorAll('.owner-agents-head')];
+      all.at(-1)?.scrollIntoView({ block: 'end' });
+      return document.querySelector('aside.panel')?.offsetWidth === w && all.length === 4
+        && all.map((x) => [x.querySelector('h2').innerText, [x, x.querySelector('h2')].every((e) => e.scrollWidth <= e.clientWidth)]);
+    }, panel).then((x) => x.jsonValue());
+    console.log(`Panel ${panel}px: ${JSON.stringify(heads)}`);
+    assert.deepEqual(heads, [["Maximiliana Featherstonehaugh-Villanueva's agents", true], ["Sam Ortiz's agents (…q7Kd)", true], ["Sam Ortiz's agents (…q9Xw)", true], ['Agents of someone who joined', true]]);
+    await group.screenshot({ path: join(output, `owner-agents-several-${panel}-${tag}.png`), animations: 'disabled' });
+  }
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {
