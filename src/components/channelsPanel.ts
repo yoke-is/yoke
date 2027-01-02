@@ -836,7 +836,7 @@ function leaveButton(project: string, c: Channel): HTMLElement {
   return b;
 }
 
-/** A pinned message: its words, the channel it is in and how its thread draws it (`show`). */
+/** A pinned message: its words and the channel it is in. */
 export interface PinnedMessage { id: string; channel: string; about: string; hostOnly: boolean }
 
 /** The panel, left of the thread. `turns` and `waiting` (ids of messages waiting on the person)
