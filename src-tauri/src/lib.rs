@@ -12981,7 +12981,8 @@ mod tests {
                 for socket in l.incoming() {
                     let mut socket = socket.unwrap();
                     let request = crate::relay::read_whole(&mut socket);
-                    let reply = crate::relay::json_reply("201 Created", "");
+                    let status = if request.starts_with("DELETE ") { "204 No Content" } else { "201 Created" };
+                    let reply = crate::relay::json_reply(status, "");
                     let _ = socket.write_all(reply.as_bytes());
                     if seen.send(request).is_err() {
                         return;
@@ -13064,6 +13065,23 @@ mod tests {
             let soon = std::time::Duration::from_secs(4);
             self.requests.recv_timeout(soon).unwrap()
         }
+
+        fn reopened_threads(&self) -> crate::chat::Threads {
+            let dir = self.bridge.store().dir();
+            let threads = crate::chat::Threads::new(dir);
+            threads.make_links_with(std::sync::Arc::new(super::AgentLinks {
+                rooms: std::sync::Arc::new(crate::rooms::Rooms::at(
+                    dir,
+                    std::sync::Arc::clone(&self.bridge),
+                    &self.relay,
+                )),
+                shares: std::sync::Arc::new(crate::item_shares::Shares::new(dir.to_path_buf())),
+                bridge: std::sync::Arc::clone(&self.bridge),
+                stop: std::sync::Arc::new(crate::stop::Stop::load(dir)),
+                guest: std::sync::Arc::new(crate::guest::Guest::new(dir.to_path_buf())),
+            }));
+            threads
+        }
     }
 
     /// The JSON the relay was sent in `request`.
@@ -13141,6 +13159,52 @@ mod tests {
         assert!(!log.contains("#k="));
     }
 
+    #[test]
+    fn a_resumed_link_request_stays_with_its_first_result() {
+        use crate::item_shares::{Kind, Target, Visibility};
+        for replaced in [false, true] {
+            let d = LinkDesk::new(&[]);
+            d.say("m1", "Ship it on Friday");
+            d.say("m2", "Make me a link to that");
+            let target = Target { kind: Kind::Message, id: "m1".into() };
+            let live = || d.shares.get(&d.p.id, &target, &d.room).unwrap();
+            let outbox = d.home.path().join(".yoke/outbox").join(&d.p.id);
+            std::fs::create_dir_all(&outbox).unwrap();
+            std::fs::write(outbox.join("a.md"),
+                "<!-- yoke:secret-link -->\n{\"from\":\"AD\",\"asked\":\"msg-m2\",\"message\":\"msg-m1\"}").unwrap();
+            d.threads.outbox_while(&d.bridge, &d.p.id, &|| live().is_none()).unwrap();
+            let original = live().expect("the first link was made").url;
+            assert!(d.request().starts_with("POST "));
+            assert!(outbox.join("claimed/a.md").exists());
+            assert!(!outbox.join("sent/a.md.link").exists());
+
+            let api = crate::relay::Api::with_token(&d.room, std::sync::Arc::new(|_| Ok("host-token".into())));
+            d.shares.revoke(&d.p.id, &target, &d.room, &api).unwrap();
+            assert!(d.request().starts_with("DELETE "));
+            assert!(live().is_none());
+            if replaced {
+                let snapshot = crate::item_share_snapshots::message_snapshot(
+                    &target, "Message from Pat".into(), "Ship it on Friday".into()).unwrap();
+                d.shares.create(&d.p.id, &target, &snapshot, Visibility::Members, true,
+                    &d.room, &api, &|| true).unwrap();
+                assert!(d.request().starts_with("POST "));
+                assert_ne!(live().unwrap().url, original);
+            }
+            let before_resume = live().map(|l| l.url);
+            let reopened = d.reopened_threads();
+            reopened.outbox(&d.bridge, &d.p.id).unwrap();
+            assert!(!outbox.join("sent/a.md.link").exists(), "no different result is given");
+            let why = std::fs::read_to_string(outbox.join("sent/a.md.why")).unwrap();
+            assert_eq!(why, "No link was given: the link for this request is no longer available. Ask the owner for a new request.\n");
+            assert!(!outbox.join("claimed/a.md").exists());
+            assert_eq!(live().map(|l| l.url), before_resume);
+            reopened.outbox(&d.bridge, &d.p.id).unwrap();
+            assert!(d.requests.try_recv().is_err(), "Resume creates nothing");
+            let log = crate::audit::read(d.bridge.store().dir(), &d.p.id).unwrap();
+            assert!(log.entries.iter().all(|e| e.kind != "secret_link"));
+        }
+    }
+
     /// Stop as an agent's link is made leaves the agent and the audit log nothing. After Resume the
     /// agent gets that link, or, if its request was cancelled meanwhile, a reason that is true
     /// though the link is live.
@@ -13179,9 +13243,9 @@ mod tests {
                 let event = serde_json::from_value(event).unwrap();
                 d.threads.append(&d.p.id, &[event]).unwrap();
             }
-            d.threads.outbox(&d.bridge, &d.p.id).unwrap();
+            d.reopened_threads().outbox(&d.bridge, &d.p.id).unwrap();
             let (link, why) = (left("sent/a.md.link"), left("sent/a.md.why"));
-            let given = logged().matches("the secret link to msg-m1").count();
+            let given = logged().matches("made a secret link to msg-m1").count();
             if cancelled {
                 let said =
                     "No link was given: the owner cancelled the message that asked for it.\n";
