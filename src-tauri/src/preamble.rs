@@ -4142,8 +4142,11 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         let second = render_with("01JTWO", &s, &host("Ana"), "Be brief.", text, 900_000_000);
         let standing = |t: &str| crate::standing::parts(t).unwrap().text.to_string();
         assert_eq!(standing(&first), standing(&second));
+        // Which project's it is, for a move of the project's files.
+        assert!(standing(&first).contains("/outbox/P/"));
         let guest = render_with("01JTWO", &s, &Author::guest("g1", "Sam"), "", "hi", 0);
         let guests = standing(&guest);
+        assert!(guests.contains("/outbox/P/"));
         for own in [
             "01JTWO",
             "Ana",

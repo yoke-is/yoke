@@ -186,6 +186,14 @@ pub(crate) fn kept_here(project: &Project) -> bool {
     project.is_local() && project_tasks::moved(Path::new(&project.folder))
 }
 
+/// The same, or `None` when nothing says.
+pub(crate) fn known_kept_here(project: &Project) -> Option<bool> {
+    if !project.is_local() {
+        return Some(false);
+    }
+    project_tasks::known_moved(Path::new(&project.folder))
+}
+
 /// The server of a moved project whose room this Mac keeps.
 pub(crate) fn server_of(
     dir: &Path,

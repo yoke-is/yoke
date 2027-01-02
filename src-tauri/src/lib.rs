@@ -931,6 +931,21 @@ struct ListedProject {
     task_tracker: Option<storage::Tasks>,
     #[serde(skip_serializing_if = "Option::is_none")]
     storage: Option<storage::Plan>,
+    /// Whether it moved to its server, so the window saves none of its words: `null` when nothing says,
+    /// and not there for a project joined on this Mac.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moved: Option<Option<bool>>,
+}
+
+impl ListedProject {
+    fn own(project: Project, plan: storage::Plan) -> Self {
+        Self {
+            task_tracker: Some(plan.tasks),
+            storage: Some(plan),
+            moved: Some(bd_mirror::known_kept_here(&project)),
+            project,
+        }
+    }
 }
 
 #[tauri::command]
@@ -941,10 +956,9 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<ListedP
             let plans = b.store().storage_plans()?;
             Ok(projects
                 .into_iter()
-                .map(|project| ListedProject {
-                    task_tracker: Some(plans.get(&project.id).copied().unwrap_or_default().tasks),
-                    storage: Some(plans.get(&project.id).copied().unwrap_or_default()),
-                    project,
+                .map(|project| {
+                    let plan = plans.get(&project.id).copied().unwrap_or_default();
+                    ListedProject::own(project, plan)
                 })
                 .collect::<Vec<_>>())
         })
@@ -956,6 +970,7 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<ListedP
         project,
         task_tracker: None,
         storage: None,
+        moved: None,
     }));
     Ok(all)
 }
@@ -12223,6 +12238,11 @@ pub fn run() {
             let opened = app.handle().clone();
             app.deep_link()
                 .on_open_url(move |e| keep_opened_links(&opened, &e.urls()));
+            match support_api::forget_subjects(&store::Store::default_dir()) {
+                Ok(true) => eprintln!("yoke: took the subjects out of the saved support tickets"),
+                Ok(false) => {}
+                Err(e) => eprintln!("yoke: couldn't check the saved support tickets: {e}"),
+            }
             let b = Arc::clone(app.state::<Arc<KitchenBridge>>().inner());
             // A first launch can become a host without restarting. The listener
             // checks host mode, Stop and the opt-in file before binding.
@@ -12985,6 +13005,27 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_windows_list_says_which_projects_moved_to_their_server() {
+        let d = tempfile::tempdir().unwrap();
+        let said = |folder: &std::path::Path| {
+            let project = serde_json::json!({"id": "p", "name": "P", "folder": folder,
+                "kitchen": {"host": "local", "name": "k"}});
+            let project = serde_json::from_value(project).unwrap();
+            let own = super::ListedProject::own(project, Default::default());
+            serde_json::to_value(own).unwrap().get("moved").cloned()
+        };
+        let listed = |config: &str| {
+            std::fs::create_dir_all(d.path().join(".beads")).unwrap();
+            std::fs::write(d.path().join(".beads/config.yaml"), config).unwrap();
+            said(d.path()).unwrap()
+        };
+        assert_eq!(listed("issue-prefix: p\n"), false);
+        assert_eq!(listed(&format!("{}\n", super::project_tasks::LOCK)), true);
+        let away = said(&d.path().join("a closed disk"));
+        assert_eq!(away, Some(serde_json::Value::Null));
+    }
+
     #[test]
     fn a_start_on_this_macs_node_names_the_saved_account_it_was_given() {
         let rig = crate::bridge::tests::Rig::new();

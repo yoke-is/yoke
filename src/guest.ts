@@ -35,6 +35,7 @@ import { ALREADY_IN, askJoinName, askingName } from "./components/joinName";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 import { serverPeople } from "./components/serverPeople";
+import { takeMoved } from "./movedStorage";
 import { projectAccountableGuest } from "./components/projectAccountable";
 import { browserGuest } from "./platform";
 import { invitationWords, uncountedWords, type Invitation } from "./serverProjectLogic";
@@ -82,6 +83,7 @@ export function becomeGuest(v: GuestView) {
 
 /** Put `v` in the list, in its room's place there. */
 function keepView(v: GuestView) {
+  if (v.server) takeMoved([{ id: v.room, moved: true }]);
   if (browserGuest) state.joined = [v];
   else if (joinedIn(v.room)) state.joined = state.joined.map((x) => (x.room === v.room ? v : x));
   else state.joined = [...state.joined, v];

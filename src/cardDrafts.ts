@@ -1,21 +1,29 @@
 // What a person typed about a task or epic and hasn't sent, by project and card. Kept on this Mac,
 // so it is there when the card is opened again, after a restart too. A browser, which others may
-// use, holds it only until its tab closes.
+// use, holds it only until its tab closes, and so does any window for a project that moved to its
+// server.
+import { hasMoved, surelyMoved } from "./movedProjects";
 import { browserGuest } from "./platform";
 
-const key = (project: string) => `yoke.card-drafts.${project}`;
+const KEY = "yoke.card-drafts.";
+const key = (project: string) => KEY + project;
 const cache = new Map<string, Record<string, string>>();
 
 function draftsOf(project: string): Record<string, string> {
   let all = cache.get(project);
   if (all) return all;
-  if (!browserGuest) try {
-    const saved: unknown = JSON.parse(localStorage.getItem(key(project)) ?? "{}");
-    all = Object.fromEntries(Object.entries(saved && typeof saved === "object" ? saved : {}).filter((e): e is [string, string] => typeof e[1] === "string"));
-  } catch { /* nothing readable was kept */ }
-  all ??= {};
+  all = browserGuest ? {} : savedOf(project);
   cache.set(project, all);
   return all;
+}
+
+function savedOf(project: string): Record<string, string> {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(key(project)) ?? "{}");
+    return Object.fromEntries(Object.entries(saved && typeof saved === "object" ? saved : {}).filter((e): e is [string, string] => typeof e[1] === "string"));
+  } catch {
+    return {}; // nothing readable was kept
+  }
 }
 
 export const cardDraft = (project: string, card: string): string => draftsOf(project)[card] ?? "";
@@ -43,13 +51,24 @@ export function cardPostGoing(project: string, card: string, words: string): () 
 
 function save(project: string) {
   if (browserGuest) return;
-  const all: Record<string, string> = {};
+  let all: Record<string, string> = {};
   for (const post of going) if (post.project === project) all[post.card] = [all[post.card], post.words].filter(Boolean).join(" ");
   for (const [card, words] of Object.entries(draftsOf(project))) all[card] = [all[card], words].filter(Boolean).join(" ");
+  // Of these, only what was saved before may stay, for a card that still has words.
+  if (hasMoved(project)) all = surelyMoved(project) ? {} : Object.fromEntries(Object.entries(savedOf(project)).filter(([card]) => card in all));
   try {
     if (Object.keys(all).length) localStorage.setItem(key(project), JSON.stringify(all));
     else localStorage.removeItem(key(project));
   } catch { /* kept until Yoke quits */ }
+}
+
+/** Take the drafts of projects known to have moved out of storage, into this window, and put back those
+ *  of any that hasn't. */
+export function holdMovedDrafts() {
+  if (browserGuest) return;
+  const kept = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? "");
+  const saved = kept.filter((k) => k.startsWith(KEY)).map((k) => k.slice(KEY.length));
+  for (const project of new Set([...saved.filter(hasMoved), ...cache.keys()])) save(project);
 }
 
 /** Why the last post about each card didn't go, by project and card, until its words change. */

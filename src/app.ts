@@ -15,6 +15,7 @@ import { toast } from "./components/toast";
 import { callOwner, isGuestIn, pendingJoin } from "./role";
 import { kitchenWorded } from "./kitchenWords";
 import { logLeftOut, plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
+import { takeMoved } from "./movedStorage";
 import { closeThreadList, openThread } from "./threadOpen";
 
 export interface KitchenInfo {
@@ -256,6 +257,8 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
   }
   try {
     const result = await invoke<T>(cmd, args);
+    // Whoever asks for the list, what moved is known before anything else is saved.
+    if (cmd === "list_projects" && Array.isArray(result)) takeMoved(result);
     called(cmd, result);
     return result;
   } catch (e) {

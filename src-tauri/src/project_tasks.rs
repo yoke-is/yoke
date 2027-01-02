@@ -1194,8 +1194,34 @@ fn prepare(bd: &Bd, held: &Task, next: &Task) -> Result<(), String> {
 }
 
 /// Whether the project in `folder` has moved to the server: its bd carries Yoke's read-only line,
-/// so `bd remember` is refused there. It follows a `.beads/redirect` as bd does.
+/// so `bd remember` is refused there.
 pub fn moved(folder: &Path) -> bool {
+    std::fs::read_to_string(tracker(folder).join("config.yaml")).is_ok_and(|c| has_lock(&c))
+}
+
+/// The same, or `None` when nothing says: its tracker's settings can't be read, or its folder or its
+/// tracker is on a disk that isn't there.
+pub fn known_moved(folder: &Path) -> Option<bool> {
+    let beads = tracker(folder);
+    match std::fs::read_to_string(beads.join("config.yaml")) {
+        Ok(c) => Some(has_lock(&c)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let own = folder.join(".beads");
+            // A folder with no tracker, or one with no settings, has never moved.
+            let there = beads.exists() || (beads == own && !own.is_symlink() && folder.exists());
+            there.then_some(false)
+        }
+        Err(_) => None,
+    }
+}
+
+fn has_lock(config: &str) -> bool {
+    config.lines().any(|l| l.trim_end() == LOCK)
+}
+
+/// The folder bd keeps the tasks of the project in `folder` in: it follows a `.beads/redirect` as bd
+/// does.
+fn tracker(folder: &Path) -> std::path::PathBuf {
     let mut beads = folder.join(".beads");
     if let Ok(to) = std::fs::read_to_string(beads.join("redirect")) {
         let to = Path::new(to.trim());
@@ -1205,8 +1231,7 @@ pub fn moved(folder: &Path) -> bool {
             folder.join(to)
         };
     }
-    std::fs::read_to_string(beads.join("config.yaml"))
-        .is_ok_and(|c| c.lines().any(|l| l.trim_end() == LOCK))
+    beads
 }
 
 #[derive(serde::Deserialize)]

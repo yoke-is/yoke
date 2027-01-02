@@ -21,6 +21,9 @@ export const peopleOnly = (p: Project, st: unknown): boolean =>
 export interface Project {
   storage?: import("./registryLogic").Registry["storage"];
   task_tracker?: "beads" | "linear" | "postgres";
+  /** Whether it moved to its server: the window saves none of its words. `null` when nothing can say, as
+   *  when its disk is away; absent for a joined project. */
+  moved?: boolean | null;
   id: string;
   name: string;
   folder: string;

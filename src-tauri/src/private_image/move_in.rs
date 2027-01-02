@@ -76,6 +76,13 @@ pub fn project_sources(
         format!("channels/{project}.jsonl"),
         format!("audit/{project}.jsonl"),
         format!("ideas/{project}.jsonl"),
+        // What the host told its agents to do without asking, in the host's words.
+        format!("autonomy-policy/{project}.json"),
+        format!("autonomy-policy/{project}.jsonl"),
+        // Has its Urgent tasks' labels.
+        format!("urgent/{project}.json"),
+        // Names memories, whose names are often their words.
+        format!("bd-mirror/{project}.json"),
     ];
     let mut yoke = vec![
         format!("outbox/{project}"),

@@ -1468,6 +1468,58 @@ fn moved_reads_yokes_read_only_line_and_follows_a_redirect() {
 }
 
 #[test]
+fn a_project_is_not_said_to_have_moved_or_not_when_nothing_can_say() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("p");
+    std::fs::create_dir_all(&project).unwrap();
+    assert_eq!(
+        known_moved(&project),
+        Some(false),
+        "no tracker: nothing moved"
+    );
+    let beads = project.join(".beads");
+    std::fs::create_dir(&beads).unwrap();
+    assert_eq!(
+        known_moved(&project),
+        Some(false),
+        "no settings: bd's own defaults"
+    );
+    let config = beads.join("config.yaml");
+    std::fs::write(&config, "issue-prefix: p\n").unwrap();
+    assert_eq!(known_moved(&project), Some(false));
+    std::fs::write(&config, format!("{LOCK}\n")).unwrap();
+    assert_eq!(known_moved(&project), Some(true));
+
+    std::fs::remove_file(&config).unwrap();
+    std::fs::create_dir(&config).unwrap();
+    assert_eq!(known_moved(&project), None, "unreadable");
+
+    std::fs::remove_dir_all(&beads).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("a closed disk/.beads"), &beads).unwrap();
+    assert_eq!(known_moved(&project), None, "a link to nothing");
+
+    std::fs::remove_file(&beads).unwrap();
+    std::fs::create_dir(&beads).unwrap();
+    let away = dir.path().join("a closed disk");
+    let to = |at: &Path| std::fs::write(beads.join("redirect"), at.to_str().unwrap()).unwrap();
+    to(&away.join(".beads"));
+    assert_eq!(known_moved(&project), None, "a redirect to a closed disk");
+    let shared = dir.path().join("shared/.beads");
+    std::fs::create_dir_all(&shared).unwrap();
+    to(&shared);
+    assert_eq!(
+        known_moved(&project),
+        Some(false),
+        "a redirect to one with no settings"
+    );
+
+    assert_eq!(known_moved(&away.join("p")), None, "its own disk is closed");
+    let linked = dir.path().join("linked");
+    std::os::unix::fs::symlink(away.join("p"), &linked).unwrap();
+    assert_eq!(known_moved(&linked), None, "a link to a folder on one");
+}
+
+#[test]
 fn a_status_bd_lacks_is_named_and_every_other_task_still_follows_the_server() {
     let Some((_dir, bd)) = tracker() else { return };
     let server = Fake::default();

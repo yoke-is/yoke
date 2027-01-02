@@ -28,6 +28,10 @@ enum Shape {
     ByProject,
     /// `{"projects": {…}}`, with a project's part under its id.
     Projects,
+    /// An object of records by their own ids, each with its `project`.
+    Records,
+    /// `[{"project": …}]`
+    List,
     /// Messages waiting for an agent, and the last ticket each agent got.
     Waiting,
     /// What a person wrote in a project they joined and its host hasn't yet.
@@ -46,7 +50,7 @@ struct Ids {
     replies: BTreeSet<String>,
     /// What was asked of the person, by the id the phone answers with.
     asks: BTreeSet<String>,
-    /// Its agents on this Mac's node.
+    /// Its agents on this Mac's node, by each id they have had that the node keeps.
     agents: BTreeSet<String>,
 }
 
@@ -212,6 +216,21 @@ impl Cut {
                 let part = all.get_mut("projects")?.as_object_mut()?.remove(project)?;
                 Some(json!({"projects": { project: part }}))
             }
+            Shape::Records => {
+                let records = all.as_object_mut()?;
+                let ours: Vec<String> = (records.iter())
+                    .filter(|(_, r)| ids.project(&r["project"]))
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                let records: serde_json::Map<_, _> = (ours.iter())
+                    .filter_map(|id| records.remove_entry(id))
+                    .collect();
+                (!records.is_empty()).then(|| records.into())
+            }
+            Shape::List => {
+                let ours = take(Some(all), |r| ids.project(&r["project"]));
+                (!ours.is_empty()).then(|| ours.into())
+            }
             Shape::Waiting => {
                 let entries = take(all.get_mut("entries"), |e| ids.project(&e["project"]));
                 let last = take(all.get_mut("last"), |l| ids.project(&l[0]));
@@ -359,7 +378,8 @@ const PICTURES: [&str; 3] = ["yoke-shots", "yoke-images", "yoke-clips"];
 ///
 /// A record that can't be tied to exactly one project stays where it is and goes into no image: a
 /// review from before they named one, its reviewer's answer, an answer from the phone to something no
-/// longer known, and a line cut short before it says whose it is or with another written onto it.
+/// longer known, a picture from a swarm two projects share, a line cut short before it says whose it
+/// is or with another written onto it, and a file that Yoke couldn't read and set aside.
 pub(super) fn sources(
     roots: &Roots,
     project: &str,
@@ -444,16 +464,25 @@ pub(super) fn sources(
     );
 
     let agents = document(roots.yoke, "yoked/agents/agents.json")?;
-    let agents = agents.as_object().into_iter().flatten();
-    ids.agents = agents
-        .filter(|(_, a)| ids.project(&a["project"]))
-        .map(|(id, _)| id.clone())
-        .collect();
+    // An agent a message woke has a new id. Its earlier ones are still in the log, and its first run's
+    // files stay under the first. One given since to another project's agent is that one's.
+    let (own, others): (Vec<_>, Vec<_>) =
+        (agents.as_object().into_iter().flatten()).partition(|(_, a)| ids.project(&a["project"]));
+    let had = |agents: Vec<(&String, &Value)>| -> BTreeSet<String> {
+        (agents.into_iter())
+            .flat_map(|(id, a)| {
+                let was = a["was"].as_array().into_iter().flatten();
+                strings(was).into_iter().chain([id.clone()])
+            })
+            .collect()
+    };
+    ids.agents = &had(own) - &had(others);
 
     let mut yoke: Vec<String> = Vec::new();
     for id in &ids.agents {
         named(id)?;
         yoke.push(format!("yoked/agents/{id}/output.log"));
+        yoke.push(format!("yoked/agents/{id}/system-prompt.txt"));
     }
     for folder in ["replies", "replies/shown", "replies/late"] {
         for name in names(roots.yoke, folder)? {
@@ -472,6 +501,30 @@ pub(super) fn sources(
                 ids.replies.insert(file.into());
                 yoke.push(format!("{folder}/{name}"));
             }
+        }
+    }
+
+    // What was last sent to its agents of the instructions that hold for every message, its jobs' rules
+    // among them. Each is named by its own hash, and names the project's outbox.
+    let outbox = format!("/outbox/{project}/");
+    for name in names(roots.yoke, "standing")? {
+        let path = format!("standing/{name}");
+        if String::from_utf8_lossy(&read(&roots.yoke.join(&path))?).contains(&outbox) {
+            yoke.push(path);
+        }
+    }
+
+    // The newest picture of each agent's work, with a line of words, by its swarm's name on the Mac the
+    // swarm is on. One swarm can work on two projects, and then a picture doesn't say which it is of.
+    let projects = document(roots.app, "projects.json")?;
+    let swarms = projects["projects"].as_array().into_iter().flatten();
+    let (own, others): (Vec<_>, Vec<_>) = swarms.partition(|p| ids.project(&p["id"]));
+    if let Some(swarm) = own.first().map(|p| &p["kitchen"]) {
+        let name = swarm["name"].as_str().unwrap_or_default();
+        let here = swarm["host"] == crate::store::LOCAL;
+        let shared = others.iter().any(|p| p["kitchen"] == *swarm);
+        if here && !shared && !name.is_empty() && !name.starts_with('.') && !name.contains('/') {
+            yoke.push(format!("progress/{name}"));
         }
     }
 
@@ -501,6 +554,20 @@ pub(super) fn sources(
         }
     }
 
+    // An event an agent suggested has the id of the message it was for: `UID:<id>-<start>@yoke.is`.
+    for name in names(roots.temp, "yoke-events")? {
+        let path = format!("yoke-events/{name}");
+        let event = read(&roots.temp.join(&path))?;
+        let event = String::from_utf8_lossy(&event);
+        let uid = event.lines().find_map(|l| l.strip_prefix("UID:"));
+        if uid
+            .and_then(|u| u.rsplit_once('-'))
+            .is_some_and(|(id, _)| ids.replies.contains(id))
+        {
+            temp.push(path);
+        }
+    }
+
     let mut all = under(roots.app, "app", app)?;
     all.extend(under(roots.yoke, "yoke", yoke)?);
     all.extend(under(roots.temp, "temp", temp)?);
@@ -524,11 +591,17 @@ pub(super) fn sources(
         ("room-owner-actions.jsonl", Shape::Lines),
         ("jobs.jsonl", Shape::Lines),
         ("deploys.jsonl", Shape::Previews),
+        // Who each link is for, as the person put it.
+        ("deploy-access.jsonl", Shape::Previews),
         ("hands.json", Shape::Checklist),
         ("project-actions.json", Shape::Actions),
         ("informed-notices.json", Shape::ByProject),
         ("jobs.json", Shape::ByProject),
         ("waiting-messages.json", Shape::Waiting),
+        ("lead-audits.json", Shape::ByProject),
+        ("prompt-routes.json", Shape::Records),
+        // What a link not sent yet will show, with its key.
+        ("item-shares.json", Shape::List),
     ] {
         cut(roots.app, "app", path.into(), shape)?;
     }
