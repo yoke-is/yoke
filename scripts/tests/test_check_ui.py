@@ -713,6 +713,53 @@ server.serve_forever()
         self.assertIn("Check exited 1 on this checkout and 1 on HEAD", said)
         self.assertNotIn("didn't start", said)
 
+    # As Node prints them when a check doesn't catch the error.
+    NO_PAGE = ("\npage.waitForSelector: Timeout 30000ms exceeded.\nCall log:\n"
+               "\x1b[2m  - waiting for locator('html[data-mock-ready]') to be visible\x1b[22m\n\n"
+               "    at /x/a.check.mjs:5:77 {\n  log: [ \"  - waiting for locator('html[data-mock-ready]') to be visible\" ],\n  name: 'TimeoutError'\n}\n")
+    NO_ANSWER = "\npage.goto: Timeout 30000ms exceeded.\nCall log:\n  - navigating to \"http://127.0.0.1:1/\", waiting until \"load\"\n"
+    # As release-features.mjs throws it again, with the scene's name.
+    NO_SCENE = ("\nError: Scene chat-voice: locator.waitFor: Timeout 30000ms exceeded.\nCall log:\n"
+                "  - waiting for locator('html[data-mock-ready] :is(.window, main.first-run)') to be visible\n\n"
+                "    at captureScene (file:///x/release-features.mjs:258:11) {\n  [cause]: locator.waitFor: Timeout 30000ms exceeded.\n}\n")
+    ASSERT = "\nAssertionError [ERR_ASSERTION]: Escape closes the list\n\nfalse !== true\n\n    at move (file:///x/a.check.mjs:240:12)\n"
+    NO_BUTTON = "\nlocator.click: Timeout 30000ms exceeded.\nCall log:\n  - waiting for getByRole('button', { name: 'Send' })\n"
+
+    def test_a_page_that_never_loaded_is_told_from_a_failed_assert(self):
+        with tempfile.TemporaryDirectory() as logs:
+            for said, unready in ((self.NO_PAGE, True), ("TimeoutError: " + self.NO_PAGE.lstrip(), True), (self.NO_ANSWER, True), (self.NO_SCENE, True), (self.NO_SCENE.replace(" :is(.window, main.first-run)", " .reply-list"), False),
+                                  (self.NO_PAGE.replace("ready]'", "ready] .window'"), True), (self.NO_PAGE.replace("ready]'", "ready] .reply-list'"), False),
+                                  (self.ASSERT, False), (self.NO_BUTTON, False), (self.NO_PAGE + self.ASSERT, False),
+                                  (self.ASSERT + self.NO_PAGE, True), ("no error at all\n", False)):
+                with self.subTest(said=said):
+                    (Path(logs) / "check.log").write_text(said)
+                    self.assertEqual(ui.never_ready(logs, "check"), unready)
+            self.assertFalse(ui.never_ready(logs, "no-such-run"))
+            self.assertFalse(ui.never_ready(None, "check"), "no log kept")
+            for status, unready in ((1, True), (0, False)):
+                with self.subTest(status=status):
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                        self.assertEqual(self.run_check(f"print({self.NO_PAGE!r}); raise SystemExit({status})", log_dir=logs), status)
+                    last = out.getvalue().splitlines()[-1]
+                    self.assertEqual(last.startswith("The page never became ready, so the check never reached what it tests. "), unready, last)
+
+    def test_base_says_a_page_that_never_loaded_there_doesnt_show_the_bug(self):
+        self.base_repo()
+        for before, after, where in ((self.NO_PAGE, None, "HEAD"), (self.ASSERT, None, None), (self.NO_PAGE, self.NO_PAGE, "this checkout or HEAD")):
+            with self.subTest(where=where), tempfile.TemporaryDirectory() as logs:
+                code = (f"import os, sys\nsaid = {before!r} if os.environ['SHOT_TAG'] == 'before' else {after!r}\n"
+                        "print(said or 'fine'); sys.exit(1 if said else 0)")
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                    ui.compare(self.repo, [sys.executable, "-c", code], "HEAD", port=self.port,
+                               server_command=self.command, startup_timeout=5, log_dir=logs)
+                last = out.getvalue().splitlines()[-1]
+                if where:
+                    self.assertTrue(last.startswith(f"The page never became ready on {where}, so the check never reached what it tests. "), last)
+                else:
+                    self.assertEqual(last, "Check exited 0 on this checkout and 1 on HEAD")
+
     def test_base_stops_after_a_run_the_sources_changed_under(self):
         self.base_repo()
         out = io.StringIO()
