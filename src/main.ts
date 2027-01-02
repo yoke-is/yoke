@@ -29,7 +29,7 @@ import { shippedView } from "./components/shippedView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
 import { leaveLibrary, libraryView } from "./components/libraryView";
-import { chatView, dropScrollers, newChatView, threadsView, tickClocks } from "./components/chatView";
+import { chatView, dropScrollers, keepingPlace as keepingChatPlace, newChatView, threadsView, tickClocks } from "./components/chatView";
 import { watchChannels } from "./components/channelsPanel";
 import { newChatShown, threadsListed } from "./threadOpen";
 import { chatHidden } from "./components/readAloudSwitch";
@@ -289,7 +289,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   else if (state.view === "library") main = libraryView(p);
   else if (state.view === "catchup" && catchUpShown(p)) main = catchUpView(p);
   else if (state.view === "memory" && featuresIn(p.id).memory) main = memoryView(p);
-  else markNarrowChat(main = threadsListed(p.id) ? threadsView(p) : newChatShown(p.id) ? newChatView(p) : chatView(p));
+  else markNarrowChat(main = threadsListed(p.id) ? threadsView(p) : newChatShown(p.id) ? newChatView(p) : chatView(p), keepingChatPlace);
   if (!stays) withBuildBar(main, p);
   leaveCatchUp();
   // Chat has the guest's notice above its thread. Once the guest is shut out, every other view shows it too, for its Leave.

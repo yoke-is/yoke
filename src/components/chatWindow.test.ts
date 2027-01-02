@@ -699,16 +699,16 @@ describe("following the end", () => {
     app.call.mockImplementation(reads);
   });
 
-  it("brings a thread back by the message being read when it returns at another width", async () => {
+  it("keeps a thread by the message being read when it returns at another width, or gets one on the page", async () => {
     const { box, size } = await setup();
-    const { chatView } = await import("./chatView");
+    const { chatView, keepingPlace } = await import("./chatView");
     let row = 100;
     const messages = () => [...box.querySelectorAll<HTMLElement>("[data-msg]")];
     size.height = messages().length * row;
     box.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
     // Rows are kept across redraws and tests, so each has its own stand-in, taken off at the end.
     const rows = messages();
-    rows.forEach((m, at) => { m.getBoundingClientRect = () => new DOMRect(0, at * row - box.scrollTop, 100, row); });
+    rows.forEach((m, at) => { m.getBoundingClientRect = () => new DOMRect(0, at * row - box.scrollTop, row, row); });
     box.scrollBy = ((o: ScrollToOptions) => { box.scrollTop += o.top ?? 0; }) as typeof box.scrollBy;
     const back = async () => {
       document.body.replaceChildren();
@@ -741,6 +741,31 @@ describe("following the end", () => {
       chatView(p as never);
       box.dispatchEvent(new Event("scroll"));
       expect(await back()).toBe(400);
+      // On the page, narrower messages are shorter too, and the browser cuts the scroll to the new end:
+      // the place holds however the app hears of it, at a message's start or partway through one.
+      const layout = (to: number, top = box.scrollTop) => { row = to; size.height = rows.length * to; box.scrollTop = Math.min(top, size.height - 100); };
+      const change = () => keepingPlace(main, () => layout(50));
+      const scrolled = () => box.dispatchEvent(new Event("scroll"));
+      const read = async (top: number) => { layout(100, top); scrolled(); await new Promise((r) => setTimeout(r, 300)); };
+      for (const top of [200, 250]) for (const hear of [change, () => { layout(50); scrolled(); }, () => { layout(50); grow(); }]) {
+        await read(top);
+        hear();
+        expect(box.scrollTop).toBe(top / 2);
+      }
+      // A scroll of the reader's own is never undone: to the end, one not heard of yet, or one under way.
+      await read(200);
+      box.scrollTop = 400;
+      scrolled();
+      expect(box.scrollTop).toBe(400);
+      await read(200);
+      box.scrollTop = 50;
+      change();
+      expect(box.scrollTop).toBe(50);
+      await read(200);
+      box.dispatchEvent(new Event("wheel"));
+      change();
+      scrolled();
+      expect(box.scrollTop).toBe(150);
     } finally {
       for (const m of rows) delete (m as Partial<HTMLElement>).getBoundingClientRect;
     }

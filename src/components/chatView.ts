@@ -181,8 +181,9 @@ interface Next { show: () => string | null; refocus: boolean; first: string | nu
 interface Back { anchor: Anchor; top: number; seen: Set<string>; at: number }
 /** The reader's place as the top visible message and how far its top sits from the view's top.
  *  `id` names a reply by its event, not its place: a late progress note sorts before a turn's
- *  final reply, so `key` (`turn#n`) can name a different reply after a redraw. */
-interface Anchor { id: string; key: string; offset: number }
+ *  final reply, so `key` (`turn#n`) can name a different reply after a redraw. `width` and `height`
+ *  are the message's then: at another width its text wraps anew. */
+interface Anchor { id: string; key: string; offset: number; width: number; height: number }
 /** Where the reader left a channel: the messages drawn and their place among them, and which they
  *  had there then, so what came in while they were away is offered as new. */
 type Place = Pick<Scroller, "win" | "top" | "anchor" | "seen" | "unseen">;
@@ -1666,7 +1667,7 @@ function topVisible(el: HTMLElement, cutOnly = false): Anchor | null {
     if (m.closest(".chat-fold:not([open])")) continue;
     const r = m.getBoundingClientRect();
     if (r.bottom <= view.top) continue;
-    const at = { id: anchorId(m), key: m.dataset.msg!, offset: r.top - view.top };
+    const at = { id: anchorId(m), key: m.dataset.msg!, offset: r.top - view.top, width: r.width, height: r.height };
     if (!cutOnly && r.top >= view.top - 0.5) {
       if (r.top >= view.bottom) return cut;
       return r.top < view.top + view.height / 2 || !cut ? at : cut;
@@ -1698,7 +1699,10 @@ function holdAnchor(el: HTMLElement, anchor: Anchor) {
   // An update that folded away since is held by its fold's line.
   const m = found?.closest<HTMLElement>(".chat-fold:not([open])") ?? found;
   if (!m) return;
-  const shift = m.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.offset;
+  const now = m.getBoundingClientRect();
+  // One that starts above the view, at another width, is held as far through as they had read.
+  const read = anchor.offset < 0 && Math.abs(now.width - anchor.width) >= 1 ? now.height / anchor.height : 1;
+  const shift = now.top - el.getBoundingClientRect().top - anchor.offset * read;
   // By a distance, not to a position: WebKit can have taken scroll steps this page hasn't heard of
   // yet, which a written position would undo.
   if (Math.abs(shift) >= 0.5) el.scrollBy({ top: Math.round(el.scrollTop + shift) - el.scrollTop, behavior: "instant" });
@@ -1866,11 +1870,32 @@ function grew(s: Scroller) {
 /** Keep the end, or the reader's place, through growth, unless they have scrolled since. */
 function regrow(s: Scroller) {
   if (s.pinned === null) {
-    if (Math.abs(s.el.scrollTop - s.top) < 1) hold(s);
+    if (Math.abs(s.el.scrollTop - s.top) < 1 || wasCut(s)) hold(s);
     return;
   }
   rememberScroll(s, true);
   if (s.pinned !== null) pin(s);
+}
+
+/** Whether the browser, not the reader, moved the view: the thread got too short for the kept place,
+ *  which left them at its end. */
+function wasCut(s: Scroller): boolean {
+  const { el } = s;
+  const end = el.scrollHeight - el.clientHeight;
+  return s.pinned === null && !!s.anchor && !readerScrolling(s) && s.top - end >= 1 && end - el.scrollTop <= AT_END_PX;
+}
+
+/** Make a `change` to the layout of the chat `main`, keeping the end or the reader's place. Where the
+ *  view is right after it is the browser's doing, whatever it cut on the way. */
+export function keepingPlace(main: HTMLElement, change: () => void) {
+  const s = [...scrollers.values()].find((x) => x.main === main);
+  if (!s?.el.isConnected || s.restore || readerScrolling(s)) return change();
+  regrow(s);
+  const still = Math.abs(s.el.scrollTop - (s.pinned ?? s.top)) < 1;
+  change();
+  if (!still) return;
+  if (s.pinned === null) hold(s);
+  else pin(s);
 }
 
 /** Offer New messages when `seen` holds one that wasn't there before, to a reader further up:
@@ -1963,6 +1988,7 @@ function rememberScroll(s: Scroller, beforeLayoutChange = false) {
   if (top === s.pinned || (beforeLayoutChange && s.pinned === null && top === s.top)) return;
   const height = el.clientHeight;
   if (beforeLayoutChange && height === 0) return;
+  if (wasCut(s)) return hold(s);
   // The reader moved, so the place kept for them is gone; a redraw reads a new one. Dropped here,
   // where the move is taken in: a redraw can read it before its scroll event, which then sees none.
   if (Math.abs(top - s.top) >= 1) s.anchor = s.below = null;
