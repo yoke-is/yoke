@@ -17,7 +17,7 @@ instructions agents follow. A repo's own settings can add exclusions but never r
 `git show` prints it, which leaves out each conflict settled by keeping one side.
 
 Left out, and sent as one more review of the same commit, with the diff in its prompt:
-- a merge: how each conflict was settled (`git show --remerge-diff`), in any file the review didn't have
+- a merge: how every conflict was settled, and any change made by hand in it (`git show --remerge-diff`)
 - a commit roborev skipped: its Markdown
 - a commit it did review: only the Markdown that instructs agents, since other documents rarely matter beside code
 A commit with none of these is left alone, so a skip then means there was nothing to read.
@@ -48,7 +48,7 @@ INSTRUCTS = re.compile(r"(?:^|/)(?:AGENTS|CLAUDE|GEMINI|REVIEW|SKILL)\.md$|^\.(?
 
 PROMPT = """You are reviewing part of a commit. Another review covers the rest of it, or there is no rest.
 
-The diff below is only what that review did not have: Markdown files, and how merge conflicts were settled. In a merge's part, the lines
+The diff below is what that review did not have, or not in full: Markdown files, and how merge conflicts were settled. In a merge's part, the lines
 marked - are what git would have left, conflict markers and both sides included, and the lines marked + are what was kept.
 
 You are in a checkout of the commit. `git show origin/main:REVIEW.md` has this repo's review rules. Read the whole file around a change, and any
@@ -117,12 +117,12 @@ def excludes_markdown():
 
 
 def unread(sha, skipped, markdown):
-    """(the files of this commit its review didn't have, the git command that prints them)."""
+    """(the files of this commit its review may not have had in full, the git command that prints them)."""
     show = ["show", "--format=", sha]
     if len(git("show", "-s", "--format=%P", sha).split()) > 1:
-        had = {f for f in names(*show) if not (markdown and MARKDOWN.search(f))}
+        # Every file: one that `git show` prints can still lack its conflict there, when another change in it merged cleanly.
         show = ["show", "--remerge-diff", "--format=", sha]
-        return sorted(names(*show) - had), show
+        return sorted(names(*show)), show
     if not markdown:
         return [], show
     return sorted(f for f in names(*show, "--no-renames") if MARKDOWN.search(f) and (skipped or INSTRUCTS.search(f))), show

@@ -126,11 +126,21 @@ class Unread(unittest.TestCase):
                 self.assertIn("-theirs", body["review_prompt"])
                 self.assertIn(name, body["review_prompt"])
 
-    def test_a_reviewed_merge_sends_only_what_the_review_did_not_have(self):
-        ref = self.merge({"app.ts": "1\nours\n3\n", "b.ts": "ours\n", "AGENTS.md": "one\nours\nthree\n"}, {"app.ts": "1\ntheirs\n3\n", "b.ts": "theirs\n", "AGENTS.md": "one\ntheirs\nthree\n"},
-                         {"app.ts": "1\nboth\n3\n", "b.ts": "ours\n", "AGENTS.md": "one\nboth\nthree\n"})
+    def test_a_reviewed_merge_sends_how_every_conflict_was_settled(self):
+        lines = [str(n) + "\n" for n in range(1, 30)]
+
+        def text(second, late):
+            return "".join(["1\n", second, *lines[2:27], late, "29\n"])
+
+        self.commit("long", {"long.ts": "".join(lines)})
+        # Theirs also changes a later line, with no conflict, so `git show` names the file and still leaves the lost line out.
+        ref = self.merge({"long.ts": text("ours\n", "28\n"), "AGENTS.md": "one\nours\nthree\n"}, {"long.ts": text("theirs\n", "late\n"), "AGENTS.md": "one\ntheirs\nthree\n"},
+                         {"long.ts": text("ours\n", "late\n"), "AGENTS.md": "one\nboth\nthree\n"})
+        self.assertIn("long.ts", self.git("show", "--format=", "--name-only", ref))
+        self.assertNotIn("theirs", self.git("show", "--format=", ref, "--", "long.ts"))
         [body] = self.after(ref, "done")
-        self.assertIn("Files: AGENTS.md, b.ts\n", body["review_prompt"])
+        self.assertIn("Files: AGENTS.md, long.ts\n", body["review_prompt"])
+        self.assertEqual(body["review_prompt"].count("\n-theirs"), 2)
 
     def test_nothing_is_sent_when_nothing_was_left_out(self):
         self.assertEqual(self.after(self.commit("code", {"app.ts": "9\n"}), "done"), [])
