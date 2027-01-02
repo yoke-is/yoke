@@ -20,6 +20,8 @@ Every item shows its labels. Yoke labels sketches, images and HTML files by itse
 
 Choose the bent arrow beside an item's tag to write a follow-up to it: how you see it the next day, or what came of it. The new note says which item it follows up, and the earlier item lists its follow-ups, oldest first. Each name is a link to that item. A follow-up can have follow-ups of its own. Removing the earlier item keeps the note, which then says that the item is no longer in the Library; Undo brings the link back. Anyone who can add to the Library can write one, and everyone who can open it sees the links.
 
+Made a recording in another app? Drop the audio file on the chat, up to 25 MB. Yoke adds it to the Library and names it in your message, so you can say what to do with it. In a private channel, attach the file instead: everyone in the project can see the Library.
+
 Normal and Expanded Library cards show images and the first page of PDFs. Yoke draws the thumbnails on the Mac where the files are kept. Images show on their own whoever added them. For a PDF added through a shared room or with no recorded origin, or an image too large to draw on its own (over 64 megapixels), choose **Preview** on that Mac to show it.
 
 ## Memory

@@ -11,7 +11,7 @@ import { closeThreadList, dropThread, markThreadRead, openThread, pinnedThreads,
 import { channelName, currentChannel, hasChannels } from "./channelsPanel";
 import { ThreadIcon } from "./icons";
 import { SHOWN_MS, threadMessages, threadSecretLink, watchMentions } from "./chatView";
-import { composer } from "./composer";
+import { composer, dropRecordings } from "./composer";
 import { redrawListen } from "./listenButton";
 import { nextFrameUnlessScrolled } from "../scrollStill";
 import { sidePanel } from "./sidePanel";
@@ -73,6 +73,7 @@ function make(project: string, root: string, beside: string): Drawn {
   more.hidden = true;
   const panel = sidePanel({ name: "thread", label: "Thread", kicker: " ", icon: ThreadIcon, title: "Thread", onClose: close }, list, h("div", { class: "thread-new-slot" }, more), box);
   panel.classList.add("thread-panel");
+  panel.addEventListener("drop", (e) => dropRecordings(e, project));
   const name = threadName(project, root);
   panel.querySelector(".side-panel-titles h3")!.replaceWith(name.el);
   const pin = button([icon(Pin, 14)], () => {

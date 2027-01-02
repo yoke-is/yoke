@@ -55,7 +55,7 @@ import { photoKey, rosterKey } from "../ownerRoster";
 import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
 import { signedInPerson } from "../signin";
-import { composer, replyTo, writeDecisionChange } from "./composer";
+import { composer, dropRecordings, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
 import { sessionNames } from "./sessionMembers";
@@ -687,7 +687,11 @@ export function chatView(p: Project): HTMLElement {
   }
   const body = (s.box ??= h("div", { class: "thread-box" }));
   mount(body, [channelsNav(p, answerIds, asks), s.el, s.rail.el, s.pill]);
-  const main = (s.main ??= h("main", {}));
+  if (!s.main) {
+    s.main = h("main", {});
+    s.main.addEventListener("drop", (e) => dropRecordings(e, p.id));
+  }
+  const main = s.main;
   // `narrow` (chatNarrow.ts) stays on: drawing the message box below can set its contenteditable, for
   // which Chromium lays the page out at once. Without the mark the thread would get another width
   // there, and Chromium drops a smooth scroll under way when it does.

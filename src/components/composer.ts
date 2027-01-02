@@ -22,7 +22,7 @@ import type { Look, Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { DRAFT_REPLACED } from "../voice/draftReplaced";
-import { attachDropped, attachIcons, attachPngFiles, isPng, attachmentChips, attachmentNote, dropAttachments, isUnplaced, messageFor, sentWith, sketchPlace, swapAttachments } from "./attachments";
+import { addRecordings, attachDropped, attachIcons, attachPngFiles, isPng, attachmentChips, attachmentNote, dropAttachments, isUnplaced, messageFor, sentWith, sketchPlace, swapAttachments, type Spot } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { plusMenu } from "./projectLinks";
 import { beadChip } from "./beadChip";
@@ -45,7 +45,8 @@ import { kindOf } from "../agentLogic";
 import { used } from "../called";
 import { kindIcon } from "./kindIcon";
 import { isLongPaste, withPastes } from "../pasteLogic";
-import { withLibraryRef } from "../libraryRefLogic";
+import { soundType } from "../libraryLogic";
+import { libraryRef, withLibraryRef } from "../libraryRefLogic";
 import { sendsWith } from "../sketchSend";
 import { boxEmptied, channelHere, channelName, channelsOf, channelsWritten, choose, currentChannel, isWritten, onLeaving, onOpened, swapWritten, waitingWords, whereLine, wroteIn } from "./channelsPanel";
 import { emojiMenu } from "./emojiMenu";
@@ -614,6 +615,41 @@ export function addLibraryRef(p: Project, ref: string) {
   const live = built && current?.id === p.id ? built : null;
   const text = withLibraryRef(live ? live.text.value : (drafts.get(p.id) ?? ""), ref);
   applyDraft(p, text, text.length);
+}
+
+/** Name a Library item at the end of what is drafted in `to`, on screen or kept for later, without
+ *  bringing it on screen. */
+function mentionItem(p: Project, ref: string, to: Spot) {
+  const held = heldAt(p.id, to.thread);
+  wroteIn(held, to.channel);
+  // While the box moves, its words are on their way to `drafts`.
+  if (!built || switching || current?.id !== p.id || held !== p.id) {
+    drafts.set(held, withLibraryRef(drafts.get(held) ?? "", ref));
+    return;
+  }
+  const { text, vc } = built;
+  const [from, end] = [text.selectionStart, text.selectionEnd];
+  const atEnd = end === null || end === text.value.length;
+  // The channel on screen by now may be another than the one it was dropped in.
+  puttingBack(() => setDraft(built!, withLibraryRef(text.value, ref)));
+  showTo(built);
+  vc.refresh();
+  // Focus the person moved elsewhere meanwhile stays there.
+  if (document.activeElement !== text && document.activeElement !== document.body) return;
+  text.focus();
+  if (atEnd) text.setSelectionRange(text.value.length, text.value.length);
+  else text.setSelectionRange(from ?? end, end);
+}
+
+/** Take the recordings dropped on project `id`'s chat or its message box; what they are named in is the
+ *  box on screen. Whether there were any. A chat without one, as a Viewer's, takes none: the box is still another project's. */
+export function dropRecordings(e: DragEvent, id: string): boolean {
+  const p = current;
+  // The message box took what was dropped on it before the chat around it hears the same drop.
+  if (e.defaultPrevented || !p || p.id !== id || !built?.wrap.isConnected || p.id !== shown?.id || switching || built.text.disabled) return false;
+  const took = addRecordings(p, Array.from(e.dataTransfer?.files ?? []), (item, to) => mentionItem(p, libraryRef(item.id), to));
+  if (took) e.preventDefault();
+  return took;
 }
 
 /** Words chosen from a message, as a Markdown quote: one `>` line for each of their lines. */
@@ -1216,8 +1252,10 @@ function build(): Built {
   vc.el.addEventListener("dragleave", () => vc.el.classList.remove("drop"));
   vc.el.addEventListener("drop", (e) => {
     vc.el.classList.remove("drop");
+    // Recordings go in the Library, and anything dropped with them attaches.
+    const kept = !!shown && dropRecordings(e, shown.id);
     const p = taking();
-    const dropped = Array.from(e.dataTransfer?.files ?? []);
+    const dropped = Array.from(e.dataTransfer?.files ?? []).filter((f) => !kept || !soundType(f));
     if (!p || !dropped.length) return;
     e.preventDefault();
     void attachDropped(p, dropped);

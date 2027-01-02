@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { autoLabels, labelCounts, labelsOf, relabelled, typedLabels, withLabels,  cardItems, clock, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, KEEP_REMOVED_MS, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, MEMORY_MAX_CHARS, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers, withLocalChanges, threadOf } from "./libraryLogic";
+import { autoLabels, labelCounts, labelsOf, relabelled, typedLabels, withLabels,  cardItems, clock, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, KEEP_REMOVED_MS, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, MEMORY_MAX_CHARS, previewOf, readDensity, setAside, sizeLabel, soundType, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers, withLocalChanges, threadOf } from "./libraryLogic";
 
 const item = (over: Partial<LibraryItem>): LibraryItem => ({ id: "1", kind: "file", title: "", mime: "", size: 10, excerpt: "", added_by: "AD", added_at: 0, ...over });
 
@@ -73,6 +73,15 @@ describe("library logic", () => {
     expect(previewOf(item({ mime: "application/zip" }))).toBe("none");
     // Only listed raster types are drawn; an SVG is shown as a file.
     expect(previewOf(item({ mime: "image/svg+xml" }))).toBe("none");
+  });
+
+  it("knows a recording by its media type, or by its name when it has none", () => {
+    expect(soundType({ name: "Call", type: "audio/x-m4a" })).toBe("audio/x-m4a");
+    expect(soundType({ name: "Call.M4A", type: "" })).toBe("audio/mp4");
+    expect(soundType({ name: "Call.mp3", type: "" })).toBe("audio/mpeg");
+    expect(soundType({ name: "Call.mp3", type: "text/plain" })).toBeNull();
+    expect(soundType({ name: "mp3", type: "" })).toBeNull();
+    expect(soundType({ name: "Notes.pdf", type: "application/pdf" })).toBeNull();
   });
 
   it("uses the saved MIME first when deciding which files get a local thumbnail", () => {

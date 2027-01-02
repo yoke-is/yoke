@@ -295,12 +295,12 @@ it("attaches what is dropped on the box by its path, as Attach a file does, and 
   const drag=(type:string,names:string[])=>{const e=Object.assign(new Event(type,{bubbles:true,cancelable:true}),{dataTransfer:{files:names.map(n=>new File(["x"],n)),types:["Files"],dropEffect:""}});words.dispatchEvent(e);return e;};
   drag("dragover",[]);expect(box.classList.contains("drop")).toBe(true);
   drag("dragleave",[]);expect(box.classList.contains("drop")).toBe(false);
-  drag("dragover",[]);expect(drag("drop",["a.md","Plans","gone.mov","talk.m4a"]).defaultPrevented).toBe(true);expect(box.classList.contains("drop")).toBe(false);
-  await vi.waitFor(()=>expect(at.messageFor("p","").sent.map(f=>f.path)).toEqual(["/Users/me/a.md","/Users/me/talk.m4a"]));
+  drag("dragover",[]);expect(drag("drop",["a.md","Plans","gone.mov","talk.mov"]).defaultPrevented).toBe(true);expect(box.classList.contains("drop")).toBe(false);
+  await vi.waitFor(()=>expect(at.messageFor("p","").sent.map(f=>f.path)).toEqual(["/Users/me/a.md","/Users/me/talk.mov"]));
   await flush();
   expect(document.querySelector(".attach-note.error")?.textContent).toBe("Couldn't attach Plans: Only a file can be attached, not a folder. Couldn't attach gone.mov: Yoke can't tell where it is on this Mac. Save it, then use Attach a file.");
   expect(document.querySelector<TextBox>(".vc-text")!.value).toBe("Look at these");
-  expect(call.mock.calls.filter(([cmd])=>cmd==="dropped_paths").map(([,a])=>a)).toEqual([{id:"p",names:["a.md","Plans","gone.mov","talk.m4a"]}]);
+  expect(call.mock.calls.filter(([cmd])=>cmd==="dropped_paths").map(([,a])=>a)).toEqual([{id:"p",names:["a.md","Plans","gone.mov","talk.mov"]}]);
 });
 
 it("takes an invited person's dropped pictures into the message, never asking where a file is",async()=>{

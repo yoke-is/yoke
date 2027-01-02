@@ -83,6 +83,21 @@ describe("the thread panel", () => {
     expect(document.activeElement).not.toBe(document.querySelector(".thread-panel .thread-list"));
   });
 
+  it("takes a recording dropped on the thread, and names it in the thread's message box", async () => {
+    const id = "01JFAB12CD34EF56GH78JK90MN";
+    call.mockImplementation(async (cmd, a) => (cmd === "library_add" ? { id, kind: "file", title: "Call.m4a", mime: "audio/mp4", size: 3, excerpt: "", added_by: "AD", added_at: 1 } : firstAnswers(cmd, a)));
+    const { to } = await start();
+    await to("a");
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, "dataTransfer", { value: { files: [new File(["x"], "Call.m4a", { type: "audio/mp4" })], types: ["Files"], getData: () => "" } });
+    document.querySelector(".thread-panel .thread-list")!.dispatchEvent(drop);
+    expect(drop.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(box().value).toBe(`lib-${id} `));
+    expect(box().closest(".thread-panel")).not.toBeNull();
+    await to(null);
+    expect(box().value, "the channel's own draft is untouched").toBe("");
+  });
+
   it("keeps the open thread a task links to in front of the panel that comes back as the task closes", async () => {
     const { to, setBeside } = await start();
     await to("a");

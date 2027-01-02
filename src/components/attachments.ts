@@ -9,6 +9,8 @@ import { loadAdapter, type CanvasAdapter } from "../canvas/adapter";
 import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type RemovedSketch, type SketchDraft, type SketchHistoryItem } from "./inlineSketch";
 import { connectionsRunning } from "../stopSignal";
 import { keepAttachedSketch } from "./keepInLibrary";
+import { keptInLibrary } from "./libraryView";
+import { libraryRights, MAX_BYTES, soundType, type LibraryItem } from "../libraryLogic";
 import { call, render, state } from "../app";
 import { adding, withAttachments, type Attachment, type DraftAttachment, type RoomPicture } from "../attachLogic";
 import { blobToBase64, PNG_URL, toBase64 } from "../base64";
@@ -19,9 +21,10 @@ import { toast } from "./toast";
 import { plainWords, type Project, type UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
-import { UNPLACED, currentChannel, trackUnplaced, wroteIn } from "./channelsPanel";
+import { UNPLACED, channelsOf, currentChannel, trackUnplaced, wroteIn } from "./channelsPanel";
 import { keepSketchSnapshot } from "./keepInLibrary";
-import { isGuestIn, joinedIn } from "../role";
+import { isGuestIn, joinedIn, roleIn } from "../role";
+import { browserGuest } from "../platform";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
 import { screenSettingsButton } from "../screenAccess";
 import { channelGone, channelName, showChannel, waitingWords } from "./channelsPanel";
@@ -33,6 +36,9 @@ interface Note {
   text: string;
 }
 const notes = new Map<string, Note>();
+/** Why recordings dropped on the box weren't added. Apart from `notes`, so that a picture attached or
+ *  failing beside one doesn't hide it, nor the other way round. */
+const soundNotes = new Map<string, Note>();
 const why = (e: unknown) => plainWords(call, e, { from: "the project's Mac", failed: "something went wrong." });
 const DENIED = "Turn on Screen Recording for Yoke, then reopen Yoke.";
 
@@ -61,7 +67,7 @@ export function inMessageBox(id: string, path: string): boolean {
 /** What `id`'s next message carries: the words, then what's attached, and the attachments it took. */
 export function messageFor(id: string, text: string, exclude: readonly DraftAttachment[] = []): Outgoing {
   const sent = attached(id).filter((f) => !exclude.includes(f));
-  return { message: withAttachments(text, sent), sent, note: notes.get(id) };
+  return { message: withAttachments(text, sent), sent, note: notes.get(id), soundNote: soundNotes.get(id) };
 }
 
 /** A Viewer in a joined project only views it. */
@@ -72,10 +78,12 @@ export interface Outgoing {
   sent: DraftAttachment[];
   /** The note showing when the message was built; one raised since stays. */
   note?: Note;
+  soundNote?: Note;
 }
 
 /** The message went: what it carried is no longer pending; anything attached since stays. */
-export function sentWith(id: string, { sent, note }: Outgoing) {
+export function sentWith(id: string, { sent, note, soundNote }: Outgoing) {
+  if (soundNote && soundNotes.get(id) === soundNote) soundNotes.delete(id);
   if (note && notes.get(id) === note) notes.delete(id);
   const gone = new Set(sent.map(first));
   const left = attached(id).filter((f) => !gone.has(first(f)));
@@ -87,18 +95,19 @@ export function sentWith(id: string, { sent, note }: Outgoing) {
 export function swapAttachments(swap: <T>(map: Map<string, T>) => void) {
   swap(files);
   swap(notes);
+  swap(soundNotes);
 }
 
 export function dropAttachments(keep: Set<string>) {
   dropSketches(keep);
   for (const id of files.keys()) if (!keep.has(id.split("\0")[0])) files.delete(id);
-  for (const id of notes.keys()) if (!keep.has(id.split("\0")[0])) notes.delete(id);
+  for (const map of [notes, soundNotes]) for (const id of map.keys()) if (!keep.has(id.split("\0")[0])) map.delete(id);
 }
 
 /** The channel on screen, and the thread the box writes in, when the person asked for something:
  *  attaching takes a while, and the chat can show another by then. A sketch whose channel nobody
  *  knows has `UNPLACED` for one. */
-interface Spot { channel: string; thread: string }
+export interface Spot { channel: string; thread: string }
 const here = (p: Project): Spot => ({ channel: currentChannel(p.id), thread: placeOf(p.id) });
 /** Where the box at `to` keeps what is attached, which is about to change. */
 function holding(p: Project, to: Spot): string {
@@ -256,12 +265,67 @@ async function keepRoomPictures(p: Project, added: RoomPicture[], stillInProject
   if (taken.length < added.length) throw new Error(TOO_MANY_PICTURES);
 }
 
+/** Put the recordings among `picked` in the Library, one at a time, and have `mention` name each kept
+ *  one in the message box they were dropped on. False when none of them is a recording. */
+export function addRecordings(p: Project, picked: File[], mention: (item: LibraryItem, to: Spot) => void): boolean {
+  const sounds = picked.flatMap((file) => {
+    const mime = soundType(file);
+    return mime ? [{ file, mime }] : [];
+  });
+  if (!sounds.length) return false;
+  void keepRecordings(p, sounds, mention, here(p));
+  return true;
+}
+
+async function keepRecordings(p: Project, sounds: { file: File; mime: string }[], mention: (item: LibraryItem, to: Spot) => void, to: Spot) {
+  const say = (problems: string[]) => {
+    const id = heldAt(p.id, to.thread);
+    if (problems.length) soundNotes.set(id, { kind: "error", text: problems.join(" ") });
+    else soundNotes.delete(id);
+    render();
+  };
+  if (browserGuest || !libraryRights(roleIn(p.id), joinedIn(p.id)?.access).add) return say(["You can't add recordings to this project's Library."]);
+  // Everyone in the project sees its Library, whoever the channel is for.
+  const channel = channelsOf(p.id).channels.find((c) => c.id === to.channel);
+  // One taken away while on screen may have been private.
+  if (!channel) return say(["This channel isn't yours to write in any more, so the recording wasn't added. Open another channel and drop it there."]);
+  if (channel.people) {
+    return say([`Recordings are kept in the Library, which everyone in the project can see, so one can't be added from a private channel.${isGuestIn(p.id) ? "" : " Use Attach a file instead."}`]);
+  }
+  say([]);
+  // A message gives an agent the file of an item it names only from the host, to an agent on this Mac.
+  const unread = isGuestIn(p.id) ? " Naming it in your message doesn't give the agents the file, so they may not be able to open it."
+    : p.kitchen.host !== "local" ? ` This project's agents are on ${p.kitchen.host} and can't open it there: use Attach a file to send it to them.` : "";
+  const problems: string[] = [];
+  for (const { file, mime } of sounds) {
+    if (file.size > MAX_BYTES) {
+      problems.push(`${file.name} is too big for the Library (25 MB at most).`);
+      continue;
+    }
+    toast(`Adding ${file.name} to the Library…`, { plain: true });
+    try {
+      const item = await call<LibraryItem>("library_add", { id: p.id, item: { kind: "file", title: file.name, mime, data: await blobToBase64(file) } });
+      if (!state.projects.some(({ id }) => id === p.id)) return;
+      keptInLibrary(p.id, item);
+      mention(item, to);
+      toast(`Added ${item.title} to the Library.${unread}`, { plain: true });
+    } catch (e) {
+      problems.push(`Couldn't add ${file.name}: ${why(e)}`);
+    }
+  }
+  if (!problems.length || !state.projects.some(({ id }) => id === p.id)) return;
+  // A reason another drop gave meanwhile stays.
+  const since = soundNotes.get(heldAt(p.id, to.thread));
+  say(since ? [since.text, ...problems] : problems);
+}
+
 export async function attachFile(p: Project) {
   const to = here(p);
+  const told = soundNotes.delete(p.id);
   if (notes.get(p.id)?.kind === "error") {
     notes.delete(p.id);
     render();
-  }
+  } else if (told) render();
   const picked = await open({ multiple: true, directory: false });
   const paths = picked === null ? [] : Array.isArray(picked) ? picked : [picked];
   for (const path of paths) await add(p, path, to);
@@ -515,7 +579,9 @@ export function attachmentChips(p: Project): HTMLElement | null {
 /** Why attaching failed, or the Screen Recording card, for above the message box; null when there's none. */
 export function attachmentNote(p: Project): HTMLElement | null {
   const note = notes.get(p.id);
-  if (!note) return null;
+  const sound = soundNotes.get(p.id);
+  const soundEl = sound ? h("p", { class: "attach-note error", role: "status" }, sound.text) : null;
+  if (!note) return soundEl;
   let noteEl: HTMLElement | null = null;
   if (note?.kind === "error") noteEl = h("p", { class: "attach-note error", role: "status" }, note.text);
   if (note?.kind === "denied") {
@@ -527,7 +593,7 @@ export function attachmentNote(p: Project): HTMLElement | null {
       iconButton(X, "Not now", () => (notes.delete(p.id), render()), "attach-x"),
     );
   }
-  return noteEl;
+  return soundEl ? h("div", {}, soundEl, noteEl) : noteEl;
 }
 
 /** Test hook: forget everything attached. */
@@ -535,4 +601,5 @@ export function resetAttachments() {
   dropSketches(new Set());
   files.clear();
   notes.clear();
+  soundNotes.clear();
 }
