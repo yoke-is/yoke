@@ -28,6 +28,7 @@ import { showTaskMessage } from "./taskMessage";
 import { focusMemory, savedMemory } from "./memoryView";
 import { agentIcon, mentionMarks, referTo } from "./composer";
 import { mentionMenu } from "./mentionMenu";
+import { noTasks } from "./emptyTab";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { pageDeployAccess } from "./pageDeploy";
 import { epicDeployFor } from "./epicDeploy";
@@ -163,6 +164,7 @@ function content(p: Project, presentation?: DetailPresentation) {
       presentation?.leave?.();
       referTo(p, id);
     },
+    noTasks: () => noTasks(p),
     secretLink: (read) => secretLinkButton(p.id, read),
     memory: isGuestIn(p.id) ? undefined : (key) => { presentation?.leave?.(); focusMemory(key); setView("memory"); },
     omittedBeads: () => (isGuestIn(p.id) ? (joinedIn(p.id)?.omitted_open_beads ?? joinedIn(p.id)?.omitted_beads ?? 0) : 0),

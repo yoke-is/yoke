@@ -111,6 +111,7 @@
 .board-view .drawer button:is(.close, .refer, .secret-link-button, .card-files-add) {
   background: var(--white); border: 1px solid var(--b-rule); border-radius: 6px; padding: 6px 12px; cursor: pointer;
 }
+.board-view .empty-tab { margin: 18px 22px 4px; }
 .board-view .board-hint { text-align: center; color: var(--b-faint); margin: 0 0 16px; }
 
 .board-view .drawer {

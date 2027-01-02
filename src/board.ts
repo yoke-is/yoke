@@ -172,6 +172,8 @@ export interface ChatLinks {
   tasksLeftOut?: () => boolean;
   /** On a guest's board: how many of the host's open tasks didn't fit the snapshot. */
   omittedBeads?: () => number;
+  /** What the board says while it has no tasks. */
+  noTasks?: () => HTMLElement;
   secretLink?: (read: () => Omit<SecretLinkTarget, "project">) => HTMLButtonElement | null;
   memory?: (key: string) => void;
   /** Who sent a chat message, when a person did: a task filed from it is theirs to be Accountable for. */
@@ -1960,6 +1962,8 @@ class Board {
     // A snapshot that left tasks out can't number the line truly, so it doesn't number it.
     this.order = this.snapshot && !(this.links.omittedBeads?.() ?? 0) ? workOrder(known) : new Map();
     if (this.order.size) model.columns.backlog = inLineOrder(model.columns.backlog, this.order);
+    const empty = !this.presentation && !this.error && known.length === 0 && !this.links.omittedBeads?.() ? this.links.noTasks?.() : undefined;
+    if (empty) nodes.push(empty);
     if (!this.presentation) nodes.push(
       h(
         "div",
@@ -1995,7 +1999,7 @@ class Board {
         ),
       ),
     );
-    if (!this.presentation && known.length === 0) {
+    if (!this.presentation && known.length === 0 && !empty) {
       nodes.push(h("p", { class: "board-hint" }, this.server || this.links.noAgents?.() ? "No tasks yet." : "No tasks. Ask the Concierge."));
     }
     if (this.presentation && this.error) nodes.push(this.errorState(this.error));

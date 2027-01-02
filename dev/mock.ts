@@ -266,6 +266,7 @@
 //   shared              a second local project, Orchard
 //   invitemail=down     Email invite and Admit can't email the invite: Share offers Copy invite link
 //   sharedlist=down|once  Settings' Shared projects can't be read at all, or only the first time
+//   notasks             the local project has no tasks yet
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
 //   signedin            starts signed in, as Ana Lee. host_name and the host's own posts, comments and
@@ -2906,6 +2907,7 @@ mockIPC(async (cmd, args) => {
       const listed = await (async () => {
         if (remoteSample(a.id)) return remoteTasks;
         if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
+        if (params.has("notasks")) return typeof a.known !== "string" ? [] : a.known === "empty" ? { version: "empty" } : { version: "empty", beads: [] };
         if (a.id === SHARED) return sharedBeads().map((b) => bead(b as Record<string, unknown>));
         if (a.id === INVITED && tasksUnsent) throw { kind: "not_ready", message: agentsUnsent ? "This project hasn't sent its tasks to this Mac yet." : "This project has sent its agents, but not its tasks. If they don't come soon, ask the person who shared it to open its Board on their Mac." };
         if (a.id === INVITED) return invitedBeads.map(bead);

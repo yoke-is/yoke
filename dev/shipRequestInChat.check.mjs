@@ -17,6 +17,8 @@ for (const engine of [chromium, webkit]) {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 90_000 });
   const view = (name) => page.evaluate(async (v) => (await import('/src/app.ts')).setView(v), name);
   await view('deploy');
+  // With nothing shipped yet, the ask is under "This project already ships another way".
+  await page.locator('.deploy-already > summary').click();
   await page.getByRole('button', { name: 'Ask Concierge to document deployment' }).click();
   const request = page.locator('.thread .msg', { hasText: 'Investigate how this project ships.' }).last();
   await request.waitFor();

@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn(), setView: vi.fn(), state: { role: "host" } }));
+vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn(), setView: vi.fn(), state: { role: "host", status: new Map() } }));
 vi.mock("../chat", () => ({ sendMessage: vi.fn() }));
 vi.mock("./chatView", () => ({ showInChat: vi.fn() }));
+vi.mock("./composer", () => ({ writeRequest: vi.fn() }));
 import { call } from "../app";
 import type { Project } from "../logic";
 import { knightwatchSection, type KnightwatchReview } from "./deployView";

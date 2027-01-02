@@ -1,5 +1,8 @@
 .deploy-view { overflow: auto; padding: 28px 32px; min-width: 0; }
 .deploy-title-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.deploy-title .empty-tab { max-width: none; }
+.deploy-view .empty-tab > p { margin: 0; }
+.deploy-already > .deploy-document { margin: 8px 0; }
 .deploy-title h2 { margin: 10px 0; font: 650 24px var(--display); overflow-wrap: anywhere; }
 .deploy-chat-link { cursor: pointer; text-decoration: underline; }
 .deploy-chat-link { color: var(--muted); font-size: 12px; }

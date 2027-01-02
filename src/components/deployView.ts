@@ -10,7 +10,8 @@ import { showInChat } from "./chatView";
 import { markdown } from "./markdownView";
 import { rereadPrPills } from "./prPill";
 import { plainSentence, type Project } from "../logic";
-import { reloadPreview, sitePreview, type HeadChecks } from "./sitePreview";
+import { emptyTab, firstRequest, noAgents } from "./emptyTab";
+import { firstDeploy, reloadPreview, sitePreview, type HeadChecks } from "./sitePreview";
 import { reloadCi, starterCi } from "./starterCi";
 import { COST } from "../knightwatchSettings";
 import { knightwatchAsk, reloadAsk, type Ask, type Pull } from "./knightwatchAsk";
@@ -118,6 +119,7 @@ function askNotes(ask: Ask): (HTMLElement | null)[] {
 type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sending: boolean; sent: boolean; sendError?: string; watching?: ReturnType<typeof setInterval>; draft?: string; saving?: "Saving…" | "Saved"; saveError?: string;
   /** Whether "Or write it yourself" is open, once it was opened or closed. */ writing?: boolean;
   /** The saved note open for editing, as typed so far. */ editing?: string; changing?: boolean; changeError?: string;
+  /** Whether the other ways to say how it ships are open, once they were opened or closed. */ already?: boolean;
   /** The last edit or clear: the note before it, which Undo puts back, and the note it left (null when cleared). */ undo?: { was: string; left: string | null } };
 /** How often, and for how long, the tab looks for the note the Concierge was asked to write. */
 export const NOTE_POLL_MS = 20_000;
@@ -147,6 +149,14 @@ function watchNote(p: Project, state: Loaded) {
   }, NOTE_POLL_MS);
 }
 
+/** Ship's ways to say how a project ships, folded while nothing has shipped. Opened or closed, it stays so
+ *  across redraws; until then, a note half typed or a request that failed opens it. */
+function already(state: Loaded, ...content: (Node | null)[]): HTMLElement {
+  const el = h("details", { class: "deploy-already", ...(state.already ?? (state.draft || state.sendError) ? { open: "" } : {}) }, ...content) as HTMLDetailsElement;
+  el.addEventListener("toggle", () => { if (el.isConnected) state.already = el.open; });
+  return el;
+}
+
 /** The person writes the note themselves: how it ships, or a link to where that is written down. */
 function writeNote(p: Project, state: Loaded, refresh: () => void | Promise<void>): HTMLElement {
   const box = h("textarea", { class: "deploy-note-text", rows: "4", "aria-label": "How this project ships", placeholder: "For example: this ships through the release workflow in GitHub Actions, with its link" }) as HTMLTextAreaElement;
@@ -162,7 +172,10 @@ function writeNote(p: Project, state: Loaded, refresh: () => void | Promise<void
     state.saving = "Saving…";
     state.saveError = undefined;
     render();
-    call("deploy_note_save", { id: p.id, text }).then(
+    const saved = call("deploy_note_save", { id: p.id, text });
+    // A failure's reason shows inside both folds, so it opens them even after they were closed.
+    saved.catch(() => { state.already = state.writing = undefined; });
+    saved.then(
       () => { keepSettingsDraft(noteDraft(p.id), null); state.saving = "Saved"; return refresh(); },
       (e) => { state.saveError = plainSentence(call, e, { from: "the project's Mac", failed: "Yoke couldn't save the note." }); },
     ).finally(() => { if (!state.saveError) state.writing = undefined; state.saving = undefined; render(); });
@@ -170,7 +183,7 @@ function writeNote(p: Project, state: Loaded, refresh: () => void | Promise<void
   focusKeyed(save, "deploy-note-save", "deploy-note-text");
   save.disabled = !!state.saving;
   const form = h("details", { class: "deploy-note-write", ...(state.writing ?? state.draft ? { open: "" } : {}) },
-    focusKeyed(h("summary", {}, "Or write it yourself"), "deploy-note-write"),
+    focusKeyed(h("summary", {}, noAgents(p) ? "Write it yourself" : "Or write it yourself"), "deploy-note-write"),
     h("p", {}, "Saved as .yoke/deploy.md in the project. Nothing is deployed."),
     box, save,
     state.saveError ? h("p", { role: "alert" }, state.saveError) : null);
@@ -282,10 +295,10 @@ async function refresh(p: Project, state: Loaded) {
   reloadAsk(p, () => void refresh(p, state));
   reloadShipping(p);
   state.loading = true;
-  state.error = undefined;
   render();
   try {
     state.value = await call<DeployDiscovery>("deploy_inspect", { id: p.id });
+    state.error = undefined;
     reloadPullCount(p.id, state.value.repository);
     state.sent = false;
   }
@@ -330,18 +343,41 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void | P
       }
       else state.sendError = "The request was not sent. Open Chat to check the connection and try again.";
     }).catch(() => { state.sendError = "The request was not sent. Try again from Chat."; })
-      .finally(() => { state.sending = false; render(); });
+      .finally(() => {
+        state.sending = false;
+        // The reason shows inside the fold, so a new failure opens it even after it was closed.
+        if (state.sendError) state.already = undefined;
+        render();
+      });
   }, "deploy-document");
   focusKeyed(ask, "deploy-document");
   ask.disabled = state.sending || state.loading;
   const showAsk = value?.needs_instructions && !state.sent;
   const reply = conciergeReply(threadTurns(p.id), p.id);
+  const first = firstDeploy(p);
+  // Any other warning is a read that failed, which may have hidden something shipped.
+  const allRead = !!value && !state.error && value.warnings.every(w => w.startsWith("No GitHub.com origin ")) && (!value.repository || !!value.open_pulls);
+  const nothingYet = !!showAsk && !reply && allRead && (first === "nothing" || first === "ready")
+    && !value.methods.length && !value.open_pulls?.length && !value.knightwatch?.length;
   return h("main", { class: "deploy-view", "aria-label": "Ship" },
-    h("header", { class: "deploy-title" },
+    nothingYet ? h("header", { class: "deploy-title" },
+      emptyTab({
+        title: "Nothing shipped from Yoke yet",
+        says: "Ship is where your work goes out to people, such as a web page, an app or a release.",
+        aside: retry,
+        next: first === "nothing" ? firstRequest(p, "Make a simple web page about this project in its folder, ready to publish from Ship.") : [],
+      }),
+      already(state,
+        h("summary", {}, "This project already ships another way"),
+        h("p", {}, noAgents(p) ? "Write down how this project ships." : "Ask the Concierge to find out how and write it down here, or write it yourself."),
+        noAgents(p) ? null : ask,
+        state.sendError ? h("p", { role: "alert" }, state.sendError) : null,
+        writeNote(p, state, refresh)),
+    ) : h("header", { class: "deploy-title" },
       h("div", { class: "deploy-title-row" },
         h("h2", {}, showAsk ? `Document how the ${p.name} project ships` : `How the ${p.name} project ships`),
         retry),
-      showAsk ? ask : null,
+      showAsk && !noAgents(p) ? ask : null,
       value?.needs_instructions && state.sent ? focusKeyed(button("View request in Chat", () => showRequest(p), "deploy-chat-link"), "deploy-chat-link") : null,
       state.sendError && value?.needs_instructions ? h("p", { role: "alert" }, state.sendError) : null,
       value?.needs_instructions ? writeNote(p, state, refresh) : null),

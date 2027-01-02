@@ -1902,6 +1902,12 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
    holds the panel at the right edge. */
 :is(main.shipped, .mem-plex) > .side-panel { position: sticky; right: 0; z-index: 7; }
 .shipped-note { color: var(--muted); }
+/* Build, Ship and Use with nothing in them yet. */
+.empty-tab { display: grid; justify-items: start; gap: 10px; max-width: 640px; margin: 0 0 20px; font: 400 14px/1.5 var(--text); color: var(--ink); }
+.empty-tab-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; justify-self: stretch; }
+.empty-tab h2 { margin: 0; font: 650 20px/1.3 var(--display); }
+.empty-tab > p { margin: 0; }
+.empty-tab > .empty-tab-example { color: var(--muted); }
 .shipped-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; }
 .shipped-tile { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); min-width: 0; }
 .shipped-tile.open { outline: 2px solid var(--ink); outline-offset: -1px; }
