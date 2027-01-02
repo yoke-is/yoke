@@ -1,4 +1,4 @@
-// npm run build:web && (cd relay && npm run build:redact) && node dev/streamViewer.check.mjs [evidence/live-stream]
+// npm run build:web && (cd relay && npm run build:redact) && node dev/streamViewer.check.mjs [OUT_DIR]
 // Someone with a live stream's link, start to finish, in the built web app against the real relay under
 // `wrangler dev`, both on their production addresses; only Clerk is stood in for. Nothing the project
 // hides may reach the page or its network. ONLY=chromium-1280 runs one browser and size, and
@@ -6,16 +6,17 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
+import { screenshotFolder } from './screenshotFolder.mjs';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
 import { collectErrors, noNetwork, webBuild } from './webBuild.mjs';
 
 const dist = webBuild(), proxy = await noNetwork(), relayDir = resolve('relay');
-const out = process.argv[2] ?? 'evidence/live-stream';
+const out = await screenshotFolder(process.argv[2]);
 const { relay, issuer } = WEB_ORIGINS.production;
 const app = 'https://app.yoke.is';
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.json': 'application/json' };
@@ -368,7 +369,6 @@ async function crowded(name, type, viewport, host, visitor) {
   } catch (e) { await page.screenshot({ path: `${out}/${name}-${size}-failed-crowded.png` }).catch(() => {}); throw Object.assign(e, { message: `${name} ${size} crowded: ${e.message}\n${problems.join('\n')}` }); } finally { for (const ws of watching) ws.close(); await b.close(); }
 }
 
-await mkdir(out, { recursive: true });
 try {
   run(process.execPath, ['scripts/fake-clerk.mjs', dir, String(clerkPort)]);
   const [host, visitor] = await until('the stand-in Clerk', () => Promise.all(['host.json', 'visitor.json'].map(async f => JSON.parse(await readFile(join(dir, f), 'utf8')))));
