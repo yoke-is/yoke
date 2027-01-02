@@ -1,7 +1,7 @@
 /** What a task's item under Only you can do says of its blocker, the proposed fix and what the person
  *  can do, as the task's Needs you box does, with Approve beside them. */
-import { call, render, state } from "../app";
-import { APPROVED, UNBLOCK, unblockPlan, type BeadDetail } from "../boardLogic";
+import { render, state } from "../app";
+import { APPROVED, UNBLOCK, unblockPlan } from "../boardLogic";
 import { button, focusKeyed, h, type Child } from "../dom";
 import { asksMerge, taskCard } from "../inboxCardLogic";
 import { peopleOnly } from "../logic";
@@ -29,21 +29,11 @@ async function press(project: string, task: string, words: string, key: string, 
   render();
 }
 
-/** The task is read again first: only the note the item showed is approved, and only while it waits. */
 async function approve(project: string, task: string, shown: string, keys: string[]): Promise<string> {
   const p = state.projects.find((x) => x.id === project);
   if (!p) return "This project isn't in Yoke any more.";
-  const detail = await call<BeadDetail>("bead_show", { id: project, bead: task }).catch(() => null);
-  if (!detail) return "The task couldn't be read, so nothing was approved. Try again.";
-  const now = noteKey(project, task, detail.comments);
-  if (now !== shown) {
-    keys.push(now);
-    return "What it asks has changed, so nothing was approved. Read it again first.";
-  }
-  const plan = unblockPlan(detail.bead, new Map([[task, detail.bead]]), detail.comments);
-  if (!plan) return "This task doesn't need you any more, so nothing was approved.";
-  if (!plan.approve && approvedHere(shown) !== "untold") return plan.approved ? "" : "It has no approval to give any more.";
-  const { reached, note } = await approveTask(p, detail.bead, detail.comments);
+  const { reached, note, now } = await approveTask(p, task, shown);
+  if (now) keys.push(now);
   if (reached) seenTaskNews([{ project, id: task }]);
   // While it is only untold, the item says so itself.
   return approvedHere(shown) ? "" : note;
