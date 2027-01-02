@@ -82,6 +82,21 @@ it("shows an agent's post in the channel it names, in General when it names none
   expect(await posts()).toEqual({ 'p-launch': 'c-launch', 'p-general': 'general' });
 });
 
+it('shows a moved message where the host moved it, whatever channel its line came with', async () => {
+  const g = await joined();
+  await play(g, 1);
+  g.frame('event', 'e6', { type: 'sent', id: 'm-moved', at: 1, text: 'hi', channel: 'c-launch' });
+  const shared = (step(1).frames.find(f => f.type === 'dm')!.plain as any);
+  const at = async (id: string, more: object) => {
+    g.frame('dm', id, { ...shared, shared: { ...shared.shared, ...more } });
+    await g.settled();
+    return [(await g.view()).channels.placed['m-moved'], (await g.thread()).some(e => e.id === 'm-moved')];
+  };
+  expect(await at('dk-6', {})).toEqual(['c-launch', true]);
+  expect(await at('dk-7', { moved: ['m-moved'] })).toEqual([undefined, true]);
+  expect(await at('dk-8', { moved: ['m-moved'], placed: { 'm-moved': '-' } })).toEqual(['-', false]);
+});
+
 it('sends a message in the channel it names, and refuses one they were not told of', async () => {
   const g = await joined();
   await play(g, 0); await play(g, 1);

@@ -58,8 +58,8 @@ try {
 
   for (const colorScheme of ['light', 'dark']) {
     const real = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2, colorScheme });
-    const failed = [];
-    real.on('pageerror', (e) => failed.push(e.message));
+    const errors = [];
+    real.on('pageerror', (e) => errors.push(e.message));
     await real.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&update=none`);
     await real.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 90_000 });
     assert.equal(await real.evaluate(() => document.documentElement.dataset.theme), colorScheme);
@@ -77,7 +77,7 @@ try {
     await real.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached' });
     assert.equal(await copyLogs.evaluate((el) => el === document.activeElement), true, 'focus goes back to Copy Logs');
-    assert.deepEqual(failed, []);
+    assert.deepEqual(errors, []);
     await real.close();
   }
   console.log('ok', { out, opened });

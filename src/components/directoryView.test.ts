@@ -38,6 +38,8 @@ vi.mock("../app", () => app);
 vi.mock("../availability", () => ({ availability: { value: { mode: "away" } } }));
 vi.mock("../agents", () => ({ agents: { briefs: new Map(), aliases: {} } }));
 vi.mock("../chat", () => ({ chat: { beadIds: new Map([["p", new Set(["yoke-9"])]]), beadClaims: new Map() }, beadTitle: (_p: string, id: string) => (id === "yoke-9" ? "Tidy the map" : undefined) }));
+const checkIns = vi.hoisted(() => ({ read: undefined as unknown }));
+vi.mock("../checkIns", () => ({ checkIns: () => checkIns.read }));
 vi.mock("../signin", () => ({ signedInPerson: () => ({ user_id: "u1" }) }));
 // A person's page shows their panel's sections (personPanel.test.ts covers what they hold).
 const personDetails = vi.hoisted(() => vi.fn((_p: unknown, who: { name: string; role: string; id?: string }) => [Object.assign(document.createElement("p"), { className: "person-stub", textContent: `${who.role}:${who.id ?? ""}` })]));
@@ -306,6 +308,33 @@ it("shows an invited Owner the host's own agents under the host: the room sends 
     }
   } finally {
     app.state.status.set("q", kept);
+    app.state.joined = [];
+    app.state.selected = "p";
+    leaveDirectory();
+  }
+});
+
+it("says when each other member checked in, by account, and that it isn't known otherwise", async () => {
+  const { directoryView, leaveDirectory } = await import("./directoryView");
+  const said = () => [...directoryView().querySelectorAll("section.dir-person")].map((s) => s.querySelector(".dir-checked-in")?.textContent ?? null);
+  try {
+    await vi.waitFor(() => expect(directoryView().querySelectorAll("section.dir-person")).toHaveLength(3));
+    // Nothing before the first answer; never a line for you, who have Here or Away.
+    expect(said()).toEqual([null, null, null]);
+    checkIns.read = { ages: { host: 0, people: { another: 130 } }, at: Date.now() };
+    expect(said()).toEqual([null, "No recent check-in known", "Checked in 2 min ago"]);
+    const lines = [...directoryView().querySelectorAll<HTMLElement>(".dir-checked-in")];
+    expect(lines.map((l) => l.classList.contains("recent"))).toEqual([false, true]);
+    expect(lines[1].title).toBe("When Ana Lee last used Yoke with this project open on a Mac or the web, if that was in the last hour. It doesn't mean they read a message or are free.");
+    checkIns.read = null;
+    expect(said()).toEqual([null, "No recent check-in known", "No recent check-in known"]);
+    // An Owner's window has the host's too, and none for itself.
+    app.state.joined = [{ room: "q", member: "u1", access: "owner", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id: "host-id" }];
+    app.state.selected = "q";
+    checkIns.read = { ages: { host: 10, people: { u1: 0 } }, at: Date.now() };
+    await vi.waitFor(() => expect(said()).toEqual(["Checked in just now", "No recent check-in known", null]));
+  } finally {
+    checkIns.read = undefined;
     app.state.joined = [];
     app.state.selected = "p";
     leaveDirectory();

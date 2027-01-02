@@ -165,6 +165,8 @@ impl HandoffLine {
                 ..line(Stage::Sent, to)
             },
             Progress::Unconfirmed => HandoffLine {
+                unseen: a.to.words,
+                since: a.sent_at.or(a.at),
                 ask: true,
                 ..line(Stage::Unconfirmed, to)
             },
@@ -221,7 +223,7 @@ impl Threads {
                 let moved_at = now.as_ref().map(|now| now.at);
                 let has = (now.map(|now| now.cook)).or_else(|| a.and_then(|a| a.reminded.clone()));
                 if has.is_some() && has != line.to {
-                    // Only a pickup seen since the move is the new agent's own.
+                    // Only a pickup since the move is the new agent's own.
                     line.at = (line.at).filter(|at| moved_at.is_some_and(|moved| *at > moved));
                     line.to = has;
                 }
@@ -300,7 +302,7 @@ impl Threads {
         }
     }
 
-    fn tell_front_text(&self, thread: &str, id: &str, text: Option<&str>) {
+    pub(super) fn tell_front_text(&self, thread: &str, id: &str, text: Option<&str>) {
         if let Some(tell) = self.front_text.get() {
             tell(FrontText {
                 thread: thread.into(),

@@ -1,3 +1,4 @@
+import { appModals } from "./modal";
 import { ChevronDown, CircleAlert, House, Smartphone } from "lucide";
 import { render, state } from "../app";
 import { availability, availabilitySettings, configureAvailability, setAvailability, retryAvailability } from "../availability";
@@ -15,7 +16,7 @@ const close = () => void availabilitySettings();
 closeOnPressOutside((t) => !availability.open || (t instanceof Element && !!t.closest(".availability")), () => availability.open && close());
 // Capture, so Escape closes the settings before anything under them sees it. A window open over them has its own.
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || !availability.open || e.defaultPrevented || document.querySelector('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')) return;
+  if (e.key !== "Escape" || !availability.open || e.defaultPrevented || appModals('[aria-modal="true"], dialog[open]:not([aria-modal="false"])').length) return;
   e.preventDefault();
   e.stopPropagation();
   close();

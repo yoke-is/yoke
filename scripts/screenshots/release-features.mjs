@@ -121,11 +121,15 @@ export function drawnText(page, clip) {
 /**
  * A page on dev/mock.html in a new context of `browser`, so what one scene turns on (the mock keeps
  * its state in localStorage) never shows in the next. `throttle` slows its CPU that many times.
+ * `browser` is Chromium: WebKit doesn't know these clipboard permissions.
  */
 export async function openMock(browser, url, csp, query = '', throttle = 1) {
   const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, deviceScaleFactor: 2, reducedMotion: 'reduce', timezoneId: 'UTC' });
   const page = await context.newPage();
   try {
+    // A copy is refused without these, and its picture says so. Playwright's headless Chromium keeps a
+    // clipboard of its own; a full Chrome named in CHROME can use the Mac's.
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: url.origin });
     page.setDefaultTimeout(15000);
     if (throttle > 1) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: throttle });
     await page.route('**/dev/mock.html*', async (route) => {
@@ -140,7 +144,8 @@ export async function openMock(browser, url, csp, query = '', throttle = 1) {
     // A maintainer's own local dumps (real accounts, beads) never show in a picture.
     await page.route('**/dev/*.local.*', (route) => route.abort());
     await page.goto(`${url.href}?hooli=1&signedin=1&silent=1&update=none&${query}`);
-    await page.locator('html[data-mock-ready] .window').waitFor();
+    // The first screens, before there is a project, are drawn without the app's window frame.
+    await page.locator('html[data-mock-ready] :is(.window, main.first-run)').waitFor();
     return page;
   } catch (e) {
     await context.close();

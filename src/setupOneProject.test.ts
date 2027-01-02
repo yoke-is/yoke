@@ -218,7 +218,7 @@ it("a project made without agents is the one setup keeps: it opens it or starts 
   invoke.mockImplementation((cmd: string, a: object) => (cmd === "give_own_team" ? Promise.reject({ kind: "failed", message: "Claude is signed out." }) : now(cmd, a)));
   buttons().find((b) => b.textContent === "Start agents in Launch")!.click();
   await settled();
-  expect(setupView().querySelector(".error")!.textContent).toBe("Starting agents in Launch: Claude is signed out.");
+  expect(setupView().querySelector(".error")!.textContent).toBe("Agents didn't start in Launch: Claude is signed out. ");
   expect(names()).toEqual(["Launch"]);
 });
 

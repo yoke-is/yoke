@@ -4,6 +4,7 @@
 
 use crate::bridge::KitchenBridge;
 use crate::chat::Threads;
+use crate::project_links::ProjectLinks;
 use std::time::Duration;
 
 /// How often to look for an outbox the window left unread.
@@ -44,7 +45,8 @@ impl Gate {
     }
 }
 
-/// Call `read` with each project this Mac hosts whose outbox was last read `late` ago or longer.
+/// Call `read` with each project this Mac hosts whose outbox was last read `late` ago or longer, and
+/// 15 times less often with each one that is gone but left answers from linked projects to delete.
 /// `read` starts the read and returns, so one slow Mac doesn't hold up the other projects.
 pub fn tick(
     bridge: &KitchenBridge,
@@ -53,7 +55,13 @@ pub fn tick(
     hosts: &dyn Fn(&str) -> bool,
     read: &dyn Fn(String),
 ) -> crate::bridge::Result<()> {
-    for p in bridge.store().load_projects()?.unwrap_or_default() {
+    let all = bridge.store().load_projects()?.unwrap_or_default();
+    for id in ProjectLinks::new(bridge).left(&all).into_keys() {
+        if threads.outbox_late(&id, late * 15) {
+            read(id);
+        }
+    }
+    for p in all {
         if hosts(&p.id) && threads.outbox_late(&p.id, late) {
             read(p.id);
         }

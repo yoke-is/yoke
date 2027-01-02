@@ -93,12 +93,22 @@ it("Review opens the approval card, whose Open on the Board opens the task; the 
   const { inboxView } = await inbox();
   const ask = inboxView().querySelectorAll(".merge-ask")[1];
   expect(text(ask)).not.toContain("Approve");
+  expect(ask.querySelector<HTMLElement>(".merge-review")!.dataset.focusKey, "focus comes back to it when the card closes").toMatch(/^inbox:merge:/);
   press(ask, "Review");
   const [source] = card.openInboxCard.mock.calls[0];
   expect(source).toMatchObject({ kind: "task", news: { project: "p", id: "t-1", title: "Show the total" } });
   source.discuss();
   expect(app.select).toHaveBeenCalledWith("p");
   expect(board.landOn).toHaveBeenCalledWith("t-1", false);
+});
+
+it("a merge's title opens its task over the Inbox, in its own project", async () => {
+  const { inboxView } = await inbox();
+  const { inboxTaskRequest, clearChatTask } = await import("./chatTaskPanel");
+  press(inboxView().querySelectorAll(".merge-ask")[0], "Sort the list");
+  expect(inboxTaskRequest()).toMatchObject({ project: "q", id: "u-1" });
+  expect([card.openInboxCard.mock.calls, app.setMode.mock.calls, app.select.mock.calls]).toEqual([[], [], []]);
+  clearChatTask();
 });
 
 it("an approved merge leaves the section once its task is read again", async () => {

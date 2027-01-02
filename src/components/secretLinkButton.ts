@@ -11,6 +11,10 @@ document.documentElement.style.setProperty("--secret-link-copied-icon", maskUrl(
 // The shared text keeps image captions without including local references or image bytes.
 const EMBEDDED_IMAGE = /!\[([^\]\r\n]*)\]\((?:data:image\/[\w.+-]+;base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+(?:\.\d+)+)\)/gi;
 
+/** An item's words as its link holds them. */
+export const linkText = (text: string): string =>
+  text.replace(EMBEDDED_IMAGE, (_image, caption: string) => `[Image: ${caption || "image"}]`).trim();
+
 /** Only the selected item and its canonical navigation key. */
 export type SecretLinkTarget = {
   project: string;
@@ -71,7 +75,7 @@ export function secretLinkButton(
     const current = publisher;
     if (roleIn(project) !== "host" || !current?.canShare(project)) return;
     const target = read();
-    const text = target.text.replace(EMBEDDED_IMAGE, (_image, caption: string) => `[Image: ${caption || "image"}]`).trim();
+    const text = linkText(target.text);
     const remake = again !== null && again === control.dataset.focusKey;
     const item = { ...target, text, project };
     void Promise.resolve(remake ? current.open(item, control, true) : current.open(item, control)).then((copied) => {

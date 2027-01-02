@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AI_STATUS_EVENT, aiSettings, type AiStatus } from "./aiSettings";
 import type { Call } from "./settings";
 
+vi.mock("./signin", () => ({ signedInPerson: () => ({ user_id: "user_ada" }) }));
+
 const flush = async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); };
 const snapshot = (enabled = true, balance: number | null = 100_000_000): AiStatus => ({
   enabled, active: enabled && balance !== null && balance > 0, balance_units: balance, units_per_credit: 1_000_000,
@@ -40,6 +42,33 @@ describe("AI Enabled in Settings", () => {
       const refresh = [...view.element.querySelectorAll('button')].find((b) => b.textContent === 'Refresh balance')!;
       refresh.click(); await flush();
       expect(view.box().checked).toBe(false);
+    } finally { view.close(); }
+  });
+
+  it("opens the page to verify an email address only when credits wait for one", async () => {
+    const verify_email_url = "https://yoke.is/sign-in/verify-email";
+    let offline = false;
+    let status: AiStatus = { ...snapshot(true, null), problem: "words from the core", verify_email_url };
+    const view = mount(async (cmd) => { if (cmd === "open_url") throw new Error("no browser"); if (offline) throw new Error("offline"); return status; });
+    const button = (name: string) => [...view.element.querySelectorAll("button")].find((b) => b.textContent === name);
+    try {
+      await flush();
+      expect(view.element.textContent).toContain("To use credits, verify your email address.");
+      button("Verify email address")!.click();
+      await flush();
+      expect(view.call).toHaveBeenCalledWith("open_url", { url: "https://yoke.is/sign-in/verify-email#user_ada" });
+      expect(view.element.textContent).toContain(`Go to ${verify_email_url} in your browser.`);
+      // A failed read says so, rather than what the last one found.
+      offline = true;
+      button("Refresh balance")!.click();
+      await flush();
+      expect(view.element.textContent).toContain("Can't read your credits. Try again shortly.");
+      expect(button("Verify email address")).toBeUndefined();
+      offline = false;
+      status = snapshot(true);
+      button("Refresh balance")!.click();
+      await flush();
+      expect(button("Verify email address")).toBeUndefined();
     } finally { view.close(); }
   });
 
