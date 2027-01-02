@@ -77,7 +77,7 @@ export function readMergeAsks(waiting: readonly Waiting[], now = Date.now()) {
     ).finally(() => {
       clearTimeout(again);
       again = setTimeout(() => {
-        if (inboxShown() && !document.hidden) render(SOON);
+        if ((inboxShown() || (state.mode.kind === "view" && state.view === "catchup")) && !document.hidden) render(SOON);
       }, READ_MS);
     });
   }

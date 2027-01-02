@@ -268,6 +268,23 @@ it("leaves out a task whose request is marked handled, until it is put back", as
   expect([...words("Your turn")].sort()).toEqual(["y-1", "y-2"]);
 });
 
+it("lists a task marked handled again once it asks something else, with the Inbox never opened", async () => {
+  const note = (why: string) => `Unblock:\nThe blocker: ${why}\nProposed fix: Merge it.\nWhat you can do: Approve it.`;
+  const ask = (why: string) => note(why).replace(/\n/g, " ");
+  const item = { id: "h1", project: "p", source: "task/p/y-1", need: { title: "Approve", steps: ["Approve it"] }, done: true, active: true, ask: ask("The old one.") };
+  let now = "The old one.";
+  call.mockImplementation(async (...args: unknown[]) => (args[0] === "hands_list" ? { items: [item] } : args[0] === "bead_blocked_comments" ? { "y-1": [{ author: "kim", text: note(now), created_at: "2026-12-24T10:00:00Z" }] } : null));
+  const { chat } = await start([sent("x", 1, "Hi"), answer("x", 2, "Hello.")]);
+  chat.beadNeedsYou.set("p", new Set(["y-1"]));
+  chat.beadMarks.set("p", new Map([["y-1", { epic: false }]]) as never);
+  for (let i = 0; i < 2; i++) { app.render(); await flush(); }
+  expect(words("Your turn")).toEqual([]);
+  now = "A new one.";
+  (await import("./mergeApprovals")).rereadMergeAsks("p");
+  for (let i = 0; i < 2; i++) { app.render(); await flush(); }
+  expect(words("Your turn")).toEqual(["y-1"]);
+});
+
 it("says when the messages couldn't be read", async () => {
   const { chat } = await start();
   chat.threads.delete("p");

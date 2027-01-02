@@ -24,6 +24,7 @@ import { answererOf, answerKey, chatTurns, lastReplyAt, listedUnread, myThreads,
 import { handsProblem, handsWaiting, taskHandledAt } from "./hands";
 import { icon } from "./icons";
 import { openInboxCard } from "./inboxCard";
+import { readMergeAsks } from "./mergeApprovals";
 import { cardOf, inboxLine, openInboxFor, requestsWaiting, waitingTasks } from "./inboxView";
 
 /** How many rows of a list show at first, and how many more each press adds. What waits on the
@@ -137,7 +138,10 @@ function lists(p: Project, at: Place, events: ChatEvent[]): Child[] {
     },
   });
   // Blocked news comes first and has its own title, for when the task list can't be read.
-  const tasks = new Map((guest ? [] : waitingTasks()).filter((t) => t.project === p.id && taskHandledAt(p.id, t.id) === undefined).reverse().map((t) => [t.id, t.news?.title]));
+  const waiting = guest ? [] : waitingTasks().filter((t) => t.project === p.id);
+  // What each asks now, so one marked handled comes back once it asks something else.
+  readMergeAsks(waiting);
+  const tasks = new Map(waiting.filter((t) => taskHandledAt(p.id, t.id) === undefined).reverse().map((t) => [t.id, t.news?.title]));
   const task = ([id, title]: [string, string | undefined]): Row => ({
     key: `task:${id}`, where: "Task", text: beadTitle(p.id, id) ?? title ?? id,
     open: () => {
