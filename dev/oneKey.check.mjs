@@ -111,7 +111,8 @@ async function run(engine) {
       if (mode === 'settings') await page.evaluate(() => { for (const d of document.querySelectorAll('.settings details')) d.open = true; });
       const names = await page.evaluate(`(${mark})(${JSON.stringify(BOXES)})`);
       for (let i = 0; i < names.length; i++) {
-        const got = await page.evaluate((i) => { const el = document.querySelector(`[data-box="${i}"]`); if (!el) return null; el.focus(); return document.activeElement === el ? el.value ?? el.textContent : null; }, i);
+        // The caret goes to the end, as a click leaves it: WebKit selects every word when a script gives focus, and f would replace them.
+        const got = await page.evaluate((i) => { const el = document.querySelector(`[data-box="${i}"]`); if (!el) return null; el.focus(); if (el.selectionStart != null) el.setSelectionRange(el.value.length, el.value.length); return document.activeElement === el ? el.value ?? el.textContent : null; }, i);
         if (got === null) continue;
         await page.keyboard.press('f');
         const now = await page.evaluate(() => { const el = document.activeElement; return { text: el.value ?? el.textContent, number: el.type === 'number' }; });

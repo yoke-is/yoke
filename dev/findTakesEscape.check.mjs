@@ -19,11 +19,13 @@ for (const [name, engine] of Object.entries({ chromium, webkit })) {
     const media = page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
     await media.waitFor();
     await media.locator('img').hover();
-    await media.getByRole('button', { name: 'Annotate' }).click();
+    await media.getByRole('button', { name: 'Sketch' }).click();
     const sketch = page.locator('.inline-sketch');
     const canvas = sketch.locator('canvas.interactive');
     await canvas.waitFor({ timeout: 20000 });
     await page.waitForTimeout(1500);
+    // Find doesn't open over a sketch that fills the window.
+    await sketch.getByRole('button', { name: 'Collapse sketch back above the message box' }).click();
     await canvas.scrollIntoViewIfNeeded();
     await canvas.click();
     await page.keyboard.press('Meta+f');

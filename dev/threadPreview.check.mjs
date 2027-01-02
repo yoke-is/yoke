@@ -260,8 +260,9 @@ async function run(engine) {
     await shot('narrow');
     await away();
 
-    // In a narrow, short window.
-    await page.setViewportSize({ width: 620, height: 420 });
+    // In a narrow window as short as the Mac app's gets (minHeight in tauri.conf.json): any shorter, and the
+    // message box leaves the chat less than a line.
+    await page.setViewportSize({ width: 620, height: 520 });
     await put('many', 0.5);
     await bar('many').hover();
     await card.waitFor();

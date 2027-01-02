@@ -90,18 +90,29 @@ try {
     ['Memory', page.locator('nav.side .add[data-shortcut]', { hasText: 'Memory' }), 'svg'],
     ['a project', projects.nth(1), '.mono'],
   ]) {
-    // Only what the icon draws: hovering also changes the row's shade and an outline icon's own.
-    const box = await control.locator(picture).boundingBox();
-    const beside = { x: rail, y: box.y, width: 30, height: box.height };
-    await page.mouse.move(640, 790);
-    const before = await shot(beside);
-    await control.hover();
-    await page.waitForTimeout(300);
-    assert.ok(!(await shot(beside)).equals(before), `${what}: the shortcut shows beside the rail`);
-    const withPill = await shot(box);
-    const hidden = await page.addStyleTag({ content: '[data-shortcut]::after { display: none !important; }' });
-    assert.ok((await shot(box)).equals(withPill), `${what}: the shortcut covers none of the icon`);
-    await hidden.evaluate((el) => el.remove());
+    for (let tries = 1; ; tries++) {
+      // A redraw gives a new control, which for a moment isn't pointed at: its shade and shortcut go, so picture it again.
+      const drawn = await control.elementHandle();
+      // Only what the icon draws: hovering also changes the row's shade and an outline icon's own.
+      const box = await control.locator(picture).boundingBox();
+      const beside = { x: rail, y: box.y, width: 30, height: box.height };
+      await page.mouse.move(640, 790);
+      const before = await shot(beside);
+      await control.hover();
+      await page.waitForTimeout(300);
+      const shows = !(await shot(beside)).equals(before);
+      const withPill = await shot(box);
+      const hidden = await page.addStyleTag({ content: '[data-shortcut]::after { display: none !important; }' });
+      const clear = (await shot(box)).equals(withPill);
+      await hidden.evaluate((el) => el.remove());
+      if (!(await drawn.evaluate((el) => el.isConnected))) {
+        assert.ok(tries < 5, `${what}: redrawn during each of ${tries} tries`);
+        continue;
+      }
+      assert.ok(shows, `${what}: the shortcut shows beside the rail`);
+      assert.ok(clear, `${what}: the shortcut covers none of the icon`);
+      break;
+    }
   }
   await page.screenshot({ path: join(output, `sidebar-collapsed-shortcut${tag}.png`) });
   await page.mouse.move(640, 790);
@@ -138,7 +149,8 @@ try {
   // Nothing left from the pointer, as for someone who only uses the keyboard.
   await page.evaluate(() => document.documentElement.style.removeProperty('--pill-hover-y'));
   await projects.first().focus();
-  await page.keyboard.press('Tab');
+  // WebKit on a Mac passes over buttons unless Option is held, as Safari does.
+  await page.keyboard.press(engine === 'webkit' ? 'Alt+Tab' : 'Tab');
   assert.ok(await row.evaluate((el) => el.matches(':focus-visible')), 'Tab reaches the project');
   await level('focused');
   // Just past the list's top, beside the Projects head, where a shortcut would look like that row's.

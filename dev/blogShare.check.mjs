@@ -42,7 +42,7 @@ try {
     getSelection().addRange(r);
   });
   await page.keyboard.type(' ');
-  await page.getByRole('button', { name: 'Bold' }).click();
+  await page.locator('.blog-format-bar').getByRole('button', { name: 'Bold' }).click();
   await page.keyboard.type('Bold words.');
   assert.match(await editor.innerHTML(), /<b>Bold words\.<\/b>|<strong>Bold words\.<\/strong>/);
   await page.screenshot({ path: `${out}/2-rich-editor.png` });

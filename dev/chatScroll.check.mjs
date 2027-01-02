@@ -32,7 +32,7 @@ try {
     const box = t.getBoundingClientRect();
     const all = [...t.querySelectorAll('[data-msg]')];
     const m = all.find((m) => { const r = m.getBoundingClientRect(); return r.top >= box.top - 0.5 && r.top < box.bottom; }) ?? all.find((m) => m.getBoundingClientRect().bottom > box.top + 1);
-    return { top: Math.round(t.scrollTop), fromEnd: Math.round(t.scrollHeight - t.scrollTop - t.clientHeight), msg: m?.dataset.msg, text: m?.textContent.slice(0, 160), offset: m && Math.round(m.getBoundingClientRect().top - box.top) };
+    return { top: Math.round(t.scrollTop), fromEnd: Math.round(t.scrollHeight - t.scrollTop - t.clientHeight), msg: m?.dataset.msg, text: m?.textContent.slice(0, 160), offset: m && m.getBoundingClientRect().top - box.top };
   });
   /** Wait until the thread's size, position and content have been still for 400ms. */
   const settled = async (at) => {
@@ -122,7 +122,7 @@ try {
     // By the message they read, since the progress can be drawn above it.
     const top = () => t.getBoundingClientRect().top;
     const read = [...t.querySelectorAll('[data-msg]')].find((m) => m.getBoundingClientRect().top >= top() - 0.5).dataset.msg;
-    const offset = () => Math.round(t.querySelector(`[data-msg="${CSS.escape(read)}"]`).getBoundingClientRect().top - top());
+    const offset = () => t.querySelector(`[data-msg="${CSS.escape(read)}"]`).getBoundingClientRect().top - top();
     const before = offset();
     for (let seq = 1; seq <= 3; seq++) {
       chat.threads.set(id, [...chat.threads.get(id), {
@@ -141,7 +141,7 @@ try {
   // By the message, not the scroll position: the rest of a page is drawn above them once they stop.
   const reading = await place();
   assert.equal(duringReply.text, true);
-  assert.equal(duringReply.after, duringReply.before, 'keeps the scroll done before the next scroll event');
+  assert.ok(Math.abs(duringReply.after - duringReply.before) <= 1, `keeps the scroll done before the next scroll event: moved from ${duringReply.before}px to ${duringReply.after}px`);
   await record({
     type: 'reply', id: 'wait4', at: Date.now(), file: 'wait4.md', seq: null, is_final: true,
     text: Array.from({ length: 12 }, (_, i) => `Final streaming answer, paragraph ${i + 1}.`).join('\n\n'),

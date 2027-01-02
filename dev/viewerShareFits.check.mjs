@@ -18,6 +18,8 @@ async function check(kind, name) {
       const at = `${name} ${width}x${height}`;
       const page = await browser.newPage({ viewport: { width, height } });
       page.setDefaultTimeout(10_000);
+      // Playwright's WebKit never answers a request for the camera, and the video waits for an answer.
+      await page.addInitScript(() => { MediaDevices.prototype.getUserMedia = async () => { throw new DOMException("", "NotAllowedError"); }; });
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
       await page.goto(url.href);

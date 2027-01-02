@@ -22,6 +22,7 @@ try {
   const side = page.getByRole('navigation', { name: 'Projects' });
   await openProjectMenu(page);
   await side.getByRole('button', { name: 'Add project' }).click();
+  await page.locator('main').getByRole('button', { name: /^Use an existing folder/ }).click();
   const folder = page.locator('main input[name=folder]');
   await folder.waitFor();
   await page.locator('main input[name=name]').fill('Alligator Simulator');

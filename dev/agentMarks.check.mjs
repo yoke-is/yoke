@@ -13,11 +13,11 @@ const out = process.argv[2] ?? await mkdtemp(join(tmpdir(), 'yoke-agent-marks-')
 const tag = process.env.SHOT_TAG ?? 'after';
 await mkdir(out, { recursive: true });
 const long = 'task-abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnop';
-const retired = 'task-abcdefghijklmnopqrstuvwxyz0123456789reviewer';
+const longer = 'task-abcdefghijklmnopqrstuvwxyz0123456789reviewer';
 const tasks = [
   { id: 'task-a', assignee: 'mock', title: 'Short task id' },
   { id: long, assignee: 'app', title: 'Long task id' },
-  { id: retired, assignee: 'reviewer', title: 'Long task id with a retirement mark' },
+  { id: longer, assignee: 'reviewer', title: 'Another long task id' },
 ].map((b) => ({ ...b, status: 'in_progress', issue_type: 'task', priority: 2, size: 'S', labels: [], dependencies: [] }));
 
 // Found and measured in one step: a row found before the panel redraws measures 0 after it.
@@ -27,21 +27,17 @@ const measure = (page) => page.evaluate(() => [...document.querySelectorAll('asi
   if (!kind) return [];
   const rect = (el) => { const b = el.getBoundingClientRect(); return { width: b.width, height: b.height, left: b.left, right: b.right }; };
   const caret = who.querySelector('.caret');
-  const mark = who.querySelector('.mark');
   const pill = who.querySelector(':scope > .task-pill');
   const id = pill?.querySelector('.pill-id');
-  return [{ name: caret.getAttribute('aria-label'), kind: rect(kind), mark: mark ? rect(mark) : null,
+  return [{ name: caret.getAttribute('aria-label'), kind: rect(kind),
     caret: rect(caret), pill: pill ? rect(pill) : null,
     id: id ? { text: id.textContent, width: id.clientWidth, full: id.scrollWidth, overflow: getComputedStyle(id).textOverflow } : null }];
 }));
 const sized = (rows, context) => {
   assert.ok(rows.length > 5, `${context}: both local and remote rows were drawn`);
-  assert.ok(rows.some((r) => r.mark), `${context}: a retirement mark was drawn`);
   for (const row of rows) {
-    for (const [name, box] of [['kind', row.kind], ['mark', row.mark]]) {
-      if (box) assert.ok(Math.abs(box.width - 16) < 0.1 && Math.abs(box.height - 16) < 0.1,
-        `${context}: ${row.name} ${name} is ${box.width}×${box.height}, expected 16×16`);
-    }
+    assert.ok(Math.abs(row.kind.width - 16) < 0.1 && Math.abs(row.kind.height - 16) < 0.1,
+      `${context}: ${row.name}'s mark is ${row.kind.width}×${row.kind.height}, expected 16×16`);
     if (row.pill) assert.ok(row.caret.right <= row.pill.left + 0.1, `${context}: ${row.name} caret overlaps its task pill`);
   }
 };
@@ -58,7 +54,7 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
         const ready = async () => {
           await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
           await agentRow(page, 'app').locator(`.task-pill[data-bead-id="${long}"]`).waitFor();
-          await agentRow(page, 'reviewer').locator(`.task-pill[data-bead-id="${retired}"]`).waitFor();
+          await agentRow(page, 'reviewer').locator(`.task-pill[data-bead-id="${longer}"]`).waitFor();
           await page.locator('aside.panel .remote-cook .task-pill').first().waitFor();
           await page.evaluate(() => document.fonts.ready);
         };
@@ -68,7 +64,7 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
         await writeFile(join(out, `${tag}-${engineName}-${width}.json`), JSON.stringify(closed, null, 2));
         await page.screenshot({ path: join(out, `${tag}-${engineName}-${width}-closed.png`) });
         sized(closed, 'closed');
-        for (const id of [long, retired]) {
+        for (const id of [long, longer]) {
           const label = closed.find((r) => r.id?.text === id)?.id;
           assert.ok(label && label.width < label.full && label.overflow === 'ellipsis', `${id}: the id is shortened with an ellipsis`);
         }

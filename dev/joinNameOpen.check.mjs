@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import * as engines from 'playwright-core';
+import { inApp } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? '.';
 await mkdir(out, { recursive: true });
@@ -15,8 +16,7 @@ const tag = process.env.SHOT_TAG ?? 'after';
 const browser = await engines[process.argv[3] ?? 'chromium'].launch({ headless: true });
 
 /** Leave the open project and open it again, each drawn, as opening another in between does. */
-const reopen = (page) => page.evaluate(async () => {
-  const { render, select, state } = await import('/src/app.ts');
+const reopen = (page) => inApp(page, '/src/app.ts', ({ render, select, state }) => {
   const here = state.selected;
   state.selected = null;
   render();
@@ -47,7 +47,7 @@ try {
     await page.locator('.member-avatar').first().waitFor();
     await page.waitForTimeout(800);
     assert.equal(await dialog.count(), 0, 'the host is not asked at launch');
-    const open = (id) => page.evaluate(async (id) => (await import('/src/app.ts')).select(id), id);
+    const open = (id) => inApp(page, '/src/app.ts', (app, id) => app.select(id), id);
     await open(other);
     await open(shared);
     await page.waitForTimeout(500);
@@ -56,7 +56,7 @@ try {
     const share = page.getByRole('dialog', { name: /^Share the .+ project$/ });
     const row = share.locator('.share-person', { hasText: 'Someone with no name' });
     await row.waitFor();
-    assert.match(await row.locator('.share-person-came').textContent(), /^Joined by email invite on \w{3} \d{1,2}$/);
+    assert.match(await row.locator('.share-person-came').textContent(), /^Joined by email invite on \w{3} \d{1,2}(, \d{4})?$/);
     assert.equal(await share.locator('.share-person-came').count(), 1, 'only beside the person with no name');
     await row.screenshot({ path: `${out}/${tag}-people-row.png` });
     await share.screenshot({ path: `${out}/${tag}-share.png` });
@@ -129,8 +129,7 @@ try {
     const { page, errors, dialog } = await mock([['joined', '']]);
     await page.waitForTimeout(800);
     assert.equal(await dialog.count(), 0, 'not in a project of their own');
-    const go = (joined) => page.evaluate(async (joined) => {
-      const { select, state } = await import('/src/app.ts');
+    const go = (joined) => inApp(page, '/src/app.ts', ({ select, state }, joined) => {
       select(state.projects.find((p) => state.joined.some((v) => v.room === p.id) === joined).id);
     }, joined);
     for (const time of ['first', 'second']) {

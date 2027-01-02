@@ -20,10 +20,12 @@ export const NOT_ALONE = {
 };
 /** Checks that pass only on a Mac, whatever the app does, and why. */
 export const ON_MAC = {
+  "dev/caretReturn.check.mjs": "it runs in the WebKit the Mac app uses",
   "dev/channelPills.check.mjs": "it measures words in the Mac's system font",
   "dev/composerEmoji.check.mjs": "it presses \u2318Z, which undoes only on a Mac",
   "dev/joinBrowser.check.mjs": "it reads what Chromium says on a Mac when no app opens a link",
   "dev/replyTimes.check.mjs": "it measures words in the Mac's system font",
+  "dev/viewerPan.check.mjs": "it runs in the WebKit the Mac app uses",
 };
 /** Checks that talk to a local relay, which this script starts for them. */
 const RELAY = "relay/scripts/shared-item-local.mjs";

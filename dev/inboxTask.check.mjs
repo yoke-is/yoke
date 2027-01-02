@@ -1,4 +1,4 @@
-// Headless check: one press on a task's row in each Inbox section shows the real task beside the
+// Headless check: one press on a task's row in each Inbox section, or under Only you can do on its pill, shows the real task beside the
 // Inbox, which stays the page: opened at what it needs, above its description, with the message box
 // in view, and its newest message one press of Chat away, in wide, narrow and phone-wide windows,
 // in Chromium and WebKit. Escape closes the task alone, back on its row, and a scroll of the task
@@ -15,7 +15,7 @@ const HERE = '01SEEDLOCAL', OTHER = '01SEEDSHARED';
 const ROWS = [
   { name: 'news', project: HERE, id: 'yoke-7k2.7', needs: true, row: (p) => p.locator("section[aria-label='Tasks that need you'] .inbox-item").filter({ hasText: "You're Accountable for it." }).first() },
   { name: 'other-project', project: OTHER, id: 'dro-2', needs: true, row: (p) => p.locator(`section[aria-label='Tasks that need you'] [data-inbox-task^="${OTHER}/"]`).first() },
-  { name: 'only-you', project: HERE, id: 'yoke-7k2.5', needs: true, row: (p) => p.locator('[data-hands-id="step"] h3 button') },
+  { name: 'only-you', project: HERE, id: 'yoke-7k2.5', needs: true, row: (p) => p.locator('[data-hands-id="step"] .pill-open') },
   { name: 'merge', project: HERE, id: 'yoke-m1', needs: true, row: (p) => p.locator("section[aria-label='Merge approvals'] .merge-ask-title button").first() },
 ];
 
@@ -78,7 +78,7 @@ async function presses(browser, engine, size) {
     const name = `${engine} ${size[0]} ${r.name}`;
     const row = r.row(page);
     await row.waitFor();
-    const id = (await row.getAttribute('data-inbox-task')).split('/')[1];
+    const id = await row.evaluate((el) => el.dataset.inboxTask?.split('/')[1] ?? el.closest('[data-bead-id]').dataset.beadId);
     await row.click();
     const panel = page.locator(`.window > .task-panel .drawer[data-card="${id}"]`);
     await panel.locator('.task-chat .discussion-line').nth(id === r.id ? 49 : 0).waitFor({ timeout: 15_000 })
@@ -105,7 +105,8 @@ async function presses(browser, engine, size) {
     await page.keyboard.press('Escape');
     await panel.waitFor({ state: 'detached' });
     assert.equal(await main.count(), 1, `${name}: Escape closes the task, not the Inbox`);
-    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-inbox-task')), `${r.project}/${r.id}`, `${name}: focus is back on its row`);
+    // The pill's row is known by its title.
+    assert.equal(await page.evaluate(() => (document.activeElement?.closest('[data-hands-id]')?.querySelector('[data-inbox-task]') ?? document.activeElement)?.dataset.inboxTask), `${r.project}/${r.id}`, `${name}: focus is back on its row`);
     console.log(`ok ${name}`);
   }
   assert.deepEqual(errors, [], `${engine} ${size[0]}`);
