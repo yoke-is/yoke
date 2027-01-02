@@ -2,6 +2,7 @@ import "../deploy.css";
 import { call } from "../app";
 import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
+import { holdForPress } from "../pressHold";
 import { roleIn } from "../role";
 import { connectionPauseReason, connectionsRunning, onResume } from "../stopSignal";
 import { packLine } from "./deployPackLogic";
@@ -64,24 +65,30 @@ function siteStale(preview: string): boolean {
 const isUp = (state: string) => state === "live" || state === "paused";
 const projectOf = (preview: string) => preview.split(".", 1)[0];
 const epicsOf = (project: string) => [...drawn.keys()].filter((key) => key.startsWith(`${project}/`)).map((key) => key.slice(project.length + 1));
-const onScreen = (project: string) => epicsOf(project).some((epic) => drawn.get(`${project}/${epic}`)!.isConnected);
+const onScreen = (project: string, epic: string) => !!drawn.get(`${project}/${epic}`)?.isConnected;
 
-/** This window changed preview `id`, or tried to: a section on screen reads again now, and a read
- *  on its way, which may predate the change, is superseded or dropped. */
+/** The preview `epic` deploys to, once that is known. */
+function previewOf(project: string, epic: string): string | undefined {
+  const value = targetsRead.get(project)?.value;
+  return value && !value.unreadable ? targetOf(value, project, epic)?.target.preview : undefined;
+}
+
+/** This window changed preview `id`, or tried to: a section on screen reads its targets again now,
+ *  and `id` when it deploys there; any other read is made again when it is next needed. A read on
+ *  its way, which may predate the change, is superseded or dropped. */
 onPreviewChange((id) => {
   const project = projectOf(id);
   const site = sitesRead.get(id);
-  if (site) sitesRead.set(id, { ...site, changed: true });
-  if (onScreen(project)) {
+  if (site) sitesRead.set(id, { ...site, changed: true, at: 0, loading: false, request: Symbol() });
+  const open = epicsOf(project).filter((epic) => onScreen(project, epic));
+  if (open.length) {
     void loadTargets(project);
-    if (site) void loadSite(project, id);
+    if (site && open.some((epic) => previewOf(project, epic) === id)) void loadSite(project, id);
     for (const epic of epicsOf(project)) redrawEpic(project, epic);
     return;
   }
-  for (const [reads, key] of [[targetsRead, project], [sitesRead, id]] as const) {
-    const r = reads.get(key);
-    if (r) reads.set(key, { ...r, at: 0, loading: false, request: Symbol() } as never);
-  }
+  const targets = targetsRead.get(project);
+  if (targets) targetsRead.set(project, { ...targets, at: 0, loading: false, request: Symbol() });
 });
 
 /** What was said or read while stopped isn't so once everything resumes: the previews on screen
@@ -166,9 +173,18 @@ async function choose(project: string, epic: string, preview: string) {
   await loadTargets(project);
 }
 
-async function deploy(project: string, epic: string, target: Target) {
+/** `shown`: who the panel said could open the preview when its button was drawn. */
+async function deploy(project: string, epic: string, target: Target, shown: SiteState["access"]) {
   const key = `${project}/${epic}`;
   if (doing.get(key)?.busy) return;
+  // The press may have held back a redraw that takes this button away: a product taken down
+  // meanwhile isn't put back up, nor one published whose access isn't what the panel said or has
+  // yet to be read again, nor any while the saved picks can't be read.
+  const now = targetsRead.get(project)?.value;
+  const up = now && !now.unreadable && now.targets.some((t) => t.preview === target.preview);
+  const site = sitesRead.get(target.preview);
+  const access = site?.value?.access;
+  if (!up || site?.changed || (access && access !== shown)) return redrawEpic(project, epic);
   if (!connectionsRunning()) {
     doing.set(key, { status: connectionPauseReason("deploying"), until: "resume" });
     return redrawEpic(project, epic);
@@ -202,9 +218,18 @@ async function deploy(project: string, epic: string, target: Target) {
   }
 }
 
-/** Redraw an epic's section: its controls are replaced, keeping the focus a person had on one,
- *  and its status line keeps its element, so a screen reader announces the new words. */
+/** Redraw an epic's section, once a press on one of its controls has ended: replacing the pressed
+ *  control would lose the click. */
 function redrawEpic(project: string, epic: string) {
+  const redraw = () => drawEpic(project, epic);
+  if (!holdForPress(redraw, `epic-deploy:${project}/${epic}`)) redraw();
+}
+
+/** Draw an epic's section: its controls are replaced, keeping the focus a person had on one, and
+ *  its status line keeps its element, so a screen reader announces the new words. A drop-down that
+ *  would be drawn the same keeps its element too: taken off the page while open, it closes and
+ *  loses the pick. */
+function drawEpic(project: string, epic: string) {
   const section = drawn.get(`${project}/${epic}`);
   if (!section) return;
   const key = `${project}/${epic}`;
@@ -213,7 +238,12 @@ function redrawEpic(project: string, epic: string) {
   const focused = active instanceof HTMLElement && body.contains(active) ? active.dataset.focusKey : undefined;
   // Only while nothing else took focus in between.
   const want = focused ?? (!active || active === document.body ? refocus.get(key) : undefined);
-  body.replaceChildren(...contents(project, epic));
+  const [first, ...rest] = contents(project, epic);
+  const row = body.firstElementChild;
+  if (row && sameTargets(row, first)) {
+    while (row.nextSibling) row.nextSibling.remove();
+    body.append(...rest);
+  } else body.replaceChildren(first, ...rest);
   section.querySelector(".epic-deploy-status")!.textContent = doing.get(key)?.status ?? "";
   refocus.delete(key);
   if (!want) return;
@@ -222,7 +252,13 @@ function redrawEpic(project: string, epic: string) {
   if (!to || document.activeElement !== to) refocus.set(key, want);
 }
 
-function contents(project: string, epic: string): HTMLElement[] {
+/** Whether two drawn rows hold the same drop-down: its options, which is picked, and whether it can be used. */
+function sameTargets(a: Element, b: Element): boolean {
+  const [was, now] = [a, b].map((row) => row.querySelector("select"));
+  return !!was && !!now && was.innerHTML === now.innerHTML && was.value === now.value && was.disabled === now.disabled;
+}
+
+function contents(project: string, epic: string): [HTMLElement, ...HTMLElement[]] {
   const key = `${project}/${epic}`;
   const r = targetsRead.get(project);
   if (!r?.value) return [h("p", { class: "muted", role: "status" }, r?.error ? "Couldn't read where this epic can deploy. Open the epic again to retry." : "Reading where this epic can deploy…")];
@@ -242,7 +278,7 @@ function contents(project: string, epic: string): HTMLElement[] {
   const again = r.error ? ["Couldn't read again where this epic can deploy. Open the epic again to retry."] : [];
   const site = sitesRead.get(at.target.preview);
   const v = site?.changed ? undefined : site?.value;
-  const go = focusKeyed(button(state.busy === "deploying" ? "Deploying…" : `Deploy to ${at.target.name}`, () => void deploy(project, epic, at.target), "btn epic-deploy"), `epic-deploy:${key}`);
+  const go = focusKeyed(button(state.busy === "deploying" ? "Deploying…" : `Deploy to ${at.target.name}`, () => void deploy(project, epic, at.target, v?.access), "btn epic-deploy"), `epic-deploy:${key}`);
   go.disabled = !!state.busy || at.gone || !v || v.site === null;
   const lines = at.gone ? [`${at.target.name} was taken down. Choose where this epic deploys.`]
     : !v ? [site?.error && !site.changed ? `Couldn't read ${at.target.name}. Open the epic again to retry.` : `Reading ${at.target.name}…`]
@@ -261,7 +297,7 @@ export function epicDeploySection(project: string, epic: string): HTMLElement {
     h("h3", {}, "Deploy"), h("div", { class: "epic-deploy-body" }), h("p", { class: "epic-deploy-status", role: "status" }));
   drawn.set(`${project}/${epic}`, section);
   if (connectionsRunning() && doing.get(`${project}/${epic}`)?.until === "resume") doing.delete(`${project}/${epic}`);
-  redrawEpic(project, epic);
+  drawEpic(project, epic);
   if (stale(targetsRead.get(project))) void loadTargets(project);
   else readChosen(project, epic);
   return section;

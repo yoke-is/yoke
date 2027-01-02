@@ -224,6 +224,8 @@ async function deployProduct(p: Project, state: Preview, draft: Draft) {
     } else {
       drafts.delete(p.id);
       previews.delete(entry.project);
+      // One taken down and added again under its name keeps its id, so others hold a copy of it.
+      noteChanged(entry.project);
       await load(p.id, state);
     }
   } catch (e) {

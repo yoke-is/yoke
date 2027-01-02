@@ -488,7 +488,7 @@ it("keeps the picked name and folder after a refusal and shows the product after
   form()!.dispatchEvent(new Event("submit", { cancelable: true }));
   await vi.waitFor(() => expect(sitePreview(p)?.querySelector('section[aria-label="Metrics"] .deploy-live')?.getAttribute("href")).toBe("https://named.example.test"));
   expect(form()).toBeNull();
-  expect(changed, "told after the refused try and the one that published").toEqual([p.id, p.id]);
+  expect(changed, "told after the refused try and the one that published, which names the product too").toEqual([p.id, p.id, named.id]);
 });
 
 it.each([["down", false], ["down", true], ["paused", false], ["paused", true]] as const)("stops calling a preview %s once it is deployed again (read after it fails: %s)", async (state, fails) => {
