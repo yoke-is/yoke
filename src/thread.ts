@@ -378,7 +378,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       t.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final, ...(isFrontReply(e) ? { front: true } : {}), ...(e.from ? { from: e.from } : {}), ...(models.has(`${e.id}/${e.file}`) ? { model: models.get(`${e.id}/${e.file}`) } : {}) }));
       t.answered ||= e.is_final;
       // A researcher's findings on what the lead handed it: the message waits for the lead again.
-      if (e.from && !e.is_final) [t.handedOff, t.foundAt] = [false, e.at];
+      if (e.from && !e.is_final && !isFrontReply(e)) [t.handedOff, t.foundAt] = [false, e.at];
     }
   }
   // Progress notes in order, the answer last.
@@ -746,6 +746,10 @@ const GREETING_WORD = String.raw`(?:hey|hi|hello|ok|okay|so|thanks|thank you)`;
 // Words that turn a leading name into a request without a comma: "otter can you…", "otter please…".
 const ASKING = String.raw`(?:(?:can|could|would|will) you|please|pls)`;
 
+/** Bold, italic and strikethrough marks beside words: "**otter:** look" speaks to otter. A list's star has a space after it. */
+const EMPHASIS = /(?<=\S)\*+|\*+(?=\S)|~~/gu;
+const UNDERSCORES = /(?<![\p{L}\p{N}_])_+(?=\S)|(?<=\S)_+(?![\p{L}\p{N}_])/gu;
+
 /**
  * The project's own agent that `text` speaks to by plain name, with no "@": one it opens with
  * ("otter, can you…", "Hey otter: …", "otter can you…") or closes on after a comma ("…, otter?").
@@ -753,7 +757,12 @@ const ASKING = String.raw`(?:(?:can|could|would|will) you|please|pls)`;
  * don't count, as with @-mentions.
  */
 export function addressedCook(text: string, cooks: readonly Cook[]): Cook | undefined {
-  const prose = mentionSource(text).replace(/\0+/g, " ");
+  const prose = mentionSource(text).replace(/\0+/g, " ").replace(EMPHASIS, "");
+  // An underscore can be a mark or the name's own.
+  return spokenTo(prose, cooks) ?? spokenTo(prose.replace(UNDERSCORES, ""), cooks);
+}
+
+function spokenTo(prose: string, cooks: readonly Cook[]): Cook | undefined {
   for (const cook of cooks) {
     for (const said of new Set([cook.name, cook.label])) {
       if (!said || /\s/.test(said)) continue;
@@ -902,6 +911,11 @@ const toAgentOnRequest = (e: ChatEvent & { type: "agent_chat" }) =>
 /** The text's lines outside code, trimmed: a marker counts only on a line of its own there. */
 export const markerLines = (text: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
   .split(/\r?\n/).map(line => line.trim());
+
+/** Whether an agent's message asks a question outside code and quotes, for an ask its agent
+ *  didn't mark. presence.rs decides the same for Away (test-fixtures/unasked-posts.json). */
+export const asksUnmarked = (text: string) =>
+  markerLines(text).some((line) => !line.startsWith(">") && /[？؟]|\?(?:$|[^\p{L}\p{N}])/u.test(line.replace(/"[^"]*"|“[^“”]*”/g, "")));
 // Most messages hold no marker, and a long thread asks this of each one several times a draw.
 const hasMarker = (text: string, marker: string) => text.includes(marker) && markerLines(text).includes(marker);
 

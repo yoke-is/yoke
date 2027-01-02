@@ -1251,6 +1251,28 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(self.reasons(), {"open": "work is not a closed task", "kind": "work is not a closed task", "dash": "work is not a closed task",
                                           "unknown": "its commits cite a task no tracker here has", "closed": "would-remove"})
 
+    def test_an_ordinary_word_after_a_kind_is_no_task(self):
+        for n, words in enumerate(("add a feature-flag", "now bug-free", "task-based queue", "Feature-X", "a task-list-2 pill")):
+            with self.subTest(words):
+                self.worktree(f"w{n}", f"app-a1b {words}")
+                self.assertEqual(self.reasons()[f"w{n}"], "would-remove")
+        self.worktree("alone", "add a feature-flag")
+        self.assertEqual(self.reasons()["alone"], "its commits cite no task")
+        # A task still counts beside such a word, inside it, or when it is all letters itself.
+        for n, (words, why) in enumerate((("bug-free, see task-a1c", "its commits cite a task no tracker here has"),
+                                          ("task-list.2", "its commits cite a task no tracker here has"),
+                                          ("task-qzkf", "its commits cite a task no tracker here has"),
+                                          ("feature-flag-app-open", "work is not a closed task"),
+                                          ("task-open", "work is not a closed task"))):
+            with self.subTest(words):
+                self.worktree(f"k{n}", f"app-a1b {words}")
+                self.assertEqual(self.reasons()[f"k{n}"], why)
+
+    def test_a_project_named_like_a_kind_has_every_word_after_it_counted(self):
+        self.trackers[str(self.folder)] += [{"id": "feature-a1", "status": "closed", "issue_type": "task"}]
+        self.worktree("named", "app-a1b add a feature-flag")
+        self.assertEqual(self.reasons()["named"], "its commits cite a task no tracker here has")
+
     def test_a_link_in_another_worktrees_packages_counts_as_a_use(self):
         path = self.worktree("done", "app-a1b")
         target = path / "src-tauri" / "target"
@@ -1648,6 +1670,36 @@ class ProjectTest(unittest.TestCase):
         (other / "src-tauri" / "target").symlink_to(path / "src-tauri" / "target")
         self.assertEqual(self.reasons()["done"], "another worktree uses it")
 
+    def test_an_ended_node_agent_with_a_message_waiting_keeps_its_folder(self):
+        path = self.worktree("done", "app-a1b")
+        app, node = self.home / "Library" / "Application Support" / "is.yoke.app", self.home / ".yoke" / "yoked" / "agents"
+        (app / "guest-rooms").mkdir(parents=True)
+        node.mkdir(parents=True)
+        roster = json.dumps({"r2": {"id": "r2", "was": ["r0", "r1"], "folder": str(path), "life": "exited"},
+                             "x1": {"id": "x1", "folder": str(self.home), "life": "exited"}})
+        (node / "agents.json").write_text(roster)
+        works = "an agent or scheduled command works in it"
+        for room in (app / "guest.json", app / "guest-rooms" / "01J.json"):
+            for asks, reason in (([("r2", "waiting")], works), ([("r1", "waiting")], works), ([("r2", "ended"), ("r2", "queued")], works),
+                                 ([("r2", "ended"), ("x1", "waiting"), ("gone", "waiting"), (None, "waiting")], "would-remove"), ([], "would-remove")):
+                with self.subTest(room=room.name, asks=asks):
+                    room.write_text(json.dumps({"room": "01J", **({"asks": [{"step": {"step": step}, **({"node": to} if to else {})} for to, step in asks]} if asks else {})}))
+                    self.assertEqual(self.reasons()["done"], reason)
+        # What can't be read may name it.
+        waiting = json.dumps({"asks": [{"node": "r2", "step": {"step": "waiting"}}]})
+        for file, words, other in ((room, "zqxv\udcff", roster), (room, "{half", roster), (room, "[]", roster), (room, '{"asks": [{"node": "r2"}]}', roster),
+                                   (node / "agents.json", "{half", waiting), (node / "agents.json", '{"r2": {}}', waiting)):
+            with self.subTest(file=file.name, words=words):
+                (room if file != room else node / "agents.json").write_text(other)
+                file.write_text(words, errors="surrogateescape")
+                report = self.look()
+                self.assertEqual(report["items"], [])
+                self.assertIn("a message may wait for an agent, but Yoke's files can't be read", report["failed"][0])
+                self.assertNotIn("zqxv", report["failed"][0])  # a room's file holds its key
+        # No node here: nothing to wake.
+        (node / "agents.json").unlink()
+        self.assertEqual(self.reasons()["done"], "would-remove")
+
     def test_a_swarm_of_another_project_on_this_mac_counts_too(self):
         path = self.worktree("done", "app-a1b")
         self.assertEqual(self.reasons()["done"], "would-remove")
@@ -1756,6 +1808,9 @@ class ProjectTest(unittest.TestCase):
                 self.claims("blue", text)
                 report = self.look()
                 self.assertEqual((report["items"], len(report["failed"])), ([], 1))
+        # The report names the swarm in whole characters: half of one would make Yoke refuse all of it.
+        self.claims("blue", b"\n/gone/\xff\n")
+        self.assertEqual(self.look()["failed"], ["acme/app: the tracker swarm blue claims from can't be read: /gone/?"])
         place = self.claims("blue", "\n")
         for shut in (place, place.parent):
             with self.subTest(shut=shut.name):
@@ -1766,6 +1821,14 @@ class ProjectTest(unittest.TestCase):
                 finally:
                     shut.chmod(mode)
                 self.assertEqual((report["items"], report["failed"]), ([], ["acme/app: what swarm blue claims from can't be read"]))
+
+    def test_a_swarm_name_that_is_a_path_keeps_everything(self):
+        self.worktree("done", "app-a1b")
+        for name in (str(self.home / "blue"), "a/blue"):
+            with self.subTest(name=name):
+                self.others = {name: (self.home / "elsewhere", True, {"agents": [], "tickets": []})}
+                report = self.look()
+                self.assertEqual((report["items"], report["failed"]), ([], [f"acme/app: the tracker swarm {name} claims from can't be told from its name"]))
 
     def test_a_claims_file_that_names_no_tracker_or_no_swarm_here_changes_nothing(self):
         self.worktree("done", "app-a1b")

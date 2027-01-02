@@ -6,7 +6,7 @@ set -uo pipefail
 script="$(cd "$(dirname "$0")/../.." && pwd)/scripts/cargo-slot.sh"
 slot="$(cd "$(dirname "$0")/../.." && pwd)/scripts/slot.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$tmp"' EXIT
-export YOKE_SLOT_MAX_LOAD=0 YOKE_SLOT_RETRY=1 # the caps below hold however busy this Mac is
+export YOKE_SLOT_MIN_IDLE=0 YOKE_SLOT_RETRY=1 # the caps below hold however busy this Mac is
 unset CI YOKE_SLOTS YOKE_SLOT_DIR YOKE_SLOT_HELD YOKE_SLOT_TIMEOUT YOKE_CARGO_SLOTS YOKE_CARGO_SLOT_DIR \
   YOKE_CARGO_LOAD CARGO_BUILD_JOBS RUST_TEST_THREADS YOKE_CARGO_MIN_FREE_GIB CARGO_TARGET_DIR GIT_CONFIG_GLOBAL
 
@@ -137,16 +137,16 @@ for i in 1 2 3; do
 done; wait
 expect "inside scripts/slot.sh the cargo cap still holds" 1 "$(most "$d")"
 
-# Past the load limit, with a build in cargo slot 0: one started under a general slot takes slot 1 at
+# On a busy machine, with a build in cargo slot 0: one started under a general slot takes slot 1 at
 # once, since waiting would keep the general pool shut too. One started by itself waits.
 for under in yes no; do
   fresh; mkdir -p "$YOKE_CARGO_SLOT_DIR/0"
   sleep 60 & live=$!
   printf '%s\n%s\ncargo build (somewhere)\n' "$live" "$(ps -o lstart= -p $live)" > "$YOKE_CARGO_SLOT_DIR/0/owner"
   set -- bash "$script" build; [ $under = no ] || set -- bash "$slot" -- "$@"
-  out=$(YOKE_SLOT_DIR="$tmp/general$n" YOKE_SLOT_MAX_LOAD=50 YOKE_SLOT_LOAD=400 YOKE_SLOT_TIMEOUT=2 "$@" 2>&1)
+  out=$(YOKE_SLOT_DIR="$tmp/general$n" YOKE_SLOT_MIN_IDLE=15 YOKE_SLOT_IDLE=3 YOKE_SLOT_TIMEOUT=2 "$@" 2>&1)
   ran=$(echo "$out" | grep -c '^args: build'); waited=$(echo "$out" | grep -c 'one at a time')
-  expect "past the load limit, a build under slot.sh ($under) runs, and waits only by itself" "1 $([ $under = yes ] && echo 0 || echo 1)" "$ran $waited"
+  expect "on a busy machine, a build under slot.sh ($under) runs, and waits only by itself" "1 $([ $under = yes ] && echo 0 || echo 1)" "$ran $waited"
   kill $live 2>/dev/null; wait $live 2>/dev/null
 done
 

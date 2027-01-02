@@ -831,6 +831,7 @@ mod tests {
             .unwrap()],
             placed: Default::default(),
             moved: false,
+            moves: Default::default(),
             threads: Default::default(),
             host_only: Default::default(),
             unsure: Vec::new(),

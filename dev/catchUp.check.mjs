@@ -94,19 +94,24 @@ async function run(engine, who) {
     await ask.waitFor();
     assert.equal(await page.locator('main.catch-up').evaluate((m) => m.scrollTop), 0);
     // News drawn while the page is still scrolling doesn't stop it.
-    const ran = await page.evaluate(async () => {
+    const scroll = () => page.evaluate(async () => {
       const main = document.querySelector('main.catch-up');
       const { render } = await import('/src/app.ts');
-      const tops = [];
+      const tops = [], redrawn = [];
+      main.scrollTop = 0;
+      await new Promise(requestAnimationFrame);
       main.scrollBy({ top: 500, behavior: 'smooth' });
       for (let i = 0; i < 90; i++) {
         await new Promise(requestAnimationFrame);
         tops.push(main.scrollTop);
-        if (i === 6 || i === 10) render();
+        if (redrawn.length < 2 && main.scrollTop > 0 && main.scrollTop < 499) { redrawn.push(main.scrollTop); render(); }
       }
-      return { room: main.scrollHeight - main.clientHeight, moving: tops[6], tops };
+      return { room: main.scrollHeight - main.clientHeight, redrawn, tops };
     });
-    assert.ok(ran.room >= 500 && ran.moving < 499, `the redraw came mid-scroll: ${ran.moving} of ${ran.room}`);
+    // A browser scrolls by the clock, so one that draws few frames can be done before two redraws.
+    let ran = await scroll();
+    for (let tries = 1; ran.redrawn.length < 2 && tries < 10; tries++) ran = await scroll();
+    assert.ok(ran.room >= 500 && ran.redrawn.length === 2, `both redraws came mid-scroll: ${ran.redrawn} of ${ran.room}`);
     assert.ok(Math.abs(ran.tops.at(-1) - 500) <= 1, `the scroll ran its full length: ${ran.tops.at(-1)}`);
     assert.ok(ran.tops.every((t, i) => !i || t >= ran.tops[i - 1] - 1), 'and never jumped back');
     assert.deepEqual(errors, []);
