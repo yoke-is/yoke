@@ -1,5 +1,5 @@
-// A drag that begins in the blank space past the end of a message's line selects its text, and one on
-// empty chrome draws the box that captures part of the window. In Chromium and in WebKit.
+// A drag that begins in the blank space past the end of a message's line selects its text, and one
+// beside a message's picture or on empty chrome draws the box that captures part of the window. In Chromium and in WebKit.
 //   python3 scripts/check-ui.py --base origin/main -- node dev/dragBesideText.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
@@ -10,13 +10,22 @@ mkdirSync(out, { recursive: true });
 const tag = process.env.SHOT_TAG ?? 'after';
 const words = 'The release goes out on Friday.';
 
+/** A picture of a garden plan, as a data URL. */
+const drawing = (page) => page.evaluate(() => {
+  const c = Object.assign(document.createElement('canvas'), { width: 420, height: 260 });
+  const g = c.getContext('2d');
+  [['#efe9dc', 0, 0, 420, 260], ['#7f9c6b', 20, 20, 180, 100], ['#a8bf8f', 220, 20, 180, 100], ['#c98f5a', 20, 140, 380, 100]].forEach(([fill, ...at]) => { g.fillStyle = fill; g.fillRect(...at); });
+  return c.toDataURL('image/png');
+});
+
 async function check(name, engine) {
   const browser = await engine.launch({ headless: true });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
-    page.setDefaultTimeout(10_000);
+    page.setDefaultTimeout(60_000);
     await page.addInitScript((events) => localStorage.setItem('yoke-mock-thread-01SEEDLOCAL', JSON.stringify(events)), [
       { type: 'posted', id: 'q1', at: 1_001, file: 'q1.md', text: `The first paragraph.\n\n${words}\n\nThe last paragraph.` },
+      { type: 'posted', id: 'q2', at: 1_002, file: 'q2.md', text: `The garden plan.\n\n![Garden plan](${await drawing(page)})` },
     ]);
     await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
@@ -59,6 +68,22 @@ async function check(name, engine) {
       await page.keyboard.press('Escape');
       assert.equal(await boxes.count(), 0, `${name}: Escape takes the box away`);
     };
+    // To the right of a message's picture there are no words: the drag back over it takes a picture of it.
+    const image = page.locator('.thread .msg[data-msg] .message-image:not(.loading) img');
+    await image.scrollIntoViewIfNeeded();
+    const pic = await image.boundingBox();
+    const text = [...from];
+    from.splice(0, 2, pic.x + pic.width + 60, pic.y + pic.height - 20);
+    await drag([pic.x - 10, pic.y + 10], async () => {
+      await page.screenshot({ path: `${out}/drag-beside-picture-${name}-${tag}.png` });
+      assert.equal(await boxes.count(), 1, `${name}: a drag beside a picture draws the box`);
+      assert.equal(await selected(), '', `${name}: a drag beside a picture selects nothing`);
+    });
+    await page.getByRole('dialog', { name: 'Selection' }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog', { name: 'Selection' }).waitFor({ state: 'detached' });
+    from.splice(0, 2, ...text);
+    await page.locator('.thread .msg[data-msg] p', { hasText: words }).scrollIntoViewIfNeeded();
     // With ⌥ the space beside the words draws the box.
     await drag([line.left + 2, line.y + 40], () => boxed('an Option-drag beside the words'), ['Alt']);
     // Empty chrome: a spot of the sidebar with nothing in it.

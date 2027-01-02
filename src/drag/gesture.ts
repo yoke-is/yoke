@@ -2,14 +2,15 @@
 // the viewer shows the image of that region. Its Chat button opens the popover. A
 // press that moves no more than DRAG_PX is an ordinary click. A press in an
 // element that holds text selects text, also beside its words (⌥ draws the box
-// there), and one on something draggable (a board card, a pane edge: the grab
-// hand) drags it. Text selection copies locally and offers
-// an explicit Ask action. Esc or a click outside cancels. A person can turn the box off
+// there, and beside a message's picture a plain drag does), and one on something
+// draggable (a board card, a pane edge: the grab hand) drags it. Text selection
+// copies locally and offers an explicit Ask action. Esc or a click outside cancels. A person can turn the box off
 // (capturePreference.ts); selecting text then works as before.
 import "./drag.css";
 import { call, selectedProject, state } from "../app";
 import { openViewer } from "../components/attachmentViewer";
 import { pngViewerActions } from "../components/pngViewerActions";
+import { onRecordingLine } from "../components/recordingOutline";
 import { startSelectionVideo } from "../components/selectionVideo";
 import { toast } from "../components/toast";
 import { CONTEXT_ATTR, readContext, type YokeContext } from "../context";
@@ -357,6 +358,8 @@ export function installDragToChat(): void {
       drawing?.remove();
       drawing = null;
       if (target?.closest(".image-scrim")) return;
+      // Someone reaching for the recorded area's edge isn't taking a picture, which would land in the video.
+      if (onRecordingLine(e.clientX, e.clientY)) return;
       if (popover && !target?.closest(".yk-pop")) dismiss();
       const on = dragCaptureOn();
       const alt = e.altKey && on;
