@@ -73,10 +73,10 @@ export class KnownLink extends Error {
   }
 }
 
-const THREAD_FOLLOWED = "Shows the thread as it goes on: later messages are added while Yoke is open on this Mac. Once any of the thread is in a channel that is private, or may have been, nothing more is added.";
+const THREAD_FOLLOWED = "Shows the thread as it goes on: later messages are added while Yoke is open on this Mac. Once any of the thread is in a channel that is private, or may have been, or it is named in one, nothing more is added.";
 /** Of a link that takes in nothing more. */
 const THREAD_STOPPED = {
-  private: "No longer takes in later messages: some of the thread is in a channel that is private, or may have been.",
+  private: "No longer takes in later messages: some of the thread is in a channel that is private, or may have been, or it was named in one.",
   too_large: "No longer takes in later messages: the thread is too long for one page.",
 };
 /** Of a link made before links took in later messages, whose host was told so. */

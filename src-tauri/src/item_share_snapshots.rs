@@ -446,8 +446,8 @@ pub fn people_known(
 
 /// Whether a thread's link may take in what the thread holds now: not once any of it was written
 /// in a private channel, whose people never chose to share it, or in one that may have been private
-/// with no record of when, nor while the name the host gave it is one of `channels::private_lines`.
-/// Nothing it can't read counts as open.
+/// with no record of when, nor once it was named while in a private one. Nothing it can't read
+/// counts as open.
 pub fn thread_open(dir: &std::path::Path, project: &str, target: &Target) -> Result<bool, String> {
     let read = || -> crate::bridge::Result<bool> {
         let events = crate::chat::Threads::new(dir).load(project)?;
@@ -457,16 +457,10 @@ pub fn thread_open(dir: &std::path::Path, project: &str, target: &Target) -> Res
         crate::room::keyed(dir, project)?;
         let written = crate::channels::written(dir, project)?.through(&view, &events);
         let message = crate::chat::shared_id(&target.id);
-        if crate::channels::name_private(&view, &written, message) {
-            return Ok(false);
-        }
-        Ok(crate::room::answer_names::all_open(
-            &events,
-            &view,
-            &written,
-            message,
-            |channel| crate::channels::may_have_been_private(dir, project, channel),
-        ))
+        Ok(!crate::channels::named_in_private(&written.1, message)
+            && crate::room::answer_names::all_open(&events, &view, &written, message, |channel| {
+                crate::channels::may_have_been_private(dir, project, channel)
+            }))
     };
     read().map_err(|e| {
         eprintln!("yoke: couldn't read the thread to bring its link up to date ({e})");
@@ -771,6 +765,25 @@ mod tests {
         answer("B", 5);
         assert_eq!(open("A"), Ok(false));
 
+        let name = |root: &str, to: &str| {
+            channels::name_thread(d.path(), "P", root, to, "Ana", false).unwrap();
+        };
+        ask("Y", 6, None);
+        name("X", "Launch");
+        name("Y", "Pricing");
+        assert_eq!(
+            (open("X"), open("Y")),
+            (Ok(true), Ok(true)),
+            "named in the open"
+        );
+        people(Some(vec!["m1".into()]));
+        name("Y", "Pricing slips");
+        people(None);
+        assert_eq!(open("Y"), Ok(false), "named in private");
+        name("Y", "Pricing day");
+        assert_eq!(open("Y"), Ok(false), "whatever it is named since");
+        assert_eq!(open("X"), Ok(true), "another thread's name");
+
         let log = d.path().join("channels/P.jsonl");
         let kept = std::fs::read(&log).unwrap();
         std::fs::remove_file(&log).unwrap();
@@ -820,7 +833,11 @@ mod tests {
         people(None);
         assert_eq!(now(), (false, vec!["A".to_string()]));
         name("Launch day");
-        assert_eq!(now(), (true, vec![]), "a name given in the open");
+        assert_eq!(
+            now(),
+            (false, vec![]),
+            "nothing of it is private now, but its link stays stopped"
+        );
     }
 
     #[test]
