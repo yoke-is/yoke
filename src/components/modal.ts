@@ -8,10 +8,18 @@ import { HOST_ONLY } from "../imessageLogic";
 
 const FOCUSABLE = 'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
-function shown(el: Element): boolean {
+/** What a recording makes blank (blankWhileRecording.css). */
+const BLANK = `[data-blank-host-only] :is([${HOST_ONLY}], [data-repeats-host-only])`;
+
+/** Whether `el` is there to see. Its own visibility says so: a view's Close is visible in a blank view.
+ *  `blankToo`: also while a recording makes it blank, as a blank view is still open. */
+function shown(el: Element, blankToo = false): boolean {
+  let from: Element | null = el;
+  // Visibility is inherited, so what is around the blank part has what `el` would have.
+  if (blankToo) for (let blank; (blank = from?.closest(BLANK)); ) from = blank.parentElement;
+  if (from && getComputedStyle(from).visibility === "hidden") return false;
   for (let at: Element | null = el; at; at = at.parentElement) {
-    const style = getComputedStyle(at);
-    if (at.hasAttribute("hidden") || style.display === "none" || style.visibility === "hidden") return false;
+    if (at.hasAttribute("hidden") || getComputedStyle(at).display === "none") return false;
   }
   return true;
 }
@@ -19,16 +27,16 @@ function shown(el: Element): boolean {
 /** Inline drawing controls can call themselves modal; the editor owns them. Its real dialogs
  *  are portalled outside the canvas host and remain app overlays. */
 export function isAppModal(el: Element): boolean {
-  return !el.closest(".canvas-host") && shown(el);
+  return !el.closest(".canvas-host") && shown(el, true);
 }
 
-/** Visible app overlays, excluding inline drawing controls that the editor owns. Callers retain
- *  their native-dialog policy through the selector. */
+/** Open app overlays, one that a recording makes blank too, excluding inline drawing controls that
+ *  the editor owns. Callers retain their native-dialog policy through the selector. */
 export function appModals(selector = '[aria-modal="true"]'): HTMLElement[] {
   return [...document.querySelectorAll<HTMLElement>(selector)].filter(isAppModal);
 }
 
-/** The overlay on top: the last visible modal one in the page. */
+/** The overlay on top: the last open modal one in the page. */
 function top(): Element | undefined {
   return appModals('[aria-modal="true"], dialog[open]').at(-1);
 }

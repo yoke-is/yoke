@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openViewer } from "./attachmentViewer";
 import { docLink } from "./docLink";
-import { modal } from "./modal";
+import { appModals, modal } from "./modal";
 import { pagePreview } from "./pagePreview";
 import { pastedPill } from "./pastedPill";
 
@@ -143,4 +143,60 @@ it("handles header and body keys around an editor's inline modal picker", () => 
   document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   expect(escape).toHaveBeenCalledTimes(2);
   release();
+});
+
+// As blankWhileRecording.css does, and as a window an editor keeps hidden.
+const recording = () => {
+  document.documentElement.setAttribute("data-blank-host-only", "");
+  const style = document.createElement("style");
+  style.textContent = "[data-blank-host-only] [data-host-only], [data-blank-host-only] [data-host-only] *, .put-away, .put-away * { visibility: hidden } [data-blank-host-only] [data-host-only] [data-stays] { visibility: visible }";
+  document.body.append(style);
+};
+afterEach(() => document.documentElement.removeAttribute("data-blank-host-only"));
+
+it("a window that a recording makes blank is open, with its keys and its Close, whatever opened it", () => {
+  recording();
+  const row = document.body.appendChild(document.createElement("div"));
+  row.setAttribute("data-host-only", "");
+  row.innerHTML = '<button>Open</button><div role="menu">Copy</div>';
+  const el = document.createElement("div");
+  el.innerHTML = "<button>Copy</button><button>Close</button>";
+  document.body.append(el);
+  const escape = vi.fn();
+  const release = modal(el, { escape, from: row.querySelector("button"), close: el.querySelectorAll("button")[1] });
+  const native = document.createElement("dialog");
+  native.setAttribute("open", "");
+  native.setAttribute("aria-modal", "true");
+  native.setAttribute("data-host-only", "");
+  expect(getComputedStyle(el).visibility).toBe("hidden");
+  expect(appModals()).toEqual([el]);
+  expect(appModals("[role=menu]")).toHaveLength(1);
+  expect(tab().defaultPrevented).toBe(true);
+  expect(document.activeElement?.textContent).toBe("Close");
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  expect(escape).toHaveBeenCalledOnce();
+  release();
+  document.body.append(native);
+  expect(appModals()).toEqual([native]);
+});
+
+it("a window put away is closed, also in what a recording makes blank", () => {
+  recording();
+  for (const [around, own] of [["put-away", ""], ["", "put-away"]]) for (const mark of ["data-host-only", "data-other"]) {
+    const outer = document.body.appendChild(document.createElement("div"));
+    outer.className = around!;
+    const el = outer.appendChild(document.createElement("div"));
+    el.className = own!;
+    el.setAttribute("aria-modal", "true");
+    // Its own style can't be told from the recording's.
+    if (around) el.setAttribute(mark, "");
+    expect(appModals(), `${around} ${own} ${mark}`).toEqual([]);
+  }
+  for (const put of [(el: HTMLElement) => (el.style.display = "none"), (el: HTMLElement) => (el.hidden = true)]) {
+    const el = document.body.appendChild(document.createElement("div"));
+    el.setAttribute("data-host-only", "");
+    put(el);
+    el.innerHTML = '<div aria-modal="true"></div>';
+    expect(appModals()).toEqual([]);
+  }
 });

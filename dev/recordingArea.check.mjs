@@ -2,7 +2,7 @@
 // While a video of a selected area records, rows only the host sees are blank in the window, from the first
 // frame that has them: one that arrives, several in a row,
 // one in a panel, one scrolled to, one that comes as Stop is pressed. Then every place that draws a message's
-// words, with two-word ones (PLACES=Gecko,Zebra for those alone). Nothing real is recorded.
+// words, with two-word ones (PLACES=Gecko,Zebra for those alone), and the keys over each blank window. Nothing real is recorded.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { chromium, webkit } from "playwright-core";
@@ -378,7 +378,7 @@ try {
     }, '[aria-label="Search chats"] .command-snippet', "Zebra"],
     ["the Inbox", inbox, ".inbox-items", "Quokka"],
     ["a question's picture in the Inbox", inbox, ".inbox-items .inbox-pictures", "Toucan"],
-    ["that picture, larger", async (page) => { await inbox(page); await page.locator(".inbox-items .inbox-pictures button").first().evaluate((el) => el.click()); }, ".image-scrim", "Toucan"],
+    ["that picture, larger", async (page) => { await inbox(page); await page.locator(`.inbox-items .inbox-pictures ${PICTURE}`).first().evaluate((el) => el.click()); }, ".image-scrim", "Toucan"],
     ["a question's picture in its Inbox card", async (page) => { await inbox(page); await press(page, ".inbox-item", "Quokka"); }, ".inbox-card .inbox-pictures", "Toucan"],
     ["an Inbox card", async (page) => { await inbox(page); await press(page, ".inbox-item", "Quokka"); }, ".inbox-card", "Quokka"],
     ...["Stoat", "Crane"].map((words) => ["the talk in an Inbox card", async (page) => { await inbox(page); await press(page, ".inbox-item", "Quokka"); await press(page, ".inbox-card button", "Discuss"); }, ".card-chat-lines", words]),
@@ -460,6 +460,59 @@ try {
       if (bad) problems.push(bad);
     } }));
   }
+  // A window that is blank is still open: no key acts behind it, and Escape closes one that it closes otherwise. An Inbox
+  // card has nothing left in it to take the keyboard, so there Escape does nothing. A thread isn't over the window: its
+  // keys do what they do in an ordinary one.
+  const thread = (id) => (page) => inYoke(page, "y.showInChat(p.id, `${arg}#0`)", id);
+  const windows = [
+    ["a picture, by the arrow", enlarge(step), ".image-dialog", "Jackal", true],
+    ["a picture in the Inbox", places.find(([place]) => place === "that picture, larger")[1], ".image-dialog", "Toucan", true],
+    ["a live page, expanded", load("01OWNVIEWS", expand), '.page-live-layer[aria-modal="true"]', "Weasel", true],
+    ["a pasted text", fromRow("01OWNVIEWS", ".paste-open"), ".paste-dialog", "Wombat", true],
+    ["a linked document", fromRow("01OWNVIEWS", '.reply-body a[title^="docs/"]'), ".doc-dialog", "Yak", true],
+    ["an Inbox card", places.find(([place]) => place === "an Inbox card")[1], ".inbox-card", "Quokka", false],
+    ["a sketch over the window", sketch("01OWNVIEWS"), '.inline-sketch[aria-modal="true"]', "Drawing", true],
+    ["a thread", thread("01OWNVIEWS"), ".side-panel", "Yak", thread("01PLAINVIEWS")],
+  ];
+  const keyed = async (open, view, keys) => {
+    const page = await opened("light", events, 1600, "calm&silent&shipped");
+    try {
+      await record(page);
+      await page.waitForTimeout(600);
+      await open(page);
+      await page.locator(view).waitFor({ state: "attached", timeout: 15_000 });
+      await page.waitForTimeout(700);
+      const look = () => page.evaluate((view) => {
+        const { mode, view: on, selected } = window.yoke.state, el = document.querySelector(view), at = document.activeElement;
+        return { open: !!el, blank: !!el && [el, ...el.querySelectorAll("[data-host-only]")].some((x) => x.matches("[data-host-only]") && getComputedStyle(x).visibility === "hidden"),
+          behind: [mode.kind, on, selected, ...[".command-palette", ".side-panel"].map((x) => !!document.querySelector(x))].join(), outside: !!el && at !== document.body && !el.contains(at) };
+      }, view);
+      const looks = [await look()];
+      for (const key of keys) {
+        await page.keyboard.press(key);
+        await page.waitForTimeout(400);
+        looks.push(await look());
+      }
+      return looks;
+    } finally { await page.close(); }
+  };
+  const arrows = ["ArrowUp", "ArrowDown", "ArrowRight"];
+  // In a thread B and Command-K take the page away, so each gets a page of its own.
+  const waiting = windows.flatMap((w) => (typeof w[4] === "function" ? [["b"], ["Meta+k"], [...arrows, "Escape"], ["Enter"]] : [["b", "Meta+k", ...arrows, "Escape"], ["Enter"]]).map((keys) => [...w, keys])).values();
+  await Promise.all(Array.from({ length: 3 }, async () => { for (const [name, open, view, words, closes, keys] of waiting) {
+    if (only && !only.includes(words)) continue;
+    try {
+      const [was, ...looks] = await keyed(open, view, keys);
+      const other = typeof closes === "function" && (await keyed(closes, view, keys)).slice(1);
+      console.log(process.env.ENGINE ?? "chromium", "keys", name, keys.map((key, i) => `${key}: ${JSON.stringify(looks[i])}`).join(" "));
+      if (!was.open || !was.blank) problems.push(`${name}: not blank: ${JSON.stringify(was)}`);
+      for (const [i, key] of keys.entries()) {
+        const now = looks[i], wanted = other ? other[i] : { open: !(key === "Escape" && closes), behind: was.behind, outside: false };
+        // Return can press the Close that has the keyboard.
+        if (now.behind !== wanted.behind || now.outside !== wanted.outside || (key !== "Enter" && now.open !== wanted.open)) problems.push(`${name}, ${key}: ${JSON.stringify(now)}, not ${JSON.stringify(wanted)}`);
+      }
+    } catch (e) { problems.push(`${name}, ${keys[0]}: ${e.message.split("\n")[0]}`); }
+  } }));
 } finally {
   await browser.close();
 }
