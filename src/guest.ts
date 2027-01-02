@@ -21,6 +21,7 @@ import { dropScrollers, showInChat, time } from "./components/chatView";
 import { ownSpeaker } from "./components/messageFace";
 import { dropComposers, editAgain } from "./components/composer";
 import { sendingBubble } from "./components/sendingTurns";
+import { goesOnAs } from "./components/pastedPill";
 import { openJobs } from "./components/dialogs";
 import { callOwner, admittedOwner, isGuestIn, joinedIn, onServer, shutOut, shutOutWhy, viewerIn, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
@@ -82,6 +83,8 @@ export function becomeGuest(v: GuestView) {
 
 /** Put `v` in the list, in its room's place there. */
 function keepView(v: GuestView) {
+  // The host's app gives a message a new id as it takes it, and says so before the thread has it.
+  for (const m of v.outbox ?? []) if (m.ack?.status === "sent" && m.ack.message) goesOnAs(`${v.room}:${m.id}`, `${v.room}:${m.ack.message}`);
   if (browserGuest) state.joined = [v];
   else if (joinedIn(v.room)) state.joined = state.joined.map((x) => (x.room === v.room ? v : x));
   else state.joined = [...state.joined, v];
