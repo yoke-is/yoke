@@ -21,9 +21,12 @@ import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal
 import { keepSettingsDraft, keptEntry, projectBox, settingsDraft, type Entry } from "../settingsDrafts";
 import { withHelpAsk } from "./helpAsk";
 import { beadChip } from "./beadChip";
+import { say } from "./listenButton";
 import { whenNear } from "./messageImage";
 import { beadLabel } from "../boardLogic";
 import { spelled } from "../spelledName";
+import { signedInPerson } from "../signin";
+import { toast } from "./toast";
 import { chat } from "../chat";
 
 /** A card's name as its pill shows it: task-… or epic-… once the Board knows which. */
@@ -109,13 +112,14 @@ let density: Density = readDensity(globalThis.localStorage?.getItem(DENSITY_KEY)
 
 interface Recording {
   project: string;
+  name: string;
+  /** Who was signed in when it began, or first after; null until then. */
+  by: string | null;
   recorder: MediaRecorder;
   stream: MediaStream;
   chunks: Blob[];
   started: number;
   timer: number;
-  /** Ended without keeping what was recorded. */
-  dropped?: boolean;
 }
 let recording: Recording | null = null;
 /** Bumped whenever the Library is left, so a microphone granted afterwards isn't used. */
@@ -124,8 +128,27 @@ let micTurn = 0;
 let onScreen: string | null = null;
 /** The project a microphone request is pending for. */
 let asking: string | null = null;
-/** A finished recording waiting for Save or Discard. */
-let take: { project: string; blob: Blob; url: string; length: number; at: Date } | null = null;
+interface Take { project: string; by: string | null; blob: Blob; url: string; length: number; at: Date; saving?: boolean; says?: string }
+/** Finished recordings, each waiting for Save or Discard in the Library of the project it was made in. */
+const takes = new Set<Take>();
+const account = () => signedInPerson()?.user_id ?? null;
+
+/** The recording waiting in `project`. As with Memory's edits, only the person who made it sees it, and someone else signing in drops it.
+ *  One begun with nobody signed in is the first person's to sign in, so this runs at each redraw, whichever view is open. */
+function waitingTake(project: string): Take | undefined {
+  const who = account();
+  if (who) {
+    if (recording) recording.by ??= who;
+    for (const t of takes) if ((t.by ??= who) !== who) discardTake(t);
+  }
+  return [...takes].find((t) => t.project === project && t.by === who);
+}
+
+/** A restart would lose a recording under way, or one waiting in a project still in Yoke. */
+export const libraryBlocksRestart = () => {
+  waitingTake("");
+  return !!recording || [...takes].some((t) => state.projects.some((p) => p.id === t.project));
+};
 
 /** Whether form `a` holds words that were typed and neither added nor cancelled. */
 function waits(id: string, a: Adder): boolean {
@@ -215,9 +238,10 @@ function unwatch() {
   watching = null;
 }
 
-async function add(p: Project, label: string, item: Record<string, unknown>): Promise<LibraryItem | null> {
+/** `aside`: the caller shows that it is saving, and catches why it failed. */
+async function add(p: Project, label: string, item: Record<string, unknown>, aside = false): Promise<LibraryItem | null> {
   const s = shelf(p.id);
-  s.saving.push(label);
+  if (!aside) s.saving.push(label);
   s.error = undefined;
   s.copied = undefined;
   s.downloaded = undefined;
@@ -228,10 +252,11 @@ async function add(p: Project, label: string, item: Record<string, unknown>): Pr
     else void load(p);
     return added;
   } catch (e) {
+    if (aside) throw e;
     s.error = `Couldn't add ${label}: ${why(e)}`;
     return null;
   } finally {
-    s.saving.splice(s.saving.indexOf(label), 1);
+    if (!aside) s.saving.splice(s.saving.indexOf(label), 1);
     render();
   }
 }
@@ -641,7 +666,7 @@ async function addMemoryFile(p: Project, file: File) {
     render();
     return;
   }
-  s.adder = null;
+  closeAdder(s, "memory-file");
   const added = await add(p, file.name, { kind: "file", title: file.name, mime: file.type, data: toBase64(bytes) });
   if (added) await makeMemories(p, added, true);
 }
@@ -664,10 +689,9 @@ async function addUrl(p: Project) {
 
 async function startRecording(p: Project) {
   const s = shelf(p.id);
-  if (asking || recording) return render();
+  if (asking || recording || waitingTake(p.id)) return render();
   // The Record panel says why while stopped (see adderPanel).
   if (!connectionsRunning()) return render();
-  discardTake();
   const turn = micTurn;
   asking = p.id;
   let stream: MediaStream | null = null;
@@ -681,14 +705,14 @@ async function startRecording(p: Project) {
       return;
     }
     const recorder = new MediaRecorder(got);
-    const r: Recording = { project: p.id, recorder, stream: got, chunks: [], started: Date.now(), timer: 0 };
+    const r: Recording = { project: p.id, name: p.name, by: account(), recorder, stream: got, chunks: [], started: Date.now(), timer: 0 };
     recorder.addEventListener("dataavailable", (ev) => ev.data.size && r.chunks.push(ev.data));
     recorder.addEventListener("stop", () => {
       clearInterval(r.timer);
       for (const t of got.getTracks()) t.stop();
       const blob = new Blob(r.chunks, { type: recorder.mimeType || "audio/webm" });
       if (recording === r) recording = null;
-      if (blob.size && !r.dropped) take = { project: r.project, blob, url: URL.createObjectURL(blob), length: Date.now() - r.started, at: new Date(r.started) };
+      if (blob.size) takes.add({ project: r.project, by: r.by, blob, url: URL.createObjectURL(blob), length: Date.now() - r.started, at: new Date(r.started) });
       render();
     });
     recorder.start(1000);
@@ -715,31 +739,42 @@ onStop(() => {
   stopRecording();
 });
 
-function discardTake() {
-  if (take) URL.revokeObjectURL(take.url);
-  take = null;
+function discardTake(t: Take) {
+  URL.revokeObjectURL(t.url);
+  takes.delete(t);
+}
+
+/** Shows `words` in the recording's row and announces them once: a role there would repeat them at each redraw. */
+function tell(t: Take, words: string) {
+  t.says = words;
+  if (waitingTake(t.project) === t) say(words);
+  render();
 }
 
 async function saveTake(p: Project) {
-  const t = take;
-  if (!t || t.project !== p.id) return;
-  if (t.blob.size > MAX_BYTES) {
-    shelf(p.id).error = "That recording is too long for the Library (25 MB at most).";
-    render();
-    return;
-  }
-  if (await add(p, "the recording", { kind: "audio", title: recordingTitle(t.at), mime: t.blob.type, data: await blobToBase64(t.blob) })) {
+  const t = waitingTake(p.id);
+  if (!t || t.saving) return;
+  if (t.blob.size > MAX_BYTES) return tell(t, "That recording is too long for the Library (25 MB at most).");
+  t.saving = true;
+  tell(t, "Adding the recording…");
+  try {
+    const added = await add(p, "the recording", { kind: "audio", title: recordingTitle(t.at), mime: t.blob.type, data: await blobToBase64(t.blob) }, true);
     // Discarded meanwhile: the panel may hold a new recording by now.
-    if (take === t) {
-      discardTake();
+    if (added && takes.has(t)) {
+      discardTake(t);
       closeAdder(shelf(p.id), "record");
     }
+  } catch (e) {
+    tell(t, `Couldn't add the recording: ${why(e)}`);
+  } finally {
+    t.saving = false;
     render();
   }
 }
 
-/** Ends a recording and drops an unsaved one when the Library leaves the screen. */
+/** Turns the microphone off when the Library leaves the screen; the recording waits there. */
 export function leaveLibrary() {
+  waitingTake("");
   onScreen = null;
   thumbnailObserver?.disconnect();
   visibleThumbnails.clear();
@@ -751,16 +786,14 @@ export function leaveLibrary() {
     s.copied = undefined;
     s.downloaded = undefined;
     s.memoryItem = undefined;
-    if (s.adder === "memory-file") s.adder = null;
+    closeAdder(s, "memory-file");
+    closeAdder(s, "record");
   }
-  if (recording) {
-    clearInterval(recording.timer);
-    recording.dropped = true;
-    recording.recorder.stop();
-    for (const t of recording.stream.getTracks()) t.stop();
-    recording = null;
+  if (recording?.recorder.state === "recording") {
+    stopRecording();
+    const hidden = recording.by && recording.by !== account();
+    toast(`Recording stopped. ${hidden ? "Sign in again to save or discard it." : `It's in ${recording.name}'s Library, to save or discard.`}`, { plain: true });
   }
-  discardTake();
 }
 
 function libraryViews(views: Node, ...filter: (Node | null)[]): HTMLElement {
@@ -786,8 +819,8 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
   };
   const tab = (a: Adder, ic: Icon, label: string) => {
     const b = button([icon(ic), s.adder !== a && waits(p.id, a) ? `${label} · not added yet` : label], toggle(a), "lib-add");
-    b.setAttribute("aria-expanded", String(s.adder === a));
-    return b;
+    b.setAttribute("aria-expanded", String(s.adder === a || (a === "record" && (recording?.project === p.id || !!waitingTake(p.id)))));
+    return a === "record" ? focusKeyed(b, "lib-record") : b;
   };
   const adders = h(
     "div",
@@ -800,6 +833,37 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
     f.file,
   );
   return withHelpAsk(adders, adders, "adding to the Library");
+}
+
+/** The recording under way, or one waiting for Save or Discard: shown whichever panel is open. */
+function recordingRow(p: Project): HTMLElement | null {
+  const mine = recording?.project === p.id ? recording : null;
+  const done = waitingTake(p.id);
+  if (mine) {
+    return h(
+      "div",
+      { class: "lib-panel lib-panel-row lib-recording" },
+      h("span", { class: "lib-rec-dot", "aria-hidden": "true" }),
+      h("span", { class: "lib-rec-time", role: "timer" }, `Recording ${clock(Date.now() - mine.started)}`),
+      focusKeyed(button([icon(Square), "Stop recording"], stopRecording, "lib-btn primary"), "lib-stop", "lib-take"),
+    );
+  }
+  if (done) {
+    // Save's fallback is there only while saving, or it would take focus at once and a failed save not give it back.
+    const save = focusKeyed(button("Save to Library", () => void saveTake(p), "lib-btn primary"), "lib-save", ...(done.saving ? ["lib-record"] : []));
+    save.disabled = !!done.saving;
+    // The row, not Save, takes focus from Stop: a second Enter mustn't save.
+    return focusKeyed(h(
+      "div",
+      { class: "lib-panel lib-panel-row lib-recording", role: "group", "aria-label": "Finished recording", tabindex: "-1" },
+      h("audio", { controls: "", src: done.url, class: "lib-take" }),
+      h("span", { class: "lib-muted" }, clock(done.length)),
+      save,
+      focusKeyed(button("Discard", () => (discardTake(done), render()), "lib-btn danger"), "lib-discard", "lib-record"),
+      done.says ? h("p", { class: `lib-status${done.saving ? "" : " error"}` }, done.says) : null,
+    ), "lib-take", "lib-record");
+  }
+  return null;
 }
 
 function adderPanel(p: Project, s: Shelf): HTMLElement | null {
@@ -828,27 +892,7 @@ function adderPanel(p: Project, s: Shelf): HTMLElement | null {
     return h("div", { class: "lib-panel lib-panel-row" }, f.url, button("Add link", () => void addUrl(p), "lib-btn primary"), close);
   }
   if (s.adder === "record") {
-    const mine = recording?.project === p.id ? recording : null;
-    const done = take?.project === p.id ? take : null;
-    if (mine) {
-      return h(
-        "div",
-        { class: "lib-panel lib-panel-row" },
-        h("span", { class: "lib-rec-dot", "aria-hidden": "true" }),
-        h("span", { class: "lib-rec-time", role: "timer" }, `Recording ${clock(Date.now() - mine.started)}`),
-        button([icon(Square), "Stop recording"], stopRecording, "lib-btn primary"),
-      );
-    }
-    if (done) {
-      return h(
-        "div",
-        { class: "lib-panel lib-panel-row" },
-        h("audio", { controls: "", src: done.url, class: "lib-take" }),
-        h("span", { class: "lib-muted" }, clock(done.length)),
-        button("Save to Library", () => void saveTake(p), "lib-btn primary"),
-        button("Discard", () => (discardTake(), render()), "lib-btn danger"),
-      );
-    }
+    if (recording?.project === p.id || waitingTake(p.id)) return null;
     if (asking) return h("div", { class: "lib-panel lib-panel-row" }, h("span", { class: "lib-muted", role: "status" }, "Waiting for the microphone…"), close);
     // Read at each draw, so the note goes with Resume.
     const paused = connectionsRunning() ? null : h("span", { class: "lib-muted", id: "lib-rec-paused" }, connectionPauseReason("recording"));
@@ -1342,8 +1386,8 @@ export function libraryView(p: Project): HTMLElement {
   thumbnailObserver?.disconnect();
   visibleThumbnails.clear();
   const s = shelf(p.id);
-  // Another project picked while recording: the microphone doesn't stay on for the first one.
-  if ((recording && recording.project !== p.id) || (take && take.project !== p.id) || (asking && asking !== p.id && onScreen !== p.id)) leaveLibrary();
+  // Another project picked while recording, or its maker signed out: the microphone doesn't stay on.
+  if ((recording?.recorder.state === "recording" && (recording.project !== p.id || (recording.by && recording.by !== account()))) || (asking && asking !== p.id && onScreen !== p.id)) leaveLibrary();
   checkMemoryAvailability(p);
   if (s.items === "loading") loadOnce(p);
   // Opening the Library reads it again, so what a teammate added since shows; a redraw doesn't.
@@ -1398,6 +1442,7 @@ export function libraryView(p: Project): HTMLElement {
       Array.isArray(s.items) ? h("span", { class: "lib-count" }, `${shown.length < all.length ? `${shown.length} of ` : ""}${all.length} ${all.length === 1 ? "item" : "items"}`) : null,
       h("label", { class: "lib-search-wrap" }, icon(Search), f.search),
     ),
+    recordingRow(p),
     may.add ? adderPanel(p, s) : null,
     s.follow && may.add ? followPanel(p, s.follow) : null,
     s.memoryItem && memoryAllowed(p) ? memoryConfirmation(p, s.memoryItem) : null,
@@ -1431,6 +1476,7 @@ export function forgetLibrary(id: string) {
   fields.delete(id);
   shelves.delete(id);
   requested.delete(id);
+  for (const t of takes) if (t.project === id) discardTake(t);
   for (const key of thumbnails.keys()) if (key.startsWith(`${id}/`)) thumbnails.delete(key);
 }
 

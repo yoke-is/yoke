@@ -3,17 +3,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HOST, type ChatEvent } from "./thread";
 const state = { loaded: true, setup: false, role: "host", mode: { kind: "view" }, projects: [{ id: "p" }, { id: "q" }] };
 const chat = { threads: new Map<string, ChatEvent[]>(), live: new Set<string>(), pollError: new Map() };
-let parked = false, memory = false, voice = false, attachment = false;
+let parked = false, memory = false, voice = false, library = false, attachment = false;
 vi.mock("./app", () => ({ state }));
 vi.mock("./chat", () => ({ chat }));
 vi.mock("./components/composer", () => ({ hasComposerDrafts: () => parked }));
 vi.mock("./components/memoryView", () => ({ memoryBlocksRestart: () => memory }));
+vi.mock("./components/libraryView", () => ({ libraryBlocksRestart: () => library }));
 vi.mock("./voice/composer", () => ({ voiceBlocksRestart: () => voice }));
 vi.mock("./components/attachments", () => ({ messageFor: () => ({ sent: attachment ? ["image"] : [] }) }));
 let updateSafety: typeof import("./updateSafety").updateSafety;
 beforeEach(async () => {
   updateSafety = (await import("./updateSafety")).updateSafety;
-  parked = memory = voice = attachment = false;
+  parked = memory = voice = library = attachment = false;
   state.loaded = true; state.mode.kind = "view";
   chat.threads.clear(); chat.threads.set("p", []); chat.threads.set("q", []); chat.live.clear(); chat.pollError.clear();
   document.body.replaceChildren();
@@ -52,7 +53,8 @@ describe("window update safety", () => {
     parked = true; expect(updateSafety().draft).toBe(true); parked = false;
     memory = true; expect(updateSafety().draft).toBe(true); memory = false;
     attachment = true; expect(updateSafety().draft).toBe(true); attachment = false;
-    voice = true; expect(updateSafety().recording).toBe(true);
+    voice = true; expect(updateSafety().recording).toBe(true); voice = false;
+    library = true; expect(updateSafety().recording).toBe(true);
   });
   it("excludes the update popup itself but waits for another dialog or a canvas", () => {
     const popup = document.createElement("div"); popup.className = "update-prompt"; popup.setAttribute("role", "dialog"); document.body.append(popup);

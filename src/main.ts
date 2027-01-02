@@ -218,6 +218,8 @@ function renderWindow(came?: ReadonlySet<string>) {
   // Signed in to the web app, the window is the app's own from the start, whether or not a project is open.
   const starting = state.role === "fresh" && state.mode.kind !== "settings" && !(browserGuest && signedInPerson());
   showWindowTitle(starting || inSetup() ? undefined : selectedProject());
+  // These two screens return before draw(), which leaves the Library for every other view.
+  if (starting || inSetup()) leaveLibrary();
   if (starting) {
     // The form's fields are kept between renders; so is the focus and caret in them.
     // The Sign in step stays on the page, or its error would be read out again on each redraw.

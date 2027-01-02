@@ -50,7 +50,20 @@ try {
   await page.getByRole('timer').waitFor();
   await page.waitForTimeout(1500);
   await page.screenshot({ path: `${out}/5-recording.png` });
-  await page.getByRole('button', { name: 'Stop recording' }).click();
+  // Stop stays in sight at the end of the page, and on the keyboard while the timer redraws.
+  await page.setViewportSize({ width: 1280, height: 420 });
+  assert.ok(await page.locator('main.library').evaluate((m) => (m.scrollTo(0, m.scrollHeight), m.scrollTop > 400)));
+  assert.ok((await page.getByRole('button', { name: 'Stop recording' }).boundingBox()).y > 0, 'Stop recording stays in sight');
+  await page.getByRole('button', { name: 'Stop recording' }).focus();
+  await page.waitForTimeout(1200);
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Save to Library' }).focus();
+  await page.evaluate(() => { document.querySelector('main.library').scrollTo(0, 9999); const t = window.__TAURI_INTERNALS__, was = t.invoke; t.invoke = (c, ...a) => c === 'library_add' ? (t.invoke = was, Promise.reject(new Error('full'))) : was.call(t, c, ...a); });
+  await page.keyboard.press('Enter');
+  const failed = await page.locator('main.library').getByText("Couldn't add the recording").boundingBox();
+  assert.ok(failed.y > 0 && failed.y + failed.height < 420, 'why a save failed stays in sight');
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Save to Library', 'and Save has focus again');
+  await page.setViewportSize({ width: 1280, height: 860 });
   await page.getByRole('button', { name: 'Save to Library' }).click();
   await page.waitForFunction(() => document.querySelectorAll('.lib-item[data-kind=audio]').length === 2);
   assert.equal(await items.count(), 9);
@@ -91,7 +104,7 @@ try {
   await page.getByRole('button', { name: 'Undo' }).click();
   await page.locator('.lib-item', { hasText: last }).waitFor();
 
-  // A recording stops when another project is picked, and an unsaved one isn't kept for later.
+  // A recording stops when another project is picked, and waits in its own project for Save or Discard.
   const recordPanel = async () => {
     if ((await page.getByRole('button', { name: 'Record audio' }).getAttribute('aria-expanded')) !== 'true') await page.getByRole('button', { name: 'Record audio' }).click();
   };
@@ -103,21 +116,23 @@ try {
   await openProjects();
   await side.locator('button.proj', { hasText: 'Site' }).click();
   await page.waitForTimeout(500);
+  assert.equal(await page.getByRole('button', { name: 'Save to Library' }).count(), 0, 'and never shows in the other');
   await openProjects();
   await side.locator('button.proj', { hasText: 'Yoke' }).click();
   await recordPanel();
   await page.waitForTimeout(500);
   assert.equal(await page.getByRole('timer').count(), 0, 'switching projects stops the recording');
-  assert.equal(await page.getByRole('button', { name: 'Save to Library' }).count(), 0, 'and drops it');
+  await page.getByRole('button', { name: 'Discard', exact: true }).click();
+  await recordPanel();
   await page.getByRole('button', { name: 'Start recording' }).click();
   await page.getByRole('timer').waitFor();
   await page.waitForTimeout(1200);
   await side.getByRole('button', { name: 'Memory', exact: true }).click();
   await page.waitForTimeout(500);
   await side.getByRole('button', { name: 'Library', exact: true }).click();
+  // Leaving the Library keeps an unsaved one too.
+  await page.getByRole('button', { name: 'Discard', exact: true }).click();
   await recordPanel();
-  await page.waitForTimeout(500);
-  assert.equal(await page.getByRole('button', { name: 'Save to Library' }).count(), 0, 'leaving the Library drops an unsaved recording');
   assert.ok(await page.getByRole('button', { name: 'Start recording' }).count());
 
   await page.getByLabel('Search the Library').fill('checklist');
@@ -138,6 +153,15 @@ try {
   await page.getByRole('button', { name: 'Start recording' }).click();
   await page.getByRole('timer').waitFor({ timeout: 5000 });
   await page.getByRole('button', { name: 'Stop recording' }).click();
+  // Setup takes the whole window, with no Stop in it: the recording ends and waits, as for another view.
+  await page.getByRole('button', { name: 'Discard', exact: true }).click();
+  await recordPanel();
+  await page.getByRole('button', { name: 'Start recording' }).click();
+  await page.getByRole('timer').waitFor();
+  await page.waitForTimeout(1200);
+  await page.evaluate(async () => void (await import('/src/setup.ts')).startSetup());
+  await page.getByRole('button', { name: 'Skip', exact: true }).click();
+  await page.getByRole('button', { name: 'Save to Library' }).waitFor({ timeout: 5000 });
 
   assert.deepEqual(errors, []);
   console.log('ok');
