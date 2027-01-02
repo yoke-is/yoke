@@ -29,7 +29,8 @@ export function writeClipboard(text: string | Promise<string>): Promise<void> {
   return text.then((t) => navigator.clipboard.writeText(t));
 }
 
-export function copyButton(text: () => string | Promise<string>, label: string, size = 14): HTMLButtonElement {
+/** `idle`: the words on hover before a press. */
+export function copyButton(text: () => string | Promise<string>, label: string, size = 14, idle = "Copy"): HTMLButtonElement {
   const b = document.createElement("button");
   b.type = "button";
   b.className = "copy";
@@ -39,7 +40,7 @@ export function copyButton(text: () => string | Promise<string>, label: string, 
     if (typeof document === "undefined") return;
     b.classList.toggle("copied", done === "copied");
     b.classList.toggle("failed", done === "failed");
-    const tip = done === "copied" ? "Copied" : done === "failed" ? "Copy failed" : "Copy";
+    const tip = done === "copied" ? "Copied" : done === "failed" ? "Copy failed" : idle;
     b.setAttribute("aria-label", done ? tip : label);
     b.dataset.tip = tip;
     b.replaceChildren(icon(done === "copied" ? Check : Copy, size));

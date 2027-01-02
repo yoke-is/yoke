@@ -10,7 +10,7 @@ import { repliesLabel } from "../threadLogic";
 import { closeThreadList, dropThread, markThreadRead, openThread, pinnedThreads, pinThread } from "../threadOpen";
 import { channelName, currentChannel, hasChannels } from "./channelsPanel";
 import { ThreadIcon } from "./icons";
-import { SHOWN_MS, threadMessages, threadSecretLink, watchMentions } from "./chatView";
+import { SHOWN_MS, threadCopy, threadMessages, threadSecretLink, watchMentions } from "./chatView";
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
 import { nextFrameUnlessScrolled } from "../scrollStill";
@@ -64,7 +64,8 @@ function close() {
   (line || root && document.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(`pin:${root}`)}"]`) || document.querySelector<HTMLElement>('.threads-picks [aria-pressed="true"]'))?.focus({ preventScroll: true });
 }
 
-function make(project: string, root: string, beside: string): Drawn {
+function make(p: Project, root: string, beside: string): Drawn {
+  const project = p.id;
   const line = h("div", { class: "thread-count" });
   const list = h("div", { class: "thread-list", role: "log", "aria-label": "Thread messages", tabindex: "0" });
   const end = followEnd(list, () => offerNew(made));
@@ -81,7 +82,7 @@ function make(project: string, root: string, beside: string): Drawn {
   }, "thread-pin");
   // One name in both states, which `aria-pressed` tells apart.
   pin.setAttribute("aria-label", "Pin message");
-  panel.querySelector(".side-panel-close")!.before(pin);
+  panel.querySelector(".side-panel-close")!.before(pin, threadCopy(p, root));
   // The box has had the key by now: an open @ menu or a recording took it for itself.
   panel.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || !(e.target as Element).closest(".composer-wrap .vc-text")) return;
@@ -103,7 +104,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
     return null;
   }
   const key = `${p.id}|${open.root}`;
-  if (drawn?.key !== key) drawn = make(p.id, open.root, beside);
+  if (drawn?.key !== key) drawn = make(p, open.root, beside);
   const d = drawn;
   if (beside && beside !== d.beside && !open.focus) {
     drawn = null;
