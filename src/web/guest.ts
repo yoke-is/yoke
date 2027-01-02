@@ -153,8 +153,12 @@ export class GuestRoom {
     if (!await this.save(record => { takeFallback(record); if (record.secret) record.tries = (record.tries ?? 0) + 1; })) throw new RoomChangedError();
     const pending = this.record;
     if (!pending.secret) return;
+    const ask = crypto.randomUUID();
+    if (!await this.save(record => { record.out = { ...record.out, [ask]: this.env.now() }; })) throw new RoomChangedError();
     const r = await this.env.fetch(`${pending.relay}/api/rooms/${pending.room}/redeem`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ invite: pending.secret, name: pending.name }) })
       .catch(() => { throw new Error(LATER); });
+    // What the answer says is for the code below, also when the project is gone by now.
+    await this.store.updateRoom(this.sub, pending, record => { delete record.out?.[ask]; if (!Object.keys(record.out ?? {}).length) delete record.out; }).catch(() => {});
     if (!r.ok) {
       const code = await r.json().then(v => v?.error).catch(() => '');
       const message = code === 'no_room' ? GONE : code === 'removed' ? "The owner removed you, and this link can't let you back in. Ask them for a new one." : code === 'not_member' ? "This link can't let your Yoke account in. Ask the owner for a new link." : r.status === 410 ? 'This invite has expired. Ask the owner for a new link.' : r.status === 403 ? "This invite was already used, or isn't valid. Ask the owner for a new link." : LATER;

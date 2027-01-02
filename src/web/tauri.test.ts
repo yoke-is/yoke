@@ -1182,6 +1182,23 @@ describe('projects on the server', () => {
     } finally { f.end(); }
   });
 
+  it('a server Leave waits for a request to join that is still out', async () => {
+    const f = await serverBridge();
+    await f.store.write('A', { room: garden.project, relay: 'https://yoke.is', key: 'key', name: 'Alice', secret: 'invite', join_id: 'j1', out: { ask: Date.now() } });
+    f.net.list = async () => ({ projects: [{ ...garden, admitted: true, onServer: true }], invites: [] });
+    const left = () => f.net.calls.filter(c => c.includes('/leave')).length;
+    try {
+      await f.bridge.invoke('list_projects', {});
+      await f.bridge.invoke('guest_open', { room: garden.project });
+      await expect(f.bridge.invoke('guest_leave', { id: garden.project })).rejects.toMatchObject({ message: 'Yoke is still waiting to hear if you joined this project. Try leaving again in a moment.' });
+      expect(left()).toBe(0);
+      await f.store.updateRoom('A', (await f.store.rooms('A'))[0], r => { delete r.out; });
+      await f.bridge.invoke('guest_leave', { id: garden.project });
+      expect(left()).toBe(1);
+      expect(await kept(f)).toEqual([]);
+    } finally { f.end(); }
+  }, 15_000);
+
   it('says the invite is gone, and opens nothing, when the server refuses it', async () => {
     const f = await serverBridge();
     f.net.join = 403;

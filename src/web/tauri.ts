@@ -1,4 +1,4 @@
-import { BrowserStore, RoomChangedError, sameJoin, type RoomRecord } from './store';
+import { BrowserStore, RoomChangedError, joinOut, sameJoin, type RoomRecord } from './store';
 import { GuestRoom, parseLink, type GuestEnv } from './guest';
 import { newSecret } from './keywrap';
 import { checkInAges, itemContent, latestPictures, listedItems, picturesProblem } from './library';
@@ -12,6 +12,9 @@ const LIST_FRESH = 30_000;
 const LIST_WAIT = 3_000;
 /** The longest a leave waits before it can send, while sign-in is unavailable. */
 const LEAVE_WAIT = 2_000;
+/** The longest a leave waits for the answer to a request to join. */
+const JOIN_WAIT = 3_000;
+const STILL_OUT = { kind: 'failed', message: 'Yoke is still waiting to hear if you joined this project. Try leaving again in a moment.' };
 import { numberedEvents } from './channels';
 import { nthPicture, referPictures } from './roomImages';
 import { spelled } from '../spelledName';
@@ -125,6 +128,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         const { removed, revoked } = p.view();
         // Capture the join before the access token can wait or another device joins again.
         const membership = p.membership();
+        if (copy) await joinAnswered(p.sub, copy);
         if (!removed) {
           try {
             await p.leave(membership, async () => {
@@ -265,12 +269,21 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     const saved = (await store.rooms(person)).find(r => r.room === id);
     return !!saved && saved.join_id !== left?.join_id;
   }
+  const keepWhileOut = (saved: RoomRecord) => { if (joinOut(saved, env.now())) throw STILL_OUT; };
+  /** `record` as it is saved once no request to join is out: the relay could take a leave before one. */
+  async function joinAnswered(person: string, record: RoomRecord) {
+    for (const until = Date.now() + JOIN_WAIT; ; await new Promise(r => setTimeout(r, 100))) {
+      const saved = (await store.rooms(person)).find(r => sameJoin(r, record));
+      if (!saved || !joinOut(saved, env.now())) return saved;
+      if (Date.now() >= until) throw STILL_OUT;
+    }
+  }
   /** The relay takes out someone still waiting, or let in to a project on the server. For one let in to
    *  a project on its owner's Mac it changes nothing. */
   async function notifyLeave(person: string, record: RoomRecord, sending: () => void) {
-    const { relay, room, member } = record;
+    const { relay, room, member, tries } = record;
     const membership = record.membership;
-    if (!member || sub() !== person) return;
+    if ((!member && !tries) || sub() !== person) return;
     const token = await env.token();
     if (!await store.valid(person) || await joinedAgain(person, room, record) || sub() !== person) return;
     sending();
@@ -280,6 +293,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       if (answer.error === 'joined_again') throw new ApiError('joined_again', true, false,
         typeof answer.membership === 'string' || answer.membership === null ? answer.membership : undefined);
     }
+    if (!member && !response.ok) throw STILL_OUT;
   }
   function verifyRooms(records: RoomRecord[]) {
     for (const open of [room, ...recoveries.values()]) {
@@ -440,11 +454,15 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         const leaving = commandRoom(args.id);
         if (!leaving) break;
         try {
-          const snapshot = leaving.record;
+          const snapshot = await joinAnswered(leaving.sub, leaving.record);
+          if (!snapshot) throw new RoomChangedError();
+          leaving.record = snapshot;
+          // Asked to join, and never heard: only the relay's word says they are off its list.
+          const unheard = !snapshot.member && !!snapshot.tries;
           let timer: ReturnType<typeof setTimeout> | undefined;
           const refused = await Promise.race([
             notifyLeave(leaving.sub, snapshot, () => clearTimeout(timer)).then(() => null, error => error),
-            new Promise<null>(r => { timer = setTimeout(() => r(null), LEAVE_WAIT); }),
+            new Promise<unknown>(r => { timer = setTimeout(() => r(unheard ? STILL_OUT : null), LEAVE_WAIT); }),
           ]);
           clearTimeout(timer);
           if (refused instanceof ApiError && refused.code === 'joined_again') {
@@ -458,7 +476,8 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
             }
             throw { kind: 'failed', message: JOINED_AGAIN };
           }
-          const record = await store.removeRoom(leaving.sub, leaving.record);
+          if (refused && unheard) throw STILL_OUT;
+          const record = await store.removeRoom(leaving.sub, leaving.record, keepWhileOut);
           channel?.postMessage({ room: record.room, join_id: record.join_id });
           if (room === leaving) { room = null; leaving.stop(); emit('guest-changed'); }
         } catch (error) {
