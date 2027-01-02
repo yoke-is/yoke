@@ -3611,11 +3611,13 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
-      // The question comes with a status poll, which a loaded machine can stretch past the usual wait.
-      await page.locator('.agent-prompt').first().waitFor({ timeout: 45_000 });
+      // The app reads the questions on agents' screens every 15 s: read them now.
+      await page.waitForFunction(() => document.querySelector('li.agent'));
       await page.evaluate(async () => {
-        const [{ openLive }, { state }] = await Promise.all([import('/src/components/liveView.ts'), import('/src/app.ts')]);
-        openLive(state.projects.find((p) => p.id === state.selected), 'sous');
+        const [{ openLive }, { rereadPrompts }, { state }] = await Promise.all(['/src/components/liveView.ts', '/src/agentPrompts.ts', '/src/app.ts'].map((m) => import(m)));
+        const project = state.projects.find((p) => p.id === state.selected);
+        await rereadPrompts(project);
+        openLive(project, 'sous');
       });
       await page.locator('.live-view .live-prompts .options button').nth(2).waitFor();
       await settled(page, '.live-view .live-prompts');

@@ -15,6 +15,8 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?settled`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   const question = page.locator('[data-msg^="01MA7K4A30SQ542A3WYBX82W3A"]').first();
+  // A settled question folds away with the agent's other updates.
+  await page.locator('.chat-fold', { has: question }).locator('summary.chat-fold-line').click();
   await question.waitFor();
   await page.screenshot({ path: `${out}/settled-ask-${tag}.png` });
   if (tag === 'after') {

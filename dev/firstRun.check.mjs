@@ -49,11 +49,13 @@ const fits = (page, where) => page.evaluate(() => {
   area.scrollTop = 0;
   return bad;
 }).then((bad) => assert.deepEqual(bad, [], where));
+/** WebKit on a Mac passes over buttons and links unless Option is held, as Safari does. */
+const TAB = kind === 'webkit' ? 'Alt+Tab' : 'Tab';
 /** What Tab goes through, by accessible name, each with a focus ring and in view. */
 const tabbed = async (page, last) => {
   const names = [];
   for (let i = 0; i < 20; i++) {
-    await page.keyboard.press('Tab');
+    await page.keyboard.press(TAB);
     const at = await page.evaluate(() => {
       const el = document.activeElement;
       const r = el.getBoundingClientRect();
@@ -85,8 +87,8 @@ try {
 
   // The keyboard alone, in the smallest window.
   const page = await open('small', 'light');
-  // WebKit leaves links out of Tab unless Option is held, as Safari does.
-  const links = kind === 'webkit' ? [] : ['The Operating Handbook', 'Docs'];
+  // Option brings WebKit to links on a Mac only.
+  const links = kind === 'webkit' && process.platform !== 'darwin' ? [] : ['The Operating Handbook', 'Docs'];
   assert.deepEqual(await tabbed(page, links.at(-1) ?? 'Join'), ['Start a project', 'Have an invite link?', 'Join', ...links]);
   await setUp(page);
   assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Make a project without agents', 'setup starts on its first button');

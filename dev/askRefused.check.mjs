@@ -30,7 +30,9 @@ for (const engine of [chromium, webkit]) {
       await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
       const button = page.locator('.yk-copy-ask');
       const pick = async (id, words) => {
-        await page.locator(`.msg[data-msg="${id}"]`).first().waitFor();
+        // In a narrow window the channels run above the messages and can cover this one.
+        await page.locator(`.msg[data-msg="${id}"]`).first().evaluate((msg) => msg.scrollIntoView({ block: 'center' }));
+        await page.waitForTimeout(500);
         const line = await page.evaluate(([msg, said]) => {
           const walk = document.createTreeWalker(document.querySelector(`.msg[data-msg="${msg}"]`), NodeFilter.SHOW_TEXT);
           while (walk.nextNode()) {

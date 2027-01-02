@@ -138,7 +138,8 @@ try {
   // Nothing left from the pointer, as for someone who only uses the keyboard.
   await page.evaluate(() => document.documentElement.style.removeProperty('--pill-hover-y'));
   await projects.first().focus();
-  await page.keyboard.press('Tab');
+  // WebKit on a Mac passes over buttons unless Option is held, as Safari does.
+  await page.keyboard.press(engine === 'webkit' ? 'Alt+Tab' : 'Tab');
   assert.ok(await row.evaluate((el) => el.matches(':focus-visible')), 'Tab reaches the project');
   await level('focused');
   // Just past the list's top, beside the Projects head, where a shortcut would look like that row's.

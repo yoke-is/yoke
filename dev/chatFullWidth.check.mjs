@@ -11,7 +11,7 @@ const out = process.argv[2] ?? null;
 const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
 
 const LONG = 'The countdown now waits two seconds after the last word before it sends, so a short pause no longer cuts a sentence in half, and the button and the shortcut both still stop the recording at once whenever you press them, on a headset as well as on the built-in microphone.';
-const RICH = `${LONG}\n\n- ${LONG}\n- Short item.\n\n1. ${LONG}\n\n> ${LONG}\n\n\`\`\`\nnpm run build && npm run test:affected -- --list && python3 scripts/check-ui.py --timeout 300 -- node dev/example.check.mjs OUT_DIR --with a-very-long-line-that-has-to-scroll-inside-its-own-box --and another-long-option\n\`\`\`\n\nhttps://example.com/${'a-long-address-without-a-single-space/'.repeat(8)}`;
+const RICH = `${LONG}\n\n- ${LONG}\n- Short item.\n\n1. ${LONG}\n\n> ${LONG}\n\n\`\`\`\nnpm run build && npm run test:affected -- --list && python3 scripts/check-ui.py --timeout 300 -- node dev/example.check.mjs OUT_DIR --with a-very-long-line-that-has-to-scroll-inside-its-own-box --and another-long-option\n\`\`\`\n\n${'a_long_name_without_a_single_space_'.repeat(8)}`;
 
 function events(now) {
   const at = (m) => now - m * 60_000;
