@@ -76,9 +76,13 @@ function openPrivate(record: RoomRecord, body: string): boolean {
   return false;
 }
 
-type Said = { id?: unknown; channel?: unknown };
-/** The message an event belongs to; something posted unasked is its own. */
-const messageOf = (e: Said) => (typeof e.id === 'string' ? e.id : undefined);
+type Said = { type?: unknown; id?: unknown; target?: unknown; channel?: unknown };
+/** The message an event belongs to; something posted unasked is its own, and a reaction is its
+ *  message's, which `target` names (`message|id`, `posted|id` or `reply|id|file`). */
+function messageOf(e: Said): string | undefined {
+  const id = e.type === 'reaction' && typeof e.target === 'string' ? e.target.split('|')[1] : e.id;
+  return typeof id === 'string' ? id : undefined;
+}
 
 /** The channel of each message outside General: as the event says, or the list for older ones. */
 function placed(record: RoomRecord): Record<string, string> {

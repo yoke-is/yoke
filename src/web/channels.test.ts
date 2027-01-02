@@ -97,6 +97,24 @@ it('shows a moved message where the host moved it, whatever channel its line cam
   expect(await at('dk-8', { moved: ['m-moved'], placed: { 'm-moved': '-' } })).toEqual(['-', false]);
 });
 
+it('keeps a reaction with its message, wherever the host moved that', async () => {
+  const g = await joined();
+  await play(g, 1);
+  g.frame('event', 'e6', { type: 'sent', id: 'm-moved', at: 1, text: 'hi', channel: 'c-launch' });
+  g.frame('event', 'e7', { type: 'reaction', id: 'r1', at: 2, target: 'message|m-moved', emoji: '👍', on: true, author: { name: 'Dana', role: 'host' }, channel: 'c-launch' });
+  const shared = (step(1).frames.find(f => f.type === 'dm')!.plain as any);
+  const shown = async (id: string, more: object) => {
+    g.frame('dm', id, { ...shared, shared: { ...shared.shared, ...more } });
+    await g.settled();
+    return (await g.thread()).filter(e => e.id === 'm-moved' || e.id === 'r1').map(e => e.id);
+  };
+  const channels = shared.shared.channels.filter((c: any) => c.id !== 'c-launch');
+  expect(await shown('dk-6', {})).toEqual(['m-moved', 'r1']);
+  // Moved to General, and the channel it left is gone.
+  expect(await shown('dk-7', { moved: ['m-moved'], channels })).toEqual(['m-moved', 'r1']);
+  expect(await shown('dk-8', { moved: ['m-moved'], placed: { 'm-moved': '-' } })).toEqual([]);
+});
+
 it('sends a message in the channel it names, and refuses one they were not told of', async () => {
   const g = await joined();
   await play(g, 0); await play(g, 1);
