@@ -252,6 +252,14 @@ impl Two {
         (role, text)
     }
 
+    /// Sam presses Approve on each message that waits for it.
+    fn sam_approves(&self) {
+        let mut g = self.g.lock().unwrap();
+        for a in g.ask_views().into_iter().filter(|a| a.waiting) {
+            g.answer_held(&a.id, true).unwrap();
+        }
+    }
+
     fn waiting(&self) -> Vec<(String, bool)> {
         (self.g.lock().unwrap().ask_views().into_iter())
             .map(|a| (a.text, a.waiting))
@@ -507,6 +515,142 @@ fn a_message_sent_twice_and_a_restart_run_it_once() {
     assert_eq!(t.thread().len(), 2);
 }
 
+/// After a restart only Sam's Approve starts a message that hadn't, wherever it had got to and
+/// whatever scout's level lets through.
+#[test]
+fn after_a_restart_only_an_approve_starts_a_message_that_hadnt() {
+    for (saved, mine) in [
+        (r#"{"step":"new"}"#, false),
+        (r#"{"step":"new"}"#, true),
+        (r#"{"step":"waiting"}"#, true),
+        (r#"{"step":"queued"}"#, false),
+        (r#"{"step":"running","taken":false}"#, false),
+    ] {
+        let mut t = Two::new();
+        let node = FakeNode::new(false);
+        *node.said.borrow_mut() = Some(Said::NeverHad);
+        let id = t.kim_asks("tidy up", None).unwrap();
+        let path = t.g.lock().unwrap().path.clone();
+        let mut file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        file["asks"][0]["step"] = serde_json::from_str(saved).unwrap();
+        file["asks"][0]["mine"] = mine.into();
+        file["asks"][0]["vouched"] = true.into();
+        std::fs::write(&path, file.to_string()).unwrap();
+        t.sams_yoke_restarts();
+        node.lets.set(true);
+        (0..3).for_each(|_| assert!(!t.step(&node).troubled));
+        assert!(node.words().is_empty(), "{saved}, mine: {mine}");
+        assert_eq!(t.waiting(), [("tidy up".into(), true)], "{saved}");
+        t.g.lock().unwrap().answer_held(&id, true).unwrap();
+        t.step(&node);
+        assert_eq!(node.words(), ["tidy up"], "{saved}: approved");
+    }
+}
+
+/// What Sam sent before the restart is asked about when it comes back after.
+#[test]
+fn an_owners_own_message_that_comes_back_after_a_restart_is_asked_about() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    t.g.lock().unwrap().note_own_ask(&scout(), "mine");
+    let path = {
+        let g = t.g.lock().unwrap();
+        g.save().unwrap();
+        g.path.clone()
+    };
+    let mut file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(file.get("own_asks").is_none());
+    file["own_asks"] = serde_json::json!([{"agent": "scout", "text": "mine"}]);
+    std::fs::write(&path, file.to_string()).unwrap();
+    t.sams_yoke_restarts();
+    let sam = Author::guest("m1", "Sam");
+    let (id, sent) = (t.h)
+        .ask_owner_agent(&sam, Some("m1"), &scout(), "mine", None, None, &t.sous)
+        .unwrap();
+    t.deliver(sent);
+    t.step(&node);
+    assert!(node.words().is_empty(), "whatever scout's level");
+    assert_eq!(t.waiting(), [("mine".into(), true)]);
+    t.g.lock().unwrap().answer_held(&id, true).unwrap();
+    t.step(&node);
+    assert_eq!(node.words(), ["mine"]);
+    let said = &node.messages.borrow()[0].2;
+    assert!(
+        said.starts_with("[From Sam, whose agent you are and who approved it,"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_run_the_node_took_as_yoke_closed_is_neither_sent_nor_asked_about_again() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    *node.taken.borrow_mut() = Taken::Waiting;
+    t.kim_asks("tidy up", None).unwrap();
+    t.step(&node);
+    t.sams_yoke_restarts();
+    // While the node can't say, it stays as it was: it may be running, or have run.
+    for said in [None, Some(Said::Unsure)] {
+        *node.said.borrow_mut() = said;
+        for _ in 0..5 {
+            assert!(t.step(&node).troubled);
+            assert_eq!(t.waiting(), [("tidy up".into(), false)]);
+        }
+    }
+    node.answers("done");
+    (0..2).for_each(|_| assert!(!t.step(&node).troubled));
+    assert_eq!(node.words(), ["tidy up"], "sent once");
+    t.trade();
+    assert_eq!(t.last(), pair_of("bot", "done"));
+
+    // One the node took and ended with no answer is over, not asked about.
+    t.kim_asks("tidy more", None).unwrap();
+    t.step(&node);
+    t.sams_yoke_restarts();
+    *node.said.borrow_mut() = Some(Said::Nothing);
+    for _ in 0..5 {
+        t.step(&node);
+        assert!(t.waiting().iter().all(|(_, waits)| !waits));
+    }
+    assert_eq!(node.words(), ["tidy up", "tidy more"], "sent once");
+    t.trade();
+    assert_eq!(
+        t.last(),
+        pair_of("note", "scout didn't answer: it ended without an answer.")
+    );
+}
+
+/// Wherever in the list they are, and however many.
+#[test]
+fn messages_the_node_cant_account_for_dont_hold_up_the_agents_others() {
+    let mut t = Two::new();
+    let node = FakeNode::new(false);
+    let waits = t.kim_asks("waits", None).unwrap();
+    t.kim_asks("one", None).unwrap();
+    t.kim_asks("two", None).unwrap();
+    let path = t.g.lock().unwrap().path.clone();
+    let mut file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    // Each was being sent when Yoke closed.
+    for at in [1, 2] {
+        file["asks"][at]["step"] = serde_json::json!({"step": "running", "taken": false});
+    }
+    std::fs::write(&path, file.to_string()).unwrap();
+    t.sams_yoke_restarts();
+    *node.said.borrow_mut() = Some(Said::Unsure);
+    t.step(&node);
+    t.g.lock().unwrap().answer_held(&waits, true).unwrap();
+    t.step(&node);
+    assert_eq!(node.words(), ["waits"]);
+    // The agent still has one at a time.
+    node.lets.set(true);
+    t.kim_asks("next", None).unwrap();
+    t.step(&node);
+    assert_eq!(node.words(), ["waits"]);
+}
+
 /// Kim asks scout "just us" in Plans, `private` to Kim and Sam or not, while Sam's Yoke is closed;
 /// Sam is `taken_out` or not, and Plans is open to everyone after. What the relay kept for Sam:
 /// the message, and the host's word that it is over, if any.
@@ -646,6 +790,11 @@ fn after_a_restart_only_a_public_message_goes_on_before_what_the_relay_kept_is_i
         }
         t.g = Mutex::new(g);
         node.answers("done");
+        let looks = |t: &Two| {
+            looks(t);
+            t.sam_approves();
+            looks(t);
+        };
         looks(&t);
         assert_eq!(node.words(), ["first", "public"], "{how}, {end}");
         match end {
@@ -669,9 +818,11 @@ fn a_private_message_the_node_may_not_have_taken_is_asked_again_only_once_caught
         let first = node.messages.take().remove(0).0;
         t.g = Mutex::new(load_first(&t.d.path().join("guest")).unwrap().unwrap());
         *node.taken.borrow_mut() = Taken::Yes;
-        node.answers("done");
+        // The node didn't.
+        *node.said.borrow_mut() = Some(Said::NeverHad);
         t.step(&node);
         assert!(node.words().is_empty(), "{end}: not caught up");
+        assert_eq!(t.waiting(), [("just us".into(), false)], "{end}");
         t.gets(&over, false);
         if end == "left" {
             t.g.lock().unwrap().j.offers.clear();
@@ -680,6 +831,9 @@ fn a_private_message_the_node_may_not_have_taken_is_asked_again_only_once_caught
         t.step(&node);
         assert_eq!(node.stopped.borrow().len(), 1 - starts, "{end}");
         t.gets(&[], true);
+        t.step(&node);
+        t.sam_approves();
+        node.answers("done");
         (0..3).for_each(|_| assert!(!t.step(&node).troubled));
         // Under the same id, by which the node runs it once.
         let again: Vec<_> = node.messages.take().into_iter().map(|m| m.0).collect();
@@ -713,6 +867,10 @@ fn a_message_saved_waits_for_admit_the_room_key_and_what_the_relay_kept() {
             drop(g);
             t.gets(came, all);
             t.step(&node);
+            if restart {
+                t.sam_approves();
+                t.step(&node);
+            }
             assert_eq!(node.words().len(), ran, "{admitted} {key} {all} {restart}");
         }
     }
@@ -1754,13 +1912,17 @@ fn what_waits_for_this_persons_agent_comes_along_when_two_copies_become_one() {
     assert!(follow_first(&g, &MoveRelay::default()).is_none());
     assert_eq!(rooms_of(&g), [NEW_ROOM]);
 
-    // After a restart: the run under way isn't started again, its answer is read, and the next goes.
+    // After a restart: the run under way isn't started again, its answer is read, and the next goes
+    // once Sam approves it.
     let again = opened(&g.dir);
     again.connect_saved();
     let kept = Arc::clone(&again.rooms.lock().unwrap()[0].room);
     kept.lock().unwrap().saved_until = Instant::now();
     node.answers("done");
     step(&kept, &node, &|| true);
+    step(&kept, &node, &|| true);
+    assert_eq!(node.words(), ["one"]);
+    kept.lock().unwrap().answer_held("two", true).unwrap();
     step(&kept, &node, &|| true);
     assert_eq!(node.words(), ["one", "two"]);
     let mut r = kept.lock().unwrap();
