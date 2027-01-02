@@ -3578,15 +3578,15 @@ impl KitchenBridge {
 
     /// Leave the sender of outbox file `file` a note beside it saying why Yoke holds it or didn't
     /// send it: a sender that reads neither the chat nor a session's inbox, such as the project's
-    /// chief, otherwise sees only its file sit in `claimed/`. Nothing is written once the file has
-    /// left `claimed/`.
+    /// chief, otherwise sees only its file sit in `claimed/`. False when the file had left `claimed/`
+    /// already, and no note is there.
     pub fn note_outbox(
         &self,
         project: &Project,
         file: &str,
         note: OutboxNote,
         text: &str,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         check_id(&project.id)?;
         if !outbox_name(file) {
             return Err(BridgeError::Invalid(format!("not an outbox file: {file}")));
@@ -3610,7 +3610,7 @@ impl KitchenBridge {
                 out.stderr.trim()
             )));
         }
-        Ok(())
+        Ok(!out.stdout.lines().any(|l| l == "gone"))
     }
 
     /// Move posted outbox files into its `sent/` folder.
@@ -4606,7 +4606,7 @@ fn presence_script(json: &str) -> String {
 /// also when `LINKED_SCRIPT` deletes the unfinished file, which its name lets it find, just before
 /// the text goes in. The ack removes a `held` note and moves any other into `sent/` with its file.
 const OUTBOX_NOTE_SCRIPT: &str = r#"c="$HOME/.yoke/outbox/$1/claimed"
-[ -e "$c/$2" ] || exit 0
+[ -e "$c/$2" ] || { echo gone; exit 0; }
 umask 077
 t=$(mktemp "$c/.note.$3.XXXXXXXX") || exit 1
 # One post can fail for several agents: each reason stays, once.
@@ -4615,7 +4615,7 @@ printf '%s\n' "$4" >> "$t" && mv -f "$t" "$c/$2.$3" || { rm -f "$t"; exit 1; }
 # A file whose ack failed is read again, and can end the other way: only the newest outcome stays.
 case $3 in why) rm -f "$c/$2.linked" ;; linked) rm -f "$c/$2.why" ;; esac
 # An ack that moved the file meanwhile left nothing to clear this note.
-[ -e "$c/$2" ] || rm -f "$c/$2.$3"
+[ -e "$c/$2" ] || { rm -f "$c/$2.$3"; echo gone; }
 "#;
 
 /// After the files, `--` and then (file, message id) pairs: each sent file named there gets a
