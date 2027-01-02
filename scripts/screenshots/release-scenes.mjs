@@ -3568,7 +3568,7 @@ export const SCENES = {
     alt: 'A message’s menu with Move to channel open, listing the channels it can go to',
     query: 'silent&signedin=1&update=none&demochannels&joinchannel&calm',
     steps: [
-      { text: 'Open More on a message, then Move to channel.', at: '.thread [data-msg="move-price"] .msg-menu' },
+      { text: 'Open More on a message, then Move to channel.', at: '.thread [data-msg="move-price"] .msg-menu > summary' },
       { text: 'Pick the channel. The replies go along.', at: '[role="group"][aria-label="Move to channel"] [role="menuitem"]' },
     ],
     run: async ({ page }) => {
