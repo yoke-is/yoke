@@ -25,6 +25,21 @@ export function setChatFilters(project: string, channel: string, f: ChatFilters)
   else filters.delete(placeKey(project, channel));
 }
 export const clearChatFilters = (project: string, channel: string) => setChatFilters(project, channel, NONE);
+/** Only the threads that need the person's answer. */
+export const filterNeeds = (project: string, channel: string) => setChatFilters(project, channel, { flags: new Set(["needs"]), from: null });
+
+/** The channels whose next draw starts at the end, rather than where the person was before its filters. */
+const toEnd = new Set<string>();
+/** The person sent something in `channel`: its filters, which could hide it, come off. Whether any were on. */
+export function unfilterSent(project: string, channel: string): boolean {
+  if (!filtersOn(chatFilters(project, channel))) return false;
+  clearChatFilters(project, channel);
+  toEnd.add(placeKey(project, channel));
+  return true;
+}
+/** Whether `channel`, drawn without filters, starts at its end. Asked once. */
+export const startsAtEnd = (project: string, channel: string): boolean => toEnd.delete(placeKey(project, channel));
+
 export function toggleChatFlag(project: string, channel: string, flag: ChatFlag) {
   const now = chatFilters(project, channel);
   const flags = new Set(now.flags);
@@ -50,3 +65,4 @@ export const wholeThread = (top: TurnGroup, under: ReadonlyMap<string, TurnGroup
 
 export const filteredWords = (shown: number, all: number): string => `${shown} of ${all} ${all === 1 ? "thread" : "threads"}`;
 export const hiddenWords = (hidden: number): string => (hidden === 1 ? "1 thread is hidden by filters." : `${hidden} threads are hidden by filters.`);
+export const owedWords = (owed: number): string => (owed === 1 ? "1 needs your answer" : `${owed} need your answer`);

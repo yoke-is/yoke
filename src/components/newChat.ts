@@ -18,7 +18,7 @@ import { composing, sendKeyHint, sendsNow } from "../sendKey";
 import { andList, dmPeople } from "../sketchDm";
 import { closeThreadList, newChatShown, showNewChat } from "../threadOpen";
 import { pointTo } from "./activeOption";
-import { clearChatFilters } from "../chatFilterLogic";
+import { unfilterSent } from "../chatFilterLogic";
 import { channelPeople, channelsOf, groupWith, makeGroup, showChannel } from "./channelsPanel";
 import { dmLine } from "./dmPanel";
 import { icon } from "./icons";
@@ -277,11 +277,11 @@ function make(p: Project): Page {
       // Made once: after a send that failed, the next press finds it here.
       const channel = first.kind !== "person" ? first.id
         : (groupNamed() ?? await makeGroup(p.id, cleanChannelName(name.value) || nameFor(to.map((r) => r.name), channelsOf(p.id).channels.map((c) => c.name)), ids())).id;
-      return await sendIn(channel, words) ?? (() => {
-        // Its filters could hide what was just sent.
-        clearChatFilters(p.id, channel);
-        showChannel(p.id, channel);
-      });
+      const why = await sendIn(channel, words);
+      if (why) return why;
+      // They may have left this page for the channel meanwhile.
+      if (unfilterSent(p.id, channel)) render();
+      return () => showChannel(p.id, channel);
     }
     const alone = to.length === 1;
     const sent: string[] = [];

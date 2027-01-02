@@ -89,7 +89,7 @@ import { sourceAt } from "../replySources";
 import { beingWritten, handoffOf } from "../frontLine";
 import { followed, handoffWords, isLate, isReceived, waitsOn, type HandoffLine } from "../handoffLogic";
 import { replyInThread, rootInThread } from "../threadLogic";
-import { chatFilters, clearChatFilters, filteredWords, filtersKey, filtersOn, fitsFilters, hasLink, hiddenWords, pickChatFrom, toggleChatFlag, wholeThread, type ChatFlag, type ThreadFacts } from "../chatFilterLogic";
+import { chatFilters, clearChatFilters, filteredWords, filterNeeds, filtersKey, filtersOn, fitsFilters, hasLink, hiddenWords, owedWords, pickChatFrom, startsAtEnd, toggleChatFlag, unfilterSent, wholeThread, type ChatFlag, type ThreadFacts } from "../chatFilterLogic";
 import { filterControl, type Filter } from "./filterMenu";
 import { folded, imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
@@ -514,7 +514,7 @@ function threadFacts(p: Project, threads: Threads): (top: TurnGroup) => ThreadFa
 }
 
 /** What the filters last left in the channel on screen. */
-let filtered: { key: string; ids: Set<string>; all: number } | null = null;
+let filtered: { key: string; ids: Set<string>; all: number; /** Hidden, and waiting on the person. */ owed: number } | null = null;
 const filteredKey = (p: Project) => JSON.stringify([p.id, currentChannel(p.id), filtersKey(chatFilters(p.id, currentChannel(p.id)))]);
 
 /** The threads of `tops` that the channel's filters leave. What waits on the person outside any thread (an agent
@@ -531,7 +531,8 @@ function filterThreads(p: Project, tops: TurnGroup[], threads: Threads): TurnGro
   const reading = openThread(p.id)?.root;
   const stays = filtered?.key === key && !!reading && filtered.ids.has(reading) ? reading : null;
   const shown = tops.filter((top) => top[0].id === stays || fitsFilters(f, facts(top)));
-  filtered = { key, ids: new Set(shown.map(([first]) => first.id)), all: tops.length };
+  const ids = new Set(shown.map(([first]) => first.id));
+  filtered = { key, ids, all: tops.length, owed: tops.filter((top) => !ids.has(top[0].id) && facts(top).is.needs()).length };
   return shown;
 }
 
@@ -548,12 +549,8 @@ function unfilterForJump(p: Project) {
 /** The person sent a message in the channel itself: it goes to its end, out of its filters, which could
  *  hide what they just wrote. */
 export function sentInChannel(project: string) {
-  const channel = currentChannel(project);
-  if (!filtersOn(chatFilters(project, channel))) return chatToEnd(project);
-  clearChatFilters(project, channel);
-  // Its end, rather than where they were before the filters.
-  scrollers.get(project)?.places.delete(channel);
-  render();
+  if (unfilterSent(project, currentChannel(project))) render();
+  else chatToEnd(project);
 }
 
 const clearFilters = (p: Project) => {
@@ -561,11 +558,15 @@ const clearFilters = (p: Project) => {
   render();
 };
 
-/** Under a filtered channel: how many threads it leaves out, and the way back to them. */
+/** Under a filtered channel: how many threads it leaves out, how many of those need the person, and the way to each. */
 function hiddenByFilters(p: Project): HTMLElement | null {
   const now = filtered?.key === filteredKey(p) ? filtered : null;
   if (!now || (now.ids.size === now.all && now.all)) return null;
   return h("p", { class: "filter-hidden" }, now.ids.size ? null : "No threads fit these filters. ", now.all ? `${hiddenWords(now.all - now.ids.size)} ` : null,
+    now.owed ? focusKeyed(button(owedWords(now.owed), () => {
+      filterNeeds(p.id, currentChannel(p.id));
+      render();
+    }, "link filter-owed"), "filter-owed", "filter-hidden-clear") : null, now.owed ? " · " : null,
     focusKeyed(button("Clear filters", () => clearFilters(p), "link"), "filter-hidden-clear", "filter:chat"));
 }
 
@@ -626,6 +627,7 @@ export function chatView(p: Project): HTMLElement {
   const filters = chatFilters(p.id, currentChannel(p.id));
   const listKey = currentChannel(p.id) + filtersKey(filters);
   const switched = !!s.seen && s.seen.channel !== listKey;
+  if (!filtersOn(filters) && startsAtEnd(p.id, currentChannel(p.id))) s.places.delete(listKey);
   const place = switched ? changeChannel(s, left, listKey) : left;
   // The channel list, drawn with this redraw, takes a message on screen out of this channel.
   const drawn = switched ? [] : [...(s.seen?.ids ?? [])].filter((id) => !id.includes("#")).map((id) => ({ id }));

@@ -378,6 +378,7 @@ input, select { font: inherit; color: inherit; }
 /* Where there is no room for both, the numbers matter more. */
 .chat.narrow .chat-filtered b { display: none; }
 .filter-hidden { margin: 14px 0; color: var(--muted); }
+.filter-hidden .filter-owed { color: var(--bad); }
 .page-invite { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: var(--radius-control); color: var(--muted); font-weight: 500; white-space: nowrap; }
 .page-invite:enabled:hover { background: rgb(var(--tint) / 0.06); color: var(--ink); }
 .page-invite:disabled { color: var(--faint); }

@@ -136,6 +136,8 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    keeps the red count.
    And that Threads' **Unread** drops a thread once it is read, though it still needs the
    person: a red line above the list says how many do, and opens **All**, which marks them.
+   And that Chat's filters hide threads that don't fit them: the line at the end of the list
+   counts the hidden ones that need the person, in red, and opens them.
    A rule that clears or hides such a row on its own is replayed over the host's saved
    history first, and the PR gives both counts: the rows it rightly clears and the rows it
    would close while they are still owed. Evidence tied to the item, such as a marker

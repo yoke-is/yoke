@@ -26,6 +26,7 @@ const events = [
   sent('photo', 50, 'The results page needs a new photo.', lena), answer('photo', 48, 'Added to the list.'),
   { type: 'posted', id: 'post', at: ago(40), file: 'post.md', text: `${ASK}The new order is ready. Ship it on Monday?` },
   sent('thanks', 30, 'Thanks, that works.', marcus),
+  { type: 'agent_chat', id: 'line', at: ago(20), from: { name: 'app', project: ID }, to: { name: 'AP', project: ID }, text: `${ASK}Which month should the chart start at?`, activity: 'report' },
 ];
 
 const READ = ago(79);
@@ -90,6 +91,19 @@ async function run(engine, width) {
     await row('Pinned').click();
     await shows(['photo']);
     assert.equal(await page.getByRole('button', { name: 'Admit Wren Ito' }).count(), 1, 'someone asking to join still shows');
+    assert.equal(await page.locator('.thread').getByText('Which month should the chart start at?').count(), 1, "an agent's question still shows");
+    // And the line at the end says which hidden threads need them, and opens those.
+    assert.match(await page.locator('.filter-hidden').textContent(), /^6 threads are hidden by filters\. 3 need your answer · Clear filters$/);
+    await page.locator('.filter-owed').click();
+    await menu.waitFor({ state: 'detached' });
+    await shows(['fresh', 'ten', 'post'], 'the ones that need them');
+    assert.equal(await page.locator('.filter-owed').count(), 0);
+    assert.equal(await count.textContent(), '1');
+    await opener.click();
+    await row('Needs your answer').click();
+    await shows(roots);
+    await row('Pinned').click();
+    await shows(['photo']);
     await row('Pinned').click();
 
     // Two at once, as drawn.
@@ -109,7 +123,7 @@ async function run(engine, width) {
     assert.match(await menu.locator('.filter-head').first().textContent(), /2 filters on/);
     assert.match(await row('From').textContent(), /Lena Ortiz/);
     assert.match(await row('Needs your answer').textContent(), /3/);
-    assert.match(await page.locator('.filter-hidden').textContent(), /^5 threads are hidden by filters\. Clear filters$/);
+    assert.match(await page.locator('.filter-hidden').textContent(), /^5 threads are hidden by filters\. 1 needs your answer · Clear filters$/);
     await shot('two');
 
     // A redraw leaves the menu, its words and the caret.
@@ -167,6 +181,16 @@ async function run(engine, width) {
     await row('Pinned').click();
     await shows(['photo']);
     await page.keyboard.press('Escape');
+    // From further up than the end, which the channel would otherwise come back to.
+    await page.getByRole('button', { name: 'Clear filters' }).click();
+    await shows(roots);
+    await page.locator('.thread').hover();
+    await page.mouse.wheel(0, -2000);
+    await page.waitForTimeout(700);
+    await opener.click();
+    await row('Pinned').click();
+    await shows(['photo']);
+    await page.keyboard.press('Escape');
     await page.locator('.new-chat').click();
     await page.locator('.new-chat-find').fill('General');
     await page.locator('.new-chat-option', { hasText: 'General' }).click();
@@ -174,6 +198,9 @@ async function run(engine, width) {
     await page.locator('.new-chat-actions button').click();
     await page.locator('.thread .msg', { hasText: 'Sent from New chat.' }).first().waitFor();
     await shows(roots, 'sending from New chat shows the channel');
+    await page.waitForTimeout(500);
+    const end = await page.locator('.thread').evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+    assert.ok(end < 40, `at its end after New chat, ${end}px from it`);
     assert.equal(await count.count(), 0);
     assert.deepEqual(errors, []);
     console.log(`ok ${name}`);
