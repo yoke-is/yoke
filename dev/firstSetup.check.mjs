@@ -44,7 +44,6 @@ try {
     await look('2-failed-details', problem);
     await setup.getByRole('button', { name: "Install what's missing" }).and(page.locator(':enabled')).click();
     const waits = setup.getByText('Yoke carries on by itself');
-    await setup.getByText('on your own Claude plan').waitFor();
     await setup.getByRole('button', { name: 'Sign in…' }).click();
     await waits.waitFor();
     // Nothing is pressed: the finished sign-in brings the next step.
@@ -58,6 +57,7 @@ try {
     await look('4-ready-technical', setup.getByLabel('Saved memories'));
 
     await begin('setup-sign-in-closed');
+    await setup.getByRole('button', { name: 'Sign in…' }).waitFor();
     await look('5-sign-in', setup.getByText('on your own Claude plan'));
     await setup.getByRole('button', { name: 'Sign in…' }).click();
     await waits.waitFor();
