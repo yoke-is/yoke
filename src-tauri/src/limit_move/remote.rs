@@ -512,7 +512,7 @@ impl Mover for Remote<'_> {
             )));
         }
         // A fresh agent, never this one's conversation resumed under the other account.
-        replace(b, self.stop, &p, &k, m, source, me.clone())
+        replace(b, self.stop, &p, &k, m, &status, me.clone())
     }
 
     fn log(&self, m: &Move, how: &str) -> Result<()> {
@@ -978,6 +978,21 @@ mod tests {
             new.owner.as_ref().unwrap().user_id.as_deref(),
             Some("user_pat")
         );
+    }
+
+    #[test]
+    fn a_remote_agent_reserved_for_one_person_stays_theirs_on_its_new_account() {
+        let (rig, _) = remote_rig(true);
+        ready_after_hire(&rig);
+        let kept = rig.dir.path().join(".yoke/reserved");
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("i1.eng1"), "m1").unwrap();
+        moved(next(&rig, "button"));
+        assert_eq!(
+            fs::read_to_string(kept.join("i1.eng1-moved")).unwrap(),
+            "m1"
+        );
+        assert!(!kept.join("i1.eng1").exists());
     }
 
     #[test]

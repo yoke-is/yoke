@@ -197,7 +197,7 @@ fn older(e: &BridgeError) -> bool {
 /// takes the place of the `{file}` argument.
 fn with_text(b: &KitchenBridge, k: &KitchenRef, args: &[&str], text: &str) -> Result<String> {
     let (sub, rest) = args.split_first().expect("subcommand");
-    let mut command = vec![sh_quote(&b.tool(&k.host, "kitchen")?), sh_quote(sub)];
+    let mut command = vec![sh_quote(&b.kitchen_program(k)?), sh_quote(sub)];
     if !k.name.is_empty() {
         command.extend(["--kitchen".into(), sh_quote(&k.name)]);
     }

@@ -127,11 +127,14 @@ let asking: string | null = null;
 /** A finished recording waiting for Save or Discard. */
 let take: { project: string; blob: Blob; url: string; length: number; at: Date } | null = null;
 
-/** The form whose words were typed before a restart, and neither added nor cancelled, to open again. */
-function unsent(id: string): Adder | null {
+/** Whether form `a` holds words that were typed and neither added nor cancelled. */
+function waits(id: string, a: Adder): boolean {
   const has = (what: string) => !!settingsDraft(projectBox(what, id));
-  return has("library-paste") || has("library-title") ? "paste" : has("library-url") ? "url" : null;
+  return a === "paste" ? has("library-paste") || has("library-title") : a === "url" && has("library-url");
 }
+
+/** The form to open again after a restart: only one is open at a time, and the other's button says its words wait. */
+const unsent = (id: string): Adder | null => (["paste", "url"] as const).find((a) => waits(id, a)) ?? null;
 
 function shelf(id: string): Shelf {
   let s = shelves.get(id);
@@ -782,7 +785,7 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
     queueMicrotask(() => (a === "paste" ? f.paste : a === "url" ? f.url : null)?.focus());
   };
   const tab = (a: Adder, ic: Icon, label: string) => {
-    const b = button([icon(ic), label], toggle(a), "lib-add");
+    const b = button([icon(ic), s.adder !== a && waits(p.id, a) ? `${label} · not added yet` : label], toggle(a), "lib-add");
     b.setAttribute("aria-expanded", String(s.adder === a));
     return b;
   };
@@ -931,6 +934,15 @@ export function libraryItem(project: string, item: string): LibraryItem | null |
     return "loading";
   }
   return got.kind === "found" ? got.item : got.kind === "removed" ? null : got.kind;
+}
+
+/** Open the project's sketches without carrying a search or item focus from a previous visit. */
+export function openSketchLibrary(project: string) {
+  focused = null;
+  const f = fields.get(project);
+  if (f) f.search.value = "";
+  shelf(project).labels.chosen = ["Sketch"];
+  setView("library");
 }
 
 /** Shows the item in its project's Library, scrolled to and highlighted. */
@@ -1309,6 +1321,12 @@ export function libraryItemsIn(p: Project, fresh = false): LibraryItem[] | "load
     else if (s.items === "loading") loadOnce(p);
   } else if (s.items === "loading") return "unread";
   return Array.isArray(s.items) || s.items === "loading" ? s.items : s.items.message;
+}
+
+/** Read the list once, so what was just added elsewhere shows. For an invited person too, whose
+ *  host `libraryItemsIn` never asks. */
+export function readLibrary(p: Project): void {
+  void load(p, true);
 }
 
 /** An item as a small tile outside the Library: the picture the Library draws unasked on this Mac,

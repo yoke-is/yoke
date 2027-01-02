@@ -32,6 +32,9 @@ grep -q "^Authority=Developer ID Application: .*($team)\$" <<<"$info" || fail "a
 grep -q "^TeamIdentifier=$team\$" <<<"$info" || fail "app TeamIdentifier is not $team"
 grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]*\(.*runtime' <<<"$info" || fail "app is not signed with the hardened runtime"
 ok "app signed by team $team with the hardened runtime"
+# What the node asks of the app before it starts an agent for it (yoked/caller.rs).
+codesign --verify -R="identifier \"is.yoke.app\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team\"" "$app" || fail "the node wouldn't take agents from this app: it doesn't meet the requirement in yoked/caller.rs"
+ok "the node takes agents from this app"
 
 "$(dirname "$0")/check-entitlements.sh" "$app" || fail "entitlements of $app"
 ok "the only entitlements are audio-input and camera"
