@@ -1,5 +1,5 @@
 // Run with: python3 scripts/check-ui.py -- node dev/moveRoom.check.mjs OUT_DIR
-// A project shared on Yoke's test server offers Move to the live server in Share; pressing it
+// A project shared on Yoke's test server offers Move sharing to the live server in Share; pressing it
 // moves the room and the offer goes.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
@@ -22,18 +22,18 @@ try {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
   await page.getByRole('button', { name: /invite people/i }).first().click();
-  await page.getByText('Share a secret link').waitFor();
-  const move = page.getByRole('button', { name: 'Move to the live server' });
+  await page.getByRole('button', { name: 'Copy secret link' }).waitFor();
+  const move = page.getByRole('button', { name: 'Move sharing to the live server' });
   await move.waitFor();
   await page.screenshot({ path: join(output, `move-room-${tag}.png`) });
   await move.click();
-  const sure = page.getByRole('button', { name: 'Move it' });
+  const sure = page.getByRole('button', { name: 'Move sharing', exact: true });
   await sure.waitFor();
   await page.screenshot({ path: join(output, `move-room-confirm-${tag}.png`) });
   await sure.click();
   await sure.waitFor({ state: 'detached' });
   await move.waitFor({ state: 'detached' });
-  await page.getByText('Share a secret link').waitFor();
+  await page.getByRole('button', { name: 'Copy secret link' }).waitFor();
   await page.screenshot({ path: join(output, `move-room-moved-${tag}.png`) });
   assert.deepEqual(errors, []);
   console.log('move-room check passed');

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
+import './webBuild.mjs'; // Tries a refused screenshot again.
 
 const [manifest, fixtureDir] = process.argv.slice(2);
 const { origin, publicLink, memberLink, expectedTask } = JSON.parse(await readFile(manifest, 'utf8'));
@@ -48,7 +49,7 @@ try {
     assert.equal(await page.getByText('Members-only reply sample.', { exact: true }).count(), 0);
     if (output) await page.screenshot({ path: join(output, expectedTask === 'Updated task sample.' ? 'refreshed.png' : 'public.png') });
     await page.goto(memberLink);
-    const signIn = page.getByRole('link', { name: 'Sign in to Yoke', exact: true });
+    const signIn = page.getByRole('link', { name: 'Sign up or log in', exact: true });
     await signIn.waitFor();
     assert.equal(await page.locator('article:visible').count(), 0);
     const popup = context.waitForEvent('page');

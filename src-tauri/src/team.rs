@@ -51,19 +51,24 @@ pub fn offer(b: &KitchenBridge, id: &str) -> Result<bool> {
     let Some(p) = projects.iter().find(|p| p.id == id) else {
         return Ok(false);
     };
+    if p.without_agents() {
+        return Ok(false);
+    }
     // Kitchens that can't be listed only lose the "runs in another folder" signal.
     let kitchens = b.list_kitchens(&p.kitchen.host).unwrap_or_default();
     Ok(shares_kitchen(p, &projects, &kitchens))
 }
 
 /// Move project `id` to its own kitchen: the one running in its folder, or a new one
-/// there, with beads if the folder has none. Logged, so it can be undone.
+/// there, with beads if the folder has none. Logged, so it can be undone: one made without
+/// agents goes back to having none.
 pub fn give_own_team(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
     let _guard = b.swarm_lock();
     give_own_swarm(b, id)
 }
 
-fn give_own_swarm(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
+/// `give_own_team` for a caller that holds the swarm lock.
+pub(crate) fn give_own_swarm(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
     let projects = b.store().load_projects()?.unwrap_or_default();
     let p = projects
         .iter()
@@ -71,7 +76,7 @@ fn give_own_swarm(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
         .cloned()
         .ok_or_else(|| BridgeError::Invalid("that project isn't in Yoke".into()))?;
     let kitchens = b.list_kitchens(&p.kitchen.host).unwrap_or_default();
-    if !shares_kitchen(&p, &projects, &kitchens) {
+    if !p.without_agents() && !shares_kitchen(&p, &projects, &kitchens) {
         return Err(BridgeError::Invalid(format!(
             "{} already has its own swarm.",
             p.name
@@ -93,10 +98,7 @@ fn give_own_swarm(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
             p.name, o.name
         )));
     }
-    let after = KitchenRef {
-        host: p.kitchen.host.clone(),
-        name: k.name.clone(),
-    };
+    let after = crate::setup::attached_route(b, &p.kitchen.host, &k)?;
     let after_ref = after.clone();
     let moved = b
         .store()
@@ -107,7 +109,10 @@ fn give_own_swarm(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
         p.name,
         p.folder,
         beads.words(),
-        sharer(&p, &projects)
+        match p.without_agents() {
+            true => "none".to_string(),
+            false => sharer(&p, &projects),
+        }
     );
     // Logged, or not done: a move with no Undo is put back.
     log(
@@ -131,6 +136,8 @@ fn give_own_swarm(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
             eprintln!("yoke: putting {} back after a failed log: {e}", p.name);
         }
     })
+    // After the move's own entry, so its Undo is the one shown first.
+    .inspect(|_| crate::codex_hooks::clean(b, &moved))
 }
 
 /// Separate old shared projects before the window loads agents and threads.
@@ -177,6 +184,7 @@ pub fn prepare_host_swarms(
     let mut ready = Vec::new();
     let mut failed = Vec::new();
     let mut failures = Vec::new();
+    let mut refused = Vec::new();
     let mut unreachable = Vec::new();
     let mut hosts = std::collections::BTreeMap::new();
     for seed in initial {
@@ -195,6 +203,12 @@ pub fn prepare_host_swarms(
                 return Ok(());
             }
             let mut project = b.store().get_project(&id)?;
+            // Its agents start only when the person asks (`give_own_team`).
+            if project.without_agents() {
+                b.swarm_pending(&id, false);
+                ready.push(project);
+                return Ok(());
+            }
             let listed = hosts
                 .entry(project.kitchen.host.clone())
                 .or_insert_with(|| b.list_kitchens(&project.kitchen.host).ok());
@@ -337,7 +351,12 @@ pub fn prepare_host_swarms(
                             eprintln!("yoke: preparing swarm for {}: {error}", project.name);
                             b.swarm_failed(&id, true);
                             failed.push(id.clone());
-                            failures.push(project.name);
+                            match error {
+                                BridgeError::Refused(why) => {
+                                    refused.push(format!("{}: {why}", project.name))
+                                }
+                                _ => failures.push(project.name),
+                            }
                             return Ok(());
                         }
                     }
@@ -373,7 +392,7 @@ pub fn prepare_host_swarms(
             }
         }
     }
-    let mut notes = Vec::new();
+    let mut notes = refused;
     if !unreachable.is_empty() {
         notes.push(format!(
             "Could not reach the Mac for {}. Check that it's awake and connected.",
@@ -409,15 +428,17 @@ fn shared_by_choice(b: &KitchenBridge, projects: &[Project]) -> Result<Vec<Strin
     let actions = b.store().actions()?;
     Ok(projects
         .iter()
-        .filter(|p| {
-            actions
-                .iter()
-                .rev()
-                .find(|a| a.project == p.id)
-                .is_some_and(|a| chose_to_share(a, p))
-        })
+        .filter(|p| latest_routing(&actions, &p.id).is_some_and(|a| chose_to_share(a, p)))
         .map(|p| p.id.clone())
         .collect())
+}
+
+/// The latest action on project `id` that added it or changed its swarm.
+fn latest_routing<'a>(actions: &'a [ProjectAction], id: &str) -> Option<&'a ProjectAction> {
+    actions
+        .iter()
+        .rev()
+        .find(|a| a.project == id && !a.kind.one_file())
 }
 
 /// Whether `a`, the latest action on `p`, is a separation the person undid and `p` still
@@ -433,12 +454,9 @@ pub fn shared_choice(b: &KitchenBridge, id: &str) -> Result<Option<ProjectAction
     let Some(p) = projects.iter().find(|p| p.id == id) else {
         return Ok(None);
     };
-    Ok(b.store()
-        .actions()?
-        .into_iter()
-        .rev()
-        .find(|a| a.project == id && a.kind != ActionKind::ClaudePointer)
-        .filter(|a| chose_to_share(a, p)))
+    Ok(latest_routing(&b.store().actions()?, id)
+        .filter(|a| chose_to_share(a, p))
+        .cloned())
 }
 
 /// Undo logged action `action`: an own team points back at the kitchen before; an
@@ -473,6 +491,9 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
     if a.kind == ActionKind::ClaudePointer {
         return crate::claude_pointer::undo(a);
     }
+    if a.kind == ActionKind::CodexHooks {
+        return crate::codex_hooks::undo(b, a, now.as_ref());
+    }
     // Undo only what is still as the action left it.
     if now.as_ref().map(|p| &p.kitchen) != Some(&a.after) {
         return Err(BridgeError::Invalid(
@@ -489,26 +510,34 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
             b.store()
                 .modify_project(&a.project, |p| p.kitchen = before.clone())?;
         }
-        (ActionKind::Added, _) => b.store().remove_project(&a.project)?,
-        (ActionKind::OwnTeam, None) | (ActionKind::ClaudePointer, _) => {
+        (ActionKind::Added, _) => {
+            // Undo doesn't ask, so it never takes away a Library item or a past sketch.
+            if let Some(what) = crate::project_forget::held(b, &a.project)? {
+                return Err(BridgeError::Invalid(format!(
+                    "It has {what}, and Undo doesn't delete them. Remove the project from the sidebar instead: it asks first, then deletes them."
+                )));
+            }
+            crate::project_forget::remove_unasked(b, &a.project)?
+        }
+        (ActionKind::OwnTeam, None) | (ActionKind::ClaudePointer | ActionKind::CodexHooks, _) => {
             return Err(BridgeError::Invalid("there's nothing to undo".into()))
         }
     }
     Ok(())
 }
 
-/// The latest action on project `id`, while it can be undone and its Undo wasn't
-/// closed. Only the latest: an earlier action is never offered in its place.
-/// A CLAUDE.md pointer only holds the slot while it's open, so one undone or closed gives the
-/// earlier action back its Undo.
+/// The newest action on project `id` whose Undo is open. Of those that added it or changed its
+/// swarm only the latest counts: an earlier one is never offered in its place. One that changed
+/// a file is offered until it is undone or closed, whatever was done to the swarm since.
 pub fn last_undoable(b: &KitchenBridge, id: &str) -> Result<Option<ProjectAction>> {
-    Ok(b.store()
-        .actions()?
-        .into_iter()
+    let actions = b.store().actions()?;
+    let routing = latest_routing(&actions, id).map(|a| &a.id);
+    Ok(actions
+        .iter()
         .rev()
-        .filter(|a| a.project == id)
-        .find(|a| a.kind != ActionKind::ClaudePointer || !(a.undone || a.dismissed))
-        .filter(|a| !a.undone && !a.dismissed))
+        .filter(|a| a.project == id && !a.undone && !a.dismissed)
+        .find(|a| a.kind.one_file() || Some(&a.id) == routing)
+        .cloned())
 }
 
 /// Close an action's Undo for good. The action stays in the log.
@@ -819,6 +848,40 @@ mod tests {
     }
 
     #[test]
+    fn an_added_project_stays_logged_and_remove_forgets_it_keeping_its_folder() {
+        let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("notes.md"), "mine").unwrap();
+        let path = folder.path().to_str().unwrap();
+        // The swarm already running in that folder, so the add uses it.
+        rig.kitchen_cases(&format!(
+            "  ls) echo '{{\"kitchens\":[{{\"id\":\"g1\",\"name\":\"gator\",\"cwd\":\"{path}\",\"running\":true}}]}}' ;;"
+        ));
+        let p = crate::setup::open_named(&rig.bridge, path, "Gator").unwrap();
+        // What the project menu's Remove (`remove_project`) forgets it with.
+        rig.bridge
+            .store()
+            .remove_project_with_preview_cleanup(&p.id, "https://relay.example")
+            .unwrap();
+        let left = rig.bridge.store().load_projects().unwrap().unwrap();
+        assert_eq!(
+            left.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["yoke"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.path().join("notes.md")).unwrap(),
+            "mine"
+        );
+        let logged = rig.bridge.store().actions().unwrap();
+        assert!(
+            logged.iter().any(|a| a.project == p.id
+                && a.kind == ActionKind::Added
+                && a.summary.starts_with("Added Gator with its own swarm in ")),
+            "{logged:?}"
+        );
+    }
+
+    #[test]
     fn undoing_an_add_forgets_the_project_only() {
         let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
         let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
@@ -833,6 +896,65 @@ mod tests {
         let left = rig.bridge.store().load_projects().unwrap().unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].id, "yoke");
+    }
+
+    #[test]
+    fn undoing_an_add_turns_its_memory_off_and_clears_what_remove_would() {
+        use crate::project_forget::tests::{assert_forgotten, assert_kept, seed, seed_sketch};
+        let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+        let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+        seed(&rig.bridge, &p.id, false);
+        seed(&rig.bridge, "yoke", true);
+        seed_sketch(&rig.bridge, "yoke");
+        let a = last_undoable(&rig.bridge, &p.id).unwrap().unwrap();
+        undo(&rig.bridge, &a.id).unwrap();
+        assert_forgotten(&rig.bridge, &p.id);
+        assert_kept(&rig.bridge, "yoke", true);
+        // Its preview sites are taken down as Remove's are: the request waits until it's done.
+        let pending = rig.bridge.store().pending_preview_cleanup().unwrap();
+        assert_eq!(
+            pending.get(&p.id).map(String::as_str),
+            Some(crate::relay::base().as_str()),
+            "{pending:?}"
+        );
+        assert!(!pending.contains_key("yoke"), "{pending:?}");
+    }
+
+    #[test]
+    fn undoing_an_add_whose_library_has_items_is_refused_and_changes_nothing() {
+        use crate::project_forget::tests::{assert_kept, seed, seed_sketch};
+        let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+        let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+        seed(&rig.bridge, &p.id, true);
+        seed_sketch(&rig.bridge, &p.id);
+        let a = last_undoable(&rig.bridge, &p.id).unwrap().unwrap();
+        let e = undo(&rig.bridge, &a.id).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "It has items in its Library and past sketches, and Undo doesn't delete them. Remove the project from the sidebar instead: it asks first, then deletes them."
+        );
+        assert!(rig.bridge.store().get_project(&p.id).is_ok());
+        assert_kept(&rig.bridge, &p.id, true);
+        // Still offered, for once the Library is emptied.
+        assert_eq!(last_undoable(&rig.bridge, &p.id).unwrap().unwrap().id, a.id);
+    }
+
+    #[test]
+    fn undoing_an_add_that_has_past_sketches_is_refused_and_changes_nothing() {
+        use crate::project_forget::tests::{assert_kept, seed, seed_sketch};
+        let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+        let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+        seed(&rig.bridge, &p.id, false);
+        seed_sketch(&rig.bridge, &p.id);
+        let a = last_undoable(&rig.bridge, &p.id).unwrap().unwrap();
+        let e = undo(&rig.bridge, &a.id).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "It has past sketches, and Undo doesn't delete them. Remove the project from the sidebar instead: it asks first, then deletes them."
+        );
+        assert!(rig.bridge.store().get_project(&p.id).is_ok());
+        assert_kept(&rig.bridge, &p.id, false);
+        assert_eq!(last_undoable(&rig.bridge, &p.id).unwrap().unwrap().id, a.id);
     }
 }
 
@@ -916,13 +1038,26 @@ mod automatic_tests {
         undo(&rig.bridge, &action.id).unwrap();
         let back = rig.bridge.store().get_project("first").unwrap();
         assert_eq!(back.kitchen, projects[0].kitchen);
-        // The next launch keeps the person's choice: not blocked, not separated again.
+        // The next launch keeps the person's choice: not blocked, not separated again. A file Yoke
+        // changed in the folder since says nothing about the swarm.
+        for kind in [ActionKind::ClaudePointer, ActionKind::CodexHooks] {
+            let kitchen = action.after.clone();
+            log(
+                &rig.bridge,
+                &action.project,
+                kind,
+                "One file.".into(),
+                None,
+                kitchen,
+            )
+            .unwrap();
+        }
         let report = prepare_swarms(&rig.bridge, &|| true).unwrap();
         assert!(report.message.is_none(), "{:?}", report.message);
         assert!(report.ready.contains(&back));
         assert!(!report.blocked.contains(&back.id));
         assert_eq!(rig.bridge.kitchen_of(&back).unwrap(), back.kitchen);
-        assert_eq!(rig.bridge.store().actions().unwrap().len(), 1);
+        assert_eq!(rig.bridge.store().actions().unwrap().len(), 3);
         // Giving it its own swarm again by hand ends the choice.
         give_own_team(&rig.bridge, "first").unwrap();
         assert_eq!(

@@ -1,196 +1,174 @@
 {
-  "version": "0.1.29",
-  "source": "32b74e2fbadd00b46d0483614bff2f3fcf207c53",
+  "version": "0.1.59",
+  "source": "441c2f8af4f1b5a9a226e244f137ce3823bf6b9a",
   "images": [
     {
-      "id": "person-panel",
-      "file": "person-panel.png",
-      "alt": "A person’s side panel beside the chat: what waits on them, their messages and Library items",
+      "id": "instant-replies",
+      "file": "instant-replies.png",
+      "alt": "A chat where Yoke answers one question at once and names the agent that has the next one",
       "steps": [
         {
-          "text": "Press a person’s name in the chat to open their panel.",
-          "x": 82.4,
-          "y": 53.9
+          "text": "A question Yoke can answer gets its reply at once.",
+          "x": 54.6,
+          "y": 16.6
         },
         {
-          "text": "What waits on their answer comes first.",
-          "x": 73,
-          "y": 27.2
-        },
-        {
-          "text": "Write to them with Message.",
-          "x": 71.6,
-          "y": 77.7
+          "text": "For real work, it says who has it.",
+          "x": 50.9,
+          "y": 63.7
         }
       ]
     },
     {
-      "id": "new-messages",
-      "file": "new-messages.png",
-      "alt": "The chat scrolled up, with a New messages pill above the message box",
+      "id": "search-chats",
+      "file": "search-chats.png",
+      "alt": "Search chats open over the chat, listing the messages that match",
       "steps": [
         {
-          "text": "Scrolled up, the chat stays where you put it.",
-          "x": 47.1,
-          "y": 50
+          "text": "Type a few words you remember.",
+          "x": 48.6,
+          "y": 5.9
         },
         {
-          "text": "New messages wait below. Press the pill to go to the end.",
+          "text": "Press a message to open it in its thread.",
           "x": 50,
-          "y": 68.8
+          "y": 24.2
         }
       ]
     },
     {
-      "id": "settled-ask",
-      "file": "settled-ask.png",
-      "alt": "An agent’s question in the chat marked Settled in, with a pill to the message that settled it",
+      "id": "move-message",
+      "file": "move-message.png",
+      "alt": "A message’s menu with Move to channel open, listing the channels it can go to",
       "steps": [
         {
-          "text": "A question its agent settled says so under it.",
-          "x": 35.3,
-          "y": 50
+          "text": "Open More on a message, then Move to channel.",
+          "x": 71,
+          "y": 23.7
         },
         {
-          "text": "Press the pill to read the message that settled it.",
-          "x": 39.1,
-          "y": 49.9
+          "text": "Pick the channel. The replies go along.",
+          "x": 62.7,
+          "y": 32.5
         }
       ]
     },
     {
-      "id": "arci-rows",
-      "file": "arci-rows.png",
-      "alt": "A task’s panel with Accountable, Responsible, Consult and Inform rows above Details",
+      "id": "answer-live",
+      "file": "answer-live.png",
+      "alt": "An agent’s live view with its question under the screen and a button for each answer",
       "steps": [
         {
-          "text": "Who is Accountable, Responsible, Consulted and Informed: four rows above Details.",
-          "x": 59.5,
-          "y": 33.9
+          "text": "The agent’s screen, as it is now.",
+          "x": 67.7,
+          "y": 24.6
         },
         {
-          "text": "Add more people to Consult and Inform.",
-          "x": 59.5,
-          "y": 52.4
-        }
-      ]
-    },
-    {
-      "id": "reply-mentions",
-      "file": "reply-mentions.png",
-      "alt": "An agent’s reply that @mentions two people and an agent, each drawn as a pill",
-      "steps": [
-        {
-          "text": "People an agent @mentions show as pills with their faces.",
-          "x": 40.1,
-          "y": 78
-        },
-        {
-          "text": "So do the agents it names.",
+          "text": "Press an answer here. Yoke presses it for the agent.",
           "x": 50.7,
-          "y": 81.4
+          "y": 77.3
         }
       ]
     },
     {
-      "id": "command-k",
-      "file": "command-k.png",
-      "alt": "Command-K with results drawn like the @ menu, including people and chats",
+      "id": "joined-inbox",
+      "file": "joined-inbox.png",
+      "alt": "The Inbox with a mention and a reply from a project someone else shared with you",
       "steps": [
         {
-          "text": "Each result has its icon, its name and a detail line.",
-          "x": 50,
-          "y": 18.6
+          "text": "Someone mentioned you in a project you joined.",
+          "x": 59.7,
+          "y": 35.6
         },
         {
-          "text": "The open project’s people and chats are among the results.",
-          "x": 27.7,
-          "y": 14.1
+          "text": "Someone answered you there.",
+          "x": 59.7,
+          "y": 47.2
         }
       ]
     },
     {
-      "id": "node-agents",
-      "file": "node-agents.png",
-      "alt": "The Agents panel with a Claude agent running on this Mac’s Yoke node",
+      "id": "approve-inbox",
+      "file": "approve-inbox.png",
+      "alt": "Only you can do in the Inbox, with what blocks a task, the proposed fix and an Approve button",
       "steps": [
         {
-          "text": "Agents started on this Mac’s node are listed here, with their state.",
-          "x": 75.3,
-          "y": 93.5
+          "text": "What is in the way, and the fix your agent proposes.",
+          "x": 59.7,
+          "y": 72.2
         },
         {
-          "text": "Each running one has its own Stop.",
-          "x": 91.6,
-          "y": 93.4
+          "text": "Approve it here. Undo is beside it after.",
+          "x": 28,
+          "y": 87.4
         }
       ]
     },
     {
-      "id": "agent-counts",
-      "file": "agent-counts.png",
-      "alt": "The Agents panel, with each Mac’s and each person’s agents counted as working and idle",
+      "id": "merge-queue",
+      "file": "merge-queue.png",
+      "alt": "The Ship tab’s merge queue, with Jump queue on the pull requests that wait",
       "steps": [
         {
-          "text": "Each Mac’s row counts its agents: working in green, idle in gray.",
-          "x": 96.9,
-          "y": 16.5
+          "text": "What is being checked now, and what waits behind it.",
+          "x": 59.3,
+          "y": 77.4
         },
         {
-          "text": "A person’s row adds up all their Macs.",
-          "x": 95.8,
-          "y": 12.4
+          "text": "Move one to the front. You have 10 seconds to undo.",
+          "x": 92.9,
+          "y": 94.8
         }
       ]
     },
     {
-      "id": "move-paused",
-      "file": "move-paused.png",
-      "alt": "Settings → Usage limits, with Also move agents already paused on a limit unticked",
+      "id": "page-link-people",
+      "file": "page-link-people.png",
+      "alt": "A private page in In Use with one link that three people are in by, and places left",
       "steps": [
         {
-          "text": "After you upgrade this is off: agents paused on a limit stay where they are.",
-          "x": 4.6,
-          "y": 55.1
+          "text": "One link, and how many places it has left.",
+          "x": 81.9,
+          "y": 62.6
         },
         {
-          "text": "Tick it to move them to another account again.",
-          "x": 23.1,
-          "y": 55
+          "text": "Who is in by it. Remove one person, or stop new people.",
+          "x": 83,
+          "y": 66.4
         }
       ]
     },
     {
-      "id": "one-year-token",
-      "file": "one-year-token.png",
-      "alt": "A Claude account’s card in Settings → Accounts, with Use a one-year token",
+      "id": "card-files-invited",
+      "file": "card-files-invited.png",
+      "alt": "A task’s card in a project you were invited to, with a file you added",
       "steps": [
         {
-          "text": "Press Use a one-year token to run this account’s agents on a token.",
-          "x": 15.3,
-          "y": 93.1
+          "text": "Add files, or drop them here.",
+          "x": 55.6,
+          "y": 64.4
         },
         {
-          "text": "Sign in as the account’s own email: another one is refused.",
-          "x": 50,
-          "y": 76.6
+          "text": "The file shows on the card for everyone.",
+          "x": 56.1,
+          "y": 54.3
         }
       ]
     },
     {
-      "id": "keep-improving",
-      "file": "keep-improving.png",
-      "alt": "Settings opening on Keep improving, above Autonomy",
+      "id": "mac-gets-app",
+      "file": "mac-gets-app.png",
+      "alt": "Adding a Mac, with the Yoke app in the list of what setup installed there",
       "steps": [
         {
-          "text": "Keep improving is now the first section of Settings.",
-          "x": 10.8,
-          "y": 25.5
+          "text": "The tools your agents need, as before.",
+          "x": 21.4,
+          "y": 18.7
         },
         {
-          "text": "A project you add with Beads tasks starts with it on.",
-          "x": 16.6,
-          "y": 38.8
+          "text": "Setup puts the latest Yoke app on that Mac too.",
+          "x": 13.5,
+          "y": 81.3
         }
       ]
     }

@@ -4,10 +4,11 @@ export const ROOM_IMAGE_LIMIT = 160 * 1024;
 /** `picture` as a data URL of at most `limit` characters: as it is when it fits, otherwise a JPEG,
  *  first at a lower quality and then smaller, so text in a screenshot stays as sharp as it can. */
 export async function fitRoomImage(picture: string, limit = ROOM_IMAGE_LIMIT): Promise<string> {
-  if (picture.length <= limit) return picture;
+  // The kinds a message can show; any other (HEIC, TIFF) is drawn as a JPEG.
+  if (picture.length <= limit && /^data:image\/(png|jpeg|gif|webp);/.test(picture)) return picture;
   const image = new Image();
   image.src = picture;
-  await image.decode();
+  await image.decode().catch(() => { throw new Error("Couldn't read it as a picture."); });
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d");
   if (context) {
@@ -24,7 +25,7 @@ export async function fitRoomImage(picture: string, limit = ROOM_IMAGE_LIMIT): P
       }
     }
   }
-  throw new Error("Couldn't fit the image in the room message.");
+  throw new Error("Couldn't fit the image in the message.");
 }
 
 /** The most pictures one room message carries: each still has 32 KiB, enough for a readable screenshot. */

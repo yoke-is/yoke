@@ -2,7 +2,15 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Yoke needs this only if a project is in your Desktop folder, or an agent is looking there for something you asked about. If neither is so, choose Don't Allow: Yoke works without it.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Yoke needs this only if a project is in your Documents folder, or an agent is looking there for something you asked about. If neither is so, choose Don't Allow: Yoke works without it.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Yoke needs this only to save a copy you asked for, if a project is in your Downloads folder, or if an agent is looking there for something you asked about. If none is so, choose Don't Allow: Yoke works without it.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Yoke uses the camera only while you record a screen video, to show you in a round bubble in the corner of the recording. The camera turns off when the recording ends.</string>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Yoke uses the microphone so you can talk to your agents and record audio for a project's Library. Speech is transcribed on this Mac. A recording you save is kept on the Mac that hosts the project, and people with access to a shared project can listen to it.</string>
+  <string>Yoke uses the microphone so you can talk to your agents and record audio for a project's Library or the sound of a screen video. Speech is transcribed on this Mac. A screen video shows only Yoke's own windows and is saved on this Mac. A recording you save is kept on the Mac that hosts the project, and people with access to a shared project can listen to it.</string>
 </dict>
 </plist>

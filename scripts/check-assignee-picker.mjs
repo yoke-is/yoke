@@ -8,7 +8,7 @@ const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
   await page.goto(`${process.env.YOKE_MOCK_URL}?relay=up&signedin=1&silent=1&update=none`);
-  await page.locator('.build-views button[aria-label^="Board"]').click();
+  await page.locator('.view-toggle button[aria-label^="Build"]').click();
   await page.locator(".board .card", { hasText: "Mock data for the board" }).first().click();
   const drawer = page.locator(".drawer");
   const pick = drawer.getByRole("combobox", { name: "Responsible", exact: true });

@@ -8,7 +8,7 @@ const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_P
 try {
   for (const [name, query, row] of [
     ['unchecked', 'signincheck=fail', "Couldn't reach sign-in"],
-    ['signed-out', '', 'Sign up / Sign in'],
+    ['signed-out', '', 'Sign up or log in'],
     ['signed-in', 'signedin=1', null],
   ]) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });

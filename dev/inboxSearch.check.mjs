@@ -15,12 +15,14 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?hands&needs=2`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.locator('nav.side').waitFor();
-  await page.locator('.build-bar .needs-step').click();
+  await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
   const field = page.getByRole('searchbox', { name: 'Search the Inbox' });
   await field.waitFor();
   const hands = page.locator(".inbox section[aria-label='Only you can do']");
-  // Closed at first: a search that finds something in it opens it.
-  await hands.locator('[data-hands-id]').first().waitFor({ state: 'attached' });
+  // Closed by the person: a search that finds something in it opens it.
+  await hands.locator('[data-hands-id]').first().waitFor();
+  await hands.locator('.needs-toggle').click();
+  await hands.locator('[data-hands-id]').first().waitFor({ state: 'hidden' });
   await page.screenshot({ path: `${out}/1-inbox.png`, fullPage: true });
   const visible = () => page.locator('.inbox section:not([hidden])').evaluateAll((s) => s.map((x) => x.getAttribute('aria-label')));
   const before = await visible();

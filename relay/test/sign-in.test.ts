@@ -51,6 +51,12 @@ describe('hosted Yoke sign-in page', () => {
     expect(html.indexOf(`<body><script nonce="${nonce}">`)).toBeLessThan(html.indexOf('<main'));
     expect(html).toContain("sessionStorage.getItem('yoke-sign-in-continue')");
   });
+  it("tells only the web app's page that its home signs in with the relay's own client", async () => {
+    const pageConfig = (html: string) => JSON.parse(/mountExistingSession\(window\.Clerk, (\{.*?\})\);/.exec(html)![1]);
+    expect(pageConfig(await signInPage(config, { home: 'https://app.yoke.is/', webHome: true }).text()).homeClient).toBe(config.CLERK_AUDIENCE);
+    expect(pageConfig(await signInPage(config, { home: 'https://yoke.is/preview-open/ydp-1' }).text())).not.toHaveProperty('homeClient');
+    expect(pageConfig(await signInPage(config).text())).not.toHaveProperty('homeClient');
+  });
   it("keeps a phone's browser from zooming in on its fields, and gives the log-in link a full tap", async () => {
     const html = await signInPage(config).text();
     const rule = (selector: string) => new RegExp(`(?:^|[}>])${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\{([^}]*)\\}`).exec(html)?.[1] ?? '';
@@ -60,6 +66,22 @@ describe('hosted Yoke sign-in page', () => {
     const link = rule('.switch');
     expect(link).toContain('display:block');
     expect(px(link, 'min-height')).toBeGreaterThanOrEqual(44);
+  });
+  it('serves the page that verifies an address on an account, under the same policy', async () => {
+    const at = (path: string, method = 'GET') => worker.fetch(new Request(`https://relay.test${path}`, { method }), { ...env, ...config } as never);
+    const page = await at('/sign-in/verify-email');
+    const html = await page.text();
+    expect(page.status).toBe(200);
+    expect(html).toContain('<title>Verify your email address · Yoke</title>');
+    expect(html).toContain('<h1>Verify your email address</h1>');
+    expect(html).toContain('mountVerifyEmail(window.Clerk, accountParam(location.hash))');
+    // Nothing of the sign-in form is left to use before the script has run.
+    expect(html).toContain('<form></form>');
+    expect(html).not.toContain('mountEmailPage(window.Clerk');
+    expect(html).not.toMatch(/\{\{[A-Z_]+\}\}/);
+    const bare = (csp: string | null) => csp!.replace(/'nonce-[^']+'/g, 'nonce');
+    expect(bare(page.headers.get('content-security-policy'))).toBe(bare(signInPage(config).headers.get('content-security-policy')));
+    expect((await at('/sign-in/verify-email', 'POST')).status).toBe(405);
   });
   it('rejects incomplete or mismatched public configuration', () => {
     for (const value of [{}, { ...config, CLERK_ISSUER: 'http://evil.test' }, { ...config, CLERK_PUBLISHABLE_KEY: 'pk_test_' + btoa('other.test$').replace(/=+$/, '') }])
@@ -75,6 +97,12 @@ describe("the sign-in page and the Mac app's own client", () => {
     expect(await config_of({ ...config, CLERK_MAC_AUDIENCE: 'mac-test' })).toMatchObject({ client: 'desktop-test', mac: 'mac-test' });
     const alt = { ...config, CLERK_MAC_AUDIENCE: 'mac-test', CLERK_ALT_ISSUER: 'https://clerk.next.test', CLERK_ALT_AUDIENCE: 'desktop-next', CLERK_ALT_MAC_AUDIENCE: 'mac-next', CLERK_ALT_PUBLISHABLE_KEY: 'pk_live_' + btoa('clerk.next.test$').replace(/=+$/, '') };
     expect(await config_of(alt, '?resume=' + encodeURIComponent('https://clerk.next.test/oauth/authorize'))).toMatchObject({ client: 'desktop-next', mac: 'mac-next' });
+  });
+  it("gives the page each instance's own web client, and none when it is not set", async () => {
+    expect(await config_of(config)).not.toHaveProperty('web');
+    expect(await config_of({ ...config, CLERK_WEB_AUDIENCE: 'web-test' })).toMatchObject({ client: 'desktop-test', web: 'web-test' });
+    const alt = { ...config, CLERK_WEB_AUDIENCE: 'web-test', CLERK_ALT_ISSUER: 'https://clerk.next.test', CLERK_ALT_AUDIENCE: 'desktop-next', CLERK_ALT_WEB_AUDIENCE: 'web-next', CLERK_ALT_PUBLISHABLE_KEY: 'pk_live_' + btoa('clerk.next.test$').replace(/=+$/, '') };
+    expect(await config_of(alt, '?redirect_url=' + encodeURIComponent('https://clerk.next.test/oauth/authorize/continue'))).toMatchObject({ client: 'desktop-next', web: 'web-next' });
   });
 });
 
@@ -129,5 +157,25 @@ describe('where the page sends someone once Clerk is done', () => {
   it('keeps the default on any other host', async () => {
     expect(await home('https://relay-staging.yoke.is/sign-up')).toBe('https://yoke.is/');
     expect(await home('https://app.yoke.is.evil.test/sign-in')).toBe('https://yoke.is/');
+  });
+  it("says only yoke.is's page goes on to a home that signs in with the relay's own client", async () => {
+    const pageConfig = async (url: string) => JSON.parse(/mountEmailPage\(window\.Clerk, (\{.*?\})\);/.exec(await (await worker.fetch(new Request(url), live)).text())![1]);
+    expect((await pageConfig('https://yoke.is/sign-in')).homeClient).toBe(live.CLERK_AUDIENCE);
+    for (const url of ['https://relay-staging.yoke.is/sign-in', 'https://app.yoke.is.evil.test/sign-in'])
+      expect(await pageConfig(url), url).not.toHaveProperty('homeClient');
+  });
+  it('serves the page that connects GitHub, which comes back to itself and leads only to its own admin page', async () => {
+    const connect = async (url: string) => {
+      const page = await worker.fetch(new Request(url), live);
+      const html = await page.text();
+      expect(html).toContain('<title>Connect GitHub · Yoke</title>');
+      return JSON.parse(/mountConnectGithub\(window\.Clerk, (\{.*?\})\);/.exec(html)![1]);
+    };
+    expect(await connect('https://yoke.is/sign-in/connect-github')).toMatchObject({ home: 'https://yoke.is/sign-in/connect-github', back: null });
+    expect(await connect('https://yoke.is/sign-in/connect-github?from=admin')).toMatchObject({ home: 'https://yoke.is/sign-in/connect-github?from=admin', back: 'https://yoke.is/admin' });
+    for (const from of ['https://evil.test', '//evil.test', 'admin/../x', 'Admin'])
+      expect(await connect('https://yoke.is/sign-in/connect-github?from=' + encodeURIComponent(from))).toMatchObject({ home: 'https://yoke.is/sign-in/connect-github', back: null });
+    expect((await worker.fetch(new Request('https://yoke.is/sign-in/connect-github', { method: 'POST' }), live)).status).toBe(405);
+    expect(await (await worker.fetch(new Request('https://yoke.is/sign-in'), live)).text()).not.toContain('mountConnectGithub(window.Clerk');
   });
 });

@@ -8,10 +8,11 @@ import { createServer } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import { chromium } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
+import { webBuild } from './webBuild.mjs';
 
 const out = process.argv[2];
 const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
-const dist = resolve('dist-web');
+const dist = webBuild();
 const asset = async (request) => {
   const file = resolve(dist, `.${decodeURIComponent(new URL(request.url ?? request).pathname)}`);
   if (!file.startsWith(`${dist}${sep}`)) return new Response('Not found', { status: 404 });

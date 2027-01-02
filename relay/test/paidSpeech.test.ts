@@ -5,6 +5,7 @@ import { SIGNUP_UNITS } from "../src/credits";
 import { googleChunks } from "../src/googleTts";
 import worker, { type Env } from "../src/index";
 import fixture from "./fixtures/google-silence.json";
+import { signedUp } from "./signedUp";
 
 const VOICE = "natural-us-c";
 const PRICE = 3200;
@@ -20,6 +21,7 @@ function operation() {
 }
 
 async function token(subject: string) {
+  await signedUp(subject);
   return new SignJWT({ client_id: env.CLERK_AUDIENCE }).setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
     .setSubject(subject).setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
     .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
@@ -51,7 +53,7 @@ beforeEach(async () => {
   bearer = await token(user);
   rate = vi.fn().mockResolvedValue({ success: true });
   settings = { ...env, SPEECH_RL: { limit: rate }, SPEECH_ENABLED: "true", SPEECH_MONTHLY_CHARS: "1000000",
-    SPEECH_UNITS_PER_CHAR: String(PRICE), GOOGLE_TTS_API_KEY: TEST_KEY };
+    SPEECH_UNITS_PER_CHAR: String(PRICE), GOOGLE_TTS_API_KEY: TEST_KEY, SPEECH_ALLOWED_USERS: "*" };
   upstream = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => google(init));
   await runInDurableObject(account("!speech-global-budget"), (_instance, state) => { state.storage.sql.exec("DELETE FROM speech_usage"); });
 });
@@ -59,7 +61,7 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 it("checks the method, Clerk token, kill switch and explicit configuration", async () => {
-  expect((await send(undefined, bearer, { method: "GET" })).status).toBe(405);
+  expect((await send(undefined, bearer, { method: "PUT" })).status).toBe(405);
   for (const invalid of [null, "forged"]) expect((await send(input(), invalid)).status).toBe(401);
   for (const fields of [
     { SPEECH_ENABLED: undefined }, { SPEECH_ENABLED: "false" }, { SPEECH_MONTHLY_CHARS: "0" },
@@ -74,6 +76,36 @@ it("checks the method, Clerk token, kill switch and explicit configuration", asy
   }
   expect(upstream).not.toHaveBeenCalled();
   expect(await charges()).toEqual([]);
+});
+
+it("speaks only for the accounts it names, and nobody until it names some", async () => {
+  for (const list of [undefined, "", "user_other", `${user}2, user_other`]) {
+    settings.SPEECH_ALLOWED_USERS = list;
+    const refused = await send(input());
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toEqual({ error: "speech_unavailable" });
+  }
+  expect(rate).not.toHaveBeenCalled();
+  expect(upstream).not.toHaveBeenCalled();
+  expect(await charges()).toEqual([]);
+  settings.SPEECH_ALLOWED_USERS = `user_other, ${user}`;
+  const spoken = await send(input());
+  expect(spoken.status).toBe(200);
+  expect((await streamEvents(spoken)).map(event => event.type)).toEqual(["audio", "words", "done"]);
+});
+
+it("says the voice is on by default only for an account it names, while it can speak", async () => {
+  const asked = async (auth: string | null = bearer) => worker.fetch(new Request("https://relay.test/api/speech", {
+    headers: auth ? { authorization: `Bearer ${auth}` } : {},
+  }), settings);
+  expect((await asked(null)).status).toBe(401);
+  expect(await (await asked()).json()).toEqual({ on_by_default: false });
+  settings.SPEECH_ALLOWED_USERS = user;
+  expect(await (await asked()).json()).toEqual({ on_by_default: true });
+  expect(await (await asked(await token("user_unlisted"))).json()).toEqual({ on_by_default: false });
+  settings.GOOGLE_TTS_API_KEY = undefined;
+  expect(await (await asked()).json()).toEqual({ on_by_default: false });
+  expect(upstream).not.toHaveBeenCalled();
 });
 
 it("refuses foreign catalogue IDs, invalid ULIDs, oversized text, context and request bodies", async () => {
@@ -185,6 +217,8 @@ it("refunds a journaled clip when stop arrives before it can be enqueued", async
     get(id: DurableObjectId) {
       const stub = env.CREDITS.get(id);
       return {
+        open: (...args: Parameters<typeof stub.open>) => stub.open(...args),
+        signupState: () => stub.signupState(),
         reserveSpeech: (...args: Parameters<typeof stub.reserveSpeech>) => stub.reserveSpeech(...args),
         finishSpeech: (...args: Parameters<typeof stub.finishSpeech>) => stub.finishSpeech(...args),
         spendSpeechBudget: (...args: Parameters<typeof stub.spendSpeechBudget>) => stub.spendSpeechBudget(...args),

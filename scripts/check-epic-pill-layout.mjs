@@ -6,7 +6,7 @@ try {
   const page = await browser.newPage({viewport:{width:1200,height:900}});
   await page.goto(process.env.YOKE_MOCK_URL + '?epics=1&silent=1&update=none');
   await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
-  await page.locator('.epic').first().click();
+  await page.locator('.epic-card').first().click();
   await page.locator('.drawer .epic-board .bead-pill').first().waitFor();
   // Exercise every badge and a long identifier in the real detail-panel renderer.
   await page.evaluate(async () => {

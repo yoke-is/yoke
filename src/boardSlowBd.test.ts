@@ -2,6 +2,7 @@
 // bd can take well over 30 s on a loaded Mac. A slow or failed read keeps what the Board and the
 // task panel last showed, with a small notice, instead of replacing them with an error page.
 import { afterEach, expect, it, vi } from "vitest";
+import { state } from "./app";
 import { boardView, openBead, POLL_MS, stopBoard } from "./board";
 import { beads } from "./boardTestFixtures";
 import type { Bead } from "./boardLogic";
@@ -15,6 +16,9 @@ afterEach(() => {
   stopBoard();
   vi.useRealTimers();
   document.body.replaceChildren();
+  state.joined = [];
+  state.projects = [];
+  state.status.clear();
 });
 
 /** A project of its own per test, so no test starts from another's remembered list. */
@@ -65,6 +69,26 @@ it("keeps the last list on screen through a 45 s bd read, then shows its answer"
   await vi.waitFor(() => expect(el.textContent).toContain("Make the button green"));
 });
 
+it("a list kept through a refused refresh is redrawn once when the connection changes, not on every look", async () => {
+  const p = project();
+  state.projects = [p];
+  state.joined = [{ room: p.id, member: "m", name: "Sam", connected: true, host_online: false, admitted: true, access: "viewer", removed: false, problem: null, omitted_beads: 0, outbox: [] }];
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const b = backend([first]);
+  const el = boardView(p, b.call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.textContent).toContain("Make the button blue"));
+  b.next("beads_list", { fail: { kind: "not_ready", message: "Not sent yet." } });
+  await vi.advanceTimersByTimeAsync(POLL_MS + 100);
+  await vi.waitFor(() => expect(el.textContent).toContain("Couldn't refresh the tasks"));
+  const look = () => { boardView(p, b.call as never, false); return el.querySelector(".card"); };
+  const before = look();
+  state.joined[0].host_online = true;
+  const redrawn = look();
+  expect(redrawn).not.toBe(before);
+  expect(look()).toBe(redrawn);
+});
+
 it("a failed refresh is a small notice over the last list, gone once a read works", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const b = backend([first]);
@@ -108,6 +132,63 @@ it("with nothing shown yet, a failed read still says so in full", async () => {
   expect(el.querySelector("button")?.textContent).toBe("Try again");
 });
 
+it.each([
+  ["on their way", {}, "Loading tasks…"],
+  ["not coming while the person who shared it is offline", { host_online: false }, "Can't read this project's tasks."],
+  ["not coming while this browser is disconnected", { connected: false }, "Can't read this project's tasks."],
+  ["not coming before this person is let in", { admitted: false }, "Can't read this project's tasks."],
+])("a joined project's first tasks: %s", async (_, over, says) => {
+  const p = project();
+  state.projects = [p];
+  state.joined = [{ room: p.id, member: "m", name: "Sam", connected: true, host_online: true, admitted: true, access: "viewer", removed: false, problem: null, omitted_beads: 0, outbox: [], ...over }];
+  const b = backend([first]);
+  b.next("beads_list", { fail: { kind: "not_ready", message: "This project hasn't sent its task list to this browser yet." } });
+  const el = boardView(p, b.call as never, false);
+  await vi.waitFor(() => expect(el.querySelector(".board-state")?.textContent).toContain(says));
+  expect(el.querySelector(".board-state button")?.textContent).toBe(says === "Loading tasks…" ? undefined : "Try again");
+  // The next draws follow what changed, though each read is refused in the same words.
+  const now = (change: object) => {
+    Object.assign(state.joined[0], change);
+    boardView(p, b.call as never, false);
+    return el.querySelector(".board-state")?.textContent;
+  };
+  expect(now({ admitted: true, connected: true, host_online: true })).toContain("Loading tasks…");
+  expect(now({ host_online: false })).toContain("Can't read this project's tasks.");
+  expect(now({ host_online: true })).toContain("Loading tasks…");
+  // The host sends its tasks ahead of its agents, so it may have none to send.
+  state.status.set(p.id, { kind: "not_ready", message: "Not yet." });
+  expect(now({})).toContain("Loading tasks…");
+  state.status.set(p.id, { kind: "agents_closed", message: "Not running." });
+  expect(now({})).toContain("No tasks have come yet.");
+  state.status.delete(p.id);
+  expect(now({})).toContain("Loading tasks…");
+  state.status.set(p.id, { kitchen_id: "k", agents: [] } as never);
+  expect(now({})).toContain("No tasks have come yet.");
+  expect(now({ host_online: false })).toContain("Can't read this project's tasks.");
+});
+
+it("a joined project's tasks say they are loading, then show once the host sends them, an empty list included", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const p = project();
+  state.projects = [p];
+  state.joined = [{ room: p.id, member: "m", name: "Sam", connected: true, host_online: true, admitted: true, access: "viewer", removed: false, problem: null, omitted_beads: 0, outbox: [] }];
+  const b = backend([]);
+  b.next("beads_list", { fail: { kind: "not_ready", message: "This project hasn't sent its tasks to this Mac yet." } });
+  b.next("beads_list", { fail: { kind: "not_ready", message: "This project has sent its agents, but not its tasks." } });
+  const el = boardView(p, b.call as never, true);
+  const says = () => el.querySelector(".board-state")?.textContent;
+  await vi.waitFor(() => expect(says()).toBe("Loading tasks…This project hasn't sent its tasks to this Mac yet."));
+  state.status.set(p.id, { kitchen_id: "k", agents: [] } as never);
+  await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+  await vi.waitFor(() => expect(says()).toBe("No tasks have come yet.This project has sent its agents, but not its tasks."));
+  await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+  await vi.waitFor(() => expect(el.textContent).toContain("No tasks. Ask the Concierge."));
+  expect(says()).toBeUndefined();
+  b.store.list = [first];
+  await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+  await vi.waitFor(() => expect(el.textContent).toContain("Make the button blue"));
+});
+
 it("a task opened again shows its last copy while a 45 s read runs, and keeps it if the read fails", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const b = backend([first]);
@@ -115,7 +196,7 @@ it("a task opened again shows its last copy while a 45 s read runs, and keeps it
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull());
   await openBead("demo-1");
-  await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Comments (1)"));
+  await vi.waitFor(() => expect(el.querySelectorAll(".drawer .discussion-line")).toHaveLength(1));
   el.querySelector<HTMLButtonElement>(".drawer button.close")!.click();
   await vi.waitFor(() => expect(el.querySelector(".drawer")).toBeNull());
 
@@ -123,7 +204,7 @@ it("a task opened again shows its last copy while a 45 s read runs, and keeps it
   const opening = openBead("demo-1");
   await vi.advanceTimersByTimeAsync(SLOW_BD_MS - 1_000);
   const drawer = () => el.querySelector<HTMLElement>(".drawer")!;
-  expect(drawer().textContent).toContain("Comments (1)");
+  expect(drawer().querySelectorAll(".discussion-line")).toHaveLength(1);
   expect(drawer().textContent).not.toContain("Loading…");
   expect(drawer().querySelector(".error")).toBeNull();
   // The copy is marked as being read again, so it isn't taken for the current one.
@@ -132,7 +213,7 @@ it("a task opened again shows its last copy while a 45 s read runs, and keeps it
   await opening;
   await vi.waitFor(() => expect(drawer().querySelector(".task-refresh-note")).not.toBeNull());
   expect(drawer().querySelector(".task-refresh-note")!.textContent).toContain("Couldn't refresh this task");
-  expect(drawer().textContent).toContain("Comments (1)");
+  expect(drawer().querySelectorAll(".discussion-line")).toHaveLength(1);
 
   expect(drawer().querySelector(".task-updating")).toBeNull();
 
@@ -147,7 +228,7 @@ it("a task opened again shows its last copy while a 45 s read runs, and keeps it
   expect(shows() - before).toBe(1);
   await vi.waitFor(() => expect(drawer().querySelector<HTMLButtonElement>(".task-refresh-note button")?.disabled).toBe(true));
   await vi.advanceTimersByTimeAsync(1_500);
-  await vi.waitFor(() => expect(drawer().textContent).toContain("Comments (2)"));
+  await vi.waitFor(() => expect(drawer().querySelectorAll(".discussion-line")).toHaveLength(2));
   expect(drawer().querySelector(".task-refresh-note")).toBeNull();
 });
 
@@ -157,13 +238,13 @@ it("a task bd no longer has isn't shown from its last copy", async () => {
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull());
   await openBead("demo-1");
-  await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Comments (1)"));
+  await vi.waitFor(() => expect(el.querySelectorAll(".drawer .discussion-line")).toHaveLength(1));
   b.next("bead_show", { fail: { kind: "failed", message: "no bead demo-1" } });
   el.querySelector<HTMLButtonElement>(".drawer button.close")!.click();
   await vi.waitFor(() => expect(el.querySelector(".drawer")).toBeNull());
   await openBead("demo-1");
   await vi.waitFor(() => expect(el.querySelector(".drawer .error")?.textContent).toBe("no bead demo-1"));
-  expect(el.querySelector(".drawer")!.textContent).not.toContain("Comments (1)");
+  expect(el.querySelectorAll(".drawer .discussion-line")).not.toHaveLength(1);
   // Nor the next time it is opened.
   b.next("bead_show", { after: 60_000 });
   el.querySelector<HTMLButtonElement>(".drawer button.close")!.click();
@@ -185,7 +266,7 @@ it("a task opened while another's read is still running is read too", async () =
   el.querySelector<HTMLButtonElement>(".drawer button.close")!.click();
   await vi.waitFor(() => expect(el.querySelector(".drawer")).toBeNull());
   await openBead("demo-2");
-  await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Comments (1)"));
+  await vi.waitFor(() => expect(el.querySelectorAll(".drawer .discussion-line")).toHaveLength(1));
   expect(el.querySelector<HTMLInputElement>(".drawer .title-edit")?.value).toBe("Make the logo round");
   expect(el.querySelector(".drawer .task-updating")).toBeNull();
   // demo-1's read ends before the test does.
@@ -194,12 +275,13 @@ it("a task opened while another's read is still running is read too", async () =
 
 it("a slow read that answers after a newer one doesn't put its older copy back", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  const b = backend([first]);
+  const b = backend([{ ...first, status: "blocked", labels: ["needs-you"] }]);
+  b.store.comments[0].text = "Unblock: approve the blue.";
   const el = boardView(project(), b.call as never, false, async () => true);
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull());
   await openBead("demo-1");
-  await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Comments (1)"));
+  await vi.waitFor(() => expect(el.querySelectorAll(".drawer .discussion-line")).toHaveLength(1));
   el.querySelector<HTMLButtonElement>(".drawer button.close")!.click();
   await vi.waitFor(() => expect(el.querySelector(".drawer")).toBeNull());
 
@@ -207,16 +289,13 @@ it("a slow read that answers after a newer one doesn't put its older copy back",
   b.next("bead_show", { after: SLOW_BD_MS });
   void openBead("demo-1");
   await vi.waitFor(() => expect(el.querySelector(".drawer .task-updating")).not.toBeNull());
-  // A comment posted meanwhile is read back at once.
-  const box = el.querySelector<HTMLTextAreaElement>(".drawer .comment-box textarea")!;
-  box.value = "Posted while bd was slow.";
-  box.dispatchEvent(new Event("input"));
-  el.querySelector<HTMLFormElement>(".drawer .comment-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
-  await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Comments (2)"));
+  // An Approve posted meanwhile is read back at once.
+  el.querySelector<HTMLButtonElement>(".drawer .unblock button.approve")!.click();
+  await vi.waitFor(() => expect(el.querySelectorAll(".drawer .discussion-line")).toHaveLength(2));
   // The 45 s read, started before the comment, answers last.
   await vi.advanceTimersByTimeAsync(SLOW_BD_MS + 1);
   await vi.waitFor(() => expect(el.querySelector(".drawer .task-updating")).toBeNull());
-  expect(el.querySelector(".drawer")!.textContent).toContain("Comments (2)");
+  expect(el.querySelectorAll(".drawer .discussion-line")).toHaveLength(2);
 });
 
 it("a task never opened before is drawn from the Board's list while its first 45 s read runs", async () => {
@@ -232,13 +311,13 @@ it("a task never opened before is drawn from the Board's list while its first 45
   expect(drawer().querySelector<HTMLInputElement>(".title-edit")?.value).toBe("Make the button blue");
   expect(drawer().textContent).toContain("Brand blue.");
   expect(drawer().textContent).not.toContain("Loading…");
-  // Its comments aren't known yet: one line stands where they go, not "Comments (0)".
+  // Its comments aren't known yet: one line says so, and the discussion counts nothing.
   expect(drawer().querySelector(".task-from-list")?.textContent).toBe("Reading this task's comments…");
   expect(drawer().querySelector<HTMLInputElement>(".drawer-head .title-edit")?.value).toBe("Make the button blue");
-  expect(drawer().textContent).not.toContain("Comments (");
+  expect(drawer().querySelectorAll(".discussion-line")).toHaveLength(0);
   await vi.advanceTimersByTimeAsync(2_000);
   await opening;
-  await vi.waitFor(() => expect(drawer().textContent).toContain("Comments (1)"));
+  await vi.waitFor(() => expect(drawer().querySelectorAll(".discussion-line")).toHaveLength(1));
   expect(drawer().querySelector(".task-from-list")).toBeNull();
 });
 
@@ -257,7 +336,7 @@ it("a first read that times out keeps the list's copy, and the next poll reads t
   expect(drawer().querySelector(".error")).toBeNull();
   expect(drawer().querySelector<HTMLInputElement>(".title-edit")?.value).toBe("Make the button blue");
   await vi.advanceTimersByTimeAsync(POLL_MS + 1);
-  await vi.waitFor(() => expect(drawer().textContent).toContain("Comments (1)"));
+  await vi.waitFor(() => expect(drawer().querySelectorAll(".discussion-line")).toHaveLength(1));
   expect(drawer().querySelector(".task-from-list")).toBeNull();
 });
 
@@ -473,7 +552,7 @@ it("an open panel shows a new Unblock note from the Board's comment read while b
   // Polls meanwhile wait for the read already running instead of outdating it with another.
   await vi.advanceTimersByTimeAsync(SLOW_BD_MS);
   expect(shows() - before).toBe(1);
-  await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Comments (2)"));
+  await vi.waitFor(() => expect(el.querySelectorAll(".drawer .discussion-line")).toHaveLength(2));
   await vi.advanceTimersByTimeAsync(SLOW_BD_MS + 1);
 });
 

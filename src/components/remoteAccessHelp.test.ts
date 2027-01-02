@@ -4,7 +4,7 @@ const app = vi.hoisted(() => ({ setMode: vi.fn(), call: vi.fn() }));
 vi.mock("../app", () => app);
 import { remoteProblemNote } from "./remoteProblem";
 import { remoteProblem } from "../remoteStatus";
-const p = { id: "help", name: "Pool House iMac", remote_agent: true, folder: "/p", kitchen: { host: "imac", name: "pool" } };
+const p = { id: "help", name: "Sunroom iMac", remote_agent: true, folder: "/p", kitchen: { host: "imac", name: "sunroom" } };
 afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 it("offers a persistent identity guide with separately copyable public-key fingerprint checks", async () => {
   const write = vi.fn(async (_s: string) => {}); vi.stubGlobal("navigator", { clipboard: { writeText: write } });
@@ -24,7 +24,7 @@ it("shows the command an unconfirmed Mac's error carries as code with a copy but
   const write = vi.fn(async (_s: string) => {}); vi.stubGlobal("navigator", { clipboard: { writeText: write } });
   const message = "can't reach imac: imac: Yoke couldn't confirm that the Mac answering is the one this Mac knows as imac. If it is, connect once in Terminal with `ssh -o HostKeyAlias=imac imac.local` and accept its key, then try again.";
   const note = remoteProblemNote(p, remoteProblem(p, { kind: "unreachable", message })!); document.body.append(note);
-  expect(note.querySelector(".remote-action")?.textContent).toBe("Verify the identity of Pool House iMac before reconnecting.");
+  expect(note.querySelector(".remote-action")?.textContent).toBe("Verify the identity of Sunroom iMac before reconnecting.");
   const chip = note.querySelector(".remote-detail code")!;
   expect(chip.textContent).toBe("ssh -o HostKeyAlias=imac imac.local");
   expect(note.querySelector(".remote-detail")!.textContent).not.toContain("`");
@@ -43,8 +43,14 @@ it("places local diagnostics on the sender, links Settings, and never turns a sa
   const commands = [...note.querySelectorAll('code')].map(n => n.textContent!);
   expect(commands).toEqual(["id -un", 'ls -ld "$HOME/.ssh" "$HOME/.ssh/config" "$HOME/.ssh/known_hosts"', "ssh-add -l"]);
   expect(commands.join('\n')).not.toMatch(/unsafe|touch|chmod|chown|StrictHostKeyChecking|ssh-keygen -R/);
-  [...note.querySelectorAll('button')].find(b => b.textContent === "Open Settings")!.click();
-  expect(app.setMode).toHaveBeenCalledWith({ kind: "settings" });
+  const opened: string[] = [];
+  const listen = (e: Event) => opened.push(String((e as CustomEvent).detail));
+  window.addEventListener("yoke:open-settings", listen);
+  const guide = note.querySelector('details')!; guide.open = true;
+  note.querySelector<HTMLAnchorElement>('a.settings-link')!.click();
+  window.removeEventListener("yoke:open-settings", listen);
+  expect(opened).toEqual(["Tool paths on this Mac"]);
+  expect(guide.open).toBe(false);
 });
 it("distinguishes login help from local OS access and does not add unrelated repair actions", () => {
   const note = remoteProblemNote(p, remoteProblem(p, { kind: "unreachable", message: "Permission denied (publickey)" })!);

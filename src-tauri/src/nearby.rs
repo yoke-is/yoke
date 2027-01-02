@@ -2,7 +2,7 @@
 //! tailnet through Tailscale.
 //!
 //! A Mac with Remote Login turned on advertises `_ssh._tcp` under its own name
-//! ("Pool House iMac"), so the person picks a name instead of typing an address.
+//! ("Sunroom iMac"), so the person picks a name instead of typing an address.
 //! macOS's own `dns-sd` does the browsing; it never exits on its own, so each
 //! call reads for a bounded time and then stops it. Browsing sends multicast
 //! DNS queries on the local network; it connects to no Mac.
@@ -41,12 +41,12 @@ const RESOLVE: Duration = Duration::from_secs(2);
 const REACHED: &str = " can be reached at ";
 /// Where Tailscale's command line lives: inside the Mac app (App Store or standalone), or a
 /// Homebrew install of the open-source client.
-const TAILSCALE: [&str; 3] = [
+pub(crate) const TAILSCALE: [&str; 3] = [
     "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
     "/opt/homebrew/bin/tailscale",
     "/usr/local/bin/tailscale",
 ];
-const STATUS: Duration = Duration::from_secs(3);
+pub(crate) const STATUS: Duration = Duration::from_secs(3);
 
 /// Macs that answered within a few seconds, by name, without this Mac.
 pub fn find() -> Vec<NearbyMac> {
@@ -122,23 +122,47 @@ where
 /// The person's own Macs on the tailnet that are online now, by the first Tailscale command
 /// line found. Nothing when Tailscale isn't installed, isn't running or doesn't answer in time.
 pub(crate) fn tailnet_with(clis: &[&Path], wait: Duration) -> Vec<NearbyMac> {
-    let Some(cli) = clis.iter().find(|p| p.is_file()) else {
-        return vec![];
-    };
+    tailnet(clis, wait).unwrap_or_default()
+}
+
+/// As [`tailnet_with`], but `None` when Tailscale isn't installed, isn't running or doesn't
+/// answer in time, so a caller can tell that apart from a tailnet that lists no such Mac.
+pub(crate) fn tailnet(clis: &[&Path], wait: Duration) -> Option<Vec<NearbyMac>> {
+    let cli = clis.iter().find(|p| p.is_file())?;
     let out = listen(cli, &["status", "--json"], wait, |_| false).join("\n");
-    serde_json::from_str::<TailnetStatus>(&out)
-        .map(|s| tailnet_macs(&s))
-        .unwrap_or_default()
+    tailnet_macs(&serde_json::from_str::<TailnetStatus>(&out).ok()?)
+}
+
+/// The tailnet address of the person's Mac that `name` (a Bonjour name such as `mini` or
+/// `mini.local`) means: the one online Mac whose Tailscale name or machine name is that name.
+/// `None` when none is, or when two are, since then the name doesn't say which.
+pub(crate) fn tailnet_address(macs: &[NearbyMac], name: &str) -> Option<String> {
+    let norm = |s: &str| {
+        s.trim()
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+    };
+    let label = name.strip_suffix(".local").unwrap_or(name);
+    // A dotted name (a DNS name, an address) is a place of its own, not a Bonjour name.
+    if label.is_empty() || label.contains('.') {
+        return None;
+    }
+    let want = norm(label);
+    let mut found = macs
+        .iter()
+        .filter(|m| norm(m.host.split('.').next().unwrap_or("")) == want || norm(&m.name) == want);
+    let first = found.next()?;
+    found.next().is_none().then(|| first.host.clone())
 }
 
 /// A device shared in from someone else's tailnet, or signed in as another user, is not one
 /// of the person's Macs, so it isn't offered.
-fn tailnet_macs(status: &TailnetStatus) -> Vec<NearbyMac> {
-    let Some(me) = status.me.as_ref() else {
-        return vec![];
-    };
+fn tailnet_macs(status: &TailnetStatus) -> Option<Vec<NearbyMac>> {
+    let me = status.me.as_ref()?;
     if status.backend_state != "Running" {
-        return vec![];
+        return None;
     }
     let mut found: Vec<NearbyMac> = status
         .peer
@@ -171,7 +195,7 @@ fn tailnet_macs(status: &TailnetStatus) -> Vec<NearbyMac> {
         })
         .collect();
     found.sort_by_key(|m| m.name.to_lowercase());
-    found
+    Some(found)
 }
 
 /// A host name or address ssh can't mistake for an option or a second argument.
@@ -300,8 +324,8 @@ mod tests {
 DATE: ---Sun 13 Dec 2026---
 16:00:00.000  ...STARTING...
 Timestamp     A/R    Flags  if Domain               Service Type         Instance Name
-16:00:00.101  Add        3  14 local.               _ssh._tcp.           Pool House iMac
-16:00:00.102  Add        3  15 local.               _ssh._tcp.           Pool House iMac
+16:00:00.101  Add        3  14 local.               _ssh._tcp.           Sunroom iMac
+16:00:00.102  Add        3  15 local.               _ssh._tcp.           Sunroom iMac
 16:00:00.103  Add        3  14 local.               _ssh._tcp.           Studio Mac mini
 16:00:00.104  Add        3  14 local.               _ssh._tcp.           Odd Port Mac
 16:00:00.104  Add        3  14 local.               _ssh._tcp.           Zed iMac
@@ -323,10 +347,10 @@ exit 0
 else
   printf 'Lookup %s._ssh._tcp.local.\n16:00:00.000  ...STARTING...\n' "$2"
   case "$2" in
-    "Pool House iMac") echo '16:00:00.200  Pool\032House\032iMac._ssh._tcp.local. can be reached at Pool-House-iMac.local.:22 (interface 14)' ;;
+    "Sunroom iMac") echo '16:00:00.200  Sunroom\032iMac._ssh._tcp.local. can be reached at Sunroom-iMac.local.:22 (interface 14)' ;;
     "Studio Mac mini") echo '16:00:00.200  Studio\032Mac\032mini._ssh._tcp.local. can be reached at Studio-Mac-mini.local.:22 (interface 14)' ;;
     "Odd Port Mac") echo '16:00:00.200  Odd\032Port\032Mac._ssh._tcp.local. can be reached at Odd-Port-Mac.local.:2222 (interface 14)' ;;
-    "Zed iMac") echo '16:00:00.200  Zed\032iMac._ssh._tcp.local. can be reached at pool-house-imac.local.:22 (interface 14)' ;;
+    "Zed iMac") echo '16:00:00.200  Zed\032iMac._ssh._tcp.local. can be reached at sunroom-imac.local.:22 (interface 14)' ;;
     "This MacBook") echo '16:00:00.200  This\032MacBook._ssh._tcp.local. can be reached at This-MacBook.local.:22 (interface 14)' ;;
   esac
 fi
@@ -351,13 +375,13 @@ exec sleep 30
             found,
             vec![
                 NearbyMac {
-                    name: "Pool House iMac".into(),
-                    host: "Pool-House-iMac.local".into(),
+                    name: "Studio Mac mini".into(),
+                    host: "Studio-Mac-mini.local".into(),
                     via: Via::Network,
                 },
                 NearbyMac {
-                    name: "Studio Mac mini".into(),
-                    host: "Studio-Mac-mini.local".into(),
+                    name: "Sunroom iMac".into(),
+                    host: "Sunroom-iMac.local".into(),
                     via: Via::Network,
                 },
             ]
@@ -405,7 +429,7 @@ exec sleep 30
     "nodekey:e": {"HostName": "Shared Mac", "DNSName": "shared-mac.other.ts.net.", "OS": "macOS", "Online": true, "UserID": 7, "ShareeNode": true, "TailscaleIPs": ["100.64.0.6"]},
     "nodekey:f": {"HostName": "No DNS Mac", "DNSName": "", "OS": "macOS", "Online": true, "UserID": 7, "TailscaleIPs": ["fd7a:115c:a1e0::7", "100.64.0.7"]},
     "nodekey:g": {"HostName": "Sneaky", "DNSName": "-oProxyCommand=x.tail1234.ts.net.", "OS": "macOS", "Online": true, "UserID": 7, "TailscaleIPs": ["100.64.0.8"]},
-    "nodekey:h": {"HostName": "Pool House iMac", "DNSName": "pool-house-imac.tail1234.ts.net.", "OS": "macOS", "Online": true, "UserID": 7, "TailscaleIPs": ["100.64.0.9"]}
+    "nodekey:h": {"HostName": "Sunroom iMac", "DNSName": "sunroom-imac.tail1234.ts.net.", "OS": "macOS", "Online": true, "UserID": 7, "TailscaleIPs": ["100.64.0.9"]}
   }
 }"#;
 
@@ -426,6 +450,40 @@ exec sleep 30
     }
 
     #[test]
+    fn finds_one_macs_tailnet_address_by_its_bonjour_name_and_never_guesses() {
+        let mac = |name: &str, host: &str| NearbyMac {
+            name: name.into(),
+            host: host.into(),
+            via: Via::Tailscale,
+        };
+        let macs = [
+            mac("Sunroom Mini", "sunroom-mini.tail1.ts.net"),
+            mac("Studio", "studio.tail1.ts.net"),
+        ];
+        assert_eq!(
+            tailnet_address(&macs, "sunroom-mini.local").as_deref(),
+            Some("sunroom-mini.tail1.ts.net")
+        );
+        assert_eq!(
+            tailnet_address(&macs, "Sunroom-Mini").as_deref(),
+            Some("sunroom-mini.tail1.ts.net")
+        );
+        assert_eq!(
+            tailnet_address(&macs, "STUDIO").as_deref(),
+            Some("studio.tail1.ts.net")
+        );
+        assert_eq!(tailnet_address(&macs, "laptop.local"), None);
+        assert_eq!(tailnet_address(&macs, "studio.example.com"), None);
+        assert_eq!(tailnet_address(&macs, ""), None);
+        // Two Macs that answer to one name: the name doesn't say which, so neither is tried.
+        let twins = [
+            mac("Studio", "studio.tail1.ts.net"),
+            mac("studio", "studio-1.tail1.ts.net"),
+        ];
+        assert_eq!(tailnet_address(&twins, "studio"), None);
+    }
+
+    #[test]
     fn lists_the_persons_own_online_macs_on_the_tailnet() {
         let dir = tempfile::tempdir().unwrap();
         let cli = fake_tailscale(dir.path(), &format!("cat <<'OUT'\n{STATUS_OUT}\nOUT"));
@@ -436,7 +494,7 @@ exec sleep 30
             vec![
                 tailnet("No DNS Mac", "100.64.0.7"),
                 tailnet("Office iMac", "office-imac.tail1234.ts.net"),
-                tailnet("Pool House iMac", "pool-house-imac.tail1234.ts.net"),
+                tailnet("Sunroom iMac", "sunroom-imac.tail1234.ts.net"),
             ]
         );
     }
@@ -472,16 +530,16 @@ exec sleep 30
     #[test]
     fn a_mac_on_both_the_network_and_the_tailnet_is_listed_once_by_its_network_address() {
         let local = vec![NearbyMac {
-            name: "Pool House iMac".into(),
-            host: "Pool-House-iMac.local".into(),
+            name: "Sunroom iMac".into(),
+            host: "Sunroom-iMac.local".into(),
             via: Via::Network,
         }];
         let merged = merge(
             local.clone(),
             vec![
-                tailnet("Pool House iMac", "pool-house-imac.tail1234.ts.net"),
+                tailnet("Sunroom iMac", "sunroom-imac.tail1234.ts.net"),
                 // Renamed in Tailscale's admin console, but the same Mac by its host label.
-                tailnet("pool-house", "pool-house-imac.tail1234.ts.net"),
+                tailnet("sunroom", "sunroom-imac.tail1234.ts.net"),
                 tailnet("Office iMac", "office-imac.tail1234.ts.net"),
             ],
         );
@@ -515,8 +573,8 @@ exec sleep 30
     #[test]
     fn reads_only_ssh_hosts_on_port_22_with_plain_names() {
         assert_eq!(
-            reached("x can be reached at Pool-House-iMac.local.:22 (interface 14)").as_deref(),
-            Some("Pool-House-iMac.local")
+            reached("x can be reached at Sunroom-iMac.local.:22 (interface 14)").as_deref(),
+            Some("Sunroom-iMac.local")
         );
         assert_eq!(
             reached("x can be reached at a.local.:2222 (interface 1)"),

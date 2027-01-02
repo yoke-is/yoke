@@ -10,10 +10,10 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
 import { constants, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { freePorts } from "./free-ports.mjs";
 
 /** This run's own folder, deleted when it ends. */
 export const dir = await mkdtemp(join(tmpdir(), "yoke-workerd-"));
@@ -30,14 +30,7 @@ export const run = (command, args, env = {}, options = {}) => {
   children.add(child);
   return child;
 };
-const freePort = async () => {
-  const probe = createServer();
-  await new Promise((r) => probe.listen(0, "127.0.0.1", r));
-  const { port } = probe.address();
-  await new Promise((r) => probe.close(r));
-  return port;
-};
-async function until(what, check) {
+export async function until(what, check) {
   for (let i = 0; i < 100; i++) {
     const got = await check().catch(() => undefined);
     if (got) return got;
@@ -46,13 +39,13 @@ async function until(what, check) {
   throw new Error(`timed out waiting for ${what}\n${log}`);
 }
 
-/** Builds the Worker and answers its address, two signed-in people, `start`, which starts it and answers
- *  its process, and `call`, a request as one of them. Only inside `endAfter`. */
-export async function localServer() {
+/** Builds the Worker and answers its address, two signed-in people, `start`, which starts it (with
+ *  `optional` settings) and answers its process, and `call`, a request as one of them. Only inside `endAfter`. */
+export async function localServer(optional = []) {
   const bundle = spawnSync(process.execPath, [resolve("node_modules/wrangler/bin/wrangler.js"), "deploy", "--dry-run", "--env=", "--outdir", join(dir, "bundle")], { encoding: "utf8", env: { ...process.env, WRANGLER_SEND_METRICS: "false" } });
   assert.equal(bundle.status, 0, bundle.stdout + bundle.stderr);
 
-  const [port, clerkPort] = [await freePort(), await freePort()];
+  const [port, clerkPort] = await freePorts(2);
   run(process.execPath, ["scripts/fake-clerk.mjs", dir, String(clerkPort)]);
   const [host, guest] = await until("the stand-in Clerk", async () => Promise.all(["host.json", "visitor.json"].map(async (f) => JSON.parse(await readFile(join(dir, f), "utf8")))));
   const settings = Object.fromEntries((await readFile(join(dir, "relay.env"), "utf8")).trim().split("\n").map((line) => {
@@ -62,7 +55,7 @@ export async function localServer() {
 
   const text = JSON.stringify;
   const files = (await readdir(join(dir, "bundle"))).filter((f) => !/\.map$|^README|^index\.js$/.test(f));
-  const classes = { ROOMS: "Room", CREDITS: "CreditAccount", DIRECTORY: "Directory", MAILBOX: "Mailbox", DEPLOY_METERS: "DeployMeter", NODES: "NodeHub", NODE_DATA: "NodeData" };
+  const classes = { ROOMS: "Room", CREDITS: "CreditAccount", DIRECTORY: "Directory", MAILBOX: "Mailbox", DEPLOY_METERS: "DeployMeter", NODES: "NodeHub", NODE_DATA: "NodeData", COUNTS: "HourCounts" };
   await mkdir(join(dir, "data"));
   await writeFile(join(dir, "config.capnp"), `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
@@ -77,19 +70,19 @@ const server :Workerd.Worker = (
   compatibilityDate = "2026-12-01",
   modules = [
     (name = "index.js", esModule = embed "bundle/index.js"),
-    ${files.map((f) => `(name = ${text(`./${f}`)}, text = embed ${text(`bundle/${f}`)}),`).join("\n    ")}
+    ${files.map((f) => `(name = ${text(`./${f}`)}, ${f.endsWith(".wasm") ? "wasm" : "text"} = embed ${text(`bundle/${f}`)}),`).join("\n    ")}
   ],
   bindings = [
     ${Object.entries(classes).map(([name, c]) => `(name = "${name}", durableObjectNamespace = "${c}"),`).join("\n    ")}
-    ${Object.keys(settings).map((k) => `(name = "${k}", fromEnvironment = "${k}"),`).join("\n    ")}
+    ${[...Object.keys(settings), ...optional].map((k) => `(name = "${k}", fromEnvironment = "${k}"),`).join("\n    ")}
   ],
   durableObjectNamespaces = [${Object.values(classes).map((c) => `(className = "${c}", uniqueKey = "yoke-${c}", enableSql = true)`).join(", ")}],
   durableObjectStorage = (localDisk = "data"),
 );
 `);
   const base = `http://127.0.0.1:${port}`;
-  const start = async () => {
-    const child = run(resolve("node_modules/.bin/workerd"), ["serve", join(dir, "config.capnp")], settings);
+  const start = async (more = {}) => {
+    const child = run(resolve("node_modules/.bin/workerd"), ["serve", join(dir, "config.capnp")], { ...settings, ...more });
     await until("workerd", async () => (await fetch(`${base}/api/health`)).ok);
     return child;
   };
@@ -135,8 +128,9 @@ export async function endAfter(work) {
   process.exit();
 }
 
-async function check() {
-  const { base, host, guest, start, call } = await localServer();
+/** Two people on different teams share one project through `base`; `start` starts the server, which
+ *  this stops halfway with SIGTERM: what one of them missed meanwhile must reach them on attach-since-N. */
+export async function twoPeopleAcrossRestart({ base, host, guest, start, call }) {
   const attach = async (who, room, since) => {
     const ws = new WebSocket(`${base.replace("http", "ws")}/api/projects/${room}/ws`);
     const got = [];
@@ -180,6 +174,10 @@ async function check() {
   const { members } = await call(guest, "GET", `/api/projects/${room}/members`);
   assert.deepEqual(members.map((m) => [m.name, m.role]), [["Hana Host", "owner"], ["Vera Visitor", "collaborator"]]);
   after.ws.close();
+}
+
+async function check() {
+  await twoPeopleAcrossRestart(await localServer());
   console.log("PASS workerd: two people share one project's tasks, chat and mailbox, and one who was away across a server restart is sent exactly what they missed.");
 }
 

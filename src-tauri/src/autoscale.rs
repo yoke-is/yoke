@@ -1,6 +1,7 @@
 //! Opt-in staffing, bounded once per host and never interrupting a working agent.
 use crate::bridge::{AgentState, BridgeError, KitchenBridge};
 use crate::reply_review;
+use crate::reserved::Reserved;
 use crate::store::{self, Project};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,10 +17,50 @@ const IDLE: i64 = 600;
 const REVIEWER_FLOOR: usize = 2;
 const REVIEW_BACKLOG: usize = 2;
 const MAX_REVIEWERS: usize = 6;
+/// A project with work waiting that others were hired ahead of this many times, for each other
+/// project waiting there, goes next, however much more active they are, so none waits forever.
+/// Each pick passes over every other project, so a limit that didn't grow with them would have
+/// someone always due, and the places would just go round.
+const MOST_PASSED_OVER: u32 = 3;
+/// The kitchen role of the agents a project's lead hands research questions to.
+pub(crate) const RESEARCHER: &str = "researcher";
+const MAX_RESEARCHERS: usize = 6;
+/// The researcher role file Yoke writes on a Mac whose roles folder has none.
+const RESEARCHER_ROLE: &str = "You are a researcher in this project. The project's lead hands you questions that need \
+more than a few seconds of looking into. Research each one, answer it, and report back to the lead with what \
+you found and how sure you are.\nNever claim tasks from the tracker, take code reviews, or \
+change files unless a question asks you to. When nothing is asked, stay idle.\n";
 /// A Mac takes on more work only with more idle CPU than this, in percent: the room rule
 /// every agent runs before claiming a task (`crate::preamble::ROOM_OK`), CPU under 85% busy.
 const HIRE_IDLE_CPU: f64 = 100.0 - crate::preamble::ROOM_MAX_BUSY_CPU;
 const FILE: &str = "autoscaler.json";
+
+/// Whether the person has pinned `agent` with Keep, as saved now.
+pub(crate) fn is_kept(dir: &Path, project: &str, agent: &str) -> std::io::Result<bool> {
+    let state: State = store::read_json(&dir.join(FILE))?.unwrap_or_default();
+    Ok(state.kept.contains(&format!("{project}:{agent}")))
+}
+
+/// [`is_kept`], and true while the list can't be read, which is logged once each time that starts:
+/// auto-retire asks at every look at an idle agent.
+pub(crate) fn may_be_kept(dir: &Path, project: &str, agent: &str) -> bool {
+    static UNREAD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    let mut unread = UNREAD.lock().unwrap_or_else(|e| e.into_inner());
+    match is_kept(dir, project, agent) {
+        Ok(kept) => {
+            unread.remove(dir);
+            kept
+        }
+        Err(e) => {
+            if unread.insert(dir.into()) {
+                crate::report::record(&format!(
+                    "The Keep list can't be read, so auto-retire keeps every agent: {e}"
+                ));
+            }
+            true
+        }
+    }
+}
 type ReadinessCache = BTreeMap<String, (Instant, bool)>;
 static READINESS: LazyLock<Mutex<ReadinessCache>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
 fn cached_readiness(key: String, check: impl FnOnce() -> bool) -> bool {
@@ -48,6 +89,8 @@ pub struct Change {
     #[serde(default)]
     pub reviewer: bool,
     #[serde(default)]
+    pub researcher: bool,
+    #[serde(default)]
     pub owner_since: Option<u64>,
     pub at: i64,
 }
@@ -70,6 +113,9 @@ pub struct State {
     idle_since: BTreeMap<String, i64>,
     #[serde(default)]
     changed: BTreeMap<String, i64>,
+    /// How many build agents went to other projects on its Mac while each project's work waited.
+    #[serde(default)]
+    passed_over: BTreeMap<String, u32>,
     #[serde(default)]
     observed: i64,
 }
@@ -77,14 +123,22 @@ pub struct State {
 #[derive(Clone)]
 pub(crate) struct Pool {
     project: Project,
+    /// Tasks an agent could start; none in a project too quiet for background work.
     ready: usize,
+    /// How active the person has been in the project (`crate::activity`).
+    activity: f64,
     work_known: bool,
-    reviews: Option<usize>,
+    /// Whether this pass may change the reviewer pool. Their work is the tickets queued on them.
+    reviews_known: bool,
     reviewer_staffing_enabled: bool,
     agents: Vec<AgentState>,
     owned: BTreeMap<String, u64>,
     reserved: BTreeSet<String>,
     available: BTreeSet<String>,
+    /// Idle agents a person's message still waits for.
+    holding: BTreeSet<String>,
+    /// Agents kept for one person (`crate::reserved`), which `agents` leaves out.
+    personal: BTreeSet<String>,
 }
 pub(crate) struct Host {
     name: String,
@@ -167,10 +221,10 @@ fn room(v: [f64; 6]) -> f64 {
 /// An agent someone else asked for (an Owner invited to a shared project) is refused on a Mac
 /// with no room: this is for that person to read.
 pub(crate) const NO_ROOM: &str =
-    "The host's Mac is running all the agents it has room for right now. Try again later.";
+    "The owner's Mac is running all the agents it has room for right now. Try again later.";
 /// The same, when the host's Mac couldn't tell whether it has room.
 pub(crate) const ROOM_UNKNOWN: &str =
-    "The host's Mac couldn't check whether it has room for another agent. Try again later.";
+    "The owner's Mac couldn't check whether it has room for another agent. Try again later.";
 
 /// Whether a Mac whose probe read `text`, running `running` agents, has room for one more by
 /// the rule automatic staffing adds by: under its budget, with CPU, memory and disk to spare. None
@@ -235,21 +289,126 @@ impl Pool {
     }
 
     fn review_load(&self) -> Option<ReviewLoad> {
-        // A failed queue read is unknown. Turning off AI explicitly stops new reply checks.
-        let pending = if self.reviewer_staffing_enabled {
-            self.reviews
-        } else {
-            Some(0)
-        };
-        pending.map(|waiting| ReviewLoad::read(&self.agents, waiting))
+        // Turning off AI explicitly stops new reviews.
+        (self.reviews_known || !self.reviewer_staffing_enabled)
+            .then(|| ReviewLoad::read(&self.agents))
     }
 }
 fn idle_for(a: &AgentState, reviewer: bool) -> bool {
     if reviewer {
         reply_review::reviewer_ready(a)
+    } else if a.role == RESEARCHER {
+        researcher_ready(a)
     } else {
         free(a)
     }
+}
+
+/// A researcher with nothing to do: the one the lead can hand its next question to.
+fn researcher_ready(a: &AgentState) -> bool {
+    a.role == RESEARCHER
+        && a.state == "idle"
+        && a.active.is_none()
+        && a.queued == Some(0)
+        && a.blocked.is_none()
+        && a.paused.is_none()
+}
+
+/// The researcher number in a name such as `researcher-2`, for retiring the newest first.
+fn researcher_number(name: &str) -> usize {
+    name.strip_prefix(RESEARCHER)
+        .and_then(|n| n.strip_prefix('-'))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(usize::MAX)
+}
+
+/// Keeps one idle researcher warm in a project whose lead is running, whether or not automatic
+/// staffing is on: the next one is hired only when every live one is busy and the Mac has room by
+/// the rule every hire goes by, and one Yoke added is retired after `IDLE` while another stays idle.
+/// No hire while `builds_wait`: ready build work on that Mac takes the room first.
+fn researcher_change(
+    state: &State,
+    h: &Host,
+    p: &Pool,
+    now: i64,
+    builds_wait: bool,
+) -> Option<Change> {
+    if !lead_running(&p.agents) {
+        return None;
+    }
+    let live: Vec<_> = p
+        .agents
+        .iter()
+        .filter(|a| a.role == RESEARCHER && a.state != "exited")
+        .collect();
+    let idle = live.iter().filter(|a| researcher_ready(a)).count();
+    if idle > 1 {
+        let leaving = live
+            .iter()
+            .filter(|a| {
+                researcher_ready(a)
+                    && managed(state, p, a)
+                    && !state.kept.contains(&format!("{}:{}", p.project.id, a.name))
+                    && state
+                        .idle_since
+                        .get(&key(&p.project.id, &a.name))
+                        .is_some_and(|at| now.saturating_sub(*at) >= IDLE)
+            })
+            .max_by_key(|a| (researcher_number(&a.name), a.name.clone()))?;
+        return Some(Change {
+            project: p.project.id.clone(),
+            host: h.name.clone(),
+            name: leaving.name.clone(),
+            backend: leaving.backend.clone()?,
+            hire: false,
+            work: false,
+            reviewer: false,
+            researcher: true,
+            owner_since: p.owned.get(&leaving.name).copied(),
+            at: now,
+        });
+    }
+    if builds_wait
+        || !live.iter().all(|a| researcher_busy(a))
+        || live.len() >= MAX_RESEARCHERS
+        || p.available.is_empty()
+        || h.count >= h.capacity
+        || h.idle <= HIRE_IDLE_CPU
+    {
+        return None;
+    }
+    let name = (1..=1000)
+        .map(|n| format!("{RESEARCHER}-{n}"))
+        .find(|n| !p.reserved.contains(n))?;
+    Some(Change {
+        researcher: true,
+        ..hire_change(p, h, name, false, now)
+    })
+}
+
+fn lead_running(agents: &[AgentState]) -> bool {
+    agents
+        .iter()
+        .any(|a| a.name == crate::bridge::CHIEF_OF_STAFF && a.state != "exited")
+}
+
+/// A researcher at work on a question. One that is idle, starting, paused (for a usage limit or any
+/// other reason) or held at a dialog is not, and while there is one no other is hired: a paused one
+/// would otherwise bring in another on the same limited account each cooldown.
+fn researcher_busy(a: &AgentState) -> bool {
+    !matches!(a.state.as_str(), "starting" | "paused")
+        && a.paused.is_none()
+        && a.blocked.is_none()
+        && (a.state == "busy" || a.active.is_some() || a.queued.unwrap_or(0) > 0)
+}
+
+/// Whether `agents` is a running lead's swarm whose every live researcher is busy.
+fn needs_researcher(agents: &[AgentState]) -> bool {
+    lead_running(agents)
+        && agents
+            .iter()
+            .filter(|a| a.role == RESEARCHER && a.state != "exited")
+            .all(researcher_busy)
 }
 
 fn keeps_backend_coverage(agents: &[AgentState], leaving: &AgentState) -> bool {
@@ -276,11 +435,11 @@ struct ReviewLoad {
 }
 
 impl ReviewLoad {
-    fn read(agents: &[AgentState], waiting: usize) -> Self {
+    fn read(agents: &[AgentState]) -> Self {
         let mut load = Self {
             idle: 0,
             starting: 0,
-            waiting,
+            waiting: 0,
             live: 0,
         };
         for a in agents
@@ -333,6 +492,55 @@ fn can_make_build_room(host: &Host) -> bool {
         && host.pools.iter().any(Pool::needs_builder)
 }
 
+/// The project whose waiting work gets `h`'s next free place: one passed over too often, else the
+/// one the person has been most active in, then the one with the most work waiting.
+fn next_build<'a>(state: &State, h: &'a Host) -> Option<&'a Pool> {
+    let waiting = h.pools.iter().filter(|p| p.needs_builder()).count();
+    let limit = MOST_PASSED_OVER * waiting.saturating_sub(1).max(1) as u32;
+    let passed = |p: &Pool| {
+        let n = state.passed_over.get(&p.project.id).copied().unwrap_or(0);
+        if n >= limit {
+            n
+        } else {
+            0
+        }
+    };
+    h.pools.iter().filter(|p| p.needs_builder()).max_by(|a, b| {
+        passed(a)
+            .cmp(&passed(b))
+            .then(a.activity.total_cmp(&b.activity))
+            .then(a.unmet_builds().cmp(&b.unmet_builds()))
+    })
+}
+
+/// `chosen` was picked for `h`'s next place: every other project there with work waiting was
+/// passed over once more. Counted on the pick, so a hire that keeps failing still lets the
+/// others have their turn.
+fn pass_over(state: &mut State, h: &Host, chosen: &str) {
+    for p in &h.pools {
+        let id = &p.project.id;
+        // Work that couldn't be read this time may still be waiting.
+        if !p.work_known {
+            continue;
+        }
+        if id != chosen && p.unmet_builds() > 0 {
+            *state.passed_over.entry(id.clone()).or_default() += 1;
+        } else {
+            state.passed_over.remove(id);
+        }
+    }
+}
+
+/// How many of a project's `ready` tasks staffing works on: none where the person has been quiet
+/// for a week, unless Keep improving is on there. A message from them there ends the quiet.
+fn staffable(ready: usize, quiet: bool, improving: bool) -> usize {
+    if quiet && !improving {
+        0
+    } else {
+        ready
+    }
+}
+
 fn hire_change(p: &Pool, h: &Host, name: String, reviewer: bool, at: i64) -> Change {
     let (codex, claude) = if reviewer {
         p.agents
@@ -361,6 +569,7 @@ fn hire_change(p: &Pool, h: &Host, name: String, reviewer: bool, at: i64) -> Cha
         hire: true,
         work: false,
         reviewer,
+        researcher: false,
         owner_since: None,
         at,
     }
@@ -385,7 +594,7 @@ fn ready(beads: &[crate::beads::Bead]) -> usize {
                     .labels
                     .iter()
                     .any(|l| crate::preamble::PULL_SKIPS.split(',').any(|skip| skip == l))
-                && !crate::beads::held_for_one_reading(b, beads)
+                && crate::beads::clear_to_take(b, beads)
                 && !b
                     .dependencies
                     .iter()
@@ -399,11 +608,17 @@ fn managed(state: &State, pool: &Pool, a: &AgentState) -> bool {
             && m.change.host == pool.project.kitchen.host
             && m.change.name == a.name
             && m.change.reviewer == (a.role == "reviewer")
+            && m.change.researcher == (a.role == RESEARCHER)
             && a.backend.as_deref() == Some(m.change.backend.as_str())
             && pool.owned.get(&a.name) == Some(&m.owner_since)
     })
 }
+#[cfg(test)]
 fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
+    pick_in(state, hosts, now, true)
+}
+/// The next staffing change: only the researchers' unless `all` (automatic staffing is on).
+fn pick_in(state: &mut State, hosts: &[Host], now: i64, all: bool) -> Option<Change> {
     for h in hosts {
         for p in &h.pools {
             state.managed.retain(|m| {
@@ -420,7 +635,10 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
                     return false;
                 }
                 match p.agents.iter().find(|a| a.name == m.change.name) {
-                    None => now.saturating_sub(m.change.at) < COOLDOWN,
+                    None => {
+                        p.personal.contains(&m.change.name)
+                            || now.saturating_sub(m.change.at) < COOLDOWN
+                    }
                     Some(a) if a.backend.is_none() => true,
                     Some(a) => {
                         a.backend.as_deref() == Some(m.change.backend.as_str())
@@ -435,7 +653,12 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
     for h in hosts {
         for p in &h.pools {
             for a in &p.agents {
-                if idle_for(a, a.role == "reviewer") && managed(state, p, a) {
+                // One a message waits for isn't picked, so a retirement sure to be refused never
+                // takes its Mac's turn. Its time starts once the message is over.
+                if idle_for(a, a.role == "reviewer")
+                    && managed(state, p, a)
+                    && !p.holding.contains(&a.name)
+                {
                     let k = key(&p.project.id, &a.name);
                     idle.insert(k.clone(), *state.idle_since.get(&k).unwrap_or(&now));
                 }
@@ -449,6 +672,17 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
             .get(&h.name)
             .is_some_and(|at| now.saturating_sub(*at) < COOLDOWN)
         {
+            continue;
+        }
+        let builds_wait = all && h.pools.iter().any(Pool::needs_builder);
+        if let Some(c) = h
+            .pools
+            .iter()
+            .find_map(|p| researcher_change(state, h, p, now, builds_wait))
+        {
+            return Some(c);
+        }
+        if !all {
             continue;
         }
         for p in &h.pools {
@@ -466,17 +700,14 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
                         hire: false,
                         work: true,
                         reviewer: false,
+                        researcher: false,
                         owner_since: p.owned.get(&a.name).copied(),
                         at: now,
                     });
                 }
             }
         }
-        let build = h
-            .pools
-            .iter()
-            .filter(|p| p.needs_builder())
-            .max_by_key(|p| p.unmet_builds());
+        let build = next_build(state, h);
         // Shrink only our own agents, after a sustained idle interval. Low CPU alone never adds staff.
         let make_build_room = can_make_build_room(h);
         for p in &h.pools {
@@ -486,7 +717,8 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
                 0
             };
             let reviews = p.review_load();
-            for a in &p.agents {
+            // Researchers come and go by `researcher_change` alone.
+            for a in p.agents.iter().filter(|a| a.role != RESEARCHER) {
                 let reviewer = a.role == "reviewer";
                 let excess = if reviewer {
                     reviews.as_ref().is_some_and(|load| {
@@ -518,6 +750,7 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
                         hire: false,
                         work: false,
                         reviewer,
+                        researcher: false,
                         owner_since: p.owned.get(&a.name).copied(),
                         at: now,
                     });
@@ -538,6 +771,7 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
             else {
                 continue;
             };
+            pass_over(state, h, &p.project.id);
             return Some(hire_change(p, h, name.into(), false, now));
         }
 
@@ -702,24 +936,23 @@ impl Runner {
         Ok(())
     }
     pub(crate) fn tick(&self, world: &dyn World, now: i64) -> Result<()> {
+        // Researchers are kept warm with staffing off too; Stop and Autonomy still pause them.
         let s = self.state()?;
-        if !s.enabled || world.paused() {
-            return Ok(());
-        }
-        if s.pending.is_some() {
+        if world.paused() || s.pending.is_some() {
             return Ok(());
         }
         let hosts = world.snapshot(&s)?;
         let _lock = self.lock.lock().map_err(|e| e.to_string())?;
         let mut s = self.state()?;
-        if !s.enabled || s.pending.is_some() || world.paused() {
+        if s.pending.is_some() || world.paused() {
             return Ok(());
         }
         if now < s.observed || now.saturating_sub(s.observed) > 120 {
             s.idle_since.clear();
         }
         s.observed = now;
-        let change = pick(&mut s, &hosts, now);
+        let all = s.enabled;
+        let change = pick_in(&mut s, &hosts, now, all);
         self.save(&s)?;
         drop(_lock);
         if let Some(c) = change {
@@ -746,7 +979,7 @@ impl Runner {
                 return Err("A staffing change is in progress or needs checking.".into());
             }
             if automatic
-                && (!current.enabled
+                && ((!current.enabled && !c.researcher)
                     || current
                         .changed
                         .get(&c.host)
@@ -771,7 +1004,7 @@ impl Runner {
             }
             if world.paused() {
                 return Err(
-                    "Automatic staffing is paused by Stop or Autonomy, or because this Mac isn't hosting its projects.".into(),
+                    "Automatic staffing is paused by Stop or Autonomy, or because this Mac isn't running its projects.".into(),
                 );
             }
             current.pending = Some(c.clone());
@@ -896,6 +1129,10 @@ impl Runner {
                 );
             }
             let hosts = world.snapshot(&state)?;
+            let mut pools = hosts.iter().flat_map(|h| &h.pools);
+            if pools.any(|p| p.project.id == c.project && p.holding.contains(&c.name)) {
+                return Err("A person's message may still wait for that agent. Undo its addition once that is answered or cancelled.".into());
+            }
             let safe = hosts.iter().flat_map(|h| &h.pools).any(|p| {
                 p.project.id == c.project
                     && p.agents.iter().any(|a| {
@@ -1070,7 +1307,20 @@ case "$u" in *github.com*) gh auth status >/dev/null 2>&1 ;; *) exit 0 ;; esac"#
     }
 }
 impl Live<'_> {
-    fn hosts(&self, only_host: Option<&str>) -> Result<Vec<Host>> {
+    /// Those of `agents`, read just now, that are idle while a person's message waits for them.
+    fn holding(&self, p: &Project, agents: &[AgentState]) -> BTreeSet<String> {
+        let threads = crate::chat::Threads::new(self.b.store().dir());
+        agents
+            .iter()
+            .filter(|a| idle_for(a, a.role == "reviewer"))
+            .filter(|a| threads.holds_message(self.b, p, &a.name))
+            .map(|a| a.name.clone())
+            .collect()
+    }
+
+    /// What staffing reads of each Mac. Without `full` (staffing off: only researchers are
+    /// kept), no ready work is read and no GitHub sign-in is checked.
+    fn hosts(&self, only_host: Option<&str>, full: bool) -> Result<Vec<Host>> {
         let projects = self
             .b
             .store()
@@ -1117,6 +1367,7 @@ impl Live<'_> {
                     claude: 0,
                     pools: Vec::new(),
                 };
+                let kept = Reserved::read(self.b, &host).map_err(|e| e.to_string())?;
                 let kitchens = self.b.list_kitchens(&host).map_err(|e| e.to_string())?;
                 for k in kitchens.into_iter().filter(|k| k.running) {
                     if self.paused() {
@@ -1139,7 +1390,10 @@ impl Live<'_> {
                     h.reviewers += active.iter().filter(|a| a.role == "reviewer").count();
                     h.idle_reviewers += active
                         .iter()
-                        .filter(|a| reply_review::reviewer_ready(a))
+                        .filter(|a| {
+                            reply_review::reviewer_ready(a)
+                                && !kept.has(&roster.kitchen_id, &a.name)
+                        })
                         .count();
                     h.codex += active
                         .iter()
@@ -1161,7 +1415,13 @@ impl Live<'_> {
                         continue;
                     }
                     let p = matches[0];
-                    let signed_in = self.work_ready(p, false)?;
+                    let mut reserved =
+                        reserved_names(self.b.store(), p, &projects, &roster.agents, &aliases);
+                    // A new agent under a name still kept for one person would be theirs.
+                    reserved.extend((kept.names(&roster.kitchen_id)).map(str::to_ascii_lowercase));
+                    let (personal, agents): (Vec<_>, Vec<_>) = (roster.agents.into_iter())
+                        .partition(|a| kept.has(&roster.kitchen_id, &a.name));
+                    let signed_in = full && self.work_ready(p, false)?;
                     let work = if signed_in {
                         match crate::beads::ready_work(self.b, p) {
                             Ok(beads) => Some(ready(&beads)),
@@ -1176,34 +1436,33 @@ impl Live<'_> {
                     } else {
                         None
                     };
-                    // Code reviews use the pool even when reply review is disabled.
                     let reviewer_staffing_enabled = !self.b.config().no_ai_enabled;
-                    let reviews = if !reviewer_staffing_enabled || only_host.is_some() {
-                        None
-                    } else {
-                        match reply_review::queued(self.b, p) {
-                            Ok(waiting) => Some(waiting),
-                            Err(e) => {
-                                crate::applog::write(&format!(
-                                    "Automatic staffing could not read reply checks for {}: {e}",
-                                    p.name
-                                ));
-                                None
-                            }
-                        }
-                    };
+                    let reviews_known = full && reviewer_staffing_enabled && only_host.is_none();
+                    let now = crate::chat::now_ms();
+                    // An unreadable log ranks the project last; it never stops its work.
+                    let activity = crate::activity::read(self.b.store().dir(), &p.id, now)
+                        .unwrap_or_else(|e| {
+                            crate::applog::write(&format!(
+                                "Automatic staffing could not read activity in {}: {e}",
+                                p.name
+                            ));
+                            Default::default()
+                        });
+                    let work = work.map(|n| staffable(n, activity.quiet, p.improving));
                     let needs_runtime = work.is_some_and(|n| n > 0)
-                        || reviews
-                            .is_some_and(|n| ReviewLoad::read(&roster.agents, n).needs_reviewer());
-                    let reserved =
-                        reserved_names(self.b.store(), p, &projects, &roster.agents, &aliases);
+                        || (reviews_known && ReviewLoad::read(&agents).needs_reviewer())
+                        || needs_researcher(&agents);
+                    let holding = self.holding(p, &agents);
                     h.pools.push(Pool {
+                        holding,
+                        personal: personal.into_iter().map(|a| a.name).collect(),
                         project: p.clone(),
                         ready: work.unwrap_or(0),
+                        activity: activity.score,
                         work_known: work.is_some(),
-                        reviews,
+                        reviews_known,
                         reviewer_staffing_enabled,
-                        agents: roster.agents,
+                        agents,
                         owned: owners
                             .projects
                             .get(&p.id)
@@ -1242,8 +1501,8 @@ impl World for Live<'_> {
         (self.paused)() || autonomy_pause(self.b.store().dir()).is_some()
     }
 
-    fn snapshot(&self, _state: &State) -> Result<Vec<Host>> {
-        self.hosts(None)
+    fn snapshot(&self, state: &State) -> Result<Vec<Host>> {
+        self.hosts(None, state.enabled)
     }
 
     fn apply(&self, c: &Change) -> std::result::Result<Applied, ApplyError> {
@@ -1260,7 +1519,7 @@ impl World for Live<'_> {
         }
         if c.work {
             self.check_owner(&p, c)?;
-            let roster = self.b.status(&p).map_err(|e| e.to_string())?;
+            let roster = crate::reserved::others(self.b, &p).map_err(|e| e.to_string())?;
             if !roster.agents.iter().any(|a| a.name == c.name && free(a)) {
                 return Err("Agent is no longer idle".into());
             }
@@ -1272,7 +1531,7 @@ impl World for Live<'_> {
         }
         if c.hire {
             // Work on a GitHub checkout needs that Mac's own GitHub sign-in; plain folders do not.
-            if !c.reviewer && !self.work_ready(&p, true)? {
+            if !c.reviewer && !c.researcher && !self.work_ready(&p, true)? {
                 return Err("This Mac needs its GitHub sign-in before taking work.".into());
             }
             if self.paused() {
@@ -1281,11 +1540,37 @@ impl World for Live<'_> {
             if c.reviewer && self.b.config().no_ai_enabled {
                 return Err("Reviewer staffing is paused while AI is disabled".into());
             }
+            if c.researcher {
+                crate::instructions::keep_role(
+                    self.b,
+                    &p.kitchen.host,
+                    RESEARCHER,
+                    "Answers the research questions a project's lead hands it.",
+                    RESEARCHER_ROLE,
+                )
+                .map_err(action_error)?;
+            }
             let profile = crate::agents::Profile {
-                role: c.reviewer.then(|| "reviewer".into()),
+                role: if c.reviewer {
+                    Some("reviewer".into())
+                } else if c.researcher {
+                    Some(RESEARCHER.into())
+                } else {
+                    None
+                },
                 ..Default::default()
             };
-            match crate::agents::hire(self.b, &p, &c.name, &p.folder, &c.backend, None, &profile)
+            let account = hire_login(&c.backend, p.is_local(), || {
+                let stop = crate::stop::Stop::load(self.b.store().dir());
+                let mover = crate::limit_move::Live {
+                    b: self.b,
+                    stop: &stop,
+                    threads: None,
+                };
+                crate::limit_move::login_for_new_agent(&mover, crate::limit_move::now_secs())
+            });
+            let on = account.as_deref();
+            match crate::agents::hire(self.b, &p, &c.name, &p.folder, &c.backend, on, &profile)
                 .map_err(action_error)?
             {
                 crate::agents::Hire::Hired => {}
@@ -1301,7 +1586,7 @@ impl World for Live<'_> {
                 crate::owners::current(self.b),
             )
             .is_err();
-            follow_up |= crate::hired_on::hired(self.b.store(), &p.id, &c.name, None).is_err();
+            follow_up |= crate::hired_on::hired(self.b.store(), &p.id, &c.name, on).is_err();
             let since = crate::owners::load(self.b.store()).ok().and_then(|owners| {
                 owners
                     .projects
@@ -1310,7 +1595,7 @@ impl World for Live<'_> {
                     .map(|o| o.since)
             });
             follow_up |= since.is_none();
-            if !c.reviewer {
+            if !c.reviewer && !c.researcher {
                 follow_up |= self.paused() || self.ticket(&p, &c.name).is_err();
             }
             Ok(Applied {
@@ -1352,7 +1637,11 @@ impl Live<'_> {
         // Consult the host outside the dispatch lock. Recheck the donor's queue and
         // ownership under the lock, and discard an outdated capacity observation.
         let sampled_at = Instant::now();
-        if self.hosts(Some(&c.host))?.iter().any(can_make_build_room) {
+        if self
+            .hosts(Some(&c.host), true)?
+            .iter()
+            .any(can_make_build_room)
+        {
             if let Some(applied) = try_retire(Some(sampled_at))? {
                 return Ok(applied);
             }
@@ -1367,7 +1656,7 @@ impl Live<'_> {
         host_checked_at: Option<Instant>,
     ) -> std::result::Result<Option<Applied>, ApplyError> {
         self.check_owner(p, c)?;
-        let roster = self.b.status(p).map_err(|e| e.to_string())?;
+        let roster = crate::reserved::others(self.b, p).map_err(|e| e.to_string())?;
         let Some(agent) = roster
             .agents
             .iter()
@@ -1386,15 +1675,12 @@ impl Live<'_> {
         }
         // Undo switches staffing off before explicitly retiring a managed agent.
         if c.reviewer && latest.enabled {
-            let (floor, waiting) = if self.b.config().no_ai_enabled {
-                (0, 0)
+            let floor = if self.b.config().no_ai_enabled {
+                0
             } else {
-                (
-                    REVIEWER_FLOOR,
-                    reply_review::queued(self.b, p).map_err(|e| e.to_string())?,
-                )
+                REVIEWER_FLOOR
             };
-            let load = ReviewLoad::read(&roster.agents, waiting);
+            let load = ReviewLoad::read(&roster.agents);
             let extra = load.can_retire(floor)
                 && (floor == 0 || keeps_backend_coverage(&roster.agents, agent));
             if !extra {
@@ -1406,19 +1692,21 @@ impl Live<'_> {
                 }
             }
         }
+        if crate::chat::Threads::new(self.b.store().dir()).holds_message(self.b, p, &c.name) {
+            return Err("A person's message still waits for that agent".into());
+        }
         if self.paused() {
             return Err("Staffing is paused".into());
         }
-        // Keep can change while the app reads the current review queue.
-        let current: State = store::read_json(&self.b.store().dir().join(FILE))
-            .map_err(|e| e.to_string())?
-            .unwrap_or_default();
-        if current.kept.contains(&format!("{}:{}", p.id, c.name)) {
+        // Keep can change while the app reads the current review queue or asks another swarm.
+        if is_kept(self.b.store().dir(), &p.id, &c.name).map_err(|e| e.to_string())? {
             return Err("That agent is kept".into());
         }
-        // Kitchen checks for active and queued work again immediately before the
-        // command. A separate Kitchen client can still enqueue during that gap.
-        crate::agents::clock_out(self.b, p, &c.name, false).map_err(action_error)?;
+        crate::agents::check_idle(self.b, p, &c.name).map_err(action_error)?;
+        let held = || self.paused() || may_be_kept(self.b.store().dir(), &p.id, &c.name);
+        if !crate::agents::clock_out_idle(self.b, p, &c.name, &held).map_err(action_error)? {
+            return Err("That agent isn't idle or is kept, or staffing is paused".into());
+        }
         Ok(Some(Applied {
             owner_since: None,
             follow_up: crate::owners::retired(self.b.store(), &p.id, &c.name).is_err(),
@@ -1426,8 +1714,27 @@ impl Live<'_> {
     }
 }
 
+/// The saved login a new agent starts on: for a Claude agent on this Mac, the one `pick` names
+/// ([`crate::limit_move::login_for_new_agent`]); `None`, this Mac's own login, for any other.
+/// Saved logins are for agents on this Mac, and Codex agents all use this Mac's Codex login.
+fn hire_login(backend: &str, local: bool, pick: impl FnOnce() -> Option<String>) -> Option<String> {
+    (backend == "claude" && local).then(pick).flatten()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_claude_agent_on_this_mac_starts_on_a_saved_login() {
+        let pick = || Some("spare".to_string());
+        assert_eq!(
+            super::hire_login("claude", true, pick).as_deref(),
+            Some("spare")
+        );
+        assert_eq!(super::hire_login("codex", true, pick), None);
+        assert_eq!(super::hire_login("claude", false, pick), None);
+        assert_eq!(super::hire_login("claude", true, || None), None);
+    }
+
     use super::*;
 
     #[test]
@@ -1797,6 +2104,7 @@ mod tests {
             hire: false,
             work: false,
             reviewer: false,
+            researcher: false,
             owner_since: Some(since),
             at: 1000,
         };
@@ -1849,6 +2157,7 @@ mod tests {
             hire: false,
             work: false,
             reviewer: false,
+            researcher: false,
             owner_since: Some(since),
             at: 1000,
         };
@@ -1867,6 +2176,388 @@ mod tests {
             .calls()
             .iter()
             .any(|args| args.iter().any(|arg| arg == "clock-out")));
+    }
+    #[test]
+    fn staffing_keeps_an_idle_agent_whose_joined_message_still_waits() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","queued":0,"backend":"claude"},{"name":"Birch","role":"eng","state":"idle","queued":0,"backend":"claude"}]}"#,
+        );
+        let p = rig.project("box", "chef", "/work/chef");
+        let dir = rig.bridge.store().dir();
+        crate::owners::hired(
+            rig.bridge.store(),
+            &p.id,
+            "Atlas",
+            crate::owners::current(&rig.bridge),
+        )
+        .unwrap();
+        let since = crate::owners::load(rig.bridge.store()).unwrap().projects[&p.id]["Atlas"].since;
+        let c = Change {
+            project: p.id.clone(),
+            host: "box".into(),
+            name: "Atlas".into(),
+            backend: "claude".into(),
+            hire: false,
+            work: false,
+            reviewer: false,
+            researcher: false,
+            owner_since: Some(since),
+            at: 1000,
+        };
+        let live = Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        };
+        let entry = serde_json::from_value(serde_json::json!({
+            "id": "m2", "thread": p.id, "project": p.id, "agent": "Atlas", "ticket": "t0",
+            "at": crate::chat::now_ms(), "body": "Fix the map"
+        }));
+        crate::waiting::keep(dir, entry.unwrap()).unwrap();
+        // The planner sees it in what staffing reads of the Mac, here with a stand-in room reading.
+        let ssh = rig.dir.path().join("ssh");
+        let script = std::fs::read_to_string(&ssh).unwrap();
+        let host = "host=\"$1\"\n";
+        assert_eq!(script.matches(host).count(), 1);
+        let room = format!(
+            "{host}case \"$*\" in *kern.memorystatus_level*) echo '18 137438953472 50 40 100 20'; exit 0 ;; esac\n"
+        );
+        std::fs::write(&ssh, script.replacen(host, &room, 1)).unwrap();
+        let hosts = live.snapshot(&State::default()).unwrap();
+        let [Host { pools, .. }] = &hosts[..] else {
+            panic!("the Mac wasn't read")
+        };
+        assert_eq!(pools[0].agents.len(), 2);
+        assert_eq!(pools[0].holding, BTreeSet::from(["Atlas".to_string()]));
+        assert!(
+            matches!(live.apply(&c), Err(ApplyError::Refused(reason)) if reason == "A person's message still waits for that agent")
+        );
+        assert!(!rig.calls().iter().any(|args| args[0] == "clock-out"));
+        std::fs::remove_file(dir.join("waiting-messages.json")).unwrap();
+        assert!(live.apply(&c).is_ok());
+        assert!(rig.calls().iter().any(|args| args[0] == "clock-out"));
+    }
+    #[test]
+    fn staffing_leaves_an_agent_reserved_for_one_person_out_of_shared_work() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","queued":0,"backend":"claude"},{"name":"Birch","role":"eng","state":"idle","queued":0,"backend":"claude"}]}"#,
+        );
+        let p = rig.project("box", "chef", "/work/chef");
+        let store = rig.bridge.store();
+        crate::owners::hired(store, &p.id, "Atlas", crate::owners::current(&rig.bridge)).unwrap();
+        let since = crate::owners::load(store).unwrap().projects[&p.id]["Atlas"].since;
+        let change = |work| Change {
+            project: p.id.clone(),
+            host: "box".into(),
+            name: "Atlas".into(),
+            backend: "claude".into(),
+            hire: false,
+            work,
+            reviewer: false,
+            researcher: false,
+            owner_since: Some(since),
+            at: 1000,
+        };
+        let live = Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        };
+        // A stand-in reading of a Mac with room.
+        let ssh = rig.dir.path().join("ssh");
+        let script = std::fs::read_to_string(&ssh).unwrap();
+        let host = "host=\"$1\"\n";
+        assert_eq!(script.matches(host).count(), 1);
+        let room = format!(
+            "{host}case \"$*\" in *kern.memorystatus_level*) echo '18 137438953472 50 40 100 20'; exit 0 ;; esac\n"
+        );
+        std::fs::write(&ssh, script.replacen(host, &room, 1)).unwrap();
+
+        let dir = rig.dir.path().join(".yoke/reserved");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("i1.Atlas"), "m1").unwrap();
+        // Kept for one person, and no longer in the swarm; the other swarm's is no matter here.
+        std::fs::write(dir.join("i1.Cedar"), "m1").unwrap();
+        std::fs::write(dir.join("i2.Fern"), "m1").unwrap();
+        let mut hosts = live.snapshot(&State::default()).unwrap();
+        assert_eq!(hosts[0].count, 2, "it still takes room on its Mac");
+        let pool = &mut hosts[0].pools[0];
+        let shared: Vec<_> = pool.agents.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(shared, ["Birch"]);
+        assert!(
+            pool.reserved.contains("atlas"),
+            "no new agent gets its name"
+        );
+        assert!(pool.reserved.contains("cedar") && !pool.reserved.contains("fern"));
+        // Two tasks and one agent to take them, so another is wanted.
+        pool.ready = 2;
+        assert_eq!(pool.unmet_builds(), 1);
+        // Yoke still knows it added this one, for when it is given back.
+        let mut state = State::default();
+        state.managed.push(Managed {
+            change: change(false),
+            owner_since: since,
+        });
+        pick(&mut state, &hosts, 1000 + 10 * COOLDOWN);
+        assert_eq!(state.managed.len(), 1);
+        for work in [true, false] {
+            assert!(
+                matches!(live.apply(&change(work)), Err(ApplyError::Refused(why)) if why == "Agent is no longer idle"),
+                "work {work}"
+            );
+        }
+
+        // A file where the folder goes: who is reserved can't be read, so the Mac's staff stay as they are.
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, "").unwrap();
+        assert!(live.snapshot(&State::default()).unwrap().is_empty());
+        for work in [true, false] {
+            assert!(
+                matches!(live.apply(&change(work)), Err(ApplyError::Refused(why)) if why.contains("can't be read")),
+                "work {work}"
+            );
+        }
+        assert!(!(rig.calls().iter()).any(|args| args[0] == "clock-out" || args[0] == "ticket"));
+
+        // One of that name in another swarm isn't this one.
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("i2.Atlas"), "m1").unwrap();
+        assert!(live.apply(&change(false)).is_ok());
+        assert!(rig.calls().iter().any(|args| args[0] == "clock-out"));
+    }
+    #[test]
+    fn a_reviewer_reserved_for_one_person_is_not_a_spare_one_when_another_is_retired() {
+        let reviewer = |name: &str| {
+            format!(
+                r#"{{"name":"{name}","role":"reviewer","state":"idle","queued":0,"backend":"claude"}}"#
+            )
+        };
+        let all = ["reviewer1", "reviewer2", "reviewer3"]
+            .map(reviewer)
+            .join(",");
+        let rig = crate::bridge::tests::Rig::with_status(&format!(
+            r#"{{"kitchen_id":"i1","agents":[{all}]}}"#
+        ));
+        let p = rig.project("box", "chef", "/work/chef");
+        let store = rig.bridge.store();
+        let me = crate::owners::current(&rig.bridge);
+        crate::owners::hired(store, &p.id, "reviewer1", me).unwrap();
+        let on = State {
+            enabled: true,
+            ..State::default()
+        };
+        store::write_json(&store.dir().join(FILE), &on).unwrap();
+        let c = Change {
+            project: p.id.clone(),
+            host: "box".into(),
+            name: "reviewer1".into(),
+            backend: "claude".into(),
+            hire: false,
+            work: false,
+            reviewer: true,
+            researcher: false,
+            owner_since: Some(
+                crate::owners::load(store).unwrap().projects[&p.id]["reviewer1"].since,
+            ),
+            at: 1000,
+        };
+        let live = Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        };
+        let dir = rig.dir.path().join(".yoke/reserved");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("i1.reviewer3"), "m1").unwrap();
+        assert!(
+            matches!(live.apply(&c), Err(ApplyError::Refused(why)) if why == "The reviewer is needed in the pool")
+        );
+        assert!(!rig.calls().iter().any(|args| args[0] == "clock-out"));
+        std::fs::remove_file(dir.join("i1.reviewer3")).unwrap();
+        assert!(live.apply(&c).is_ok());
+    }
+    #[test]
+    fn a_stop_or_keep_while_another_swarm_is_asked_about_a_message_keeps_the_agent() {
+        for (keep, said) in [(false, "Staffing is paused"), (true, "That agent is kept")] {
+            let rig = crate::bridge::tests::Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","queued":0,"backend":"claude"}]}"#,
+            );
+            let p = rig.project("box", "chef", "/work/chef");
+            let other = rig.project("box", "other", "/work/other");
+            let dir = rig.bridge.store().dir();
+            let owner = crate::owners::current(&rig.bridge);
+            crate::owners::hired(rig.bridge.store(), &p.id, "Atlas", owner).unwrap();
+            let owners = crate::owners::load(rig.bridge.store()).unwrap();
+            let c = Change {
+                project: p.id.clone(),
+                host: "box".into(),
+                name: "Atlas".into(),
+                backend: "claude".into(),
+                hire: false,
+                work: false,
+                reviewer: false,
+                researcher: false,
+                owner_since: Some(owners.projects[&p.id]["Atlas"].since),
+                at: 1000,
+            };
+            let entry = serde_json::from_value(serde_json::json!({
+                "id": "m2", "thread": p.id, "project": other.id, "agent": "Atlas", "ticket": "t0",
+                "at": crate::chat::now_ms(), "body": "Fix the map"
+            }));
+            crate::waiting::keep(dir, entry.unwrap()).unwrap();
+            let kept = State {
+                kept: BTreeSet::from([format!("{}:Atlas", p.id)]),
+                ..State::default()
+            };
+            let asked = rig.dir.path().join("asked");
+            let press = if keep {
+                store::write_json(&rig.dir.path().join("kept.json"), &kept).unwrap();
+                format!(
+                    "cp \"$(dirname \"$0\")/kept.json\" '{}'; ",
+                    dir.join(FILE).display()
+                )
+            } else {
+                String::new()
+            };
+            rig.kitchen_cases(&format!(
+                r#"  status) case "$*" in
+    *other*) : > '{}'; {press}echo '{{"kitchen_id":"i2","agents":[]}}' ;;
+    *) exit 99 ;;
+  esac ;;"#,
+                asked.display()
+            ));
+            let paused = || !keep && asked.exists();
+            let live = Live {
+                b: &rig.bridge,
+                paused: &paused,
+            };
+            let refused = live.apply(&c);
+            assert!(asked.exists(), "the other swarm was asked");
+            assert!(matches!(refused, Err(ApplyError::Refused(ref why)) if why == said));
+            assert!(!rig.calls().iter().any(|args| args[0] == "clock-out"));
+        }
+    }
+    #[test]
+    fn a_stop_or_keep_after_an_older_kitchen_refused_the_idle_check_keeps_the_agent() {
+        for (keep, stop) in [(false, true), (true, false), (false, false)] {
+            let rig = crate::bridge::tests::Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","queued":0,"backend":"claude"}]}"#,
+            );
+            let p = rig.project("box", "chef", "/work/chef");
+            let dir = rig.bridge.store().dir();
+            let owner = crate::owners::current(&rig.bridge);
+            crate::owners::hired(rig.bridge.store(), &p.id, "Atlas", owner).unwrap();
+            let owners = crate::owners::load(rig.bridge.store()).unwrap();
+            let kept = State {
+                kept: BTreeSet::from([format!("{}:Atlas", p.id)]),
+                ..State::default()
+            };
+            store::write_json(&rig.dir.path().join("kept.json"), &kept).unwrap();
+            let asked = rig.dir.path().join("asked");
+            let press = if keep {
+                let from = rig.dir.path().join("kept.json");
+                format!("cp '{}' '{}'; ", from.display(), dir.join(FILE).display())
+            } else {
+                String::new()
+            };
+            rig.kitchen_cases(&format!(
+                r#"  clock-out) case "$*" in *--idle-only*) : > '{}'; {press}echo "ERR_USAGE error: unexpected argument '--idle-only' found" >&2; exit 1 ;; esac ;;"#,
+                asked.display()
+            ));
+            let paused = || stop && asked.exists();
+            let live = Live {
+                b: &rig.bridge,
+                paused: &paused,
+            };
+            let applied = live.apply(&Change {
+                project: p.id.clone(),
+                host: "box".into(),
+                name: "Atlas".into(),
+                backend: "claude".into(),
+                hire: false,
+                work: false,
+                reviewer: false,
+                researcher: false,
+                owner_since: Some(owners.projects[&p.id]["Atlas"].since),
+                at: 1000,
+            });
+            assert!(asked.exists(), "the idle check was asked for");
+            let tries = rig.calls().iter().filter(|c| c[0] == "clock-out").count();
+            if keep || stop {
+                assert!(matches!(applied, Err(ApplyError::Refused(_))));
+                assert_eq!(tries, 1);
+            } else {
+                assert!(applied.is_ok());
+                assert_eq!(tries, 2);
+            }
+        }
+    }
+    #[test]
+    fn a_late_idle_only_refusal_leaves_the_agent_managed() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","queued":0,"backend":"claude"}]}"#,
+        );
+        std::fs::write(
+            rig.dir.path().join("clock-out-refused"),
+            "Warning from the remote shell\nERR_KITCHEN not_idle: cook Atlas is not idle or has unfinished work\n",
+        )
+        .unwrap();
+        let p = rig.project("box", "chef", "/work/chef");
+        crate::owners::hired(
+            rig.bridge.store(),
+            &p.id,
+            "Atlas",
+            crate::owners::current(&rig.bridge),
+        )
+        .unwrap();
+        let since = crate::owners::load(rig.bridge.store()).unwrap().projects[&p.id]["Atlas"].since;
+        let c = Change {
+            project: p.id,
+            host: "box".into(),
+            name: "Atlas".into(),
+            backend: "claude".into(),
+            hire: false,
+            work: false,
+            reviewer: false,
+            researcher: false,
+            owner_since: Some(since),
+            at: 1000,
+        };
+        let r = Runner::new(rig.bridge.store().dir());
+        let mut s = State {
+            enabled: true,
+            ..State::default()
+        };
+        s.managed.push(Managed {
+            change: c.clone(),
+            owner_since: since,
+        });
+        r.save(&s).unwrap();
+        let world = Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        };
+        let retired = r.apply_in(&world, &mut s, c.clone(), true, None).unwrap();
+        assert!(!retired);
+        assert!(!r
+            .apply_in(&world, &mut s, Change { at: c.at + 60, ..c }, true, None)
+            .unwrap());
+        assert!(r.state().unwrap().pending.is_none());
+        assert_eq!(s.managed.len(), 1);
+        let calls = rig.calls();
+        assert_eq!(
+            calls.iter().filter(|args| args[0] == "clock-out").count(),
+            1
+        );
+        assert_eq!(
+            calls.last().unwrap(),
+            &[
+                "clock-out",
+                "--kitchen",
+                "chef",
+                "--idle-only",
+                "--",
+                "Atlas"
+            ]
+        );
     }
     #[test]
     fn switching_off_does_not_wait_for_a_remote_snapshot() {
@@ -2016,6 +2707,7 @@ mod tests {
             hire: true,
             work: false,
             reviewer: false,
+            researcher: false,
             owner_since: None,
             at: 1000,
         };
@@ -2055,6 +2747,7 @@ mod tests {
             hire: true,
             work: false,
             reviewer: true,
+            researcher: false,
             owner_since: None,
             at: 1000,
         };
@@ -2091,6 +2784,7 @@ mod tests {
             hire: false,
             work: true,
             reviewer: false,
+            researcher: false,
             owner_since: Some(since),
             at: 1000,
         };
@@ -2264,6 +2958,38 @@ mod tests {
             ]));
     }
     #[test]
+    fn a_projects_ready_work_and_rank_follow_the_hosts_activity_there() {
+        let rig = crate::bridge::tests::Rig::new();
+        let path = rig.dir.path().join("kitchen");
+        let script = std::fs::read_to_string(&path).unwrap();
+        let needle = "case \"$1\" in\n  instructions)";
+        assert_eq!(script.matches(needle).count(), 1);
+        let task = r#"[{"id":"r-1","status":"open","issue_type":"task"}]"#;
+        let answer = format!("case \"$1\" in\n  ready|list) echo '{task}' ;;\n  instructions)");
+        std::fs::write(&path, script.replacen(needle, &answer, 1)).unwrap();
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        let live = Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        };
+        let pool = || {
+            let hosts = live.hosts(None, true).unwrap();
+            let pool = &hosts[0].pools[0];
+            (pool.ready, pool.activity)
+        };
+        let now = crate::chat::now_ms();
+        let acted =
+            |at| crate::audit::host_changed_task(rig.bridge.store().dir(), &p.id, "r-1", at);
+        assert_eq!(pool(), (1, 0.0), "no log yet is not quiet");
+        acted(now - 8 * 24 * 60 * 60 * 1000);
+        let (ready, old) = pool();
+        assert_eq!(ready, 0, "nothing from the host in a week");
+        acted(now);
+        let (ready, new) = pool();
+        assert_eq!(ready, 1);
+        assert!(new > old + 0.9, "{old} then {new}");
+    }
+    #[test]
     fn a_failed_confirmation_audit_cannot_erase_a_confirmed_hire() {
         struct BrokenAudit(PathBuf);
         impl World for BrokenAudit {
@@ -2313,6 +3039,35 @@ mod tests {
         assert!(!s.enabled);
         assert!(s.last.is_some());
         assert!(w.calls.borrow().is_empty());
+    }
+    #[test]
+    fn undo_says_when_a_message_waits_for_the_agent_it_would_retire() {
+        struct Held;
+        impl World for Held {
+            fn paused(&self) -> bool {
+                false
+            }
+            fn snapshot(&self, _: &State) -> Result<Vec<Host>> {
+                let mut h = host();
+                h.pools[0].holding.insert("Atlas".into());
+                Ok(vec![h])
+            }
+            fn apply(&self, _: &Change) -> std::result::Result<Applied, ApplyError> {
+                panic!("nothing is retired")
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        let mut s = r.set(true).unwrap();
+        let c = pick(&mut State::default(), &[host()], 100).unwrap();
+        assert!(c.hire && c.name == "Atlas");
+        s.last = Some(c);
+        r.save(&s).unwrap();
+        assert_eq!(
+            r.undo(&Held, 200).err().unwrap(),
+            "A person's message may still wait for that agent. Undo its addition once that is answered or cancelled."
+        );
+        assert!(r.state().unwrap().last.is_some());
     }
     #[test]
     fn moving_a_project_never_adopts_a_same_named_agent_on_another_mac() {
@@ -2371,13 +3126,16 @@ mod tests {
                 improving: false,
             },
             ready,
+            activity: 0.0,
             work_known: true,
-            reviews: None,
+            reviews_known: false,
             reviewer_staffing_enabled: true,
             agents: vec![],
             owned: BTreeMap::new(),
             reserved: BTreeSet::new(),
             available: BTreeSet::from(["codex".into(), "claude".into()]),
+            holding: BTreeSet::new(),
+            personal: BTreeSet::new(),
         }
     }
     fn host() -> Host {
@@ -2406,9 +3164,10 @@ mod tests {
         paused.queued = Some(10);
         let mut busy = reviewer("reviewer2", "claude");
         busy.state = "busy".into();
+        busy.queued = Some(5);
         let mut agents = vec![paused, busy, reviewer("reviewer3", "codex")];
         agents[2].state = "busy".into();
-        let load = ReviewLoad::read(&agents, 5);
+        let load = ReviewLoad::read(&agents);
         assert_eq!(load.waiting, 5);
         assert!(load.needs_reviewer());
 
@@ -2417,7 +3176,7 @@ mod tests {
             stalled.state = "blocked".into();
             agents.push(stalled);
         }
-        assert!(!ReviewLoad::read(&agents, 5).needs_reviewer());
+        assert!(!ReviewLoad::read(&agents).needs_reviewer());
     }
 
     #[test]
@@ -2426,7 +3185,7 @@ mod tests {
         let mut h = host();
         let p = &mut h.pools[0];
         p.ready = 0;
-        p.reviews = Some(0);
+        p.reviews_known = true;
         let first = pick(&mut state, &[h.clone_for_test()], 0).unwrap();
         assert!(first.hire && first.reviewer && !first.work);
         assert_eq!(
@@ -2460,11 +3219,10 @@ mod tests {
         let mut manual = reviewer("manual-reviewer", "claude");
         manual.state = "busy".into();
         manual.active = Some("code-review".into());
-        manual.queued = Some(1);
+        manual.queued = Some(3);
         p.agents.push(manual);
-        p.reviews = Some(2);
         assert!(pick(&mut state, &[h.clone_for_test()], 2 * COOLDOWN).is_none());
-        h.pools[0].reviews = Some(3);
+        h.pools[0].agents.last_mut().unwrap().queued = Some(4);
         let budget = h.capacity;
         h.capacity = h.count;
         assert!(pick(&mut state, &[h.clone_for_test()], 2 * COOLDOWN).is_none());
@@ -2477,7 +3235,7 @@ mod tests {
         p.agents.pop();
         p.agents.push(reviewer(&extra.name, &extra.backend));
         p.owned.insert(extra.name.clone(), 42);
-        p.reviews = Some(0);
+        p.reviews_known = true;
         state.managed.push(Managed {
             change: extra.clone(),
             owner_since: 42,
@@ -2525,6 +3283,7 @@ mod tests {
             hire: true,
             work: false,
             reviewer: true,
+            researcher: false,
             owner_since: None,
             at: 1000,
         };
@@ -2547,6 +3306,270 @@ mod tests {
         assert!(r.state().unwrap().managed[0].change.reviewer);
     }
 
+    fn researcher(name: &str, backend: &str) -> AgentState {
+        AgentState {
+            role: "researcher".into(),
+            ..agent(name, backend)
+        }
+    }
+    fn lead() -> AgentState {
+        AgentState {
+            role: "sous".into(),
+            ..agent("sous", "claude")
+        }
+    }
+    /// Records a hire `pick` chose the way a confirmed apply does, and puts the agent on the roster.
+    fn hired(state: &mut State, h: &mut Host, c: &Change, since: u64, agent: AgentState) {
+        let p = &mut h.pools[0];
+        p.reserved.insert(c.name.clone());
+        p.owned.insert(c.name.clone(), since);
+        p.agents.push(agent);
+        h.count += 1;
+        state.managed.push(Managed {
+            change: c.clone(),
+            owner_since: since,
+        });
+    }
+
+    #[test]
+    fn a_running_lead_keeps_one_idle_researcher_warm_with_staffing_off() {
+        let mut state = State::default();
+        let mut h = host();
+        let researchers =
+            |state: &mut State, h: &Host, now| pick_in(state, &[h.clone_for_test()], now, false);
+        // No lead running: no researcher, and staffing off adds no build agent for the ready work.
+        assert!(researchers(&mut state, &h, 0).is_none());
+
+        // 0 -> 1 idle.
+        h.pools[0].agents.push(lead());
+        let first = researchers(&mut state, &h, 0).unwrap();
+        assert!(first.hire && first.researcher && !first.reviewer && !first.work);
+        assert_eq!(
+            (first.name.as_str(), first.backend.as_str()),
+            ("researcher-1", "codex")
+        );
+        hired(
+            &mut state,
+            &mut h,
+            &first,
+            41,
+            researcher("researcher-1", "codex"),
+        );
+        assert!(researchers(&mut state, &h, COOLDOWN).is_none());
+
+        // 1 busy -> 2 hired, and no third while the second is starting.
+        h.pools[0].agents[1].state = "busy".into();
+        h.pools[0].agents[1].active = Some("question".into());
+        let second = researchers(&mut state, &h, COOLDOWN).unwrap();
+        assert!(second.hire && second.researcher);
+        assert_eq!(second.name, "researcher-2");
+        let mut starting = researcher("researcher-2", "codex");
+        starting.state = "starting".into();
+        // A runtime that doesn't report the queue of an agent still starting.
+        starting.queued = None;
+        hired(&mut state, &mut h, &second, 42, starting);
+        assert!(researchers(&mut state, &h, 2 * COOLDOWN).is_none());
+
+        // Both idle -> back to 1 once the quiet period passes: the newest goes.
+        h.pools[0].agents[1] = researcher("researcher-1", "codex");
+        h.pools[0].agents[2] = researcher("researcher-2", "codex");
+        assert!(researchers(&mut state, &h, 2 * COOLDOWN).is_none());
+        assert!(researchers(&mut state, &h, 2 * COOLDOWN + IDLE - 1).is_none());
+        // A kept researcher stays, and the other idle one goes instead.
+        state.kept.insert("p:researcher-2".into());
+        let other = researchers(&mut state, &h, 2 * COOLDOWN + IDLE).unwrap();
+        assert_eq!((other.name.as_str(), other.hire), ("researcher-1", false));
+        state.kept.clear();
+        let retire = researchers(&mut state, &h, 2 * COOLDOWN + IDLE).unwrap();
+        assert!(!retire.hire && !retire.work && retire.researcher && !retire.reviewer);
+        assert_eq!(retire.name, "researcher-2");
+        h.pools[0].agents.pop();
+        h.pools[0].reserved.remove("researcher-2");
+        h.count -= 1;
+        assert!(researchers(&mut state, &h, 3 * COOLDOWN + IDLE).is_none());
+
+        // A full Mac hires none, nor one whose CPU is too busy.
+        h.pools[0].agents[1].state = "busy".into();
+        let room = (h.count, h.idle);
+        h.count = h.capacity;
+        assert!(researchers(&mut state, &h, 4 * COOLDOWN).is_none());
+        (h.count, h.idle) = (room.0, HIRE_IDLE_CPU);
+        assert!(researchers(&mut state, &h, 4 * COOLDOWN).is_none());
+        h.idle = room.1;
+        assert_eq!(
+            researchers(&mut state, &h, 4 * COOLDOWN).unwrap().name,
+            "researcher-2"
+        );
+    }
+
+    #[test]
+    fn staffing_off_still_ticks_in_a_researcher_and_stop_holds_it() {
+        struct Leading(Fake);
+        impl World for Leading {
+            fn paused(&self) -> bool {
+                self.0.paused()
+            }
+            fn snapshot(&self, s: &State) -> Result<Vec<Host>> {
+                assert!(!s.enabled);
+                let mut h = host();
+                h.pools[0].agents.push(lead());
+                Ok(vec![h])
+            }
+            fn apply(&self, c: &Change) -> std::result::Result<Applied, ApplyError> {
+                self.0.apply(c)
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        let w = Leading(Fake {
+            paused: std::cell::Cell::new(true),
+            fail: false,
+            calls: Default::default(),
+        });
+        r.tick(&w, 100).unwrap();
+        assert!(w.0.calls.borrow().is_empty());
+        w.0.paused.set(false);
+        r.tick(&w, 100).unwrap();
+        let calls = w.0.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].hire && calls[0].researcher);
+        assert_eq!(calls[0].name, "researcher-1");
+        let s = r.state().unwrap();
+        assert!(!s.enabled);
+        assert_eq!(s.note, "Added researcher-1 (codex)");
+    }
+
+    #[test]
+    fn a_researcher_paused_on_a_usage_limit_holds_off_the_next_hire() {
+        let mut state = State::default();
+        let mut h = host();
+        let mut paused = researcher("researcher-1", "codex");
+        paused.state = "paused".into();
+        paused.paused = Some("rate_limit: weekly".into());
+        paused.queued = Some(1);
+        h.pools[0].agents = vec![lead(), paused];
+        h.pools[0].reserved.insert("researcher-1".into());
+        let researchers =
+            |state: &mut State, h: &Host, now| pick_in(state, &[h.clone_for_test()], now, false);
+        // Cooldown after cooldown, the paused researcher brings in no second one.
+        for n in 0..4 {
+            assert!(researchers(&mut state, &h, n * COOLDOWN).is_none());
+        }
+        assert!(!needs_researcher(&h.pools[0].agents));
+        // Plain kitchen status gives no reason for a pause that isn't a usage limit.
+        h.pools[0].agents[1].paused = None;
+        assert!(!needs_researcher(&h.pools[0].agents));
+        // Nor beside a busy one.
+        let mut busy = researcher("researcher-2", "codex");
+        busy.state = "busy".into();
+        busy.active = Some("question".into());
+        h.pools[0].agents.push(busy);
+        h.pools[0].reserved.insert("researcher-2".into());
+        assert!(researchers(&mut state, &h, 4 * COOLDOWN).is_none());
+        // Nor does one held at a permission prompt, the reason kitchen reports.
+        h.pools[0].agents[1].state = "busy".into();
+        h.pools[0].agents[1].paused = None;
+        h.pools[0].agents[1].blocked = Some(serde_json::json!({"reason": "permission prompt"}));
+        assert!(researchers(&mut state, &h, 5 * COOLDOWN).is_none());
+        // Once every live researcher is busy, the next is hired.
+        h.pools[0].agents[1].blocked = None;
+        let next = researchers(&mut state, &h, 6 * COOLDOWN).unwrap();
+        assert!(next.hire && next.researcher);
+        assert_eq!(next.name, "researcher-3");
+        assert!(needs_researcher(&h.pools[0].agents));
+        // One still starting holds off the next, even with a ticket already queued to it.
+        let mut starting = researcher("researcher-3", "codex");
+        starting.state = "starting".into();
+        starting.queued = Some(1);
+        h.pools[0].agents.push(starting);
+        h.pools[0].reserved.insert("researcher-3".into());
+        assert!(researchers(&mut state, &h, 7 * COOLDOWN).is_none());
+        assert!(!needs_researcher(&h.pools[0].agents));
+    }
+
+    #[test]
+    fn researchers_never_take_build_work_or_retire_as_build_agents() {
+        let mut state = State {
+            enabled: true,
+            ..State::default()
+        };
+        let mut h = host();
+        h.pools[0].agents.push(lead());
+        // Three ready tasks with staffing on: the room goes to a build agent before a researcher.
+        let build = pick(&mut state, &[h.clone_for_test()], 0).unwrap();
+        assert!(build.hire && !build.work && !build.researcher && !build.reviewer);
+        assert_eq!(build.name, "Atlas");
+        h.pools[0].ready = 0;
+        let first = pick(&mut state, &[h.clone_for_test()], 0).unwrap();
+        assert!(first.hire && first.researcher);
+        hired(
+            &mut state,
+            &mut h,
+            &first,
+            41,
+            researcher("researcher-1", "codex"),
+        );
+        // Ready work and an idle researcher Yoke added: the researcher gets no ticket for it.
+        h.pools[0].ready = 3;
+        let build = pick(&mut state, &[h.clone_for_test()], COOLDOWN).unwrap();
+        assert!(build.hire && !build.work && !build.researcher);
+        assert_eq!(build.name, "Atlas");
+        // No ready work and a long idle spell: the lone researcher stays.
+        h.pools[0].ready = 0;
+        assert!(pick(&mut state, &[h.clone_for_test()], COOLDOWN).is_none());
+        assert!(pick(&mut state, &[h.clone_for_test()], COOLDOWN + IDLE).is_none());
+    }
+
+    #[test]
+    fn a_warm_researcher_starts_in_the_researcher_role_without_a_task_ticket() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = crate::bridge::tests::Rig::new();
+        let codex = rig.dir.path().join("codex");
+        std::fs::write(&codex, "#!/bin/sh\nprintf 'Logged in\\n'\n").unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        let mut h = host();
+        h.name = "box".into();
+        h.pools[0].project = p.clone();
+        let c = Change {
+            researcher: true,
+            ..hire_change(&h.pools[0], &h, "researcher-1".into(), false, 1000)
+        };
+        let r = Runner::new(rig.bridge.store().dir());
+        let live = Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        };
+        // Staffing is off: the researcher pool runs anyway.
+        assert!(r.apply(&live, &mut State::default(), c.clone()).unwrap());
+        let calls = rig.calls();
+        assert!(calls.iter().any(|args| args.iter().any(|arg| arg == "hire")
+            && args.windows(2).any(|args| args == ["--role", "researcher"])));
+        assert!(!calls
+            .iter()
+            .any(|args| args.iter().any(|arg| arg == "ticket")));
+        let saved = r.state().unwrap();
+        assert!(saved.managed[0].change.researcher && !saved.enabled);
+        let role = rig.dir.path().join(".kitchen/roles/researcher.md");
+        let text = std::fs::read_to_string(&role).unwrap();
+        assert!(text.starts_with(
+            "+++\ndescription = \"Answers the research questions a project's lead hands it.\"\n+++\nYou are a researcher in this project."
+        ), "{text}");
+        assert!(
+            text.contains("Never claim tasks from the tracker, take code reviews"),
+            "{text}"
+        );
+        // A researcher role someone wrote on that Mac stays as they wrote it.
+        std::fs::write(&role, "Mine.\n").unwrap();
+        let again = Change {
+            name: "researcher-2".into(),
+            at: 2000,
+            ..c
+        };
+        assert!(r.apply(&live, &mut State::default(), again).unwrap());
+        assert_eq!(std::fs::read_to_string(&role).unwrap(), "Mine.\n");
+    }
+
     #[test]
     fn disabling_ai_reclaims_a_managed_idle_reviewer_for_waiting_build_work() {
         let mut state = State::default();
@@ -2554,7 +3577,7 @@ mod tests {
         h.capacity = h.count;
         let warm = hire_change(&h.pools[0], &h, "reviewer1".into(), true, 0);
         let p = &mut h.pools[0];
-        p.reviews = None;
+        p.reviews_known = false;
         p.agents.push(reviewer(&warm.name, &warm.backend));
         p.owned.insert(warm.name.clone(), 42);
         state.managed.push(Managed {
@@ -2593,6 +3616,7 @@ mod tests {
             hire: false,
             work: false,
             reviewer: true,
+            researcher: false,
             owner_since: Some(since),
             at: IDLE,
         };
@@ -2624,7 +3648,7 @@ mod tests {
         let mut state = State::default();
         let mut h = host();
         h.pools[0].ready = 0;
-        h.pools[0].reviews = Some(0);
+        h.pools[0].reviews_known = true;
 
         let warm = pick(&mut state, &[h.clone_for_test()], 0).unwrap();
         assert!(warm.hire && warm.reviewer);
@@ -2648,7 +3672,7 @@ mod tests {
         let mut h = host();
         h.capacity = h.count + 2;
         h.pools[0].ready = 0;
-        h.pools[0].reviews = Some(0);
+        h.pools[0].reviews_known = true;
 
         let warm = pick(&mut state, &[h.clone_for_test()], 0).unwrap();
         assert!(warm.hire && warm.reviewer);
@@ -2675,13 +3699,13 @@ mod tests {
         let mut state = State::default();
         let mut h = host();
         h.pools[0].ready = 0;
-        h.pools[0].reviews = Some(0);
+        h.pools[0].reviews_known = true;
         let first = pick(&mut state, &[h.clone_for_test()], 10).unwrap();
         assert!(first.hire && first.reviewer);
         state.changed.insert(first.host.clone(), first.at);
 
         let mut second = pool("second", 0);
-        second.reviews = Some(0);
+        second.reviews_known = true;
         h.pools.push(second);
         assert!(pick(&mut state, &[h.clone_for_test()], first.at + COOLDOWN - 1).is_none());
         assert!(
@@ -2696,7 +3720,7 @@ mod tests {
         let mut state = State::default();
         let mut h = host();
         h.pools[0].ready = 0;
-        h.pools[0].reviews = Some(0);
+        h.pools[0].reviews_known = true;
         let warm = pick(&mut state, &[h.clone_for_test()], 0).unwrap();
         h.pools[0].agents.push(reviewer(&warm.name, &warm.backend));
         h.pools[0].owned.insert(warm.name.clone(), 42);
@@ -2712,10 +3736,13 @@ mod tests {
         assert!(pick(&mut state, &[h.clone_for_test()], 0).is_none());
         assert!(pick(&mut state, &[h.clone_for_test()], IDLE).is_none());
         h.idle_reviewers += 1;
-        h.pools[0].reviews = Some(1);
+        let mut waiting = reviewer("waiting", "codex");
+        waiting.state = "busy".into();
+        waiting.queued = Some(1);
+        h.pools[0].agents.push(waiting);
         assert!(pick(&mut state, &[h.clone_for_test()], IDLE).is_none());
 
-        h.pools[0].reviews = Some(0);
+        h.pools[0].agents.pop();
         let busy_cpu = h.idle;
         h.idle = 15.0;
         assert!(
@@ -2733,13 +3760,17 @@ mod tests {
         let mut state = State::default();
         let mut h = host();
         h.pools[0].ready = 0;
-        h.pools[0].reviews = Some(8);
+        h.pools[0].reviews_known = true;
+        let mut busy = reviewer("reviewer3", "codex");
+        busy.state = "busy".into();
+        busy.queued = Some(8);
         h.pools[0].agents = vec![
             reviewer("reviewer1", "codex"),
             reviewer("reviewer2", "claude"),
+            busy,
         ];
         let mut project = pool("second", 0);
-        project.reviews = Some(0);
+        project.reviews_known = true;
         h.pools.push(project);
         let review = pick(&mut state, &[h], 60).unwrap();
         assert!(review.hire && review.reviewer);
@@ -2755,7 +3786,7 @@ mod tests {
             h.count = reviewers;
             h.reviewers = reviewers;
             h.pools[0].ready = 0;
-            h.pools[0].reviews = Some(0);
+            h.pools[0].reviews_known = true;
             assert!(
                 pick(&mut state, &[h], 0).is_none(),
                 "capacity {capacity} leaves half its budget and its last slot to other roles"
@@ -2771,7 +3802,7 @@ mod tests {
         h.count = 4;
         h.reviewers = 4;
         h.pools[0].ready = 0;
-        h.pools[0].reviews = Some(10);
+        h.pools[0].reviews_known = true;
         assert!(pick(&mut state, &[h.clone_for_test()], 0).is_none());
 
         h.reviewers -= 1;
@@ -2797,6 +3828,7 @@ mod tests {
                 hire: true,
                 work: false,
                 reviewer: false,
+                researcher: false,
                 owner_since: None,
                 at: 0,
             },
@@ -2830,6 +3862,82 @@ mod tests {
         h.pools[0].ready = 1;
         h.pools[0].agents.push(agent("Finch", "codex"));
         assert!(pick(&mut s, &[h], 100).is_none());
+    }
+    /// The projects the next `n` build agents go to on `h`, each one busy once hired, with a
+    /// place free for only one more each time.
+    fn places(s: &mut State, h: &mut Host, n: usize) -> Vec<String> {
+        (0..n)
+            .map(|i| {
+                h.capacity = h.count + 1;
+                let c = pick(s, &[h.clone_for_test()], i as i64 * COOLDOWN).unwrap();
+                assert!(c.hire && !c.reviewer, "{c:?}");
+                h.count += 1;
+                c.project
+            })
+            .collect()
+    }
+    #[test]
+    fn the_last_free_place_goes_where_the_person_is_active_not_to_the_longest_list() {
+        let mut h = host();
+        h.pools = vec![pool("busy", 2), pool("long", 40)];
+        h.pools[0].activity = 1.5;
+        h.pools[1].activity = 0.5;
+        assert_eq!(places(&mut State::default(), &mut h, 1), ["busy"]);
+        h.pools[1].activity = 2.0;
+        assert_eq!(places(&mut State::default(), &mut h, 1), ["long"]);
+        // Equally active: the longer list, as before.
+        h.pools[1].activity = 1.5;
+        assert_eq!(places(&mut State::default(), &mut h, 1), ["long"]);
+    }
+    #[test]
+    fn a_less_active_project_is_passed_over_three_times_at_most() {
+        let mut h = host();
+        h.pools = vec![pool("busy", 100), pool("calm", 100)];
+        h.pools[0].activity = 50.0;
+        let mut s = State::default();
+        let got = places(&mut s, &mut h, 8);
+        let expected = ["busy", "busy", "busy", "calm"];
+        assert_eq!(got, [expected, expected].concat());
+        // Its turn is kept only while it has work waiting.
+        assert_eq!(places(&mut s, &mut h, 2), ["busy", "busy"]);
+        h.pools[1].ready = 0;
+        assert_eq!(places(&mut s, &mut h, 1), ["busy"]);
+        h.pools[1].ready = 100;
+        assert_eq!(places(&mut s, &mut h, 2), ["busy", "busy"]);
+        // A failed read of its work doesn't lose its place in the turns.
+        (h.pools[1].ready, h.pools[1].work_known) = (0, false);
+        assert_eq!(places(&mut s, &mut h, 1), ["busy"]);
+        (h.pools[1].ready, h.pools[1].work_known) = (100, true);
+        assert_eq!(places(&mut s, &mut h, 2), ["busy", "calm"]);
+    }
+    #[test]
+    fn with_four_projects_waiting_the_most_active_still_gets_most_places() {
+        let mut h = host();
+        h.pools = ["a", "b", "c", "d"].map(|id| pool(id, 100)).into();
+        for (p, activity) in h.pools.iter_mut().zip([50.0, 3.0, 2.0, 1.0]) {
+            p.activity = activity;
+        }
+        let got = places(&mut State::default(), &mut h, 32).concat();
+        assert_eq!(got, "aaaaaaaaabcdaaaaaaabcdaaaaaaabcd");
+    }
+    #[test]
+    fn activity_never_adds_past_the_macs_room_or_stops_a_working_agent() {
+        let mut h = host();
+        h.pools = vec![pool("busy", 9), pool("calm", 9)];
+        h.pools[0].activity = 50.0;
+        let mut s = State::default();
+        track(&mut s, &mut h.pools[1]);
+        h.pools[1].agents[0].state = "busy".into();
+        h.count = h.capacity;
+        for minute in 0..60 {
+            assert_eq!(pick(&mut s, &[h.clone_for_test()], minute * 60), None);
+        }
+    }
+    #[test]
+    fn a_quiet_project_starts_no_background_work_unless_it_keeps_improving() {
+        assert_eq!(staffable(5, false, false), 5);
+        assert_eq!(staffable(5, true, false), 0);
+        assert_eq!(staffable(5, true, true), 5);
     }
     impl Host {
         fn clone_for_test(&self) -> Self {
@@ -2978,6 +4086,25 @@ mod tests {
         assert!(pick(&mut State::default(), &[h], 1000).is_none());
     }
     #[test]
+    fn an_agent_a_message_waits_for_is_never_picked_so_its_mac_still_hires() {
+        let mut h = host();
+        h.pools[0].ready = 0;
+        let mut s = State::default();
+        track(&mut s, &mut h.pools[0]);
+        s.idle_since.insert(key("p", "Atlas"), 0);
+        h.pools[0].holding.insert("Atlas".into());
+        let mut hiring = h.clone_for_test();
+        hiring.pools.push(pool("q", 3));
+        let c = pick(&mut s, &[hiring], 1000).unwrap();
+        assert!(c.hire && c.project == "q");
+        assert!(pick(&mut s, &[h.clone_for_test()], 1000).is_none());
+        // The message is over: it gets the whole idle time from then.
+        h.pools[0].holding.clear();
+        assert!(pick(&mut s, &[h.clone_for_test()], 1100).is_none());
+        let c = pick(&mut s, &[h], 1100 + IDLE).unwrap();
+        assert!(!c.hire && c.name == "Atlas");
+    }
+    #[test]
     fn a_busy_interval_resets_idle_timer_and_each_host_has_cooldown() {
         let mut h = host();
         h.pools[0].ready = 0;
@@ -3035,6 +4162,12 @@ mod tests {
         very_high.labels.push("risk:very-high".into());
         let mut access = bead("access");
         access.labels.push("needs-access".into());
+        let mut human = bead("human");
+        human.labels.push("human-only".into());
+        let mut ticket = bead("ticket");
+        ticket.labels.push("ticket".into());
+        let mut idea = bead("idea");
+        idea.labels.push("yoke:idea".into());
         let mut epic = bead("epic");
         epic.issue_type = "epic".into();
         let mut assigned = bead("assigned");
@@ -3044,7 +4177,9 @@ mod tests {
             serde_json::from_value(serde_json::json!([{"depends_on_id":"needs","type":"blocks"}]))
                 .unwrap();
         assert_eq!(
-            ready(&[good, needs, retro, very_high, access, epic, assigned, blocked]),
+            ready(&[
+                good, needs, retro, very_high, access, human, ticket, idea, epic, assigned, blocked
+            ]),
             1
         );
         // A task under an epic held for one reading waits with it.
@@ -3054,6 +4189,19 @@ mod tests {
         let mut under = bead("under");
         under.parent = Some("held-epic".into());
         assert_eq!(ready(&[held, under, bead("free")]), 1);
+    }
+    #[test]
+    fn ready_queue_counts_a_split_tasks_ready_children_and_not_the_task() {
+        let bead = |id: &str, parent: Option<&str>| -> crate::beads::Bead {
+            serde_json::from_value(
+                serde_json::json!({"id":id,"status":"open","issue_type":"task","parent":parent}),
+            )
+            .unwrap()
+        };
+        let split = bead("split", None);
+        let (one, two) = (bead("s.1", Some("split")), bead("s.2", Some("split")));
+        assert_eq!(ready(&[split.clone(), one, two]), 2);
+        assert_eq!(ready(&[split]), 1);
     }
     #[test]
     fn disabled_by_default_and_off_acknowledges_but_does_not_repeat_uncertain_action() {

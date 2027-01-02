@@ -14,6 +14,8 @@ export interface Watched {
   /** The mention's key, which stays the same when the chat draws its message again. */
   key: string;
   el: Element;
+  /** What it scrolls in, when that isn't the chat. */
+  root?: Element;
   /** Marks it read. */
   open: () => void;
 }
@@ -23,7 +25,7 @@ export interface Watched {
  *  in front with the chat open, so none runs while they are away. */
 const onScreen = new Set<string>();
 const since = new Map<string, number>();
-let observer: IntersectionObserver | null = null;
+let observers: IntersectionObserver[] = [];
 let timer: ReturnType<typeof setTimeout> | null = null;
 let look: ReturnType<typeof setTimeout> | null = null;
 let current: readonly Watched[] = [];
@@ -90,8 +92,8 @@ function schedule() {
  *  one that stays on screen `READ_MS` while `isReading()` (Yoke in front with this chat open).
  *  Each draw calls this again with what it drew; an empty list stops watching. */
 export function watchMentionsRead(root: Element | null, items: readonly Watched[], isReading: () => boolean) {
-  observer?.disconnect();
-  observer = null;
+  for (const o of observers) o.disconnect();
+  observers = [];
   current = items;
   reading = isReading;
   const keys = new Set(items.map((w) => w.key));
@@ -110,7 +112,7 @@ export function watchMentionsRead(root: Element | null, items: readonly Watched[
     document.addEventListener("visibilitychange", wake);
   }
   const byEl = new Map(items.map((w) => [w.el, w.key]));
-  observer = new IntersectionObserver((entries) => {
+  const seen: IntersectionObserverCallback = (entries) => {
     for (const e of entries) {
       const key = byEl.get(e.target);
       if (key === undefined) continue;
@@ -121,6 +123,10 @@ export function watchMentionsRead(root: Element | null, items: readonly Watched[
       }
     }
     wake();
-  }, { root, threshold: [0, READ_SHARE, 1] });
-  for (const w of items) observer.observe(w.el);
+  };
+  for (const within of new Set(items.map((w) => w.root ?? root))) {
+    const observer = new IntersectionObserver(seen, { root: within, threshold: [0, READ_SHARE, 1] });
+    for (const w of items) if ((w.root ?? root) === within) observer.observe(w.el);
+    observers.push(observer);
+  }
 }

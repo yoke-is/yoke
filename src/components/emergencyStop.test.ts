@@ -4,16 +4,19 @@ const running = { stopped: false, running: [], saved: true, global_key: true };
 const call = vi.fn(async (cmd: string) => cmd === "stop_all" ? { ...running, stopped: true } : running);
 vi.mock("../app", () => ({ call: (...args: [string]) => call(...args), render: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-const { stop, stopButton, watchStop } = await import("../stop");
-const { dismissEmergencyStop } = await import("./emergencyStop");
+const { stop, stopAll, watchStop } = await import("../stop");
+const { confirmEmergencyStop, dismissEmergencyStop } = await import("./emergencyStop");
+const { focusKeyed } = await import("../dom");
 
 beforeEach(() => { call.mockClear(); stop.state = running; document.body.replaceChildren(); });
 afterEach(() => { dismissEmergencyStop(); document.body.replaceChildren(); });
-const show = () => { const trigger = stopButton()!; document.body.append(trigger); trigger.focus(); trigger.click(); return trigger; };
+/** What had focus when ⌘⇧. was pressed. */
+const field = () => focusKeyed(document.createElement("input"), "message");
+const show = () => { const focused = field(); document.body.append(focused); focused.focus(); confirmEmergencyStop(() => void stopAll("button")); return focused; };
 const dialog = () => document.querySelector<HTMLDialogElement>("dialog.emergency-stop")!;
 
-it("does not stop on the first click or Cancel, and focuses the safe choice", () => {
-  const trigger = show();
+it("does not stop when it opens or on Cancel, and focuses the safe choice", () => {
+  const focused = show();
   expect(call).not.toHaveBeenCalled();
   expect(dialog().open).toBe(true);
   expect(dialog().textContent).toContain("Stop all agent work?");
@@ -21,7 +24,7 @@ it("does not stop on the first click or Cancel, and focuses the safe choice", ()
   dialog().querySelector<HTMLButtonElement>(".emergency-stop-cancel")!.click();
   expect(dialog()).toBeNull();
   expect(call).not.toHaveBeenCalled();
-  expect(document.activeElement).toBe(trigger);
+  expect(document.activeElement).toBe(focused);
 });
 
 it("confirms exactly once and duplicate clicks cannot stop twice", async () => {
@@ -73,10 +76,10 @@ it("opens over another confirmation already on screen", async () => {
   document.querySelector<HTMLButtonElement>(".confirm-dialog-cancel")!.click();
 });
 
-it("gives focus back to the Stop button the toolbar redrew meanwhile", () => {
-  const trigger = show();
-  const redrawn = stopButton()!;
-  trigger.replaceWith(redrawn);
+it("gives focus back to the control the page redrew meanwhile", () => {
+  const focused = show();
+  const redrawn = field();
+  focused.replaceWith(redrawn);
   dialog().querySelector<HTMLButtonElement>(".emergency-stop-cancel")!.click();
   expect(document.activeElement).toBe(redrawn);
 });

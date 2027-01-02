@@ -44,6 +44,18 @@ impl Message {
         }
     }
 
+    /// What the agent that asked `request`, message `id`, is sent with this answer. It names no
+    /// reply file, so nothing it writes about the answer goes back to the one who gave it.
+    pub(crate) fn answer_ticket(&self, (id, request): (&str, &str)) -> String {
+        format!(
+            "{ANSWER} {} It needs no answer: don't write one, or ask {} anything only to acknowledge it. Use it in the work you asked for, and tell whoever is waiting on it. If nothing is left to do, make your entire final message exactly SILENT.\n\n{ASKED}{id}):\n{}\n\nThe answer:\n{}",
+            self.origin("answer"),
+            self.from.name,
+            quoted(request),
+            quoted(&self.text),
+        )
+    }
+
     /// What goes with a post to the agent thread: its origin, the thread so far and `answer` (how
     /// to answer it), or `None` for a one-shot request.
     pub(crate) fn thread_context(&self, answer: &str) -> Option<String> {
@@ -55,6 +67,40 @@ impl Message {
         };
         Some(format!("{} {earlier}\n{answer} Even a short answer helps: it goes into this project's agent thread, where every participant can read it. To bring another participant in, post to the thread with \"thread\":true and @their-name.", self.origin("thread post")))
     }
+}
+
+/// How the ticket that hands an agent its answer starts, and how it names the request.
+const ANSWER: &str = "Yoke hands you the answer to a message you sent another project's agent.";
+const ASKED: &str = "You asked (msg-";
+
+/// The request that ticket `text` says it brings the answer to, if it is such a ticket.
+pub(crate) fn answered_request(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix(ANSWER)?.split_once(ASKED)?.1;
+    rest.split_once(')').map(|(id, _)| id)
+}
+
+/// The most characters of an answer, or of the request it answers, that a ticket quotes. A ticket is
+/// one command argument, and macOS refuses to start a command whose arguments pass 1 MB.
+const MAX_QUOTED: usize = 50_000;
+
+/// `text` with every line marked as a quote, so none can pass for Yoke's own words. Its pictures
+/// stay in the log, and what is past `MAX_QUOTED` too, which a last line says.
+fn quoted(text: &str) -> String {
+    let text = crate::chat::text_only(text.trim());
+    let (text, cut) = match text.char_indices().nth(MAX_QUOTED) {
+        Some((end, _)) => (
+            &text[..end],
+            "\n(Yoke cut this here: the rest is only in the Agent-to-agent chat log.)",
+        ),
+        None => (&text[..], ""),
+    };
+    let lines = text
+        .replace("\r\n", "\n")
+        .split(crate::chat::is_line_break)
+        .map(|line| format!("> {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    lines + cut
 }
 
 impl TryFrom<Event> for Message {
@@ -127,7 +173,14 @@ impl Transport for Ssh<'_> {
             return crate::session_inbox::leave_request(self.bridge, target, message)
                 .map(|()| None);
         }
-        let context = message.thread_context("Write your answer in the reply file below.").unwrap_or_else(|| message.request_context("Write replies to the reply file below; Yoke returns them to the sending project's chat."));
+        let context = message.thread_context("Write your answer in the reply file below.").unwrap_or_else(|| {
+            let answer = if message.from.project == message.to.project {
+                "Write replies to the reply file below; Yoke returns them to the sending project's chat.".to_string()
+            } else {
+                format!("Write replies to the reply file below. Yoke gives your final answer to {} and shows it in that project's agent log. If it only acknowledges the message, start it with the line {}, so that it interrupts no one.", message.from.name, crate::chat::ACK_MARKER)
+            };
+            message.request_context(&answer)
+        });
         let author = Author {
             name: message.from.name.clone(),
             role: if message.from.person {
@@ -155,6 +208,8 @@ impl Transport for Ssh<'_> {
                 &message.id,
                 &message.from.project,
                 threads,
+                false,
+                false,
             )
             .map(|sent| sent.ticket_id())
     }
@@ -202,5 +257,28 @@ mod tests {
             .send(&target, "sous", &message)
             .is_err());
         assert!(!rig.calls().iter().any(|call| call[0] == "ticket"));
+    }
+
+    #[test]
+    fn an_agents_request_naming_a_card_is_not_briefed_as_a_discussion_post() {
+        let rig = crate::bridge::tests::Rig::new();
+        let target = rig.project(crate::store::LOCAL, "ap", "/work/ap");
+        let message: Message = serde_json::from_value(serde_json::json!({
+            "type":"agent_chat", "id":"request", "at":237,
+            "from":{"name":"AD","project":"source"},
+            "to":{"name":"AP","project":target.id},
+            "text":"@AP re: task-7k2 please check the migration"
+        }))
+        .unwrap();
+        Ssh::new(&rig.bridge)
+            .send(&target, "sous", &message)
+            .unwrap();
+        let calls = rig.calls();
+        let ticket = &calls.iter().rev().find(|c| c[0] == "ticket").unwrap()[5];
+        assert!(ticket.contains("please check the migration"), "{ticket}");
+        assert!(
+            !ticket.contains("posted in a card's Discussion"),
+            "{ticket}"
+        );
     }
 }

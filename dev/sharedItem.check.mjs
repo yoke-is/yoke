@@ -1,10 +1,11 @@
 // Run against the local relay and fake Clerk, never a deployed room.
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, hkdfSync, randomBytes } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
+import "./webBuild.mjs"; // Tries a refused screenshot again.
 
 const [relay, fixture] = process.argv.slice(2);
 const base = new URL(relay);
@@ -12,9 +13,12 @@ assert.equal(base.protocol, "http:");
 assert.equal(base.hostname, "127.0.0.1");
 const read = (file) => readFile(join(fixture, file), "utf8");
 const { token: host, org } = JSON.parse(await read("host.json"));
-const { guest: browserGuest, visitor: browserVisitor } = JSON.parse(await read("browser.json"));
+const { guest: browserGuest, visitor: browserVisitor, nameless: browserNameless } = JSON.parse(await read("browser.json"));
 const guest = /^export YOKE_TEST_GUEST_TOKEN=(.+)$/m.exec(await read("app.env"))?.[1];
 assert.ok(guest, "fake Clerk issued a desktop guest token");
+const relayEnv = await read("relay.env");
+const [clerkApi, clerkSecret] = ["CLERK_API_URL", "CLERK_SECRET_KEY"].map((name) => new RegExp(`^${name}=(.+)$`, "m").exec(relayEnv)[1]);
+assert.equal(new URL(clerkApi).hostname, "127.0.0.1");
 
 async function request(path, status, { method = "GET", token, body } = {}) {
   const headers = new Headers();
@@ -43,6 +47,33 @@ async function makeShare(root, visibility, item) {
   return { path, url: new URL(`/s/${room}/${id}#k=${key.toString("base64url")}`, base), refresh };
 }
 
+/**
+ * A link for anyone that hides sensitive data, as the host's Mac seals it: the hidden copy under the
+ * link's key, and the full copy under a key from the link's key and the relay's half, bound to the
+ * link's id and the hidden copy beside it.
+ */
+async function makeHidingShare(root, hidden, full) {
+  const id = randomBytes(16).toString("hex");
+  const key = randomBytes(32);
+  const half = randomBytes(32);
+  const path = `${root}/shares/${id}`;
+  const seal = async (rawKey, item, bound) => {
+    const nonce = randomBytes(12);
+    const aes = await crypto.subtle.importKey("raw", rawKey, "AES-GCM", false, ["encrypt"]);
+    const bytes = new TextEncoder().encode(JSON.stringify(item));
+    const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, ...(bound && { additionalData: bound }) }, aes, bytes);
+    return Buffer.concat([nonce, Buffer.from(cipher)]).toString("base64url");
+  };
+  const fullKey = Buffer.from(hkdfSync("sha256", Buffer.concat([key, half]), Buffer.alloc(0), "yoke item full copy v1", 32));
+  const sealFull = (item, beside, forId = id) =>
+    seal(fullKey, item, Buffer.concat([Buffer.from(forId), createHash("sha256").update(beside).digest()]));
+  const sealed = await seal(key, { ...hidden, level: "full" });
+  await request(path, 201, { method: "POST", token: host, body: { visibility: "anyone", level: "full", sealed } });
+  await request(path + "/full", 204, { method: "PUT", token: host, body: { sealed: await sealFull(full, sealed), half: half.toString("base64url") } });
+  const room = root.split("/").at(-1);
+  return { path, sealed, half: half.toString("base64url"), sealFull, url: new URL(`/s/${room}/${id}#k=${key.toString("base64url")}`, base) };
+}
+
 async function browserAs(browser, token) {
   const context = await browser.newContext({ viewport: { width: 390, height: 820 } });
   await context.route("**/*", (route) => {
@@ -65,7 +96,7 @@ async function browserAs(browser, token) {
   return context;
 }
 
-async function signIn(page, label = "Sign in to Yoke") {
+async function signIn(page, label = "Sign up or log in") {
   const popup = page.context().waitForEvent("page");
   await page.getByText(label, { exact: true }).click();
   const auth = await popup;
@@ -96,13 +127,16 @@ async function assertHandBack(auth, page) {
   }
 }
 
-const JOIN = "Join this project to take part";
+const JOIN = "Join this project to comment";
+/** The prompt's heading once the item is sealed with its project's name. */
+const PROJECT = "Garden planner";
+const JOIN_NAMED = `Join ${PROJECT} to comment`;
 
 /** Post never sends for a non-member: it opens the join prompt, and the draft stays in the box. */
-async function pressPost(page, draft) {
+async function pressPost(page, draft, name = JOIN) {
   await page.getByRole("textbox", { name: "Reply" }).fill(draft);
   await page.getByRole("button", { name: "Post", exact: true }).click();
-  const prompt = page.getByRole("dialog", { name: JOIN });
+  const prompt = page.getByRole("dialog", { name, exact: true });
   await prompt.waitFor();
   return prompt;
 }
@@ -160,7 +194,6 @@ try {
   await anonymous.setViewportSize({ width: 390, height: 820 });
 
   const signedOut = await pressPost(anonymous, "Count me in");
-  await signedOut.getByText("Only project members can post here.", { exact: false }).waitFor();
   const signUp = signedOut.getByRole("link", { name: "Sign up", exact: true });
   const logIn = signedOut.getByRole("link", { name: "Log in", exact: true });
   const handoff = await signUp.getAttribute("href");
@@ -168,7 +201,7 @@ try {
   assert.equal(await logIn.getAttribute("href"), handoff + "#log-in", "Log in opens the same handoff on Log in");
   assert.equal(await signUp.evaluate((a) => getComputedStyle(a).backgroundColor), "rgb(255, 178, 0)", "Sign up is the amber action");
   await anonymous.screenshot({ path: join(directory, "join-signed-out.png") });
-  await signedOut.getByRole("button", { name: "Not now" }).click();
+  await signedOut.getByRole("button", { name: "Close" }).click();
   await signedOut.waitFor({ state: "hidden" });
   assert.equal(await anonymous.getByRole("textbox", { name: "Reply" }).inputValue(), "Count me in");
   // The handoff serves the sign-in page itself, so #log-in reaches it. Clerk isn't loaded for this
@@ -183,14 +216,44 @@ try {
   await anonymous.getByText("Finish in the new tab, then return here.", { exact: true }).waitFor();
   assert.equal(await anonymous.getByRole("dialog", { name: JOIN }).isVisible(), false, "the prompt closes so the page can say where to finish");
 
-  const updated = { ...publicItem, text: "Updated fixture task snapshot." };
+  const updated = { ...publicItem, project: PROJECT, text: "Updated fixture task snapshot." };
   await request(publicShare.path, 204, { method: "PUT", token: host, body: { level: "floor", sealed: await publicShare.refresh(updated) } });
+  await anonymous.reload();
+  await anonymous.getByText(updated.text).waitFor();
+  const named = await pressPost(anonymous, "Count me in", JOIN_NAMED);
+  assert.equal((await named.innerText()).replace(/\s+/g, " ").trim(), `${JOIN_NAMED} Sign up Log in`, "a heading and two actions");
+  // The X sits in the corner, clear of the heading, and big enough to press.
+  const [frame, x] = await Promise.all([named, named.getByRole("button", { name: "Close" })].map((l) => l.boundingBox()));
+  assert(x.width >= 32 && x.height >= 32, `the X is ${x.width} by ${x.height}`);
+  assert(frame.x + frame.width - (x.x + x.width) <= 16 && x.y - frame.y <= 24, "the X is in the top right corner");
+  const words = await named.getByRole("heading").evaluate((h) => { const r = document.createRange(); r.selectNodeContents(h); return r.getBoundingClientRect().right; });
+  assert(words <= x.x, "the heading's words stop before the X");
+  await anonymous.screenshot({ path: join(directory, "join-named.png") });
+  await anonymous.emulateMedia({ colorScheme: "dark" });
+  await anonymous.screenshot({ path: join(directory, "join-named-dark.png") });
+  await anonymous.emulateMedia({ colorScheme: "light" });
+  await named.getByRole("button", { name: "Close" }).click();
+  await named.waitFor({ state: "hidden" });
+  // A blur has no place to break, so on a narrow phone the longest one must not push the X off screen.
+  const blurredName = { ...updated, level: "floor", project: "\uE000u48\uE001" };
+  await request(publicShare.path, 204, { method: "PUT", token: host, body: { level: "floor", sealed: await publicShare.refresh(blurredName) } });
+  await anonymous.setViewportSize({ width: 320, height: 640 });
+  await anonymous.reload();
+  const narrow = await pressPost(anonymous, "Count me in", "Join Hidden link to comment");
+  const [edge, blur] = await Promise.all([narrow.getByRole("button", { name: "Close" }), narrow.locator(".redacted")].map((l) => l.boundingBox()));
+  assert(edge.x + edge.width <= 320, `the X ends at ${edge.x + edge.width} on a 320 px screen`);
+  assert(blur.x + blur.width <= edge.x, "the blur stops before the X");
+  await anonymous.screenshot({ path: join(directory, "join-long-blur-narrow.png") });
+  await narrow.getByRole("button", { name: "Close" }).click();
+  await narrow.waitFor({ state: "hidden" });
+  await request(publicShare.path, 204, { method: "PUT", token: host, body: { level: "floor", sealed: await publicShare.refresh(updated) } });
+  await anonymous.setViewportSize({ width: 390, height: 820 });
   await anonymous.reload();
   await anonymous.getByText(updated.text).waitFor();
 
   const memberPage = await (await browserAs(browser, browserGuest)).newPage();
   await memberPage.goto(privateShare.url.href);
-  await memberPage.getByText("Sign in to Yoke", { exact: true }).waitFor();
+  await memberPage.getByText("Sign up or log in", { exact: true }).waitFor();
   assert.equal(await memberPage.getByText(privateItem.text).count(), 0);
   const memberAuth = await signIn(memberPage);
   await memberPage.getByText(privateItem.text).waitFor();
@@ -216,7 +279,7 @@ try {
   // so Post leaves it read-only, with where to post it.
   const draftMember = await (await browserAs(browser, browserGuest)).newPage();
   await draftMember.goto(publicShare.url.href);
-  await pressPost(draftMember, "Already on it");
+  await pressPost(draftMember, "Already on it", JOIN_NAMED);
   await signIn(draftMember, "Log in");
   await assertDestination(draftMember, room, updated);
   const kept = draftMember.getByRole("textbox", { name: "Reply" });
@@ -241,7 +304,7 @@ try {
   await outsider.screenshot({ path: join(directory, "not-member.png") });
   await outsider.goto(publicShare.url.href);
   await outsider.getByText(updated.text).waitFor();
-  await pressPost(outsider, "Can I help?");
+  await pressPost(outsider, "Can I help?", JOIN_NAMED);
   await signIn(outsider, "Sign up");
   // Yoke for Mac checks its own account, so the app stays on offer; the browser needs a member here.
   if (await outsider.locator("main").getAttribute("data-web-app")) await outsider.getByText("This account isn't a member of this project. Ask a project member to add you.").waitFor();
@@ -249,26 +312,120 @@ try {
   assert.equal(await outsider.getByRole("textbox", { name: "Reply" }).inputValue(), "Can I help?", "signing in keeps the draft");
   await outsider.getByText(updated.text).waitFor();
   assert.equal(await outsider.getByRole("link", { name: "Open in browser" }).count(), 0);
-  const notMember = await pressPost(outsider, "Can I help?");
+  const notMember = await pressPost(outsider, "Can I help?", JOIN_NAMED);
   await notMember.getByText("This account isn't a member of the project.", { exact: false }).waitFor();
   assert.equal(await notMember.getByRole("link", { name: "Sign up" }).count(), 0, "a signed-in reader isn't asked to sign up");
   await outsider.screenshot({ path: join(directory, "join-not-member.png") });
   // Request to join records one request for this account, which the host reads.
   await notMember.getByRole("button", { name: "Request to join" }).click();
-  await notMember.getByText("Requested: the owners will see it in Yoke.", { exact: true }).waitFor();
+  await notMember.getByText("Requested: the owner and Admins will see it in Yoke.", { exact: true }).waitFor();
   assert.equal(await notMember.getByRole("button", { name: "Request to join" }).count(), 0, "one request, then no button");
   await outsider.screenshot({ path: join(directory, "join-requested.png") });
   const { requests } = await (await request(root + "/join-requests", 200, { token: host })).json();
-  assert.equal(requests.length, 1, "the host sees one request");
+  assert.equal(requests.length, 1, "the owner sees one request");
   assert.equal(requests[0].status, "open");
   assert.equal(requests[0].share, publicShare.path.split("/").at(-1), "it names the item it came from");
-  await notMember.getByRole("button", { name: "Not now" }).click();
+  await notMember.getByRole("button", { name: "Close" }).click();
   // Back on the members-only item, signed in again, the page says they already asked.
   await outsider.goto(privateShare.url.href);
   await signIn(outsider);
-  await outsider.getByText("Requested: the owners will see it in Yoke.", { exact: true }).waitFor();
+  await outsider.getByText("Requested: the owner and Admins will see it in Yoke.", { exact: true }).waitFor();
   assert.equal(await outsider.getByRole("button", { name: "Request to join" }).count(), 0, "already asked: no second request");
   await outsider.screenshot({ path: join(directory, "already-requested.png") });
+
+  // Hide sensitive data on: a signed-in member reads the full text, everyone else the hidden copy.
+  const hiddenItem = { kind: "task", id: "hidden-1", title: "Ask ••• about it", text: "Call ••• today." };
+  const fullItem = { kind: "task", id: "fixture-2.7", title: "Ask Dana Example about it", text: "Call Dana Example today." };
+  const hiding = await makeHidingShare(root, hiddenItem, fullItem);
+  await anonymous.goto(hiding.url.href);
+  await anonymous.getByText(hiddenItem.text, { exact: true }).waitFor();
+  assert.equal(await anonymous.getByText(fullItem.text).count(), 0, "not signed in: the hidden copy");
+  await outsider.goto(hiding.url.href);
+  await pressPost(outsider, "Hidden?");
+  await signIn(outsider, "Log in");
+  await outsider.getByRole("link", { name: "Open in app" }).waitFor();
+  await outsider.getByText(hiddenItem.text, { exact: true }).waitFor();
+  assert.equal(await outsider.getByText(fullItem.text).count(), 0, "signed in, not a member: the hidden copy");
+  const hidingMember = await (await browserAs(browser, browserGuest)).newPage();
+  /** What the member's page reads beside the hidden copy: the relay's answer, or a stand-in's. */
+  const memberReads = async (answer) => {
+    await hidingMember.unrouteAll();
+    if (answer) await hidingMember.route("**/shares/*/full", (route) => route.fulfill(answer));
+    // A load of the same address that differs only after # wouldn't load the page again.
+    await hidingMember.goto("about:blank");
+    await hidingMember.goto(hiding.url.href);
+    await pressPost(hidingMember, "Full?");
+    await signIn(hidingMember, "Log in");
+    await hidingMember.getByRole("link", { name: "Open in app" }).waitFor();
+  };
+  await memberReads(null);
+  await hidingMember.getByText(fullItem.text, { exact: true }).waitFor();
+  assert.equal(await hidingMember.getByText(hiddenItem.text).count(), 0, "a member: the full text");
+  // Open in app names the item itself, as on a link that hides nothing.
+  await assertDestination(hidingMember, room, fullItem);
+  await hidingMember.screenshot({ path: join(directory, "hidden-member.png") });
+  const otherLink = randomBytes(16).toString("hex");
+  const served = async (sealed) => ({ contentType: "application/json", body: JSON.stringify({ sealed: await sealed, half: hiding.half }) });
+  for (const [why, answer] of [
+    ["a relay without full copies", { status: 404, contentType: "application/json", body: '{"error":"not_found"}' }],
+    ["another link's copy", await served(hiding.sealFull(fullItem, hiding.sealed, otherLink))],
+    ["a copy from before the hidden copy changed", await served(hiding.sealFull(fullItem, "an older hidden copy"))],
+    ["a half that isn't this link's", { contentType: "application/json", body: JSON.stringify({ sealed: await hiding.sealFull(fullItem, hiding.sealed), half: randomBytes(32).toString("base64url") }) }],
+    ["another kind of item", await served(hiding.sealFull({ ...fullItem, kind: "epic" }, hiding.sealed))],
+  ]) {
+    await memberReads(answer);
+    await hidingMember.getByText(hiddenItem.text, { exact: true }).waitFor();
+    assert.equal(await hidingMember.getByText(fullItem.text).count(), 0, `${why}: the hidden copy`);
+  }
+  await hidingMember.unrouteAll();
+  await request(hiding.path, 204, { method: "DELETE", token: host });
+  await request(hiding.path + "/full", 404, { token: browserGuest });
+  await anonymous.goto(publicShare.url.href);
+
+  // Someone whose account has no name is asked for one first: closing the question sends nothing.
+  const nora = await (await browserAs(browser, browserNameless)).newPage();
+  // The relay sends Clerk a name only over https, which the fake one doesn't speak, so a name the relay
+  // would save is carried there from here (relay/test/profile.test.ts covers the relay's own save).
+  await nora.route("**/api/account", async (route) => {
+    const sent = route.request();
+    assert.equal(sent.method(), "PATCH");
+    assert.equal(sent.headers().authorization, "Bearer " + browserNameless);
+    const relayed = await route.fetch();
+    if (relayed.status() !== 503) return route.fulfill({ response: relayed });
+    const { name } = sent.postDataJSON();
+    const [first_name, ...rest] = name.split(" ");
+    const kept = await fetch(new URL("/v1/users/user_nameless", clerkApi), {
+      method: "PATCH", headers: { authorization: "Bearer " + clerkSecret }, body: JSON.stringify({ first_name, last_name: rest.join(" ") || null }),
+    });
+    assert.equal(kept.status, 200);
+    await route.fulfill({ json: { name, photo: null } });
+  });
+  await nora.goto(privateShare.url.href);
+  await signIn(nora);
+  const wants = nora.getByRole("button", { name: "Request to join" });
+  await wants.click();
+  const question = nora.getByRole("dialog", { name: "Add your name to ask to join", exact: true });
+  await question.getByRole("textbox", { name: "Name" }).waitFor();
+  assert.equal(await question.getByRole("textbox", { name: "Name" }).evaluate((e) => e === document.activeElement), true, "typing goes to the name");
+  await nora.screenshot({ path: join(directory, "name-question.png") });
+  const asking = async () => (await (await request(root + "/join-requests", 200, { token: host })).json()).requests.map((r) => r.name);
+  await nora.keyboard.press("Escape");
+  await question.waitFor({ state: "hidden" });
+  assert.deepEqual(await asking(), ["Vera Visitor"], "closing the question sends nothing");
+  await wants.click();
+  await question.getByRole("textbox", { name: "Name" }).fill("nora@example.com");
+  await nora.keyboard.press("Enter");
+  await question.getByText("Type a name people can see, up to 40 characters and not an email address.", { exact: true }).waitFor();
+  await nora.emulateMedia({ colorScheme: "dark" });
+  await nora.screenshot({ path: join(directory, "name-refused-dark.png") });
+  await question.getByRole("textbox", { name: "Name" }).fill("Nora Quill");
+  await nora.keyboard.press("Enter");
+  await nora.getByRole("dialog").getByText("Requested: the owner and Admins will see it in Yoke.", { exact: false }).waitFor();
+  await nora.screenshot({ path: join(directory, "name-requested-dark.png") });
+  assert.deepEqual((await asking()).sort(), ["Nora Quill", "Vera Visitor"], "the owner sees who is asking");
+  await nora.keyboard.press("Escape");
+  assert.equal(await wants.count(), 0, "one request, then no button");
+  await nora.getByTitle("Signed in as Nora Quill").waitFor();
 
   const older = { kind: "epic", title: "Older shared item", text: "Saved before item destinations." };
   await request(publicShare.path, 204, { method: "PUT", token: host, body: { level: "floor", sealed: await publicShare.refresh(older) } });
@@ -287,7 +444,7 @@ try {
   await request(privateShare.path, 404, { token: browserGuest });
   await memberPage.reload();
   await memberPage.getByText("This shared item is unavailable.", { exact: false }).waitFor();
-  console.log("PASS local relay in Chromium: exact member destinations, non-member guidance, join prompt on Post (signed out and signed-in non-member), Request to join recorded for the host and shown as already asked, public fallback, older snapshot, both links revoked.");
+  console.log("PASS local relay in Chromium: exact member destinations, non-member guidance, join prompt on Post (signed out and signed-in non-member), Request to join recorded for the host and shown as already asked, a missing name asked for before the request goes, public fallback, older snapshot, both links revoked, and a hidden link's full text for members alone.");
   console.log("Screenshots in " + directory);
 } finally {
   await browser?.close();

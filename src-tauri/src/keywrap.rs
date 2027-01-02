@@ -238,7 +238,7 @@ pub fn unwrap(
 /// A room key wrapped to a device's X25519 key, unsealed: `devwrap.d1.<json>`. A device wrap has
 /// no token to prove who made it, so it travels inside a signed key row (`device::epochs`), and the
 /// device checks the row's signature before it unwraps.
-const DEVICE_WRAP: &str = "devwrap.d1.";
+pub(crate) const DEVICE_WRAP: &str = "devwrap.d1.";
 const DEVICE_SALT: &[u8] = b"yoke devicewrap v1";
 
 fn device_info(room: &str, member: &str, epoch: u64, epk: &[u8; 32], to: &[u8; 32]) -> Vec<u8> {

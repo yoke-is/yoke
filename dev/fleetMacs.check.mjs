@@ -1,5 +1,5 @@
 // Headless check: a project on another Mac (Site, on imac) is never offered as a Mac, and a Mac
-// opened from a project's panel (Pool House iMac) offers only the way back, never "Add to Projects
+// opened from a project's panel (Sunroom iMac) offers only the way back, never "Add to Projects
 // list". Both stay listed with the person's Macs in every project. Run with --base for before shots.
 //   python3 scripts/check-ui.py --base origin/main -- node dev/fleetMacs.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
@@ -24,12 +24,12 @@ try {
   await panel.screenshot({ path: `${out}/fleet-site-panel-${tag}.png` });
   const sitePrompt = await panel.locator('.remote-switch').count();
   // The Mac it shares imac with is listed under Site's agents too.
-  assert.ok(await panel.locator('.remote-mac', { hasText: 'Pool House iMac' }).count() > 0, 'the Mac shows in Site');
+  assert.ok(await panel.locator('.remote-mac', { hasText: 'Sunroom iMac' }).count() > 0, 'the Mac shows in Site');
   // Its chat opens from the Mac row's menu.
   await panel.locator('.remote-mac').hover();
   await panel.locator('.remote-mac .more-btn').click();
   await panel.locator('.remote-mac [role=menuitem][aria-label="Open its chat"]').click();
-  await panel.locator('h2', { hasText: 'Agents in Pool House iMac' }).waitFor();
+  await panel.locator('h2', { hasText: 'Agents in Sunroom iMac' }).waitFor();
   const back = panel.locator('.remote-switch .back');
   await back.waitFor();
   await page.waitForTimeout(400);

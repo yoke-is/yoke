@@ -7,6 +7,7 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/forbidden-names-test.XXXX"); trap 'rm -rf "${tm
 # The first listed name, joined from its pieces, so this file never holds it whole.
 name=$(grep -v '^#' "$root/scripts/ci/forbidden-names.txt" | grep -m1 . | tr -d ' ')
 upper=$(tr '[:lower:]' '[:upper:]' <<<"$name")
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 # Or a person's global hooks run on the throwaway commits.
 fails=0
 repo() { # a fresh repo with one clean commit on main; prints its path
   local d="$tmp/$1"; git init -q -b main "$d"
