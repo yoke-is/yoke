@@ -7,6 +7,8 @@ export interface RoomRecord {
   projectName?: string; join_id?: string; membership?: string;
   last_seq?: number; events?: Record<string, unknown>; beads?: unknown; agents?: unknown;
   outbox?: Pending[]; admitted?: boolean; access?: string;
+  /** When each request to join that no answer has come to yet was sent, by an id of its own, in any tab. */
+  out?: Record<string, number>;
   /** A link with no room key: the one-time token from its `&w=`, and this browser's one-time
    * X25519 secret for the host's app to wrap the key to, and when it last asked. All go once the key comes. */
   key_token?: string; key_ask?: string; key_asked?: number;
@@ -44,6 +46,10 @@ const fingerprint = (record: BrowserRecord | undefined, rooms: RoomRecord[]) =>
   JSON.stringify({ record, rooms: rooms.map(r => [r.room, r.relay, r.join_id, r.secret, r.outbox]) });
 const unsent = (rooms: RoomRecord[]) =>
   rooms.reduce((n, r) => n + (r.outbox ?? []).filter(p => !p.ack || ['waiting', 'held'].includes(p.ack.status)).length, 0);
+/** The relay is done with a request to join well within this, whether or not its answer gets back. */
+const JOIN_TAKES = 30_000;
+/** Whether the relay may still take a request to join, after anything sent to it now. */
+export const joinOut = (room: RoomRecord, now: number) => Object.values(room.out ?? {}).some(at => Math.abs(now - at) < JOIN_TAKES);
 function signedIn(record: BrowserRecord | undefined, sub: string) {
   if (!sub || record?.sub !== sub || !record.signedIn) throw new Error('Log in again.');
 }
@@ -175,10 +181,12 @@ export class BrowserStore {
       return room;
     }, expected.room);
   }
-  async removeRoom(sub: string, expected: RoomRecord) {
+  /** `refuse` can throw to keep the room as it is saved now. */
+  async removeRoom(sub: string, expected: RoomRecord, refuse?: (room: RoomRecord) => void) {
     return this.transaction(async (r, rooms, tx) => {
       signedIn(r, sub);
       const room = currentJoin(rooms, expected);
+      refuse?.(room);
       tx.objectStore('rooms').delete(room.room);
       return room;
     });
