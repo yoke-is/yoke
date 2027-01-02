@@ -4,12 +4,12 @@
 
 import { forgetReturning } from "./scroll";
 
-export interface Spot { top: number; left: number; /** At its end, in a thread or a card's chat, which go on growing. */ end?: true }
+export interface Spot { top: number; left: number; /** At its end, in a thread or a card, which go on growing. */ end?: true }
 export type Spots = Map<string, Spot>;
 
-const BOXES = ["main", ".board-main", ".lane-cards", ".task-meta", ".task-chat", ".thread-list", ".threads-list", ".mem-saved", ".mem-timeline", ".mem-plex-viewport", ".shipped-list"];
+const BOXES = ["main", ".board-main", ".lane-cards", ".task-scroll", ".thread-list", ".threads-list", ".mem-saved", ".mem-timeline", ".mem-plex-viewport", ".shipped-list"];
 /** These open at their newest message. */
-const ENDS = [".thread-list", ".task-chat"];
+const ENDS = [".thread-list", ".task-scroll"];
 /** Told to a box put back above its end, so it doesn't follow what is new there. */
 export const HELD = "yoke-scroll-held";
 /** How long a place has to load what it was scrolled over. */

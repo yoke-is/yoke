@@ -8,7 +8,7 @@ import { readAt, readingPlace, type ReadingPlace } from "./components/chatView";
 import { NavHistory, type Place } from "./navLogic";
 import { bringBack, nameThread, newPlace, spots, type Spots } from "./navScroll";
 import { browserGuest } from "./platform";
-import { dropThread, listThreads, openThread, setThread, threadsListed } from "./threadOpen";
+import { dropThread, listThreads, newChatShown, openThread, setThread, showNewChat, threadsListed } from "./threadOpen";
 
 interface Kept { spots: Spots; chat: ReadingPlace | null }
 const history = new NavHistory<Kept>();
@@ -34,7 +34,7 @@ function here(): Place | null {
     return { project: p, mode, view: state.view, task, ...(label !== null && { label }) };
   }
   const thread = openThread(p)?.root;
-  return { project: p, mode, view: state.view, task, channel: currentChannel(p), ...(thread && { thread }), ...(threadsListed(p) && { threads: true as const }) };
+  return { project: p, mode, view: state.view, task, channel: currentChannel(p), ...(thread && { thread }), ...(threadsListed(p) && { threads: true as const }), ...(newChatShown(p) && { newChat: true as const }) };
 }
 
 nameThread(() => (state.selected && openThread(state.selected)?.root) || "");
@@ -119,20 +119,22 @@ function restore(place: Place, chat: ReadingPlace | null) {
     if (state.view !== "board") setView("board");
     return;
   }
+  const instead = place.threads || place.newChat;
   if (place.channel !== undefined) {
     moveTo(project, place.channel);
     if (place.threads) listThreads(project);
+    if (place.newChat) showNewChat(project);
     if (place.thread) setThread(project, place.thread);
     else dropThread();
-    // The channel behind the list isn't drawn: its place would go to the next one that is.
-    if (chat && !place.threads) readAt(project, chat);
+    // The channel behind either page isn't drawn: its place would go to the next one that is.
+    if (chat && !instead) readAt(project, chat);
   }
   if (place.task) {
-    if (state.view !== place.view) setView(place.view, place.threads);
+    if (state.view !== place.view) setView(place.view, instead);
     openChatTask(project, place.task, null);
     return;
   }
   if (chatTask(project)) clearChatTask();
-  if (state.view !== place.view) setView(place.view, place.threads);
+  if (state.view !== place.view) setView(place.view, instead);
   else render();
 }

@@ -40,7 +40,7 @@ vi.mock("./components/chatView", () => ({
   readingPlace: () => chatAt.at,
   readAt: vi.fn((_p: string, at: string) => { chatAt.at = at; }),
 }));
-import { closeThreadList, dropThread, listThreads, openThread, setThread, threadsListed } from "./threadOpen";
+import { closeThreadList, dropThread, listThreads, newChatShown, openThread, setThread, showNewChat, threadsListed } from "./threadOpen";
 import { canGoBack, canGoForward, goBack, goForward, notePlace } from "./nav";
 import { forgetLeftBoard, landOn, openBead } from "./board";
 import { openChatTask } from "./components/chatTaskPanel";
@@ -216,6 +216,28 @@ it("goes back through a channel, its thread, a linked task and that task's epic,
   chatAt.gone.clear();
   expect(canGoForward()).toBe(true);
   expect(canGoBack()).toBe(true);
+});
+
+it("goes back from New chat to the channel it was opened from, and forward to New chat from the Board too", () => {
+  go(() => { app.state.mode = { kind: "view" }; app.state.selected = "a"; app.state.view = "chat"; board.task = null; chatPanel.task = null; closeThreadList(); dropThread(); chatAt.channel = "general"; });
+  go(() => { chatAt.channel = "launch"; });
+  go(() => showNewChat("a"));
+  go(() => { app.state.view = "board"; closeThreadList(); });
+  vi.mocked(readAt).mockClear();
+  app.setView.mockClear();
+  goBack();
+  expect([app.state.view, newChatShown("a"), chatAt.channel]).toEqual(["chat", true, "launch"]);
+  // So showing Chat doesn't close the page again.
+  expect(app.setView).toHaveBeenCalledWith("chat", true);
+  expect(readAt).not.toHaveBeenCalled();
+  goBack();
+  expect([newChatShown("a"), chatAt.channel]).toEqual([false, "launch"]);
+  goBack();
+  expect(chatAt.channel).toBe("general");
+  goForward();
+  goForward();
+  expect([newChatShown("a"), chatAt.channel]).toEqual([true, "launch"]);
+  closeThreadList();
 });
 
 it("goes back from a thread opened in the Threads list to the list, then to the channel before it", () => {

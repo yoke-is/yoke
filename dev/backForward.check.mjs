@@ -41,7 +41,7 @@ const look = (page) => page.evaluate(() => {
     task: document.querySelector('.task-panel-content')?.dataset.scrollScope.split(':').at(-1) ?? null,
     // The list of threads, in place of the channel.
     threads: ((el) => el && Math.round(el.scrollTop))(document.querySelector('.threads-list')),
-    panel: ((el) => el && [...el.querySelectorAll('.task-meta, .task-chat')].map((box) => Math.round(box.scrollTop)))(document.querySelector('.task-panel-content')),
+    panel: ((el) => el && Math.round(el.scrollTop))(document.querySelector('.task-panel-content .task-scroll')),
     main: document.querySelector('main')?.className.split(' ')[0] ?? null,
   };
 });
@@ -98,6 +98,7 @@ async function run(engine) {
     // 1. The channel, read some way up.
     await up('.thread', 1_000_000);
     await page.locator('.thread .chat-earlier').first().click().catch(() => {});
+    await settle();
     await page.locator('.thread .thread-bar[data-thread="g20"]').scrollIntoViewIfNeeded();
     await settle();
     const channel = await look(page);
@@ -117,14 +118,14 @@ async function run(engine) {
     await page.locator(`.thread-panel [data-msg="r8"] [data-bead-id="${TASK}"] button`).first().click();
     await page.waitForFunction((id) => document.querySelector('.task-panel-content')?.dataset.scrollScope.endsWith(`:${id}`), TASK);
     await settle();
-    // What the card is about, and its chat, which opens at its end: each scrolls by itself.
-    const inCard = () => page.evaluate(() => { document.querySelector('.task-meta').scrollTop = 40; document.querySelector('.task-chat').scrollTop = 30; });
-    const newest = (await look(page)).panel[1];
+    // The card is one scroll, its details and then its chat, and opens at its newest message.
+    const inCard = () => page.evaluate(() => { document.querySelector('.task-scroll').scrollTop = 40; });
+    const newest = (await look(page)).panel;
     await inCard();
     await settle();
     const task = await look(page);
-    assert.deepEqual(task.panel, [40, 30], 'the card is long enough to scroll');
-    assert.ok(newest > 60, `its chat opens at its end, ${newest} px down`);
+    assert.equal(task.panel, 40, 'the card is long enough to scroll');
+    assert.ok(newest > 60, `it opens at its end, ${newest} px down`);
     await shot('3-task');
     // 4. Its epic.
     const toEpic = page.locator(`.task-panel-content [data-bead-id="${EPIC}"] button, .task-panel-content .epic-discussion-open`).first();

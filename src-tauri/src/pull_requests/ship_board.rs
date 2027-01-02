@@ -162,7 +162,7 @@ pub struct ShipPr {
 /// whether a deployment's environment is marked as production.
 #[derive(Default)]
 struct Kept {
-    later: HashMap<(String, u64, String), Vec<String>>,
+    later: HashMap<(String, u64, String), Messages>,
     marks: HashMap<(String, u64), bool>,
 }
 
@@ -345,7 +345,7 @@ fn repository(answer: &str) -> Option<Value> {
 }
 
 /// GitHub's `2026-12-23T22:24:46Z` in milliseconds.
-fn time(v: &Value) -> Option<u64> {
+pub(crate) fn time(v: &Value) -> Option<u64> {
     let (date, clock) = v.as_str()?.strip_suffix('Z')?.split_once('T')?;
     let (minute, seconds) = clock.rsplit_once(':')?;
     let seconds = seconds.parse::<u64>().ok().filter(|s| *s < 61)?;
@@ -661,8 +661,8 @@ struct Pull {
     head: String,
     branch: String,
     body: String,
-    /// Task-shaped words of its commits' messages, in order.
-    words: Vec<String>,
+    /// What its commits say, in order.
+    said: Messages,
     /// Where its commits go on after the ones read.
     more: Option<String>,
 }
@@ -670,7 +670,7 @@ struct Pull {
 impl Pull {
     fn of(v: &Value) -> Option<Pull> {
         let text = |k: &str| v[k].as_str().map(String::from);
-        let (words, more) = messages(&v["commits"])?;
+        let (said, more) = messages(&v["commits"])?;
         Some(Pull {
             number: v["number"].as_u64()?,
             title: text("title")?,
@@ -686,7 +686,7 @@ impl Pull {
             head: text("headRefOid")?,
             branch: text("headRefName")?,
             body: text("body").unwrap_or_default(),
-            words,
+            said,
             more,
         })
     }
@@ -696,7 +696,7 @@ impl Pull {
         let mut had = HashSet::new();
         // A branch such as `sam/notes-a1b2` names its task after the slash.
         let branch = self.branch.split('/').flat_map(task_words);
-        let found = (self.words.into_iter().map(|w| (w, Place::Commit)))
+        let found = (self.said.words.into_iter().map(|w| (w, Place::Commit)))
             .chain(branch.map(|w| (w, Place::Branch)))
             .chain(
                 task_words(&self.body)
@@ -730,17 +730,147 @@ impl Pull {
     }
 }
 
-/// The task-shaped words in a page of commits, and where the next page starts.
-fn messages(commits: &Value) -> Option<(Vec<String>, Option<String>)> {
-    let mut words = vec![];
+/// One commit of a pull request, without its words but for its subject.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Commit {
+    pub sha: String,
+    /// Its author time in Unix seconds; none for one no clock would write.
+    pub at: Option<u64>,
+    pub subject: String,
+    /// The Claude Code sessions its message links to, each once.
+    pub links: Vec<String>,
+}
+
+impl Commit {
+    pub fn new(sha: &str, at: Option<u64>, message: &str) -> Commit {
+        Commit {
+            sha: sha.into(),
+            at,
+            subject: message.lines().next().unwrap_or("").trim().into(),
+            links: session_links(message),
+        }
+    }
+}
+
+/// What is kept of a run of commits: their task-shaped words, and the commits.
+#[derive(Debug, Clone, Default)]
+struct Messages {
+    words: Vec<String>,
+    commits: Vec<Commit>,
+}
+
+/// What a page of commits says, and where the next page starts.
+fn messages(commits: &Value) -> Option<(Messages, Option<String>)> {
+    let mut said = Messages::default();
     for c in commits["nodes"].as_array()? {
-        words.extend(task_words(c["commit"]["message"].as_str()?));
+        let c = &c["commit"];
+        let message = c["message"].as_str()?;
+        said.words.extend(task_words(message));
+        let at = time(&c["authoredDate"]).map(|ms| ms / 1000);
+        said.commits
+            .push(Commit::new(c["oid"].as_str()?, at, message));
     }
     let more = match commits["pageInfo"]["hasNextPage"].as_bool()? {
         true => Some(commits["pageInfo"]["endCursor"].as_str()?.into()),
         false => None,
     };
-    Some((words, more))
+    Some((said, more))
+}
+
+/// The session ids on a message's `Claude-Session:` lines, each once.
+fn session_links(message: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for line in message.lines() {
+        let Some(link) = line.trim().strip_prefix("Claude-Session:") else {
+            continue;
+        };
+        if let Some(id) = session_id(link.trim()) {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+/// The id a link to a Claude Code session ends in, such as `session_01Ab`.
+pub fn session_id(link: &str) -> Option<String> {
+    let (_, id) = link.rsplit_once('/')?;
+    let rest = id.strip_prefix("session_")?;
+    (!rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| id.into())
+}
+
+/// A pull request's own commits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PullCommits {
+    pub number: u64,
+    pub commits: Vec<Commit>,
+}
+
+/// The commits of project `id`'s pull requests that are open or merged since `merged` and, when
+/// `updated` is given, updated since then (both in milliseconds), and whether all of those were
+/// read: one with more commits than this read could fetch is left out until a later one.
+pub fn commits(
+    bridge: &KitchenBridge,
+    id: &str,
+    merged: u64,
+    updated: Option<u64>,
+    go: &dyn Fn() -> bool,
+) -> Result<(Vec<PullCommits>, bool), BridgeError> {
+    // Its own, since each read drops what it doesn't list.
+    static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Mutex::default);
+    let gh = |args: &[String]| if go() { printed(args) } else { None };
+    if !go() {
+        return Err(stopped());
+    }
+    let (Some(repo), _) = repos(bridge, id)? else {
+        return Ok((vec![], true));
+    };
+    commits_with(&repo, merged, updated, &gh, &KEPT)
+}
+
+fn commits_with(
+    repo: &str,
+    merged: u64,
+    updated: Option<u64>,
+    gh: Gh,
+    kept: &Mutex<Kept>,
+) -> Result<(Vec<PullCommits>, bool), BridgeError> {
+    let (owner, name) = repo.split_once('/').ok_or_else(unread)?;
+    let updated = updated.unwrap_or(0);
+    let mut pulls: Vec<Pull> = vec![];
+    let mut had = HashSet::new();
+    // Open ones first, so one that merges meanwhile is in both, never in neither. A push or a
+    // merge is an update, so past `from` nothing is left to find. No limit but that: later looks
+    // ask only for what changed, so one passed over here would never be read.
+    for (state, from) in [("OPEN", updated), ("MERGED", updated.max(merged))] {
+        let query = format!("query($owner:String!,$name:String!,$after:String){{repository(owner:$owner,name:$name){{pullRequests(states:{state},first:50,after:$after,orderBy:{{field:UPDATED_AT,direction:DESC}}){{pageInfo{{hasNextPage endCursor}} nodes{{{FIELDS}}}}}}}}}");
+        let mut after: Option<String> = None;
+        loop {
+            let mut vars = vec![("owner", owner), ("name", name)];
+            vars.extend(after.as_deref().map(|a| ("after", a)));
+            let (found, next) = page(&query, &vars, gh).ok_or_else(unread)?;
+            let past = found.last().is_none_or(|p| p.updated_at < from);
+            pulls.extend(found.into_iter().filter(|p| {
+                p.updated_at >= from
+                    && p.merged_at.is_none_or(|at| at >= merged)
+                    && had.insert(p.number)
+            }));
+            if past || next.is_none() || next == after {
+                break;
+            }
+            after = next;
+        }
+    }
+    read_later(repo, &mut pulls, gh, kept);
+    let listed = pulls.len();
+    pulls.retain(|p| p.more.is_none());
+    let all = pulls.len() == listed;
+    let commits = |p: Pull| PullCommits {
+        number: p.number,
+        commits: p.said.commits,
+    };
+    Ok((pulls.into_iter().map(commits).collect(), all))
 }
 
 /// Every word shaped like a task id, as `referenceTokens` in `src/beadReferenceLogic.ts` finds
@@ -780,7 +910,7 @@ fn task_words(text: &str) -> Vec<String> {
     out
 }
 
-const FIELDS: &str = "number title body isDraft createdAt updatedAt mergedAt headRefName headRefOid mergeCommit{oid} commits(first:100){pageInfo{hasNextPage endCursor} nodes{commit{message}}}";
+const FIELDS: &str = "number title body isDraft createdAt updatedAt mergedAt headRefName headRefOid mergeCommit{oid} commits(first:100){pageInfo{hasNextPage endCursor} nodes{commit{oid authoredDate message}}}";
 
 /// One page of 50 pull requests from a query, and where the next starts.
 fn page(query: &str, vars: &[(&str, &str)], gh: Gh) -> Option<(Vec<Pull>, Option<String>)> {
@@ -887,28 +1017,29 @@ fn read_later(repo: &str, pulls: &mut [Pull], gh: Gh, kept: &Mutex<Kept>) {
     let mut reads = 0;
     for p in pulls.iter_mut().filter(|p| p.more.is_some()) {
         let k = key(p);
-        let mut words = known(&k);
-        if words.is_none() && reads < LONG_AT_ONCE {
+        let mut rest = known(&k);
+        if rest.is_none() && reads < LONG_AT_ONCE {
             reads += 1;
-            words = later(repo, p, gh);
-            if let Some(words) = &words {
-                lock(kept).later.insert(k, words.clone());
+            rest = later(repo, p, gh);
+            if let Some(rest) = &rest {
+                lock(kept).later.insert(k, rest.clone());
             }
         }
-        if let Some(words) = words {
-            p.words.extend(words);
+        if let Some(rest) = rest {
+            p.said.words.extend(rest.words);
+            p.said.commits.extend(rest.commits);
             p.more = None;
         }
     }
 }
 
-/// The task-shaped words of a pull request's commits after its first page. None when any page
+/// What a pull request's commits after its first page say. None when any page
 /// fails, or commits were pushed since, which the next read starts over.
-fn later(repo: &str, p: &Pull, gh: Gh) -> Option<Vec<String>> {
-    const QUERY: &str = "query($owner:String!,$name:String!,$after:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid commits(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{commit{message}}}}}}";
+fn later(repo: &str, p: &Pull, gh: Gh) -> Option<Messages> {
+    const QUERY: &str = "query($owner:String!,$name:String!,$after:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid commits(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{commit{oid authoredDate message}}}}}}";
     let (owner, name) = repo.split_once('/')?;
     let mut after = p.more.clone();
-    let mut out = vec![];
+    let mut out = Messages::default();
     while let Some(from) = after {
         let vars = [("owner", owner), ("name", name), ("after", from.as_str())];
         let mut args = graphql(QUERY, &vars);
@@ -919,11 +1050,12 @@ fn later(repo: &str, p: &Pull, gh: Gh) -> Option<Vec<String>> {
         if found["headRefOid"] != p.head.as_str() {
             return None;
         }
-        let (words, more) = messages(&found["commits"])?;
+        let (said, more) = messages(&found["commits"])?;
         if more.as_ref() == Some(&from) {
             return None;
         }
-        out.extend(words);
+        out.words.extend(said.words);
+        out.commits.extend(said.commits);
         after = more;
     }
     Some(out)

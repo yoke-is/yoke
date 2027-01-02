@@ -27,6 +27,30 @@ export const rowAutonomy = (project: string, cook: string): { level: Level; inhe
   const own = mockAutonomy[`${project}:${cook}`]?.at(-1)?.after.level as Level | undefined;
   return { level: own ?? followed(), inherited: !own };
 };
+let pictureReads = 0;
+const MINUTE = 60_000;
+const openedAt = Date.now();
+const mockPictures = (read: number) => [
+  { project: "01SEEDLOCAL", agent: "app", at: read === 1 ? openedAt - 4 * MINUTE : Date.now(), words: read === 1 ? "Settings, first layout" : `Settings, layout ${read}`, hue: 210 + read },
+  { project: "01SEEDLOCAL", agent: "mock", at: openedAt - 26 * MINUTE, words: "Empty Board with its first-task hint", hue: 30 },
+];
+
+/** A made-up product screen in `hue`, titled `words`. */
+function pictureOf(words: string, hue: number): string {
+  const c = document.createElement("canvas");
+  c.width = 960; c.height = 600;
+  const g = c.getContext("2d")!;
+  const box = (fill: string, x: number, y: number, w: number, high: number) => { g.fillStyle = fill; g.fillRect(x, y, w, high); };
+  box(`hsl(${hue} 30% 96%)`, 0, 0, 960, 600);
+  box(`hsl(${hue} 35% 30%)`, 0, 0, 200, 600);
+  for (let i = 0; i < 5; i++) box(`hsl(${hue} 30% ${i === 1 ? 60 : 42}%)`, 24, 90 + i * 44, 150, 22);
+  for (let i = 0; i < 4; i++) box("#fff", 240 + (i % 2) * 350, 120 + Math.floor(i / 2) * 220, 320, 190);
+  g.fillStyle = `hsl(${hue} 40% 20%)`;
+  g.font = "600 34px -apple-system, sans-serif";
+  g.fillText(words, 240, 74);
+  return c.toDataURL("image/jpeg", 0.7);
+}
+
 export function registerMockAgent(project: string, name: string, backend: string) {
   mockBackends.set(JSON.stringify([project, name]), backend);
 }
@@ -103,6 +127,10 @@ function screenTail(cook: string): string[] {
   const spin = `(${tick * 2}s · ↓ ${tick * 37} tokens)`;
   switch (cook) {
     case "sous":
+      if (conciergeAtPrompt() && params.get("prompt") !== "offer") {
+        const q = promptChanged ? NEXT : PROMPT;
+        return ["", ...q.subject.split("\n").map((l) => ` ${l}`), ...q.options.map((o, i) => ` ${i ? " " : "❯"} ${i + 1}. ${o}`)];
+      }
       return ["⏺ Filed yoke-7k2.6 and asked app to pick it up after the board work.", "", "✻ Cooked for 42s · done 1:42 PM"];
     case "mock":
       return [
@@ -159,10 +187,17 @@ function fakeScreen(cook: string, full: boolean) {
  *  `window.__promptLeaves()` takes the prompt off the screen with nothing pressed from Yoke, as
  *  an answer in the terminal does. */
 let promptAnswered = false;
+/** `window.__promptChanges()` puts another permission prompt in its place, as the agent's next tool call does. */
+let promptChanged = false;
+(window as unknown as { __promptChanges: () => void }).__promptChanges = () => {
+  promptChanged = true;
+};
 export const conciergeAtPrompt = () => params.has("prompt") && !promptAnswered;
 (window as unknown as { __promptLeaves: () => void }).__promptLeaves = () => {
   promptAnswered = true;
 };
+/** The option numbers pressed, for a check to read. */
+(window as unknown as { __pressed: number[] }).__pressed = [];
 const OFFER = {
   question: "Auto mode works better when it knows your environment. Takes about a minute.",
   subject: "Teach auto mode about your environment?\nAuto mode works better when it knows your environment. Takes about a minute.",
@@ -175,6 +210,8 @@ const PROMPT = {
   subject: "Bash command\ngit push origin concierge-asks\nPush the branch for review\nDo you want to proceed?",
   options: ["Yes", "Yes, and don't ask again for git push commands in this project", "No, and tell Claude what to do differently (esc)"],
 };
+
+const NEXT = { ...PROMPT, id: "pmock-next", question: "Do you want to make this edit?", subject: "Edit file\nsrc/login.ts\nDo you want to make this edit?", options: ["Yes", "No"] };
 
 const MULTI = { question: "Which colours do you like?", subject: "Ask · Colours", options: undefined, multi_select: true };
 
@@ -243,6 +280,16 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       return `/var/folders/mock/T/yoke-paste-01MOCK.${a.ext}`;
     case "agent_peek":
       return (await realScreen()) ?? fakeScreen(a.cook, String(a.full) === "true");
+    case "progress_pictures": case "room_pictures": {
+      if (!params.has("pictures")) return [];
+      if (a.id === "01SEEDLOCAL") pictureReads++;
+      const have = (a as unknown as { have: Record<string, string> }).have;
+      // The first agent saves another picture before each later read, as one at work does.
+      return mockPictures(pictureReads).filter((x) => x.project === a.id).map(({ agent, at, words, hue }) => {
+        const stamp = `${Math.floor(at / 1000)}-${hue}`;
+        return { agent, stamp, at, new: have[agent] === stamp ? null : { words, image: pictureOf(words, hue) } };
+      });
+    }
     case "agent_type":
       if (!a.text.trim()) throw { kind: "invalid", message: "Nothing to type." };
       typed.push(a.text.trim());
@@ -259,10 +306,12 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
         return { prompts: promptAnswered || !cooks.length ? [] : [{ ...PROMPT, agent: cooks.find((c) => c !== "sous") ?? cooks[0], id: "pmock1", project: a.id, route }], unread: [] };
       }
       const second = params.get("prompt") === "two" && cooks.includes("ops") ? [{ ...PROMPT, agent: "ops", id: "pmock2", project: a.id, subject: "Bash command\nnpm test\nRun the tests\nDo you want to proceed?" }] : [];
+      if (promptChanged && conciergeAtPrompt() && cooks.includes("sous")) return { prompts: [{ ...NEXT, project: a.id }, ...second], unread: [] };
       return { prompts: [...(conciergeAtPrompt() && cooks.includes("sous") ? [{ ...PROMPT, id: "pmock1", project: a.id, ...(params.get("prompt") === "cut" ? { options: undefined } : {}), ...(params.get("prompt") === "multi" ? MULTI : {}), ...(params.get("prompt") === "offer" ? OFFER : {}) }] : []), ...second], unread: [] };
     }
     case "agent_answer":
-      if (!conciergeAtPrompt() || a.ask !== "pmock1") return "gone";
+      if (!conciergeAtPrompt() || a.ask !== (promptChanged ? NEXT.id : "pmock1")) return "gone";
+      (window as unknown as { __pressed: number[] }).__pressed.push(Number(a.option));
       promptAnswered = true;
       return "pressed";
     case "agent_press":

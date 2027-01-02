@@ -1,6 +1,11 @@
+import { MESSAGE_ID } from "./messageIdLogic";
+
 // Unqualified numbers need an explicit PR context; repository references identify themselves.
 // `confirm`: show it as a pill only once GitHub says the pull request exists.
 export type PrRun = { kind: "text"; text: string } | { kind: "pr"; text: string; repo: string | null; number: number; url?: string; confirm?: true };
+
+/** A chat message's id before `#n`, which names one of its replies. */
+const MESSAGE = new RegExp(`^(?:msg-)?${MESSAGE_ID}$`);
 
 /** Whether `text` mentions pull requests, so that a bare number in it is one. */
 export const saysPr = (text: string): boolean => /\b(?:PRs?|pull requests?)\b/i.test(text);
@@ -25,6 +30,7 @@ export function prReferences(text: string, prContext = false, agent = false): Pr
     const url = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)(?:[/?#].*)?$/i.exec(token);
     const named = /^PR\s*#/i.test(token) ? null : /^((?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+|[A-Za-z0-9_-]+))#([1-9][0-9]*)$/.exec(token);
     if (named && /^(?:C|issue|issues|bead|task|epic)$/i.test(named[1])) continue;
+    if (named && MESSAGE.test(named[1])) continue;
     // Ambiguous filename-shaped references stay prose until a PR context or GitHub URL identifies them.
     if (named && !contextual && named[1].split("/").pop()!.includes(".")) continue;
     const local = /^(?:PR\s*)?#([1-9][0-9]*)$/i.exec(token);

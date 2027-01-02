@@ -83,7 +83,7 @@ it("leaves a page alone once the person scrolls it, but not for the rest of the 
   expect(main.scrollTop).toBe(100);
 });
 
-it.each(["thread-list", "task-chat"])("brings a %s read from its top back there, though it opens at its end", async (kind) => {
+it.each(["thread-list", "task-scroll"])("brings a %s read from its top back there, though it opens at its end", async (kind) => {
   /** One opened at its end, 500 px down. */
   const open = () => {
     const list = document.body.appendChild(document.createElement("div"));

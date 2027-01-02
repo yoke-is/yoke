@@ -40,6 +40,17 @@ pub enum LocalUser {
     Unresolved,
 }
 
+impl LocalUser {
+    /// Refused unless this is known to be `expected`.
+    fn is(&self, expected: &str) -> Result<(), AuthError> {
+        match self {
+            LocalUser::Known(id) if id == expected => Ok(()),
+            LocalUser::SignedOut => Err(AuthError::SignedOut),
+            _ => Err(AuthError::Account(ACCOUNT_CHANGED.into())),
+        }
+    }
+}
+
 /// What a saved session that no longer works reads as; the window asks the person to sign in again.
 pub const SIGNED_OUT: &str = "signed out; sign in again";
 /// How `Failed` begins when Clerk didn't answer, or answered with a failure of its own.
@@ -348,6 +359,7 @@ impl Vault for Keychain {
 
 /// The signed-in person, for the app's own display. The relay never trusts this.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Default))]
 pub struct Person {
     pub user_id: String,
     pub name: String,
@@ -362,6 +374,9 @@ pub struct Person {
     /// That org's name, for display. Clerk puts names in the token only when two or more
     /// orgs were granted (`granted_orgs`), so with one org this is `None`.
     pub org_name: Option<String>,
+    /// Their Clerk username, which others in a project see when the account has no name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
 }
 
 struct Access {
@@ -607,6 +622,7 @@ impl Auth {
                 family_name: Option<String>,
                 email: Option<String>,
                 email_verified: Option<bool>,
+                preferred_username: Option<String>,
             }
             let url = format!("{}/oauth/userinfo", self.cfg.issuer);
             let info: Info = self
@@ -637,6 +653,7 @@ impl Auth {
                 photo: None,
                 org,
                 org_name,
+                username: info.preferred_username.filter(|u| !u.trim().is_empty()),
             });
         }
         Ok(self.person.clone())
@@ -1251,6 +1268,27 @@ impl Drop for Answered {
 
 static AUTH: Mutex<Option<Auth>> = Mutex::new(None);
 
+/// What this launch knows of who is signed in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// Nothing has read it, or what did couldn't finish: offline, say.
+    NotYet,
+    SignedOut,
+    SignedIn(Person),
+}
+
+impl Standing {
+    fn person(self) -> Option<Person> {
+        match self {
+            Standing::SignedIn(p) => Some(p),
+            Standing::NotYet | Standing::SignedOut => None,
+        }
+    }
+}
+
+/// Where `AUTH`'s last call left it, on a lock no request is made under.
+static KNOWN: Mutex<Standing> = Mutex::new(Standing::NotYet);
+
 /// A dev build keeps its own refresh token, so signing in or out there never
 /// replaces or deletes the installed app's.
 fn keychain_service(dev: bool) -> &'static str {
@@ -1265,13 +1303,35 @@ fn with<T>(f: impl FnOnce(&mut Auth) -> Result<T, AuthError>) -> Result<T, AuthE
     let mut guard = AUTH.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
         *guard = Some(Auth::new(
-            Config::load()?,
+            set_up(Config::load(), &KNOWN)?,
             Box::new(Keychain {
                 service: keychain_service(tauri::is_dev()).into(),
             }),
         ));
     }
-    f(guard.as_mut().expect("set above"))
+    noting(guard.as_mut().expect("set above"), &KNOWN, f)
+}
+
+/// `cfg`; without one no one can be signed in, which is kept in `known`.
+fn set_up(cfg: Result<Config, AuthError>, known: &Mutex<Standing>) -> Result<Config, AuthError> {
+    cfg.inspect_err(|_| {
+        *known.lock().unwrap_or_else(|e| e.into_inner()) = Standing::SignedOut;
+    })
+}
+
+/// `f(auth)`, with whoever it leaves signed in kept in `known`.
+fn noting<T>(auth: &mut Auth, known: &Mutex<Standing>, f: impl FnOnce(&mut Auth) -> T) -> T {
+    let done = f(auth);
+    let now = match &auth.person {
+        Some(p) => Standing::SignedIn(p.clone()),
+        // No person is also what a failed read leaves: only no saved session is signed out.
+        None => match auth.local_user() {
+            Ok(LocalUser::SignedOut) => Standing::SignedOut,
+            _ => Standing::NotYet,
+        },
+    };
+    *known.lock().unwrap_or_else(|e| e.into_inner()) = now;
+    done
 }
 
 /// The cancel flag of the sign-in waiting on a browser tab, if one is.
@@ -1394,13 +1454,28 @@ pub fn person() -> Result<Option<Person>, AuthError> {
     with(|a| a.person())
 }
 
+/// Who is signed in, if this launch has read it already: never the Keychain or a request, nor a
+/// wait for a sign-in call under way, which changes the answer only once it ends.
+pub fn last_known_person() -> Option<Person> {
+    standing().person()
+}
+
+/// `last_known_person`, telling no one signed in from not known yet, and as quick to answer.
+pub fn standing() -> Standing {
+    #[cfg(test)]
+    if let Some(set) = tests::STANDING.with_borrow(Clone::clone) {
+        return set;
+    }
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 pub fn sign_out() -> Result<(), AuthError> {
     with(|a| a.sign_out())
 }
 
-/// The signed-in person as this launch last read them, never asking Clerk: `None` until it has.
-pub fn known_person() -> Option<Person> {
-    with(|a| Ok(a.person.clone())).ok().flatten()
+/// Refused unless `expected` is who this Mac knows is signed in, without a network call.
+pub fn is_signed_in(expected: &str) -> Result<(), AuthError> {
+    local_user().is(expected)
 }
 
 /// Who is signed in, without a network call; see `Auth::local_user`. A build without
@@ -1487,6 +1562,24 @@ pub fn delete_account(
 pub(crate) mod tests {
     use super::*;
 
+    thread_local! {
+        /// What `standing` answers on this thread, set by a test: `KNOWN` is the whole process's.
+        pub(super) static STANDING: std::cell::RefCell<Option<Standing>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(crate) fn stand(standing: Standing) {
+        STANDING.set(Some(standing));
+    }
+
+    pub(crate) fn someone(name: &str) -> Standing {
+        Standing::SignedIn(Person {
+            user_id: "user_host".into(),
+            name: name.into(),
+            ..Person::default()
+        })
+    }
+
     /// Sign this process in as `name` with `token`, keeping the Keychain out of it: for a test that
     /// has a process of its own, since the session is the whole process's.
     pub(crate) fn sign_in_as(name: &str, token: &str) {
@@ -1507,8 +1600,26 @@ pub(crate) mod tests {
             photo: None,
             org: org_claim(token),
             org_name: None,
+            username: None,
         });
+        noting(&mut a, &KNOWN, |_| ());
         *AUTH.lock().unwrap() = Some(a);
+    }
+
+    #[test]
+    fn only_the_person_known_to_be_signed_in_is_taken_as_them() {
+        let known = LocalUser::Known("user_ada".into());
+        assert_eq!(known.is("user_ada"), Ok(()));
+        assert_eq!(
+            known.is("user_bo"),
+            Err(AuthError::Account(ACCOUNT_CHANGED.into()))
+        );
+        assert_eq!(
+            LocalUser::SignedOut.is("user_ada"),
+            Err(AuthError::SignedOut)
+        );
+        // Not known yet is no yes.
+        assert!(LocalUser::Unresolved.is("user_ada").is_err());
     }
 
     #[test]
@@ -1605,6 +1716,35 @@ pub(crate) mod tests {
         }
     }
 
+    /// Closes `l` and waits until its port refuses connections. A child process that another test is
+    /// starting can hold a copy of `l` for a moment, and a connection made then is taken and reset.
+    fn close(l: TcpListener) {
+        let addr = l.local_addr().unwrap();
+        drop(l);
+        let by = Instant::now() + Duration::from_secs(10);
+        while !refuses(addr) {
+            assert!(Instant::now() < by, "{addr} still takes connections");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn refuses(addr: std::net::SocketAddr) -> bool {
+        let got = TcpStream::connect_timeout(&addr, Duration::from_secs(1));
+        matches!(got, Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused)
+    }
+
+    #[test]
+    fn a_closed_port_refuses_even_when_a_copy_of_its_listener_outlived_it() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (addr, copy) = (l.local_addr().unwrap(), l.try_clone().unwrap());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(copy);
+        });
+        close(l);
+        assert!(refuses(addr));
+    }
+
     /// A port that refuses connections until `listen`. The open connection on it keeps it from every
     /// other test, which a port only looked up and let go is free to be given to.
     struct HeldPort {
@@ -1618,6 +1758,7 @@ pub(crate) mod tests {
             let addr = l.local_addr().unwrap();
             let near = TcpStream::connect(addr).unwrap();
             let (far, _) = l.accept().unwrap();
+            close(l);
             HeldPort {
                 port: addr.port(),
                 _open: (near, far),
@@ -1704,7 +1845,7 @@ pub(crate) mod tests {
         let l = held.listen();
         std::thread::spawn(move || {
             let (mut c, _) = l.accept().unwrap();
-            drop(l);
+            close(l);
             let (mut got, mut buf) = (String::new(), [0; 1024]);
             while !got.contains("code_verifier=v-1") {
                 let n = c.read(&mut buf).unwrap();
@@ -2149,6 +2290,7 @@ pub(crate) mod tests {
                 photo: None,
                 org: Some("org_9".into()),
                 org_name: None,
+                username: None,
             }
         );
         let (chal, browser) = browser.unwrap();
@@ -2586,6 +2728,46 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_saved_sign_in_waits_unsent_while_the_app_uses_another_issuer() {
+        // Yoke's own issuer saves it and one set up separately comes next, then the reverse,
+        // then one saved before labels.
+        for (saved_by_own, labelled) in [(true, true), (false, true), (true, false)] {
+            let what = format!("saved by Yoke's own: {saved_by_own}, labelled: {labelled}");
+            // One client id at both, so only the issuer tells them apart.
+            let ((first, at_first), (second, at_second)) = (clerk_ok(), clerk_ok());
+            let own = if saved_by_own { &first } else { &second };
+            let vault = Mem::default();
+            let launch = |cfg: &Config| {
+                Auth::built_with(cfg.clone(), Box::new(vault.clone()), Some(own.clone()))
+            };
+            let grant = (
+                "c-1".into(),
+                "v-1".into(),
+                "http://127.0.0.1/callback".into(),
+            );
+            launch(&first).exchange(grant).unwrap();
+            if !labelled {
+                *vault.1.lock().unwrap() = None;
+            }
+            at_first.lock().unwrap().clear();
+
+            let mut elsewhere = launch(&second);
+            assert_eq!(elsewhere.person(), Ok(None), "{what}");
+            assert_eq!(elsewhere.access_token(), Err(AuthError::SignedOut));
+            assert_eq!(*at_second.lock().unwrap(), [], "{what}: sent to the other");
+            assert_eq!(*at_first.lock().unwrap(), [], "{what}: sent to its own");
+
+            // Back on its own issuer, it is still there and goes to that one alone.
+            let person = launch(&first).person().unwrap().expect(&what);
+            assert_eq!(person.user_id, "user_1");
+            let sent = at_first.lock().unwrap();
+            assert_eq!(sent[0].0, "/oauth/token", "{what}");
+            assert!(sent[0].1.contains("refresh_token=rt-1"), "{what}");
+            assert_eq!(*at_second.lock().unwrap(), [], "{what}: sent to the other");
+        }
+    }
+
+    #[test]
     fn what_this_version_saves_an_older_one_still_reads_and_the_reverse() {
         let (cfg, _seen) = clerk_ok();
         let vault = Mem::default();
@@ -2883,6 +3065,23 @@ pub(crate) mod tests {
             seen.lock().unwrap().last().unwrap().0,
             "/oauth/token/revoke"
         );
+    }
+
+    #[test]
+    fn a_username_is_kept_apart_from_the_name() {
+        let token = format!("h.{}.s", B64.encode(br#"{"sub":"user_1"}"#));
+        let (cfg, _) = fake_clerk(move |path, _| match path {
+            "/oauth/token" => (
+                200,
+                format!(r#"{{"access_token":"{token}","expires_in":3600}}"#),
+            ),
+            "/oauth/userinfo" => (200, r#"{"sub":"user_1","preferred_username":"sam"}"#.into()),
+            _ => (404, "{}".into()),
+        });
+        let vault = Mem::default();
+        signed_in(&vault, &cfg, "rt-1");
+        let p = Auth::new(cfg, Box::new(vault)).person().unwrap().unwrap();
+        assert_eq!((p.name.as_str(), p.username.as_deref()), ("", Some("sam")));
     }
 
     #[test]
@@ -3538,5 +3737,59 @@ pub(crate) mod tests {
         k.clear().unwrap();
         assert_eq!(k.get().unwrap(), None);
         k.clear().unwrap();
+    }
+
+    #[test]
+    fn who_is_known_to_be_signed_in_never_waits_for_a_sign_in_under_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(dir.path().to_path_buf());
+        let (held, holding) = std::sync::mpsc::channel();
+        let sign_in = std::thread::spawn(move || {
+            let _auth = AUTH.lock().unwrap_or_else(|e| e.into_inner());
+            held.send(()).unwrap();
+            std::thread::sleep(Duration::from_secs(3));
+        });
+        holding.recv().unwrap();
+        STANDING.set(None);
+        let asked = Instant::now();
+        last_known_person();
+        // Nor does a caller that asks through `owners`.
+        assert!(crate::owners::claim(&store, "user_nobody", "user_other", Some(true)).is_err());
+        assert!(asked.elapsed() < Duration::from_secs(1));
+        sign_in.join().unwrap();
+    }
+
+    #[test]
+    fn who_is_signed_in_is_kept_after_each_call_and_dropped_on_sign_out() {
+        let (mut auth, _) = one_org((200, "{}"));
+        let known = Mutex::new(Standing::NotYet);
+        let person = noting(&mut auth, &known, |a| a.person()).unwrap().unwrap();
+        assert_eq!(person.name, "Jane Doe");
+        assert_eq!(*known.lock().unwrap(), Standing::SignedIn(person));
+        // Signed out here even when Clerk, as this fake does, refuses the revoke.
+        let _ = noting(&mut auth, &known, |a| a.sign_out());
+        assert_eq!(*known.lock().unwrap(), Standing::SignedOut);
+    }
+
+    #[test]
+    fn a_read_that_fails_leaves_who_is_signed_in_not_known_yet() {
+        let nowhere = || Config {
+            issuer: "http://127.0.0.1:9".into(),
+            client_id: "client_yoke".into(),
+        };
+        let known = Mutex::new(Standing::NotYet);
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut offline = Auth::built_with(nowhere(), Box::new(vault), Some(nowhere()));
+        assert!(noting(&mut offline, &known, |a| a.person()).is_err());
+        assert_eq!(*known.lock().unwrap(), Standing::NotYet);
+        // Without a saved session there is no one to wait for.
+        let mut out = Auth::new(nowhere(), Box::new(Mem::default()));
+        assert_eq!(noting(&mut out, &known, |a| a.person()), Ok(None));
+        assert_eq!(*known.lock().unwrap(), Standing::SignedOut);
+        // Nor in a build no sign-in is set up in.
+        let known = Mutex::new(Standing::NotYet);
+        assert!(set_up(Err(AuthError::NotConfigured("x".into())), &known).is_err());
+        assert_eq!(*known.lock().unwrap(), Standing::SignedOut);
     }
 }
