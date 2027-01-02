@@ -39,7 +39,7 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
-      - run: git diff --exit-code 6fe599d0da4d5fb89ab45cc4574eafb63215eaef -- . ':(exclude).github/workflows/2da329b7-native.yml' ':(exclude).proof-native.py'
+      - run: git diff --exit-code 7023763568dd6c2581cf67f01e46f76567c28519 -- . ':(exclude).github/workflows/2da329b7-native.yml' ':(exclude).proof-native.py' ':(exclude).review-red.py'
       - name: Install bd
         env:
           BD_VERSION: 1.4.0
@@ -56,22 +56,9 @@ jobs:
           tar -xzf "$dir/$asset" -C "$dir"
           echo "$dir" >> "$GITHUB_PATH"
           "$dir/bd" version
-      - name: List affected tests
-        run: npm run test:affected -- --base c74e2a4512ca2c5271ebfe1e36c2424ee87f0bef --list
-      - name: Affected scripts
-        timeout-minutes: 10
-        shell: bash
-        run: |
-          set -o pipefail
-          mkdir -p .proof-results
-          npm run test:affected -- --base c74e2a4512ca2c5271ebfe1e36c2424ee87f0bef --scripts 2>&1 | tee .proof-results/affected-scripts.log
-      - name: Affected Rust
-        timeout-minutes: 55
-        shell: bash
-        run: |
-          set -o pipefail
-          mkdir -p .proof-results
-          npm run test:affected -- --base c74e2a4512ca2c5271ebfe1e36c2424ee87f0bef --rust 2>&1 | tee .proof-results/affected-rust.log
+      - name: Review regressions on the unfixed candidate
+        timeout-minutes: 30
+        run: python3 .review-red.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
