@@ -177,6 +177,18 @@ it("an item that stands for a task opens it over the Inbox from its title and it
   document.querySelector<HTMLButtonElement>("[data-hands-id] > button")!.click();
   await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Undo"));
 });
+it("a redraw keeps the keyboard on the title of the item it was on", async () => {
+  const hands = await import("./hands");
+  const { keepingFocus } = await import("../dom");
+  app.call.mockResolvedValue(snap([{ ...item, source: "task/p/t-1" }, { ...item, id: "two", source: "task/p/t-2" }]));
+  await hands.refreshHands(true); draw(hands);
+  const title = () => document.querySelector<HTMLButtonElement>('[data-hands-id="two"] h3 button')!;
+  const was = title();
+  was.focus();
+  keepingFocus(() => draw(hands));
+  expect(was.isConnected).toBe(false);
+  expect(document.activeElement === title()).toBe(true);
+});
 it("an item from the chat has no task to open: its title is plain words", async () => {
   const hands = await import("./hands");
   app.call.mockResolvedValue(snap());

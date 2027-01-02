@@ -173,7 +173,7 @@ function askItem(ask: MergeAsk, p: Priority, now: number, review: () => void, ha
   const more = prs.length - SHOWN_PRS;
   const open = focusKeyed(button("Review", review, "merge-review"), `inbox:merge:${ask.project}:${ask.id}`);
   open.setAttribute("aria-label", `Review ${ask.title}`);
-  const title = opensInboxTask(button(firstLine(ask.title, 200), () => openInboxTask(ask.project, ask.id, title), "task-open"), ask.project, ask.id);
+  const title = focusKeyed(opensInboxTask(button(firstLine(ask.title, 200), () => openInboxTask(ask.project, ask.id, title), "task-open"), ask.project, ask.id), `inbox:merge-task:${ask.project}:${ask.id}`);
   return h("li", { class: "merge-ask" },
     h("div", { class: "merge-ask-about" },
       h("div", { class: "merge-ask-where" },
