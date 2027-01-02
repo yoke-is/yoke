@@ -5,7 +5,7 @@ import { state } from "../app";
 import { agents } from "../agents";
 import { atTip, leadAgents, waitingAgents } from "../agentPrompts";
 import { agentColor, colorWhy, macClaim, rowTask, taskBead, type OtherAgents, type TaskFacts } from "../agentLogic";
-import { chat, writableAgents } from "../chat";
+import { chat, isBlockedBead, writableAgents } from "../chat";
 import { stillAsked } from "../taskAsks";
 import { asksByAsker, CONCIERGE, type AgentAsk } from "../thread";
 import type { LightColor } from "../agentLogic";
@@ -45,16 +45,20 @@ export function rowTaskOf(p: Project, a: AgentState, remote = false, panel: stri
   const tickets = agents.briefs.get(p.id)?.tickets;
   const first = a.active ? tickets?.[a.active] : undefined;
   const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
+  // A blocked task the agent only claimed gives way to one it works on from the panel's board.
+  const stuck = !!own && isBlockedBead(p.id, own) && !taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), undefined);
+  const sure = stuck ? null : own;
   const board = remote ? panel : null;
   // `remote` also covers this Mac's agents in a project that isn't open: only another Mac's sign after their Mac.
-  const claim = board && board !== p.id && !own && isRemote(p.kitchen.host) ? claimOn(board, p, a) : null;
-  const task = rowTask(own, first, p.id, board, chat.beadIds.get(board ?? "") ?? new Set(), claim?.bead);
+  const claim = board && board !== p.id && !sure && isRemote(p.kitchen.host) ? claimOn(board, p, a) : null;
+  const claimed = stuck && board && claim?.bead && isBlockedBead(board, claim.bead) ? null : claim?.bead;
+  const task = rowTask(sure, first, p.id, board, chat.beadIds.get(board ?? "") ?? new Set(), claimed) ?? rowTask(own, first, p.id, null, new Set());
   return { tickets, first, task, unsure: !task && !!claim?.unsure };
 }
 
 /** The task `a`, on another Mac `r`, claimed on `panel`'s board. */
 function claimOn(panel: string, r: Project, a: AgentState): ReturnType<typeof macClaim> {
-  return macClaim(a.name, macOf(r), chat.beadClaims.get(panel), otherAgents(panel, r, a));
+  return macClaim(a.name, macOf(r), chat.beadClaims.get(panel), otherAgents(panel, r, a), (bead) => isBlockedBead(panel, bead));
 }
 
 const macOf = (p: Project) => ({ host: p.kitchen.host, name: p.name });

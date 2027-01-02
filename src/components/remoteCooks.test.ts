@@ -450,6 +450,24 @@ it("takes the task from the other Mac's own list first, whoever else has the age
   expect([pillOf(row)[0], row?.querySelector(".task-gap")]).toEqual(["task-1", null]);
 });
 
+it("a blocked task on the other Mac's own list gives way to one its agent works on from the open board", async () => {
+  const at = async (board: object[], own: object[], tickets?: Record<string, string>) => {
+    vi.resetModules();
+    await threeMacs(board, tickets, () => ({ version: null, beads: board }));
+    (await import("../chat")).noteBeads("remote", own as never);
+    const row = (await import("./agentsPanel")).agentsPanel(local as never).querySelector('[data-cook="ph-1"]');
+    return [pillOf(row)[0], [...(row?.classList ?? [])].find((c) => c.startsWith("mark-"))];
+  };
+  const stuck = { ...claimed("site-1", "ph-1"), status: "blocked" };
+  const going = claimed("yoke-a2", "imac-ph-1");
+  expect(await at([going], [stuck]), "claimed on the board").toEqual(["task-a2", "mark-green"]);
+  expect(await at([claimed("yoke-a3", "hazel")], [stuck], { t: "yoke-a3: Help out" }), "named by its ticket").toEqual(["task-a3", "mark-green"]);
+  expect(await at([], [stuck]), "nothing else").toEqual(["task-1", "mark-amber"]);
+  expect(await at([{ ...going, status: "blocked" }], [stuck]), "both blocked").toEqual(["task-1", "mark-amber"]);
+  expect(await at([{ ...going, status: "blocked" }], []), "blocked on the board").toEqual(["task-a2", "mark-amber"]);
+  expect(await at([going], [stuck], { t: "site-1: Unblock it" }), "its ticket names the blocked one").toEqual(["task-1", "mark-amber"]);
+});
+
 it("this Mac's agent in a project that isn't open keeps its own task in the side panel, and never takes a claim signed after a Mac", async () => {
   const here = [claimed("yoke-a1", "ph-1"), claimed("yoke-a2", "site-ph-9")];
   await threeMacs(here, undefined, () => ({ version: null, beads: here }));

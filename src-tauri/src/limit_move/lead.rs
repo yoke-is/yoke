@@ -392,10 +392,9 @@ impl Lead<'_> {
 
     /// Answer the dialog on the lead `now`, the one Kitchen restarted for this move. What can
     /// change is checked again in Stop's turn, after everything that takes time, with only the key
-    /// after it.
-    ///
-    /// Kitchen's `press` names the lead and a line on its screen, not the session. One started
-    /// between that last look and the key, with the same dialog up already, would get the key.
+    /// after it. Kitchen compares the session and the dialog's mark once more as it presses, so
+    /// a session started since gets no key, nor does another dialog, unless it opened so soon after
+    /// the first that it kept its mark. A Kitchen that can't compare them refuses the command.
     fn answer(&self, m: &Move, before: &Look, now: &Look) -> Answer {
         let ours = |l: &Look| {
             l.phase.as_deref() == Some("awaiting_session")
@@ -420,13 +419,24 @@ impl Lead<'_> {
             return Answer::No;
         }
         let expect = format!("--expect={}", wording.only_here);
+        let execution = format!("--execution={}", now.execution);
+        let dialog = format!("--dialog={}", first.mark);
+        let press = [
+            "press",
+            &expect,
+            &execution,
+            &dialog,
+            "--",
+            "sous",
+            wording.key,
+        ];
         let sent = self.unless_stopped(|| {
             let status = self.call_in_turn(&["status", "--full"]);
             let still = self.look_in(status).is_some_and(|l| ours(&l))
                 && self.mark(&now.execution).as_ref() == Some(&first.mark)
                 && self.theirs(m).as_ref() == Some(&names);
             // A call that failed can still have sent the key.
-            still.then(|| self.call_in_turn(&["press", &expect, "--", "sous", wording.key]))
+            still.then(|| self.call_in_turn(&press))
         });
         sent.flatten().map_or(Answer::No, |_| Answer::Sent)
     }

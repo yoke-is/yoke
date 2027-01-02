@@ -21,7 +21,7 @@ beforeEach(() => {
   view.mockClear();
   app.call.mockReset().mockResolvedValue(picture);
 });
-afterEach(() => { vi.restoreAllMocks(); document.body.replaceChildren(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); document.body.replaceChildren(); });
 // Its listeners stay on the window for the whole file: install them once.
 let install: Promise<void> | null = null;
 const installed = () => (install ??= import("./gesture").then((m) => m.installDragToChat()));
@@ -309,7 +309,7 @@ it("asks nothing about a box over a row only the host sees, or over its words dr
   copy.className = "msg";
   copy.dataset.msg = "m1";
   expect(await drag(300)).toEqual([true, null]);
-  // A help icon beside a row only the host sees asks about its own control alone.
+  // A help icon beside a row only the host sees asks about its control by its fixed name alone.
   const { askAbout } = await import("./askAbout");
   const help = document.createElement("button");
   help.textContent = "Help with this";
@@ -317,9 +317,9 @@ it("asks nothing about a box over a row only the host sees, or over its words dr
   document.body.append(help);
   at(help, 200);
   ask.mockClear();
-  expect(askAbout(help)).toBe(true);
+  expect(askAbout(help, "the Help button")).toBe(true);
   await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1), 2000);
-  expect(ask.mock.calls[0]?.[2]).toContain('"text":"Help with this"');
+  expect(ask.mock.calls[0]?.[2]).toContain('"text":"the Help button"');
   expect(ask.mock.calls[0]?.[2]).not.toContain("clinic");
   // Nor does one that says those words itself.
   help.textContent = "Book the clinic on Baker Street";
@@ -385,6 +385,36 @@ it("asks about the whole address of a link that draws it in short", async () => 
   expect(askAbout(help)).toBe(true);
   await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1), 2000);
   expect(ask.mock.calls[0]?.[2]).toContain(`"text":"${long}"`);
+});
+
+it("a help icon asks about the text that shows, or else about its control by name", async () => {
+  const { chat } = await import("../chat");
+  await installed();
+  const { HELP_BOX_MS } = await import("./gesture");
+  const { askAbout } = await import("./askAbout");
+  const line = "Bring red shoes";
+  chat.threads.set("p", [{ type: "sent", id: "i1", at: 1, to: "p", label: "AD", text: `<!-- yoke:imessage {"chat":"c","message":"m"} -->\n${line}` }]);
+  const card = (epic: string) => `<p data-yoke-context='${JSON.stringify({ kind: "bead", id: "b1", title: "Pack", epic })}'>Pack</p>`;
+  const rect = { left: 200, top: 200, right: 300, bottom: 260 } as DOMRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(rect);
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value(this: Range) { return this.startContainer.parentElement?.closest("select, [hidden]") ? [] : [rect]; } });
+  const named = '{"kind":"region","text":"the Blocked lane"}';
+  vi.useFakeTimers();
+  for (const [html, sent] of [
+    ["<p>Choose one</p><p hidden>Unseen</p><select><option>Other</select>", '{"kind":"region","text":"Choose one"}'],
+    [card("Trip"), '{"kind":"bead","id":"b1","title":"Pack","epic":"Trip"}'],
+    [card(line), named],
+    [`<i>Note</i><i>${line}</i><i>Zed</i>`, named],
+    ['Ask about <button data-cites="i1">a message</button> before noon', named],
+    ["<select><option>Other</select><p hidden>Unseen</p>", named],
+  ]) {
+    ask.mockClear();
+    document.body.innerHTML = `<section>${html}</section>`;
+    expect(askAbout(document.querySelector("section")!, "the Blocked lane")).toBe(true);
+    vi.advanceTimersByTime(HELP_BOX_MS);
+    expect(String(ask.mock.lastCall?.[2]).split("\n").filter((l) => l.startsWith("{")), html).toEqual([sent]);
+  }
+  chat.threads.delete("p");
 });
 
 it("offers no message made of words selected in a row only the host sees, alone or across rows", async () => {
@@ -713,8 +743,9 @@ function dragOn(el: HTMLElement, x = 280, y = 250): boolean {
   return drew;
 }
 
-it("with no project open, says to open one, once it is known that none is", async () => {
+it("with no project open, says to open one, once it is known that none is and while drag to capture is on", async () => {
   await installed();
+  const { setDragCapture } = await import("./capturePreference");
   const blank = document.createElement("div");
   document.body.append(blank);
   const said = (role: string, x?: number) => {
@@ -730,7 +761,11 @@ it("with no project open, says to open one, once it is known that none is", asyn
     expect(said("fresh")).toBe("Start a project first. Then drag over any part of Yoke to take a picture of it.");
     Object.assign(app.state, { loaded: true });
     expect(said("host")).toBe("Open a project first. Then drag over any part of Yoke to take a picture of it.");
+    setDragCapture(false);
+    expect(said("host"), "turned off").toBeUndefined();
+    expect(said("fresh"), "turned off, on a first run").toBeUndefined();
   } finally {
+    localStorage.removeItem("yoke.drag-capture");
     Object.assign(app.state, { selected: "p", role: "host", loaded: false });
   }
 });

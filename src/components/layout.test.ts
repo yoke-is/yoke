@@ -287,7 +287,7 @@ describe("sidebar", () => {
     expect(await offer()).toBeNull();
     app.state.mode = { kind: "view" };
     // A joined project's name is its host's.
-    app.state.joined = [{ room: "p" }] as never;
+    app.state.joined = [{ room: "p", name: "Sam" }] as never;
     try {
       expect(await offer()).toBeNull();
     } finally {
@@ -627,6 +627,39 @@ describe("toolbar", () => {
     } finally { app.state.view = "chat"; }
   });
 
+  it.each(["host", "viewer"])("opens a focused chat search from Discuss's bar for a %s, but not Build's", async (who) => {
+    const { withBuildBar } = await import("./toolbar");
+    const { closeCommandPalette, withChatSearch } = await import("../commandPalette");
+    if (who === "viewer") {
+      app.state.role = "guest";
+      app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: "viewer", admitted: true } as GuestView];
+    }
+    const main = document.createElement("main"); main.className = "chat";
+    withChatSearch(withBuildBar(main, p));
+    const bar = main.querySelector<HTMLElement>(".build-bar")!;
+    document.body.append(main);
+    try {
+      const launch = named(bar, "Search chats");
+      expect(launch).toBeDefined();
+      withChatSearch(main);
+      expect(bar.querySelectorAll(".chat-search")).toHaveLength(1);
+      expect(named(bar, "Search chats")).toBe(launch);
+      expect(launch!.previousElementSibling).toBe(bar.querySelector(".discuss-views"));
+      expect(launch!.nextElementSibling).toBe(named(bar, "New chat") ?? null);
+      launch!.click();
+      const field = document.querySelector<HTMLInputElement>('[role="combobox"]');
+      expect(field?.getAttribute("aria-label")).toBe("Search chats");
+      expect(document.activeElement).toBe(field);
+      app.state.view = "board";
+      const board = document.createElement("main"); board.className = "board";
+      expect(named(withChatSearch(withBuildBar(board, p)), "Search chats")).toBeUndefined();
+    } finally {
+      closeCommandPalette(false);
+      main.remove();
+      app.state.view = "chat";
+    }
+  });
+
   it("offers a Viewer Chat alone on Discuss, since they can't attach a sketch", async () => {
     app.state.role = "guest";
     app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: "viewer", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] }];
@@ -640,13 +673,16 @@ describe("toolbar", () => {
   });
 
   it("offers Chat alone on Discuss in the web app, whatever the role and while waiting to be let in", async () => {
-    const { buildBar } = await import("./toolbar");
+    const { buildBar, withBuildBar } = await import("./toolbar");
+    const { withChatSearch } = await import("../commandPalette");
     app.state.role = "guest";
     platform.browserGuest = true;
     try {
       for (const access of ["owner", "collaborator", "viewer"]) for (const admitted of [true, false]) {
         app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: access as "owner" | "collaborator" | "viewer", admitted, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] }];
         expect([...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.textContent), `${access}, admitted ${admitted}`).toEqual(["Chat"]);
+        const main = document.createElement("main"); main.className = "chat";
+        expect(named(withChatSearch(withBuildBar(main, p)), "Search chats")).toBeUndefined();
       }
     } finally { platform.browserGuest = false; }
   });
@@ -728,6 +764,32 @@ describe("toolbar", () => {
     app.state.view = "deploy";
     const tabs = [...toolbar().querySelectorAll(".view-toggle button"), ...buildBar(p).querySelectorAll(".sub-seg button")];
     expect(tabs.map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Discuss", "true"], ["Build", "false"], ["Chat", "true"], ["Sketch", "false"]]);
+  });
+
+  it.each(["collaborator", "viewer"] as const)("gives a %s who is let in Ship, for the merge queue, and none of an Owner's controls", async (access) => {
+    app.state.role = "guest";
+    const room = (id: string, admitted: boolean) => ({ room: id, member: "m", name: "Mary", access, admitted, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] });
+    // In several projects, each one's own room decides.
+    app.state.joined = [room("other", false), room(p.id, true)];
+    try {
+      const { toolbar } = await import("./toolbar");
+      const { sidebar } = await import("./sidebar");
+      expect(["Ship", "Use", "Add agents", "Here", "Away"].filter((label) => byLabel(toolbar(), label))).toEqual(["Ship"]);
+      const { projectView } = await import("./projectView");
+      app.state.view = "deploy";
+      expect(projectView()).toBeNull();
+      expect(toolbar().querySelector('nav[aria-label="Breadcrumb"]')?.textContent).toBe("Yoke › Ship");
+      app.state.view = "catchup";
+      expect(projectView()).toBeNull();
+      app.state.view = "chat";
+      expect([withText(sidebar(), "People"), sidebar().querySelector(".people-invite")].map(Boolean)).toEqual([false, false]);
+      // Not once they are shut out: the project's Mac sends them nothing.
+      app.state.joined = [room("other", true), { ...room(p.id, true), removed: true }];
+      expect(byLabel(toolbar(), "Ship")).toBeFalsy();
+      // Nor before they are let in to this one.
+      app.state.joined = [room("other", true), room(p.id, false)];
+      expect(byLabel(toolbar(), "Ship")).toBeFalsy();
+    } finally { app.state.role = "host"; app.state.joined = []; }
   });
 
   it("gives a guest's Library page the breadcrumb, with no tab to look pressed", async () => {
@@ -1601,6 +1663,47 @@ describe("toolbar", () => {
     expect(call).not.toHaveBeenCalledWith("rename_bot_alias", { from: "a", to: "half-typ" });
   });
 
+  it("keeps a half-typed name, its caret and focus through a redraw, and saves it once they leave", async () => {
+    bots = { a: "cht_a" };
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    const field = () => byLabel(d, "New name for @a") as HTMLInputElement;
+    withText(d, "@a")!.click();
+    await flush();
+    const typed = field();
+    typed.value = "half";
+    typed.setSelectionRange(2, 2);
+    const row = typed.closest("li")!;
+    // As Chromium does when a redraw takes the field off the page.
+    const append = Element.prototype.append;
+    const taken = vi.spyOn(Element.prototype, "append").mockImplementation(function (this: Element, ...nodes) {
+      if (nodes.includes(typed) && typed === document.activeElement) typed.blur();
+      append.apply(this, nodes);
+    });
+    withText(d, "Enter a chat ID manually")!.click();
+    taken.mockRestore();
+    await flush();
+    expect(row.isConnected).toBe(false);
+    expect(document.activeElement).toBe(field());
+    expect([field().value, field().selectionStart]).toEqual(["half", 2]);
+    expect(call).not.toHaveBeenCalledWith("rename_bot_alias", expect.anything());
+    field().blur();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("rename_bot_alias", { from: "a", to: "half" }));
+    d.remove();
+  });
+
+  it("gives the next agent a name field of its own after a rename is cancelled", async () => {
+    bots = { a: "cht_a", b: "cht_b" };
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "@a")!.click();
+    esc(byLabel(d, "New name for @a")!);
+    withText(d, "@b")!.click();
+    const field = d.querySelector<HTMLInputElement>("input.rename");
+    expect([field?.getAttribute("aria-label"), field?.value]).toEqual(["New name for @b", "b"]);
+    d.remove();
+  });
+
   it("a blur that comes once the dialog is gone saves nothing", async () => {
     bots = { a: "cht_a" };
     const { d, dialogOverlay } = await openAddAgent();
@@ -1781,8 +1884,7 @@ describe("toolbar", () => {
   });
 
   it.each([
-    ["owner", true, false, true], ["collaborator", true, false, false], ["viewer", true, false, false],
-    ["owner", false, false, false], ["owner", true, true, false],
+    ["owner", true, false, true], ["owner", false, false, false], ["owner", true, true, false],
   ] as const)("draws joined controls for %s (admitted %s, removed %s)", async (access, admitted, removed, owner) => {
     app.state.role = "guest";
     app.state.joined = [{ room: p.id, member: "m", name: "Mary", access, admitted, removed, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] }];
@@ -1814,7 +1916,7 @@ describe("toolbar", () => {
     const form = adding.querySelector<HTMLFormElement>('form[aria-label="Request an agent"]')!;
     expect(form).not.toBeNull();
     expect(adding.querySelector('[name="folder"]')).toBeNull();
-    withText(adding, "Codex")!.closest("button")!.click();
+    withText(adding.querySelector<HTMLElement>('[aria-label="Kinds of agent"]')!, "Codex")!.closest("button")!.click();
     form.querySelector<HTMLInputElement>('[name="cook"]')!.value = "helper";
     form.dispatchEvent(new Event("submit", { cancelable: true }));
     expect(call).toHaveBeenCalledWith("guest_hire", { id: p.id, name: "helper", backend: "codex" });
@@ -1823,7 +1925,7 @@ describe("toolbar", () => {
     await vi.waitFor(() => expect(form.querySelector(".hire-status")?.textContent).toContain("Nothing starts until they approve it"));
     // Approved on a full Mac, it waits for room, and whoever asked can cancel it.
     app.state.joined[0].hires = [{ id: "a0", name: "scout", state: "room" }];
-    await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("It waits for room on their Mac and starts by itself."), { timeout: 3000 });
+    await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("waits for room on the owner's Mac and starts by itself."), { timeout: 3000 });
     adding.querySelector<HTMLButtonElement>(".held-agent-cancel")!.click();
     expect(call).toHaveBeenCalledWith("chat_cancel", { id: p.id, message: "a0" });
     await vi.waitFor(() => expect(app.state.joined[0].hires).toEqual([]));
@@ -1887,7 +1989,7 @@ describe("toolbar", () => {
       place.value = "mine";
       submit();
       await vi.waitFor(() => expect(form.querySelector(".hire-status")!.textContent).toContain("Started builder-2 on this Mac, in Garden."));
-      expect(call).toHaveBeenCalledWith("node_agent_start", { id: "mine", name: "builder-2", folder: "/garden" });
+      expect(call).toHaveBeenCalledWith("node_agent_start", { id: "mine", name: "builder-2", folder: "/garden", backend: "claude" });
       expect(call).not.toHaveBeenCalledWith("guest_hire", expect.anything());
       // The one they started is added, and it alone: their other running agent is only listed here.
       const offered = () => call.mock.calls.filter(([c]) => c === "guest_offer_agent").map(([, a]) => a);
@@ -1900,13 +2002,26 @@ describe("toolbar", () => {
       expect(offered().at(-1)).toEqual({ id: p.id, name: "acme-merger" });
       form.querySelector<HTMLButtonElement>(".node-agent-stop")!.click();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("node_agent_stop", { id: "mine", agent: "a-1" }));
-      // A new folder for the project: the agent starts there, for the joined project, and joins it.
+      // Picking Codex starts the next one on it, and presses that tile alone. The choice for an agent
+      // on the host's Mac is its own.
+      const kinds = [...form.querySelectorAll<HTMLButtonElement>('[aria-label="Kind of your agent"] button')];
+      const pressed = () => kinds.map((b) => [b.textContent, b.getAttribute("aria-pressed")]);
+      expect(pressed()).toEqual([["Claude", "true"], ["Codex", "false"]]);
+      kinds[1].click();
+      expect(pressed()).toEqual([["Claude", "false"], ["Codex", "true"]]);
+      expect([...adding.querySelectorAll('[aria-label="Kinds of agent"] button')].map((b) => b.getAttribute("aria-pressed"))).toEqual(["true", "false"]);
       name.value = "builder-3";
+      submit();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("node_agent_start", { id: "mine", name: "builder-3", folder: "/garden", backend: "codex" }));
+      await vi.waitFor(() => expect(offered().at(-1)).toEqual({ id: p.id, name: "builder-3" }));
+      await vi.waitFor(() => expect(form.querySelector<HTMLButtonElement>('[type="submit"]')!.disabled).toBe(false));
+      // A new folder for the project: the agent starts there, for the joined project, still on Codex, and joins it.
+      name.value = "builder-4";
       place.value = "";
       submit();
-      await vi.waitFor(() => expect(form.querySelector(".hire-status")!.textContent).toContain("Started builder-3 on this Mac, in /Users/me/Projects/Launch."));
-      expect(call).toHaveBeenCalledWith("guest_own_agent_start", { id: p.id, name: "builder-3", folder: "" });
-      expect(offered().at(-1)).toEqual({ id: p.id, name: "builder-3" });
+      await vi.waitFor(() => expect(form.querySelector(".hire-status")!.textContent).toContain("Started builder-4 on this Mac, in /Users/me/Projects/Launch."));
+      expect(call).toHaveBeenCalledWith("guest_own_agent_start", { id: p.id, name: "builder-4", folder: "", backend: "codex" });
+      expect(offered().at(-1)).toEqual({ id: p.id, name: "builder-4" });
       form.querySelector<HTMLButtonElement>(".node-agent-stop")!.click();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("guest_own_agent_stop", { id: p.id, agent: "a-2" }));
       // Theirs from here on, for the next agent too, unless they choose another.
@@ -1915,9 +2030,10 @@ describe("toolbar", () => {
       await vi.waitFor(() => expect(place.value).toBe("/Users/me/picked"));
       expect(place.selectedOptions[0].textContent).toBe("picked (/Users/me)");
       expect(choices()).toEqual(["/Users/me/picked", "/Users/me/Projects/Launch", "", "mine"]);
-      name.value = "builder-4";
+      kinds[0].click();
+      name.value = "builder-5";
       submit();
-      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("guest_own_agent_start", { id: p.id, name: "builder-4", folder: "/Users/me/picked" }));
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("guest_own_agent_start", { id: p.id, name: "builder-5", folder: "/Users/me/picked", backend: "claude" }));
       await vi.waitFor(() => expect(app.state.joined.map((v) => v.folder)).toEqual([undefined, "/Users/me/picked"]));
       // With no project of their own here it still works, and opens on the folder they last used.
       app.state.projects = [p, far];

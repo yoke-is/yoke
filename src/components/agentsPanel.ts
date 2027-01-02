@@ -37,9 +37,10 @@ import { plowChatsGroup } from "./plowChats";
 import { replyTimes } from "./replyTimes";
 import { nodeAgents } from "./nodeAgents";
 import { listedOwnerAgents, ownerAgentsGroup } from "./ownerAgents";
+import { ownerAgentCounts } from "../ownerAgentsLogic";
 import { liveCook, openLive } from "./liveView";
 import { openPictures } from "./agentPanel";
-import { trashButton } from "./trash";
+import { ask, isAsking, trashButton } from "./trash";
 import { agentMark, rowTaskOf } from "./agentColor";
 import { setAgentsPanelCollapsed } from "./panes";
 import { atTip, leadAgents } from "../agentPrompts";
@@ -55,7 +56,7 @@ import { keptPaused, setKeptPaused } from "./limitBanner";
 import { spelled } from "../spelledName";
 import { withHelpAsk } from "./helpAsk";
 import { needsRestart, restartSays } from "../agentLogic";
-import { isRestarting, restartAgent } from "../agents";
+import { isRestarting, releasedRuns, restartAgent } from "../agents";
 
 /** Kitchen's own words for why it holds an agent, in the row's ⋯ menu. */
 function detailsNote(details: string): HTMLElement {
@@ -135,8 +136,8 @@ function swarmAgents(p: Project): HTMLElement {
       const counts = agentCounts(p, g.agents);
       const here = countsBadge(counts);
       if (mac && here) mac.append(here);
-      // With one person listed, the header's total is theirs, so their row doesn't repeat it.
-      const all = groups.length > 1 ? countsBadge([...macCount.values()].reduce(addCounts, counts)) : null;
+      // With only one person's agents in the header's total, their row doesn't repeat it.
+      const all = groups.length > 1 || (!only && listedOwnerAgents(p).some((a) => !a.waiting)) ? countsBadge([...macCount.values()].reduce(addCounts, counts)) : null;
       if (person && all) person.append(all);
     }
     return ul;
@@ -197,14 +198,16 @@ function panelHead(named: string): { heading: HTMLElement; head: HTMLElement } {
   return { heading, head: h("div", { class: "panel-head" }, h("div", { class: "panel-title" }, collapse, heading)) };
 }
 
-/** The swarm's agents the agents panel lists for `p`, this Mac's and the person's other Macs',
- *  counted by its mark: its header's total, and what the button that opens it again shows while it
- *  is folded away. Owners' agents, node agents and sessions have groups of their own. */
+/** The agents the agents panel lists for `p`, counted by their marks: the swarm's on this Mac and the
+ *  person's other Macs, and those each Owner added from their own. It is its header's total, and what
+ *  the button that opens it again shows while it is folded away. Node agents and sessions have
+ *  groups of their own. */
 export function agentsTotal(p: Project): MarkCounts | null {
   if (onServer(p.id)) return null;
   const only = limitedChannel(p.id);
-  // Another Mac's agents are the project's, never a channel's.
-  const macs = (only ? [] : otherMacs(p)).map((r) => macCounts(r, p.id));
+  // Another Mac's agents, and the Owners', are the project's, never a channel's.
+  const theirs = only ? [] : listedOwnerAgents(p);
+  const macs = [...(only ? [] : otherMacs(p)).map((r) => macCounts(r, p.id)), ...(theirs.length ? [ownerAgentCounts(theirs)] : [])];
   const st = state.status.get(p.id);
   const problem = remoteProblem(p, st);
   if (!(problem && !problem.connected) && st && st !== "loading" && !restartOf(st) && !("kind" in st)) {
@@ -375,8 +378,9 @@ function needsPerson(p: Project, a: AgentState, remote = false, panel: string | 
   return (exitedConcierge(a) && !isGuestIn(p.id)) || agentMark(p, a, rowTaskOf(p, a, remote, panel).task).color === "red";
 }
 
-/** A Front desk an earlier version saved still takes the project's chat first: say so, with the way back
- *  to the Concierge, since the panel no longer offers the choice. One no longer in the swarm takes none:
+/** A Front desk an earlier version saved still gets first the messages that name no agent and that
+ *  instant replies don't take: say so, with the way back to the Concierge, since the panel no longer
+ *  offers the choice. One no longer in the swarm takes none:
  *  the lead gets its messages. */
 function savedFrontDesk(p: Project, st: ReturnType<typeof state.status.get>): HTMLElement | null {
   const desk = agents.frontDesks[p.id];
@@ -384,7 +388,7 @@ function savedFrontDesk(p: Project, st: ReturnType<typeof state.status.get>): HT
   if (!st || typeof st !== "object" || !("agents" in st) || !st.agents.some((a) => a.name === desk && a.role !== "sous")) return null;
   const back = button("Send them to the Concierge", () => void clearFrontDesk(p.id), "front-desk-clear");
   if (agents.clearingFrontDesk.has(p.id)) back.setAttribute("disabled", "");
-  return h("p", { class: "note front-desk-saved" }, `Messages that name no agent go to ${agentName(p, { name: desk }, agents.aliases[p.id])} first. `, back);
+  return h("p", { class: "note front-desk-saved" }, `Some messages that name no agent still go to ${agentName(p, { name: desk }, agents.aliases[p.id])} first. `, back);
 }
 
 /** A row for an agent on another Mac, under that Mac: a local row, live screen and ⋯ actions included.
@@ -493,8 +497,10 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
   // agent's question says what it loses, on a line of its own.
   const host = !guest && !sous;
-  const retire = !host ? null : hasWork(a) ? workingRetire(p, a, shown) : retireNow(p, a.name, shown);
+  const retire = !host ? null : hasWork(a) ? workingRetire(p, a, shown) : a.state === "idle" && isAsking(anywayKey(p, a.name)) ? retireAnyway(p, a.name, shown) : retireNow(p, a.name, shown);
   const asking = !!retire?.classList.contains("ask-del");
+  // A redraw keeps focus on the question's buttons; answered, it goes back to ⋯.
+  if (asking) retire!.querySelectorAll("button").forEach((b, i) => focusKeyed(b, `retire-ask:${p.id}:${a.name}:${i}`, `row-menu:${p.id}:${a.name}`));
   // Auto-retire: the time left, in the ⋯ menu only; hovering the row shows no countdown. A row
   // that shows work now shows none.
   const idle = host && a.state === "idle" && !hasWork(a) && !a.blocked;
@@ -601,7 +607,31 @@ function workingRetire(p: Project, a: AgentState, shown: string): HTMLElement {
 
 async function clockOut(p: Project, cook: string, shown: string, warned: boolean) {
   const err = await retireAgent(p.id, cook, warned);
-  if (err) showNotice(`Couldn't retire ${shown}: ${err.message}`);
+  if (!err) return;
+  // Refused as not idle (`invalid`) for a turn it was released from: the person may cut that off.
+  if (!warned && err.kind === "invalid" && (await releasedRuns(p.id, cook))) return askAnyway(p, cook);
+  showNotice(`Couldn't retire ${shown}: ${err.message}`);
+}
+
+const anywayKey = (p: Project, cook: string) => `retire-anyway:${p.id}:${cook}`;
+
+function retireAnyway(p: Project, cook: string, shown: string): HTMLElement {
+  const question = `Retire ${shown} anyway? A turn it was released from is still running, so work it is doing may be cut off.`;
+  return trashButton(anywayKey(p, cook), `Retire ${shown} anyway`, question, "Retire anyway", () => clockOut(p, cook, shown, true));
+}
+
+/** Asks on the row until answered, or until a look every 10 s no longer finds the turn running. */
+async function askAnyway(p: Project, cook: string) {
+  const key = anywayKey(p, cook);
+  const from = `row-menu:${p.id}:${cook}`;
+  // Focus still where Retire was pressed goes to Cancel.
+  const move = (document.activeElement as HTMLElement | null)?.dataset.focusKey === from;
+  ask(key);
+  if (move) document.querySelector<HTMLElement>(`[data-focus-key="retire-ask:${p.id}:${cook}:1"]`)?.focus();
+  while (isAsking(key)) {
+    await new Promise((r) => setTimeout(r, 10_000));
+    if (isAsking(key) && !(await releasedRuns(p.id, cook)) && isAsking(key)) ask(null);
+  }
 }
 
 async function restartHeld(p: Project, cook: string, shown: string) {
