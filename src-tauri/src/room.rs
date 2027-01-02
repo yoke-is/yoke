@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 
-mod answer_names;
+pub(crate) mod answer_names;
 mod check_ins;
 mod hires;
 mod key_change;
@@ -28,6 +28,9 @@ mod owner_asks;
 pub use check_ins::Ages as CheckInAges;
 pub use hires::{AddedHire, HireStart, STARTS_ITSELF, WAITS_FOR_ROOM};
 pub use key_change::{HostKeys, KeyChange, KeyRelay, KeyState, Why, CHANGING};
+#[cfg(test)]
+pub(crate) use owner_asks::agent_of;
+pub(crate) use owner_asks::person_in;
 pub use owner_asks::OwnerAgentRef;
 use std::hash::{Hash, Hasher};
 use std::io;
@@ -7971,10 +7974,14 @@ impl HostRoom {
             .filter(|(at, e)| {
                 (*at >= from || again.contains(at)) && !crate::chat::stays_on_this_mac(e)
             })
-            .filter_map(|(at, e)| crate::channels::private_at(&view, &written, at, e));
-        for s in lines {
+            .filter_map(|(at, e)| Some((e, crate::channels::private_at(&view, &written, at, e)?)));
+        for (e, s) in lines {
             let going = spells.entry((s.channel.id.clone(), s.nth)).or_default();
-            going.people = s.people.to_vec();
+            // The deletion of an old message goes without that time's keys: once that time is over,
+            // it gets a key of its own (`ChannelKeys::wider`).
+            if !written.is_old(e) {
+                going.people = s.people.to_vec();
+            }
             going.readers.insert(self.readers(&s));
         }
         let mut out = self.channel_keys(&view, &written, spells, events);

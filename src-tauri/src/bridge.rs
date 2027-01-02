@@ -244,12 +244,14 @@ pub struct Reply {
 }
 
 /// What a note Yoke leaves beside an outbox post says: that Yoke holds it for now, that it was
-/// not sent, or the secret link it asked for, for its sender alone.
+/// not sent, or what it asked for, for its sender alone: a secret link, or what a linked project
+/// answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutboxNote {
     Held,
     Refused,
     Link,
+    Linked,
 }
 
 /// A message the Concierge left in `~/.yoke/outbox/<project id>/` to post unprompted.
@@ -1319,6 +1321,17 @@ impl KitchenBridge {
         argv: &[String],
         timeout: Duration,
     ) -> Result<Output> {
+        self.run_command(host, cwd, argv, timeout, false)
+    }
+
+    fn run_command(
+        &self,
+        host: &str,
+        cwd: Option<&str>,
+        argv: &[String],
+        timeout: Duration,
+        kitchen_command: bool,
+    ) -> Result<Output> {
         self.no_guest()?;
         let (first, rest) = argv
             .split_first()
@@ -1333,10 +1346,14 @@ impl KitchenBridge {
         let starts_agents = matches!(
             rest.first().map(String::as_str),
             Some("open" | "resume-only")
-        );
+        ) || (rest.first().is_some_and(|a| a == "recover-change")
+            && !rest.iter().any(|a| a == "--check"));
         let id = self.kitchen_named(host, first, &program, rest);
         // A build of its own is given by its path (`kitchen_builds`).
-        let script = if (first == "kitchen" || first.ends_with("/kitchen")) && starts_agents {
+        // A configured Kitchen can have another filename; its caller knows what it runs.
+        let script = if (kitchen_command || first == "kitchen" || first.ends_with("/kitchen"))
+            && starts_agents
+        {
             remote_resume_script(cwd, &full, id.as_deref(), timeout)
         } else {
             remote_script(cwd, &full, id.as_deref())
@@ -1885,7 +1902,7 @@ impl KitchenBridge {
         let mut argv = vec![program.to_string(), sub.to_string()];
         argv.extend(kitchen_selector(kitchen));
         argv.extend(rest.iter().map(|s| s.to_string()));
-        let out = self.run(host, None, &argv, timeout)?;
+        let out = self.run_command(host, None, &argv, timeout, true)?;
         if !out.success() {
             return Err(kitchen_failed(sub, host, &out));
         }
@@ -2523,6 +2540,7 @@ impl KitchenBridge {
             crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
         scope.jobs = preamble::jobs_brief(&jobs, agent);
         scope.asked = self.asked_lines(project, author, thread, threads, context, &text);
+        scope.people = crate::chat::names_to_mention(self, project);
         // A person's message says where messages that join it wait, so its turn answers them.
         let person = matches!(author.role, Role::Host | Role::Guest);
         scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
@@ -3359,7 +3377,7 @@ impl crate::stop::Halt for ShareNotices {
 
 impl KitchenBridge {
     /// What the preamble tells the sous about the project it answers for.
-    fn scope(&self, project: &Project) -> preamble::Scope {
+    pub(crate) fn scope(&self, project: &Project) -> preamble::Scope {
         let projects = match self.store.load_projects() {
             Ok(p) => p.unwrap_or_default(),
             Err(e) => {
@@ -3379,6 +3397,8 @@ impl KitchenBridge {
                 .ok()
                 .and_then(|l| l.agents_brief());
         }
+        let linked = crate::project_links::ProjectLinks::new(self).sources(&scope.id);
+        scope.linked = linked.into_iter().map(|p| (p.id, p.name)).collect();
         scope.next_task_script = self.next_task_script(&project.kitchen.host);
         scope
     }
@@ -3526,11 +3546,25 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// Delete the answers from linked projects lying with the agents of the project `reader` on
+    /// `host`, other than those from `sources`, and say whether that worked.
+    pub(crate) fn clear_linked(&self, reader: &str, host: &str, sources: &[Project]) -> bool {
+        let script = format!("{}exit $bad\n", linked_script(reader, sources));
+        let done = check_id(reader).and_then(|()| self.run_script(host, &script));
+        let worked = done.as_ref().is_ok_and(Output::success);
+        if !worked {
+            eprintln!("yoke: deleting answers from linked projects: {done:?}");
+        }
+        worked
+    }
+
     /// Finished files in the project's outbox on the sous's machine, by name, and what kept another
     /// one there from being claimed: those read go on without it.
     pub fn poll_outbox(&self, project: &Project) -> Result<(Vec<Outgoing>, Option<BridgeError>)> {
         check_id(&project.id)?;
-        let script = format!("set -- {}\n{OUTBOX_POLL_SCRIPT}", sh_quote(&project.id));
+        let sources = crate::project_links::ProjectLinks::new(self).sources(&project.id);
+        let linked = linked_script(&project.id, &sources);
+        let script = format!("{linked}{OUTBOX_POLL_SCRIPT}");
         let out = self.run_script(&project.kitchen.host, &script)?;
         let unclaimed = (!out.success())
             .then(|| BridgeError::Failed(format!("reading the outbox: {}", out.stderr.trim())));
@@ -3561,6 +3595,7 @@ impl KitchenBridge {
             OutboxNote::Held => "held",
             OutboxNote::Refused => "why",
             OutboxNote::Link => "link",
+            OutboxNote::Linked => "linked",
         };
         let script = format!(
             "set -- {} {} {kind} {}\n{OUTBOX_NOTE_SCRIPT}",
@@ -4222,12 +4257,14 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         id: me.id.clone(),
         name: me.name.clone(),
         folder: me.folder.clone(),
+        people: Vec::new(),
         peers,
         plow: None,
         improving: me.improving,
         helper_reply: None,
         context: None,
         library: None,
+        linked: Vec::new(),
         jobs: None,
         storage: Default::default(),
         asked: Vec::new(),
@@ -4468,6 +4505,24 @@ for pair; do
 done
 "#;
 
+/// `set -- READER SOURCE...`: deletes the answers left for the project's agents that aren't from one
+/// of the sources, which their first line names, or are an hour old, and one whose writing was cut
+/// off like any other. `bad` is 1 when one couldn't be deleted.
+const LINKED_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; bad=0
+for f in "$d/claimed"/*.md.linked "$d/sent"/*.md.linked "$d/claimed"/.note.linked.*; do
+  [ -f "$f" ] || continue
+  IFS= read -r l < "$f"; l=${l#"<!-- yoke:linked-read "}; l=${l%" -->"}
+  case " $* " in *" $l "*) [ -n "$(find "$f" -mmin +59)" ] || continue ;; esac
+  rm -f "$f" || bad=1
+done
+"#;
+
+fn linked_script(reader: &str, sources: &[Project]) -> String {
+    let sources: Vec<String> = sources.iter().map(|p| p.id.clone()).collect();
+    let (reader, sources) = (sh_quote(reader), sh_join(&sources));
+    format!("set -- {reader} {sources}\n{LINKED_SCRIPT}")
+}
+
 /// Each finished file is first claimed (renamed into `claimed/`), so what is read is what the
 /// ack moves even if the Concierge writes the same name again; that one waits for the next poll.
 /// Claimed files are printed until acked, oldest first by when they were written (a rename keeps
@@ -4500,7 +4555,7 @@ for f in "$d"/*.md "$c"/*.md; do
   # Another read may have moved it meanwhile.
   if [ "$no" ]; then
     if mkdir -p "$d/sent" && mv -f "$f" "$d/sent/"; then
-      rm -f "$d/sent/$n.msg" "$d/sent/$n.link"
+      rm -f "$d/sent/$n.msg" "$d/sent/$n.link" "$d/sent/$n.linked"
       printf 'Not sent: %s\n' "$no" > "$d/sent/$n.why" || bad=1
     elif [ -f "$f" ]; then
       bad=1
@@ -4547,15 +4602,18 @@ fn presence_script(json: &str) -> String {
 }
 
 /// `set -- PROJECT FILE KIND TEXT`: leaves TEXT in `claimed/FILE.KIND` while FILE is still claimed
-/// there, replaced whole so its sender never reads half of it, and readable by its account alone, as
-/// `mktemp` makes it. The ack removes a `held` note and moves a `why` or `link` note into `sent/`
-/// with its file.
+/// there, replaced whole so its sender never reads half of it, and readable by its account alone,
+/// also when `LINKED_SCRIPT` deletes the unfinished file, which its name lets it find, just before
+/// the text goes in. The ack removes a `held` note and moves any other into `sent/` with its file.
 const OUTBOX_NOTE_SCRIPT: &str = r#"c="$HOME/.yoke/outbox/$1/claimed"
 [ -e "$c/$2" ] || exit 0
-t=$(mktemp "$c/.note.XXXXXXXX") || exit 1
+umask 077
+t=$(mktemp "$c/.note.$3.XXXXXXXX") || exit 1
 # One post can fail for several agents: each reason stays, once.
 [ "$3" = why ] && [ -f "$c/$2.why" ] && grep -vxF -e "$4" "$c/$2.why" > "$t"
 printf '%s\n' "$4" >> "$t" && mv -f "$t" "$c/$2.$3" || { rm -f "$t"; exit 1; }
+# A file whose ack failed is read again, and can end the other way: only the newest outcome stays.
+case $3 in why) rm -f "$c/$2.linked" ;; linked) rm -f "$c/$2.why" ;; esac
 # An ack that moved the file meanwhile left nothing to clear this note.
 [ -e "$c/$2" ] || rm -f "$c/$2.$3"
 "#;
@@ -4568,9 +4626,9 @@ while [ $# -gt 0 ] && [ "$1" != -- ]; do
   n=$1; shift
   [ -e "$d/claimed/$n" ] || continue
   mv -f "$d/claimed/$n" "$d/sent/$n" || exit 1
-  rm -f "$d/sent/$n.msg" "$d/sent/$n.why" "$d/sent/$n.link" "$d/claimed/$n.held"
+  rm -f "$d/sent/$n.msg" "$d/sent/$n.why" "$d/sent/$n.link" "$d/sent/$n.linked" "$d/claimed/$n.held"
   # A note is only advice: one that won't move is dropped, never a reason to stop the ack.
-  for k in why link; do
+  for k in why link linked; do
     [ -e "$d/claimed/$n.$k" ] || continue
     mv -f "$d/claimed/$n.$k" "$d/sent/$n.$k" 2>/dev/null || rm -f "$d/claimed/$n.$k"
   done
@@ -7756,7 +7814,10 @@ root=$(dirname "$0")
 printf '%s\n' "$1" >>"$root/lifecycle.log"
 case "$1" in
   suspend) exit 0 ;;
-  open|resume-only)
+  open|resume-only|recover-change)
+    if [ "$1" = recover-change ]; then
+      case " $* " in *" --check "*) echo '{"code":"supported"}'; exit 0 ;; esac
+    fi
     if [ "$GUI_SESSION" != yes ]; then echo 'Claude is not logged in' >&2; exit 1; fi
     command -v claude >/dev/null || exit 2
     printf '%s\n' "$@"
@@ -7857,6 +7918,95 @@ esac
         assert!(log.contains("bootout gui/"));
         let dir = fs::read_to_string(rig.dir.path().join("job-dir")).unwrap();
         assert!(!Path::new(&dir).exists());
+    }
+
+    fn recovery_program(rig: &Rig, named: Option<&str>) -> String {
+        let Some(name) = named else {
+            return "kitchen".into();
+        };
+        let program = rig.dir.path().join(name);
+        if name != "kitchen" {
+            fs::copy(rig.dir.path().join("kitchen"), &program).unwrap();
+        }
+        program.to_str().unwrap().into()
+    }
+
+    #[test]
+    fn remote_change_recovery_uses_the_desktop_for_named_and_selected_builds() {
+        for named in [None, Some("kitchen"), Some("chosen-engine")] {
+            let rig = gui_rig();
+            let program = recovery_program(&rig, named);
+            fs::write(rig.dir.path().join("resume-success"), "").unwrap();
+            let answer = rig
+                .bridge
+                .kitchen_call_by(
+                    "box",
+                    &program,
+                    "",
+                    &["recover-change", "--kitchen-id", "i1"],
+                    CALL_TIMEOUT,
+                )
+                .unwrap();
+            assert_eq!(answer, "recover-change\n--kitchen-id\ni1\n");
+            let log = fs::read_to_string(rig.dir.path().join("launchctl.log")).unwrap();
+            assert!(log.contains("bootstrap gui/"));
+            assert!(log.contains("bootout gui/"));
+            let dir = fs::read_to_string(rig.dir.path().join("job-dir")).unwrap();
+            assert!(!Path::new(&dir).exists());
+        }
+    }
+
+    #[test]
+    fn remote_change_recovery_refuses_without_a_desktop_and_never_falls_back_to_ssh() {
+        for named in [None, Some("kitchen"), Some("chosen-engine")] {
+            for marker in ["no-gui", "deny-bootstrap"] {
+                let rig = gui_rig();
+                let program = recovery_program(&rig, named);
+                fs::write(rig.dir.path().join(marker), "").unwrap();
+                let error = rig
+                    .bridge
+                    .kitchen_call_by(
+                        "box",
+                        &program,
+                        "",
+                        &["recover-change", "--kitchen-id", "i1"],
+                        CALL_TIMEOUT,
+                    )
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    error.contains(if marker == "no-gui" {
+                        "logged-in desktop session"
+                    } else {
+                        "bootstrap denied"
+                    }),
+                    "{named:?} {marker}: {error}"
+                );
+                assert!(!rig.dir.path().join("lifecycle.log").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn remote_change_recovery_check_needs_no_desktop_and_starts_no_job() {
+        for named in [None, Some("kitchen"), Some("chosen-engine")] {
+            let rig = gui_rig();
+            let program = recovery_program(&rig, named);
+            fs::write(rig.dir.path().join("no-gui"), "").unwrap();
+            let answer = rig
+                .bridge
+                .kitchen_call_by(
+                    "box",
+                    &program,
+                    "chef",
+                    &["recover-change", "--check"],
+                    CALL_TIMEOUT,
+                )
+                .unwrap();
+            assert_eq!(answer.trim(), r#"{"code":"supported"}"#);
+            assert!(!rig.dir.path().join("launchctl.log").exists());
+            assert!(!rig.dir.path().join("job-dir").exists());
+        }
     }
 
     #[test]

@@ -8,9 +8,11 @@ import { pictureFiles } from "./pictureFiles";
 import { startTheme } from "../theme";
 import { bootLive } from "./live";
 import { takeKeptLiveLink, takeLiveLink } from "./stream";
+import { fitAboveKeyboard } from "./keyboard";
 import "./shell.css";
 
 startTheme();
+fitAboveKeyboard();
 
 // Before anything reads the fragment as an invite: this one holds a live stream's token.
 const liveLink = takeLiveLink(location, history);

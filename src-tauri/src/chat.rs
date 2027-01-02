@@ -46,13 +46,14 @@ mod outbox_index;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
 pub(crate) use pickup::{is_pickup_note, phone_text};
+mod linked_read;
 mod memory;
 mod people;
 pub(crate) use people::{asked_no_agent, context_for_agents, given_to_no_agent};
 mod reaction;
 mod reply_model;
 mod secret_link;
-pub(crate) use people::to_people;
+pub(crate) use people::{names_to_mention, to_people};
 pub use reaction::EMOJI as REACTIONS;
 pub use secret_link::{LinkAsk, LinkMade, LinkRefusal, Links};
 
@@ -2736,6 +2737,11 @@ impl Threads {
                     why.unwrap_or_default()
                 );
             }
+        } else if let Ok(Some(all)) = bridge.store().load_projects() {
+            let links = crate::project_links::ProjectLinks::new(bridge);
+            if let Err(e) = links.clear_left(thread, &all) {
+                eprintln!("yoke: forgetting whose answers were left to delete: {e}");
+            }
         }
         errors
     }
@@ -3010,8 +3016,10 @@ impl Threads {
                         let brief = crate::storage::brief(bridge.store(), project)
                             .map_err(|e| memory::Unsaved::NoAnswer(e.to_string()))?;
                         let server = memory::server_of(bridge.store().dir(), &project.id, &brief)?;
-                        crate::project_tasks::remember(&server, id, Some(agent), key, text)
-                            .map_err(memory::unsaved)
+                        crate::saved_last::change(bridge.store(), &project.id, || {
+                            crate::project_tasks::remember(&server, id, Some(agent), key, text)
+                        })
+                        .map_err(memory::unsaved)
                     };
                     match self.agent_memory(thread, &project.id, &post, &known, &save) {
                         Ok(()) => files.push(post.file),
@@ -3030,6 +3038,18 @@ impl Threads {
                         continue;
                     }
                     match self.agent_link(bridge, project, &post, deliver) {
+                        Ok(true) => files.push(post.file),
+                        Ok(false) => claimed.waits(&post.file, HOLD),
+                        Err(error) => {
+                            claimed.waits(&post.file, unfinished(&error));
+                            failed.get_or_insert(error);
+                        }
+                    }
+                    continue;
+                }
+                if post.text.starts_with(linked_read::MARKER) {
+                    let links = crate::project_links::ProjectLinks::new(bridge);
+                    match self.linked_read(bridge, &links, project, &post, deliver) {
                         Ok(true) => files.push(post.file),
                         Ok(false) => claimed.waits(&post.file, HOLD),
                         Err(error) => {

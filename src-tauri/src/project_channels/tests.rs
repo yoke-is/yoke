@@ -137,6 +137,13 @@ fn what_others_do_to_channels_on_the_server_shows_here() {
     sync(d, &threads, PROJECT, &log, &always).unwrap();
     assert_eq!(here(d).len(), 1);
 
+    // One added here isn't missed once someone else removed it.
+    let (own, _) = add(d, PROJECT, Some(&log), "Own", None, None, "Hana").unwrap();
+    web("DELETE", &format!("/channels/{}", own.id), json!({}));
+    sync(d, &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(here(d).len(), 1);
+    assert!(!channels::behind_log(d, PROJECT, &channels::view(d, PROJECT).unwrap()).unwrap());
+
     // Someone taken out of the project leaves its channels with no `channel` event of its own.
     log.channels.borrow_mut()[0]["people"] = json!([]);
     log.raw(json!({"at": 1, "by": "server", "kind": "member", "ref": "user_web", "data": {"role": null}}));
@@ -764,6 +771,20 @@ fn a_removal_read_back_first_is_done_and_logged() {
         (&last["action"], &last["name"]),
         (&json!("channel_remove"), &json!("Plans"))
     );
+}
+
+#[test]
+fn a_channel_someone_else_removed_first_is_logged_as_removed_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let (c, _) = add(d, PROJECT, Some(&log), "Plans", None, None, "Hana").unwrap();
+    log.ask("DELETE", "/channels/c-0", Some(json!({}))).unwrap();
+    remove(d, PROJECT, Some(&ReadBack(&log, d)), &c.id, "Hana").unwrap_err();
+    assert!(here(d).is_empty());
+    channels::log_if_gone(d, PROJECT, &c);
+    assert_eq!(done(d), ["\"channel_add\"", "\"channel_remove\""]);
 }
 
 #[test]
