@@ -140,8 +140,7 @@ fn written<T: serde::de::DeserializeOwned + Serialize>() -> Vec<String> {
 }
 
 /// Written out from the Mac's lists in yoke.is's src/app-events.js (yoke-is/yoke-website), which
-/// refuses a whole batch for one word that isn't on them. It has some the app doesn't send yet;
-/// those for the sections of Settings (`settings_…`, 32 of them) are left out here.
+/// refuses a whole batch for one word that isn't on them. It has some the app doesn't send yet.
 #[test]
 fn every_word_the_app_can_send_is_one_yoke_is_takes() {
     let on = |sent: Vec<String>, taken: &[&str], least: usize| {
@@ -158,7 +157,13 @@ fn every_word_the_app_can_send_is_one_yoke_is_takes() {
         What::Updated {
             from: Version(0, 1, 36)
         },
-        What::Day { setup: setup() },
+        What::Day {
+            setup: setup(),
+            hours: Some(3)
+        },
+        What::Problem {
+            kind: Problem::UpdateFailed
+        },
         What::FeatureUsed {
             feature: Feature::Chat,
             count: 1
@@ -244,8 +249,54 @@ fn every_word_the_app_can_send_is_one_yoke_is_takes() {
             "preview_deployed",
             "page_made_public",
             "stop_used",
+            "settings_accounts",
+            "settings_accounts_on_your_other_macs",
+            "settings_agents",
+            "settings_anonymous_usage",
+            "settings_appearance",
+            "settings_automatic_staffing",
+            "settings_autonomy",
+            "settings_blogs",
+            "settings_concierge",
+            "settings_credits",
+            "settings_disk_space",
+            "settings_drag_to_capture",
+            "settings_guidelines",
+            "settings_help",
+            "settings_idle_agents",
+            "settings_integrations",
+            "settings_keep_improving",
+            "settings_keyboard_shortcuts",
+            "settings_knightwatch_reviews",
+            "settings_macs",
+            "settings_memory",
+            "settings_1password",
+            "settings_plow",
+            "settings_previews_from_removed_projects",
+            "settings_pull_requests",
+            "settings_push_to_talk",
+            "settings_read_aloud",
+            "settings_risk_levels",
+            "settings_sending_messages",
+            "settings_shared_projects",
+            "settings_shipped_chart",
+            "settings_stop_everything",
+            "settings_text_replacements",
+            "settings_tool_paths_on_this_mac",
+            "settings_try_a_bot",
+            "settings_updates",
+            "settings_usage_limits",
+            "settings_what_leaves_the_mac",
+            "settings_your_macs",
+            "settings_your_phone",
+            "settings_your_voice",
         ],
-        29,
+        72,
+    );
+    on(
+        written::<Problem>(),
+        &["update_failed", "sign_in_failed", "deploy_failed"],
+        3,
     );
     on(
         written::<AgentKind>(),
