@@ -280,6 +280,11 @@ impl Shown {
         &self.compared.code
     }
 
+    /// Whether the new device's keys are `keys`.
+    pub(crate) fn is_for(&self, keys: &DevicePublic) -> bool {
+        self.compared.new == *keys
+    }
+
     /// What the code covers, before the person has said it matches: enough to end the link with the
     /// other side, and never to take or give a key.
     pub(super) fn unconfirmed(&self) -> &Compared {

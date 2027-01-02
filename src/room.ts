@@ -1,6 +1,7 @@
 // The host's Share this Project dialog: secret links per role, email invites, and the people in
 // the project's room.
 
+import { deviceAskRows, type DeviceAskRow } from "./components/deviceAsk";
 import type { SharedOwnerAgent } from "./ownerAgentsLogic";
 import { listen } from "@tauri-apps/api/event";
 import { tellAboutRequest } from "./attention";
@@ -110,6 +111,8 @@ export interface RoomView {
   /** Owners' own agents: those the host approved, and those waiting for Approve. */
   owner_agents?: SharedOwnerAgent[];
   requests?: JoinRequest[];
+  /** Members' new devices waiting for the host to type their code. */
+  device_asks?: DeviceAskRow[];
   /** People a sharing domain let in whom the relay took out once their mailbox there lapsed. */
   left_domain?: { id: string; name: string; photo?: string | null; domain: string }[];
 }
@@ -1202,6 +1205,21 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
       linkError ? h("div", { class: "room-note", role: "alert" }, linkError, " ", tryAgain(p)) : null,
       h("div", { class: "share-email" }, h("span", { class: "share-or" }, "or"), emailInvite(p, bead, canvas), emailSent(p)),
     ),
+    r.device_asks?.length
+      ? section(
+          Users,
+          "New devices",
+          ...deviceAskRows(
+            r.device_asks,
+            nameOf,
+            {
+              check: async (ask, code) => setRoom(p.id, await call<RoomView | null>("room_device_code", { id: p.id, ask, code })),
+              admit: async (ask) => setRoom(p.id, await call<RoomView | null>("room_device_admit", { id: p.id, ask })),
+            },
+            render,
+          ),
+        )
+      : null,
     r.members.length || emailed.get(p.id)?.length || r.requests?.length || dismissed.has(p.id) || leftDomain.length
       ? section(
           Users,
