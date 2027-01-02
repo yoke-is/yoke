@@ -34,7 +34,7 @@ function format(label: string, command: string, editor: HTMLElement): HTMLButton
 
 /** The blogs part of the Share panel. `caption` stays the source of the plain text. */
 export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElement, call: () => Promise<Call>, run: Run) {
-  const section = h("div", { class: "viewer-share-blogs" });
+  const section = h("div", { class: "viewer-share-blogs", hidden: "" });
   const controls: HTMLElement[] = [];
   const title = h("input", { type: "text", maxlength: "300", "aria-label": "Post title", placeholder: "Title" });
   const editor = h("div", { class: "blog-editor", contenteditable: "true", role: "textbox", "aria-multiline": "true", "aria-label": "Post" });
@@ -96,6 +96,14 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
     save.disabled = !any || !title.value.trim() || unsaved().length === 0;
   }
 
+  /** Show or hide the blogs. Hiding unticks them: a ticked blog keeps the caption in its editor, which hides too. */
+  function show(on: boolean) {
+    section.hidden = !on;
+    if (on) return;
+    for (const { box } of boxes) box.checked = false;
+    sync();
+  }
+
   /** A line for a saved draft; `key` is the post it holds, and `deleted` hears when Undo deletes it. */
   function draftRow(blog: Blog, drafted: Drafted, key: string, deleted: () => void): HTMLElement {
     const row = h("p", { "data-blog": blog.id }, `Draft on ${blog.name}.`);
@@ -152,5 +160,5 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
     sync();
   }
 
-  return { section, controls, load, drafted: (picture: string) => [...drafts].some((d) => d.picture === picture) };
+  return { section, controls, load, show, drafted: (picture: string) => [...drafts].some((d) => d.picture === picture) };
 }

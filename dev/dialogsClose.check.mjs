@@ -118,7 +118,7 @@ const scenes = [
   ['join-name', run('/src/components/joinName.ts', 'void m.askJoinName(async () => null)'), 'dialog.join-name', SMALL, 'input'],
   ['sync', run('/src/components/boardView.ts', `const b = m.syncButton({ id: '${P}', name: 'Yoke', folder: '/y', kitchen: { host: 'local', name: 'y' } }); (b.matches('button') ? b : b.querySelector('button')).click()`), 'dialog.project-dialog', SMALL],
   ['usage', run('/src/usage.ts', 'm.openUsage()'), 'dialog.usage-dialog', MEDIUM, null, { usage: 'on' }],
-  ['new-chat', run('/src/components/newChat.ts', `void m.openNewChat({ id: '${P}', name: 'Yoke', folder: '/y', kitchen: { host: 'local', name: 'y' } })`), 'dialog.new-chat-dialog', MEDIUM],
+  ['link-project', run('/src/components/projectLinks.ts', `m.openLinkDialog({ id: '${P}', name: 'Yoke', folder: '/y', kitchen: { host: 'local', name: 'y' } }, document.body)`), '.link-dialog', MEDIUM, null, { projectlinks: '' }],
   ['troubleshoot', run('/src/components/troubleshoot.ts', 'm.openTroubleshoot({ failed: false, otherMac: false })'), '.troubleshoot', MEDIUM],
   ['secret-link', run('/src/components/secretShare.ts', "m.openSecretShare({ kind: 'message', id: 'm', title: 'A message', projectName: 'Yoke' }, { loadLinks: async () => [], createLink: async () => ({}) })"), 'dialog.secret-share-dialog[open]', MEDIUM],
 ];

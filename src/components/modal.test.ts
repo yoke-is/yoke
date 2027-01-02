@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { modal } from "./modal";
 
 const tab = (shiftKey = false) => {
@@ -37,6 +37,22 @@ describe("modal", () => {
     expect(tab().defaultPrevented).toBe(false);
   });
 
+  it("answers Escape only while on top, so a dialog opened above it keeps its own keys", () => {
+    const escape = vi.fn();
+    const el = overlay();
+    modal(el, { escape });
+    const above = document.createElement("dialog");
+    above.setAttribute("open", "");
+    document.body.append(above);
+    const first = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    document.dispatchEvent(first);
+    expect(escape).not.toHaveBeenCalled();
+    expect(first.defaultPrevented).toBe(false);
+    above.remove();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(escape).toHaveBeenCalledTimes(1);
+  });
+
   it("gives focus back to the opener on release, unless told not to or it left the page", () => {
     const from = document.createElement("button");
     document.body.append(from);
@@ -50,4 +66,44 @@ describe("modal", () => {
     modal(overlay(), { from })();
     expect(document.activeElement).not.toBe(from);
   });
+});
+
+it("ignores hidden editor dialogs when deciding whose keys to handle", () => {
+  const el = overlay();
+  const hidden = document.createElement('div');
+  hidden.style.display = 'none';
+  const picker = document.createElement('div');
+  picker.setAttribute('aria-modal', 'true');
+  hidden.append(picker);
+  el.append(hidden);
+  const escape = vi.fn();
+  const release = modal(el, { escape });
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  expect(escape).toHaveBeenCalledOnce();
+  release();
+});
+
+it("handles header and body keys around an editor's inline modal picker", () => {
+  const el = overlay();
+  const host = document.createElement("div");
+  host.className = "canvas-host";
+  const picker = document.createElement("div");
+  picker.setAttribute("aria-modal", "true");
+  const choice = document.createElement("button");
+  picker.append(choice);
+  host.append(picker);
+  el.append(host);
+  const escape = vi.fn();
+  const release = modal(el, { escape, keepKey: e => host.contains(e.target as Node) });
+  choice.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  expect(escape).not.toHaveBeenCalled();
+  el.querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  expect(escape).toHaveBeenCalledOnce();
+  const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+  document.body.dispatchEvent(tab);
+  expect(tab.defaultPrevented).toBe(true);
+  expect(el.contains(document.activeElement)).toBe(true);
+  document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  expect(escape).toHaveBeenCalledTimes(2);
+  release();
 });

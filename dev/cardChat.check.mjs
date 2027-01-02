@@ -82,6 +82,9 @@ const read = (page) => page.evaluate(() => {
   };
 });
 
+/** Give the page up to 1 s, less than the app's own 4 s redraw, to reach a state. The assert after it says what is wrong. */
+const settle = (page, state, arg) => page.waitForFunction(state, arg, { timeout: 1000 }).catch(() => {});
+
 async function layout(browser, engine, size, kind) {
   const name = `${engine} ${size[0]} ${kind}`;
   const { page, context, errors } = await open(browser, size, CARDS[kind]);
@@ -134,9 +137,9 @@ async function states(browser, engine, size) {
   const panel = page.locator('.drawer');
   const row = panel.locator('.task-state');
   const boxInView = async (when) => { const at = await read(page); assert.ok(at.compose.bottom <= at.window.height + 0.5 && at.send.top >= 0 && at.chat.height >= 90, `${name}: the box and chat are in view ${when}`); return at; };
-  // Blocked, in an epic: the button stands for the status, and nothing about the block is inline.
+  // Blocked, in an epic: the button is beside the status, and nothing about the block is inline.
   const button = row.getByRole('button', { name: 'Blocked', exact: true });
-  assert.deepEqual([await button.count(), await row.locator('.task-status-word').count(), await panel.locator('.unblock').count()], [1, 0, 0], name);
+  assert.deepEqual([await button.count(), await row.locator('.task-status select').inputValue(), await panel.locator('.unblock').count()], [1, 'blocked', 0], name);
   assert.equal(await button.evaluate((b) => getComputedStyle(b).borderTopColor === getComputedStyle(b).color), true, `${name}: its stroke and words are the same red`);
   assert.match(await row.locator('.task-from').innerText(), /^From\s*epic-7k2/, name);
   await button.focus();
@@ -181,7 +184,7 @@ async function states(browser, engine, size) {
   await button.click();
   await dialog.locator('.blockers .pill-id').click();
   await page.waitForFunction((id) => document.querySelector('.drawer')?.dataset.card === id && !document.querySelector('dialog[open]'), CARDS.task);
-  assert.equal(await row.locator('.task-status-word').innerText(), 'In progress', name);
+  assert.equal(await row.locator('.task-status select').inputValue(), 'in_progress', name);
   assert.equal(await row.locator('.blocked-button').count(), 0, name);
   // Opening a card reads it again, and the redraw as that lands replaces the row: a press it falls
   // within is lost.
@@ -196,11 +199,24 @@ async function states(browser, engine, size) {
   return name;
 }
 
-/** A new message arrives while someone reads further up, with words half typed. */
+/** The message box grows with what is typed. Then a new message arrives while someone reads further
+ *  up, with words half typed. */
 async function redraw(browser, engine) {
   const { page, context, errors } = await open(browser, SIZES[0], CARDS.task);
   const text = page.locator('.drawer .task-compose .vc-text');
   await text.click();
+  // Before any message arrives, whose redraw would also put the chat back at its end.
+  await page.waitForFunction(() => !document.querySelector('.drawer :is(.task-updating, .task-from-list)'));
+  const small = await read(page);
+  for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+Enter');
+  await settle(page, (height) => {
+    const chat = document.querySelector('.drawer .task-scroll');
+    return chat.clientHeight < height && chat.scrollHeight - chat.scrollTop - chat.clientHeight <= 2;
+  }, small.chat.height - 20);
+  const grown = await read(page);
+  assert.ok(grown.chat.height < small.chat.height - 20, `${engine}: the box grows`);
+  assert.ok(grown.fromEnd <= 2 && grown.send.bottom <= grown.window.height, `${engine}: the newest message and Send stay in view as the box grows`);
+  await text.fill('');
   await page.keyboard.type('half a thought');
   await page.evaluate(() => { document.querySelector('.drawer .task-scroll').scrollTop = 900; window.__box = document.querySelector('.drawer .task-compose .vc-text'); });
   const arrive = (n) => page.evaluate(([project, card, n]) => {
@@ -218,11 +234,6 @@ async function redraw(browser, engine) {
   await arrive(2);
   await lines.nth(81).waitFor({ timeout: 20_000 });
   assert.ok((await read(page)).fromEnd <= 2, `${engine}: the chat follows a new message from its end`);
-  await text.click();
-  for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+Enter');
-  await page.waitForTimeout(100);
-  const grown = await read(page);
-  assert.ok(grown.fromEnd <= 2 && grown.send.bottom <= grown.window.height, `${engine}: the newest message and Send stay in view as the box grows`);
   assert.deepEqual(errors, []);
   await context.close();
   return `${engine} redraw`;
@@ -247,6 +258,20 @@ async function voice(browser, engine, kind) {
   return `${engine} voice ${kind}`;
 }
 
+/** A taller window moves the row with the focused Blocked button beside the description: the card keeps to its newest message. */
+async function taller(browser, engine) {
+  const { page, context, errors } = await open(browser, ['low', 1280, 700], CARDS.blocked);
+  await page.locator('.drawer .task-top .blocked-button').focus();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.locator('.drawer .task-side .blocked-button').waitFor({ state: 'attached' });
+  await page.waitForTimeout(500);
+  assert.deepEqual(await page.evaluate(() => document.activeElement.className), 'blocked-button', `${engine}: the button keeps focus`);
+  assert.ok((await read(page)).fromEnd <= 2, `${engine}: a taller window keeps the newest message in view`);
+  assert.deepEqual(errors, []);
+  await context.close();
+  return `${engine} taller`;
+}
+
 /** A card opened while Speak is the saved mode doesn't listen until its box is used: pressing the
  *  Speak button, which WebKit doesn't focus, is enough. A canvas over the card stops it. */
 async function saved(browser, engine) {
@@ -258,7 +283,7 @@ async function saved(browser, engine) {
   await page.locator('.drawer .task-compose .vc-row button', { hasText: /^Speak$/ }).click();
   await page.waitForFunction(() => window.__mic, null, { timeout: 20_000 });
   assert.doesNotMatch(await listening(), /Paused/, `${engine}: pressing Speak starts it`);
-  await page.locator('.drawer .drawer-head').getByRole('button', { name: 'Canvas', exact: true }).click();
+  await page.locator('.drawer .drawer-head').getByRole('button', { name: 'Sketch', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.drawer:has(.task-compose)')?.hidden && window.__mic === false, null, { timeout: 20_000 });
   assert.deepEqual(errors, []);
   await context.close();
@@ -277,7 +302,7 @@ async function beside(browser, engine) {
   await page.locator('main.chat .vc-text').first().waitFor();
   await page.locator('.drawer .task-compose .vc-row button', { hasText: /^Speak$/ }).click();
   await page.waitForFunction(() => window.__mic && !/Paused/.test(document.querySelector('.drawer .task-compose .vc-listen').textContent), null, { timeout: 20_000 });
-  await page.locator('.drawer .drawer-head').getByRole('button', { name: 'Canvas', exact: true }).click();
+  await page.locator('.drawer .drawer-head').getByRole('button', { name: 'Sketch', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.drawer:has(.task-compose)')?.hidden && window.__mic === false, null, { timeout: 20_000 });
   await page.waitForTimeout(1000);
   assert.equal(await page.evaluate(() => window.__mic), false, `${engine}: the chat beside it doesn't take the mic`);
@@ -305,7 +330,9 @@ async function needsYou(browser, engine, size) {
   });
   const opened = await answers();
   assert.equal(await page.locator('.drawer .task-scroll').evaluate((s) => s.scrollTop), 0, `${name}: opens at what it needs`);
-  assert.equal(await page.locator('.drawer').evaluate((d) => d.hasAttribute('data-wide')), ['wide', 'wide-low'].includes(size[0]), `${name}: the properties are beside the description only with room for them`);
+  const wide = ['wide', 'wide-low'].includes(size[0]);
+  await settle(page, (wide) => document.querySelector('.drawer').hasAttribute('data-wide') === wide, wide);
+  assert.equal(await page.locator('.drawer').evaluate((d) => d.hasAttribute('data-wide')), wide, `${name}: the properties are beside the description only with room for them`);
   // The shortest panels show only the start of this area as the card opens.
   if (['wide', 'narrow'].includes(size[0])) for (const part of ['Approve', 'ARCI']) assert.ok(opened.includes(part), `${name}: ${part} is in view: ${opened}`);
   // Focus scrolls the heading into view where it wasn't.
@@ -325,6 +352,33 @@ async function needsYou(browser, engine, size) {
   return name;
 }
 
+/** A draft too long for a small window scrolls in the message box, which keeps Send and the line under it in the window. */
+async function longDraft(browser, engine, kind) {
+  const { page, context, errors } = await open(browser, ['small', 760, 520], CARDS[kind]);
+  const box = page.locator('.drawer .task-compose');
+  const text = box.locator('.vc-text');
+  for (const mode of ['send', 'speak']) {
+    await box.locator(`[data-mode="${mode}"]`).click();
+    // What the mock's mic hears must not send the draft.
+    if (mode === 'speak') await box.locator('.vc-toggle').click();
+    await text.fill(Array.from({ length: 14 }, (_, i) => `line ${i + 1}`).join('\n'));
+    for (const height of [560, 520]) {
+      const name = `${engine} ${kind} long draft, ${mode}, ${height} high`;
+      await page.setViewportSize({ width: 760, height });
+      await page.waitForTimeout(500);
+      const at = await read(page);
+      assert.ok(at.hint.height >= 12 && at.hint.bottom <= height + 0.5 && at.send.bottom <= at.hint.top, `${name}: Send and the whole line under the box are in the window: ${JSON.stringify([at.send, at.hint])}`);
+      await box.locator('.vc-send').click({ trial: true, timeout: 5000 });
+      if (mode === 'speak') continue;
+      await page.keyboard.type('!');
+      assert.ok(await text.evaluate((el) => { const [line, view] = [getSelection().getRangeAt(0).getClientRects()[0], el.getBoundingClientRect()]; return line.top >= view.top - 0.5 && line.bottom <= view.bottom + 0.5; }), `${name}: the line being typed shows`);
+    }
+  }
+  assert.deepEqual(errors, []);
+  await context.close();
+  return `${engine} long draft ${kind}`;
+}
+
 const engines = { chromium, webkit };
 await Promise.all(Object.entries(engines).map(async ([engine, type]) => {
   const browser = await type.launch({ headless: true, ...(type === chromium && process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -333,9 +387,11 @@ await Promise.all(Object.entries(engines).map(async ([engine, type]) => {
       ...SIZES.flatMap((size) => KINDS.map((kind) => () => layout(browser, engine, size, kind))),
       ...SIZES.map((size) => () => states(browser, engine, size)),
       ...[...SIZES, ['slim', 1280, 900]].map((size) => () => needsYou(browser, engine, size)),
+      ...['task', 'epic', 'needs'].map((kind) => () => longDraft(browser, engine, kind)),
       () => redraw(browser, engine),
       () => saved(browser, engine),
       () => beside(browser, engine),
+      () => taller(browser, engine),
       ...['task', 'epic'].map((kind) => () => voice(browser, engine, kind)),
     ];
     // Two at a time: each page keeps its own timers, and more slow each other.

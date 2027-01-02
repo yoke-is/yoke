@@ -9,7 +9,7 @@ import { agents, keepAgent } from "../agents";
 import { linearForm } from "./linearDialog";
 import { stopBoard } from "../board";
 import { loadBots, resetTracker } from "../chat";
-import { button, focusAgain, h } from "../dom";
+import { button, focusAgain, focusKeyed, h, keepingFocus, onLeave } from "../dom";
 import { holdForPress } from "../pressHold";
 import { noAgentsYet } from "./noAgents";
 import { isRemote, isRemoteAgent, withoutAgents, type KitchenStatus, type Project, type UiError } from "../logic";
@@ -18,7 +18,7 @@ import { ownerLinks, ownerPeople } from "../guestOwner";
 import { browserGuest } from "../platform";
 import { prepareInvite, roomFacts, shareAs, type RoomRole } from "../room";
 import { withSettingsLinks } from "../settingsLink";
-import { AGENT_TYPES, guestHireText, heldHireText, folderLabel, ownAgentHelp, ownAgentStarted, signinText, type CodexAccounts, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix } from "../addAgent";
+import { AGENT_TYPES, guestHireText, heldHireText, folderLabel, ownAgentHelp, ownAgentStarted, signinText, whoseMac, type CodexAccounts, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { stopOutcome } from "../nodeAgentsLogic";
 import { closeX } from "./closeX";
@@ -293,8 +293,23 @@ function runningAgents(p: Project, running: Promise<string[]>): HTMLElement {
   return box;
 }
 
+/** The Claude and Codex tiles, `picked` pressed to begin with; `pick` hears each choice. */
+function runtimeTiles(picked: HireBackend, pick: (runtime: HireBackend) => void): HTMLButtonElement[] {
+  const tiles = AGENT_TYPES.flatMap((t) => {
+    if (t.action.kind !== "hire") return [];
+    const runtime = t.action.backend;
+    const b = button([agentTypeIcon(t.key), h("span", { class: "label" }, t.label)], () => {
+      for (const x of tiles) x.setAttribute("aria-pressed", String(x === b));
+      pick(runtime);
+    }, "type-tile");
+    b.setAttribute("aria-pressed", String(runtime === picked));
+    return [b];
+  });
+  return tiles;
+}
+
 /** The person's own agent, for joined project `p`: started on this Mac's node, on their own Claude
- *  login, in a folder for `p` or a project of their own, and added to `p`, where it joins unasked. */
+ *  or Codex login, in a folder for `p` or a project of their own, and added to `p`, where it joins unasked. */
 function ownAgentForm(p: Project, running: Promise<string[]>): HTMLElement {
   const places = ownProjects().filter((x) => x.kitchen.host === "local");
   // A name offered before keeps how it stood (withdrawn, say), and every agent of this Mac's own
@@ -312,6 +327,10 @@ function ownAgentForm(p: Project, running: Promise<string[]>): HTMLElement {
     for (const n of all) taken.add(n);
     if (name.value === suggested) name.value = nextCookName(taken);
   });
+  let backend: HireBackend = "claude";
+  const kinds = h("ul", { class: "agent-types", "aria-label": "Kind of your agent" }, ...runtimeTiles(backend, (runtime) => {
+    backend = runtime;
+  }).map((t) => h("li", {}, t)));
   // A folder for `p` comes first, never a project of their own: the one their last agent there
   // worked in, else a new one.
   const forShared = h("optgroup", { label: `For ${p.name}` }, h("option", { value: "" }, `A new folder for ${p.name}`));
@@ -332,7 +351,7 @@ function ownAgentForm(p: Project, running: Promise<string[]>): HTMLElement {
   const start = h("button", { type: "submit", class: "btn primary" }, "Start on this Mac");
   const out = h("div", { class: "hire-status", role: "status" });
   const say = (text: string, ...more: HTMLElement[]) => out.replaceChildren(h("p", { class: "notice" }, text, ...more));
-  const form = h("form", { class: "hire own-agent", "aria-label": "Your own agent" }, h("p", { class: "help" }, ...withSettingsLinks(ownAgentHelp(p.name), closeDialog)), h("label", {}, h("span", {}, "Name"), name), h("label", {}, h("span", {}, "Works in"), h("span", { class: "row" }, place, choose)), h("div", { class: "actions" }, start), out);
+  const form = h("form", { class: "hire own-agent", "aria-label": "Your own agent" }, h("p", { class: "help" }, ...withSettingsLinks(ownAgentHelp(p.name), closeDialog)), kinds, h("label", {}, h("span", {}, "Name"), name), h("label", {}, h("span", {}, "Works in"), h("span", { class: "row" }, place, choose)), h("div", { class: "actions" }, start), out);
   let busy = false;
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -346,8 +365,8 @@ function ownAgentForm(p: Project, running: Promise<string[]>): HTMLElement {
     out.replaceChildren(h("p", { class: "muted" }, `Starting ${n}…`));
     try {
       const { agent, folder } = own
-        ? { agent: await call<string>("node_agent_start", { id: own.id, name: n, folder: own.folder }), folder: own.folder }
-        : await call<{ agent: string; folder: string }>("guest_own_agent_start", { id: p.id, name: n, folder: picked });
+        ? { agent: await call<string>("node_agent_start", { id: own.id, name: n, folder: own.folder, backend }), folder: own.folder }
+        : await call<{ agent: string; folder: string }>("guest_own_agent_start", { id: p.id, name: n, folder: picked, backend });
       taken.add(n);
       name.value = nextCookName(taken);
       if (!own) {
@@ -371,41 +390,45 @@ function ownAgentForm(p: Project, running: Promise<string[]>): HTMLElement {
   return form;
 }
 
-/** An admitted Owner's Add agents: their own agent on this Mac first, which nobody approves; and
- *  apart from it, one on the Mac that runs the project, which its person may have to approve. */
+/** An admitted Owner's Add agents: whose Mac the agent runs on, then that choice's form. Their own Mac
+ *  is chosen first and nobody approves it; one on the host's Mac is a request to the host. */
 function ownerAddAgentForm(p: Project): HTMLElement {
-  const there = h("details", { class: "agent-there" }, h("summary", {}, `Add one on the Mac that runs ${p.name} instead`), askForAgentForm(p));
-  // One already asked for shows with how it stands.
-  if (joinedIn(p.id)?.hires?.length) there.open = true;
   const running = call<[string, string][] | null>("own_agents_here").then((all) => (all ?? []).map(([n]) => n), () => []);
-  return h("div", { class: "add-agent" }, ownAgentForm(p, running), runningAgents(p, running), there);
+  const mine = h("div", {}, ownAgentForm(p, running), runningAgents(p, running));
+  const ask = askForAgentForm(p);
+  const choices = ([[whoseMac.mine, mine, "where-mine"], [whoseMac.theirs, ask.form, "where-host"]] as const).map(([[label, blurb], part, cls]) => {
+    const tile = button([h("span", { class: "product-icon" }, icon(Laptop, 22)), h("span", { class: "label" }, callOwner(label, p.id)), h("span", { class: "blurb" }, callOwner(blurb, p.id))], () => choose(part), `where-tile ${cls}`);
+    return { tile, part };
+  });
+  const choose = (part: HTMLElement) => {
+    for (const c of choices) {
+      c.part.hidden = c.part !== part;
+      c.tile.setAttribute("aria-pressed", String(c.part === part));
+    }
+  };
+  choose(mine);
+  // What they already asked the host for shows whichever is chosen.
+  return h("div", { class: "add-agent" }, h("div", { class: "add-where", role: "group", "aria-label": "Whose Mac it runs on" }, ...choices.map((c) => c.tile)), mine, ask.form, ask.held);
 }
 
 /** Asks the host's app for a Claude or Codex agent on the host's Mac, under the host's agent login,
  *  in the project's folder. Accounts, folders, models, sessions and Plow chats are the host's own,
- *  so they stay in the host's Add agents. */
-function askForAgentForm(p: Project): HTMLElement {
+ *  so they stay in the host's Add agents. `held` lists what they asked for and how it stands. */
+function askForAgentForm(p: Project): { form: HTMLElement; held: HTMLElement } {
   const st = state.status.get(p.id);
   const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
   const taken = new Set<string>(["sous", "Concierge", p.chief ?? "", ...roster.map((a) => a.name)]);
   const name = h("input", { name: "cook", value: nextCookName(taken), "aria-label": "Name", autocomplete: "off", spellcheck: "false" });
   let backend: HireBackend = "claude";
-  const tiles = AGENT_TYPES.flatMap((t) => {
-    if (t.action.kind !== "hire") return [];
-    const runtime = t.action.backend;
-    const b = button([agentTypeIcon(t.key), h("span", { class: "label" }, t.label)], () => {
-      backend = runtime;
-      for (const x of tiles) x.setAttribute("aria-pressed", String(x === b));
-      name.focus();
-    }, "type-tile");
-    b.setAttribute("aria-pressed", String(runtime === backend));
-    return [b];
+  const tiles = runtimeTiles(backend, (runtime) => {
+    backend = runtime;
+    name.focus();
   });
-  const add = h("button", { type: "submit", class: "btn primary" }, "Add");
+  const add = h("button", { type: "submit", class: "btn primary" }, "Send request");
   const out = h("div", { class: "hire-status", role: "status" });
   const say = (text: string) => out.replaceChildren(h("p", { class: "notice" }, text));
   let busy = false;
-  const form = h("form", { class: "hire", "aria-label": "New agent" }, h("label", {}, h("span", {}, "Name"), name), h("div", { class: "actions" }, add), out);
+  const form = h("form", { class: "hire", "aria-label": "Request an agent" }, h("label", {}, h("span", {}, "Name"), name), h("div", { class: "actions" }, add), out);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (busy) return;
@@ -419,7 +442,7 @@ function askForAgentForm(p: Project): HTMLElement {
       name.value = nextCookName(taken);
       say(callOwner(guestHireText(r), p.id));
       // The request the host keeps is listed below at once, not only at the room's next change.
-      if (r.state === "waiting") {
+      if (r.state !== "added") {
         const v = await call<GuestView | null>("guest_view", { id: p.id }).catch(() => null);
         const room = joinedIn(p.id);
         if (v && room) room.hires = v.hires;
@@ -431,21 +454,28 @@ function askForAgentForm(p: Project): HTMLElement {
       busy = add.disabled = false;
     }
   });
-  // The new agents the host kept for their Approve, kept current while the dialog is open: the
+  // The new agents the host kept until they start, kept current while the dialog is open: the
   // host may answer at any time.
   const held = h("ul", { class: "held-agents", "aria-label": callOwner("Waiting for the owner", p.id) });
   const drawHeld = () => {
     const hires = joinedIn(p.id)?.hires ?? [];
-    held.replaceChildren(...hires.map((x) => h(
-      "li",
-      {},
-      callOwner(heldHireText(x), p.id),
-      ...(x.state === "waiting" ? [] : [" ", button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: x.id }).then(() => {
+    held.replaceChildren(...hires.map((x) => {
+      const gone = () => {
         const room = joinedIn(p.id);
         if (room) room.hires = (room.hires ?? []).filter((y) => y.id !== x.id);
         drawHeld();
-      }), "link held-agent-dismiss")]),
-    )));
+      };
+      const waits = x.state === "waiting" || x.state === "starting" || x.state === "room";
+      return h(
+        "li",
+        {},
+        callOwner(heldHireText(x), p.id),
+        " ",
+        waits
+          ? button("Cancel", () => void call("chat_cancel", { id: p.id, message: x.id }).then(gone, (err) => say(message(err))), "link held-agent-cancel")
+          : button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: x.id }).then(gone), "link held-agent-dismiss"),
+      );
+    }));
   };
   drawHeld();
   // Stops once the dialog that was on screen has closed.
@@ -455,14 +485,16 @@ function askForAgentForm(p: Project): HTMLElement {
     else if (shown) return clearInterval(redraw);
     drawHeld();
   }, 1000);
-  return h(
-    "div",
-    { class: "add-agent" },
-    h("p", { class: "help" }, callOwner("The owner's Yoke starts it on their Mac and their agent login, and notes that you asked. While the owner approves requests to their agents first, it waits for their approval.", p.id)),
-    h("ul", { class: "agent-types", "aria-label": "Kinds of agent" }, ...tiles.map((t) => h("li", {}, t))),
-    form,
+  return {
+    form: h(
+      "div",
+      { class: "ask-host" },
+      h("p", { class: "help" }, callOwner(whoseMac.request, p.id)),
+      h("ul", { class: "agent-types", "aria-label": "Kinds of agent" }, ...tiles.map((t) => h("li", {}, t))),
+      form,
+    ),
     held,
-  );
+  };
 }
 
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
@@ -878,6 +910,8 @@ function botsForm(): HTMLElement {
   let listed: Listed = null;
   let showManual = false;
   let renaming = "";
+  /** The field for `renaming`, the same one through every redraw so it keeps what is typed. */
+  let field: HTMLElement | null = null;
   let saving = false;
   let note = "";
   /** The "Other chats" section is open, and the chat with people awaiting a yes. */
@@ -886,7 +920,7 @@ function botsForm(): HTMLElement {
 
   const chatOf = (uid: string) => (listed?.state === "ready" ? listed.chats.find((c) => c.uid === uid) : undefined);
   const addedRow = ([alias, uid]: [string, string]) => {
-    const label = renaming === alias ? renameField(alias) : button(`@${alias}`, () => ((renaming = alias), draw()), "alias");
+    const label = renaming === alias ? (field ??= renameField(alias)) : button(`@${alias}`, () => ((renaming = alias), (field = null), draw()), "alias");
     if (renaming !== alias) label.title = "Rename";
     const c = chatOf(uid);
     const reach = c?.kind === "people" ? h("span", { class: "reaches" }, `Reaches ${andList(c.people)}`) : "";
@@ -922,7 +956,7 @@ function botsForm(): HTMLElement {
       }
     });
     // A field taken away with the dialog saves nothing.
-    input.addEventListener("blur", () => input.isConnected && commit());
+    onLeave(focusKeyed(input, `rename-agent:${alias}`), () => input.isConnected && commit());
     queueMicrotask(() => input.isConnected && (input.focus(), input.select()));
     return input;
   };
@@ -985,7 +1019,7 @@ function botsForm(): HTMLElement {
     const byChat = new Map(added.map(([a, c]) => [c, a]));
     const problem = listed && listProblem(listed);
     const ready = listed?.state === "ready" ? listed.chats : [];
-    box.replaceChildren(
+    keepingFocus(() => box.replaceChildren(
       h("p", { class: "help" }, "Pick a Plow chat that has an agent in it. You can then talk to it in any chat by typing @name."),
       !listed
         ? h("p", { class: "muted" }, "Looking for your Plow chats…")
@@ -1010,7 +1044,7 @@ function botsForm(): HTMLElement {
             manual,
           )
         : button("Enter a chat ID manually", () => ((showManual = true), draw()), "link"),
-    );
+    ));
   };
   const load = async () => {
     try {

@@ -576,21 +576,20 @@ impl Review for Cli {
     }
 }
 
-/// Run `cmd` in the person's login shell, so it finds the tools their Terminal does, and the kitchen
-/// setup installed.
+/// Run `cmd` in the person's login shell, so it finds the tools their Terminal does, and those
+/// Yoke's setup installed.
 fn login_shell(cmd: &str) -> std::process::Command {
     use std::os::unix::process::CommandExt;
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    let mut c = std::process::Command::new(shell);
-    c.arg("-lc")
-        .arg(cmd)
-        .env(
-            "PATH",
-            crate::knightwatch_setup::login_path(&crate::store::home()),
-        )
-        .current_dir("/")
-        .stdin(std::process::Stdio::null())
-        .process_group(0);
+    let mut c = std::process::Command::new("/bin/sh");
+    c.args(crate::knightwatch_setup::login_args(
+        &shell,
+        &crate::store::home(),
+        cmd,
+    ))
+    .current_dir("/")
+    .stdin(std::process::Stdio::null())
+    .process_group(0);
     c
 }
 
@@ -687,11 +686,18 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn a_review_starts_with_the_path_the_setup_check_used() {
-        let path = crate::knightwatch_setup::login_path(&crate::store::home());
-        let shell = login_shell("true");
-        let given = shell.get_envs().find(|(name, _)| *name == "PATH");
-        assert_eq!(given.and_then(|(_, p)| p), Some(path.as_ref()));
+    fn a_review_finds_the_tools_the_setup_check_found() {
+        let home = crate::store::home();
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+        let review = login_shell("true");
+        assert_eq!(review.get_program(), "/bin/sh");
+        assert_eq!(
+            review
+                .get_args()
+                .map(|a| a.to_str().unwrap())
+                .collect::<Vec<_>>(),
+            crate::knightwatch_setup::login_args(&shell, &home, "true")
+        );
     }
 
     #[derive(Default)]

@@ -249,6 +249,8 @@ describe("the list of dialogs", () => {
     const found = files(src).flatMap((f) => dialogsIn(relative(src, f), readFileSync(f, "utf8")));
     const names = (closes: boolean) => found.filter((d) => d.closes === closes).map((d) => d.name).sort();
     expect(names(false)).toEqual([
+      // Fills the window too, and its save or its own question on the page decides whether it closes.
+      "canvas/panel.ts: modal of this.el",
       // The question every other dialog asks through; it has the same two ways out.
       "components/confirmDialog.ts: look",
       // Fills the window, so nothing is outside it, and keeps its drawing when it closes.
@@ -257,6 +259,8 @@ describe("the list of dialogs", () => {
       "components/modal.ts: aria-modal on el",
       // The iPhone app's own, which closes on its cancel event and Not now, also while it saves.
       "mobile/nameAsk.ts: name-ask",
+      // The iPhone app's too: a list to read, which Done closes.
+      "mobile/usage.ts: usage-record",
     ]);
     expect(names(true)).toEqual([
       "commandPalette.ts: command-palette",
@@ -270,12 +274,11 @@ describe("the list of dialogs", () => {
       "components/inboxCard.ts: whats-new dialog hands inbox-card",
       "components/joinName.ts: join-name",
       "components/memoryStorage.ts: project-dialog",
-      "components/newChat.ts: blocked-dialog new-chat-dialog",
-      "components/newChat.ts: modal of el",
       "components/pageDeploy.ts: page-deploy-dialog",
       "components/pagePreview.ts: aria-modal on this.viewer",
       "components/pagePreview.ts: page-live-layer",
       "components/pastedPill.ts: modal of dialog",
+      "components/projectLinks.ts: modal of card",
       "components/releaseNotes.ts: demo-zoom",
       "components/remoteAccessHelp.ts: aria-modal on body",
       "components/reportProblem.ts: whats-new report",
@@ -288,6 +291,7 @@ describe("the list of dialogs", () => {
       "shortcuts.ts: whats-new shortcut-sheet",
       "signin.ts: modal of box",
       "signin.ts: whats-new dialog signin account-confirm",
+      "usage.ts: modal of dialog",
       "usage.ts: usage-dialog",
     ]);
   });

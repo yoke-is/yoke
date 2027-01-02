@@ -1,17 +1,18 @@
 // An attachment or a message's image, shown large over the window. A PDF opens on the picture
 // of its first page and fills in the rest, a few pages at a time, as the person scrolls.
-import { Copy, Download, LifeBuoy, MessageCircleQuestionMark, MessageSquare } from "lucide";
+import { Copy, Download, LifeBuoy, MessageCircleQuestionMark, MessageSquare, NotebookPen, Share } from "lucide";
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
 import { callOwner } from "../role";
+import { NAMED } from "../web/pictureFiles";
 import { cameraToggle } from "./cameraBubble";
 import { confirmDialog } from "./confirmDialog";
 import { writeClipboard } from "./copyButton";
 import { dismissible, typedIn } from "./dismiss";
 import { blogShare } from "./blogShare";
-import { iconButton, ScreenRecordIcon, ShareBoxIcon, SketchPencilIcon } from "./icons";
+import { FacebookLogo, icon, iconButton, LinkedInLogo, ScreenRecordIcon, ShareBoxIcon, SketchPencilIcon, XLogo, type Icon } from "./icons";
 import { topLayer, topModal } from "./modal";
-import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
+import { asPngBase64, copyDisplayedImage, copyPicture, isShareableImage } from "./imageClipboard";
 import { zoomable } from "./viewerZoom";
 import { createViewerAnnotation } from "./viewerAnnotation";
 import { asideLoses, cancelStep, endSteps, focusArrow, joinSteps, wanted, type Step } from "./viewerSteps";
@@ -20,8 +21,14 @@ export interface Viewed {
   name: string;
   /** The picture to show (a PDF's first page), as a data URL. */
   picture: string;
+  /** Makes what shows under the picture's actions, if anything, given what closes the viewer.
+   *  Its style hides it while the Share options are open, and Tab passes it by. */
+  extra?: (close: () => void) => HTMLElement | null;
   /** A PDF, and where it is on this Mac when it is. */
   pdf?: { path?: string };
+  /** The chat it is in, and the file on this Mac it was attached from: Download then saves the picture
+   *  itself, as the button on it does, until it is sketched on. */
+  from?: { project: string; msg?: string; path?: string };
   /** For a sketch: opens its drawing in the sketch editor, once the viewer has closed. */
   edit?: () => void;
 }
@@ -29,10 +36,10 @@ export interface Viewed {
 export interface ViewerActions {
   /** Each action receives the image currently displayed in the viewer. */
   copy: (picture: string) => Promise<void>;
-  /** True after saving the image, false when the person dismisses the picker. */
-  download: (picture: string) => Promise<boolean>;
+  /** True after saving the image, or words saying where; false when the person dismisses the picker. */
+  download: (picture: string) => Promise<boolean | string>;
   /** Opens Chat after the image viewer closes. */
-  chat: (picture: string) => void;
+  chat?: (picture: string) => void;
   /** Asks Help about the image, and files a support ticket about it. Each closes the viewer first, as Chat does. */
   help?: (picture: string) => void;
   bug?: (picture: string) => void;
@@ -67,11 +74,30 @@ export function useViewerBackend(b: typeof backend) {
   backend = b;
 }
 
+/** What a picture opened without actions of its own offers: Copy and Download, beside Sketch and Share. */
+function plainActions({ name, picture: original, from }: Viewed): ViewerActions {
+  // A caption can hold what a file name can't, or be longer than one may be.
+  const file = [...name.replace(NAMED, "").replace(/[/\\:\s]+/g, " ").trim()].slice(0, 60).join("") || "Image";
+  return {
+    copy: copyPicture,
+    async download(picture) {
+      if (from && picture === original) {
+        const { project, ...kept } = from;
+        const { call } = await backend();
+        const [saved] = await call<string[]>("picture_download", { id: project, pictures: [{ name: name.trim() || "Image", data: picture, ...kept }] });
+        return `Saved ${saved} to Downloads.`;
+      }
+      const [{ call }, png] = await Promise.all([backend(), asPngBase64(picture)]);
+      return (await call<string | null>("canvas_export", { name: `${file}.png`, png })) !== null;
+    },
+  };
+}
+
 /** Show `v` large; Escape, Close or a click outside it closes it and gives focus back to `opener`
  *  (or to what it returns then, for an opener a redraw may have replaced). When the opener's message
  *  has more pictures, arrows and the Left and Right keys go to them. `step`: opened by one of those,
  *  so it takes the place of the picture on screen, unless the step is no longer wanted. */
-export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLElement | null), actions?: ViewerActions, step: Step | null = null): HTMLElement | null {
+export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLElement | null), actions: ViewerActions = plainActions(v), step: Step | null = null): HTMLElement | null {
   if (step ? !wanted(step) : document.querySelector(".image-scrim")) return null;
   const label = v.pdf ? "Close PDF" : "Close image";
   const close = h("button", { type: "button", class: "btn viewer-close", "aria-label": label }, "Close");
@@ -88,13 +114,16 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   const kept = new Set([first.src]);
   const keep = (picture: string) => void kept.add(picture);
   const share = !v.pdf && !browserGuest && isShareableImage(v.picture) ? shareActions(first, note, keep) : null;
-  const tools = !v.pdf && actions ? imageActions(actions, first, note, startAnnotation, () => shut(), keep, share?.trigger) : null;
-  const bar = tools?.bar ?? (share && h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, share.trigger));
+  const tools = !v.pdf ? imageActions(actions, first, note, startAnnotation, () => shut(), keep, share?.trigger) : null;
+  const bar = tools?.bar;
   note.hidden = !bar;
-  const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, bar, share?.panel, note);
+  const under = v.extra?.(() => shut());
+  const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, bar, share?.panel, under, note);
   const scrim = h("div", { class: "image-scrim" }, dialog);
   const zoom = v.pdf ? null : zoomable(first, dialog, scrim, () => {
-    if (share && !share.panel.hidden) share.dismiss(share.panel.contains(document.activeElement));
+    if (!share || share.panel.hidden) return false;
+    share.dismiss(share.panel.contains(document.activeElement));
+    return true;
   });
   let watcher: IntersectionObserver | null = null;
   let annotation: ReturnType<typeof createViewerAnnotation> | null = null;
@@ -208,7 +237,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     if (pressed && !pressed.matches(".viewer-step")) cancelStep();
   }, true);
   // Focus stays in the viewer, including the active editor, Share options or PDF pages.
-  const buttons = [...(tools?.buttons ?? (share ? [share.trigger] : [])), ...(zoom?.buttons ?? [])];
+  const buttons = [...(tools?.buttons ?? []), ...(zoom?.buttons ?? [])];
   dialog.addEventListener("keydown", (e) => {
     if (e.key !== "Tab" || e.defaultPrevented) return;
     e.preventDefault();
@@ -218,7 +247,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     )].filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length)] :
       v.pdf ? [close, ...arrows, body] : [...(edit ? [edit] : []), close, ...arrows, ...buttons.flatMap((tool) =>
         share && !share.panel.hidden && tool === share.trigger ? [tool, ...share.controls().filter((control) => !(control as HTMLButtonElement).disabled && !control.closest("[hidden]"))] : [tool],
-      )];
+      ), ...(under?.isConnected && (!share || share.panel.hidden) ? under.querySelectorAll<HTMLElement>("a, button") : [])];
     const at = stops.indexOf(document.activeElement as HTMLElement);
     const next = at < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (at + (e.shiftKey ? stops.length - 1 : 1)) % stops.length;
     stops[next].focus();
@@ -236,14 +265,15 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
 
 function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTMLElement, startAnnotation: () => void, close: () => void, keep: (picture: string) => void, share?: HTMLButtonElement) {
   let busy = false;
-  const run = async (act: () => Promise<boolean>, success: string, failure: string) => {
+  const run = async (act: () => Promise<boolean | string>, success: string, failure: string) => {
     if (busy) return;
     busy = true;
     const controls = [copy, download, annotate];
     for (const button of controls) button.setAttribute("aria-disabled", "true");
     note.textContent = "";
     try {
-      if (await act()) note.textContent = success;
+      const done = await act();
+      if (done) note.textContent = done === true ? success : done;
     } catch {
       note.textContent = failure;
     } finally {
@@ -275,8 +305,7 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
     close();
     act(picture);
   }, "viewer-action");
-  const chat = leaving(MessageSquare, "Chat", actions.chat);
-  const asks = [chat, ...(actions.help ? [leaving(MessageCircleQuestionMark, "Ask Help", actions.help)] : [])];
+  const asks = [...(actions.chat ? [leaving(MessageSquare, "Chat", actions.chat)] : []), ...(actions.help ? [leaving(MessageCircleQuestionMark, "Ask Help", actions.help)] : [])];
   // Apart from the rest, since one press sends the picture to Yoke. It needs no words in the image: the picture is the report.
   const support = actions.bug && leaving(LifeBuoy, "Get support", actions.bug, () => !busy);
   if (support) support.title = SUPPORT_TITLE;
@@ -307,8 +336,8 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
 
 function shareActions(image: HTMLImageElement, note: HTMLElement, keep: (picture: string) => void) {
   const panel = h("div", { class: "viewer-share-options", id: "viewer-share-options", role: "group", "aria-label": "Share image", hidden: "" });
-  const caption = h("textarea", { rows: "2" });
-  const captionField = h("label", { class: "viewer-share-caption" }, "Caption", caption);
+  const caption = h("textarea", { rows: "2", "aria-label": "Caption", placeholder: "Add a caption…" });
+  const captionField = h("div", { class: "viewer-share-caption" }, caption);
   let busy = false;
   const trigger = iconButton(ShareBoxIcon, "Share", () => {
     if (busy) return;
@@ -349,22 +378,25 @@ function shareActions(image: HTMLImageElement, note: HTMLElement, keep: (picture
     }
   };
 
+  /** A site's logo over its name. */
+  const site = (logo: Icon, name: string) => [h("span", { class: `viewer-share-logo viewer-share-${name.toLowerCase()}` }, icon(logo, 20)), name];
+
   /** No site takes a picture from a link, so it goes on the clipboard, and a panel over the browser
    *  says how to add it. `prefill`: the site takes the caption from its link. */
-  const open = (label: string, site: "X" | "LinkedIn" | "Facebook", base: string, prefill: boolean) => button(label, () => void run(async (picture) => {
+  const open = (logo: Icon, name: "X" | "LinkedIn" | "Facebook", base: string, prefill: boolean) => button(site(logo, name), () => void run(async (picture) => {
     const text = caption.value;
     const hasCaption = !!text.trim();
     try {
       await copyDisplayedImage(image, picture);
     } catch {
-      return `Couldn't copy the picture, so ${site} wasn't opened. Try again.`;
+      return `Couldn't copy the picture, so ${name} wasn't opened. Try again.`;
     }
     keep(picture);
     // Closing the viewer, or starting a sketch, while the picture is copied calls the browser off.
     if (!image.isConnected || image.hidden || image.src !== picture) return "";
     const link = new URL(base);
     // Yoke pastes only in the post with this mark, never in another draft. LinkedIn takes no paste.
-    if (site !== "LinkedIn") link.hash = `yoke-${crypto.randomUUID().slice(0, 8)}`;
+    if (name !== "LinkedIn") link.hash = `yoke-${crypto.randomUUID().slice(0, 8)}`;
     const bare = link.href;
     if (prefill && hasCaption) link.searchParams.set("text", text);
     const fits = link.href.length <= MAX_OPEN_URL;
@@ -373,18 +405,18 @@ function shareActions(image: HTMLImageElement, note: HTMLElement, keep: (picture
     try {
       await call("open_url", { url });
     } catch {
-      return `Picture copied, but ${site} couldn't be opened. Try again.`;
+      return `Picture copied, but ${name} couldn't be opened. Try again.`;
     }
     // What the link carries is in the post already, so the panel gets only a caption still to add.
     const left = prefill && fits ? "" : text;
-    const shown = await call("share_hint", { site, picture, caption: left, url }).then(() => true, () => false);
+    const shown = await call("share_hint", { site: name, picture, caption: left, url }).then(() => true, () => false);
     if (shown) return "Picture copied. The small Yoke panel over your browser says what's next.";
     // LinkedIn takes no pasted picture, and only the panel puts it on the clipboard as a file.
-    if (site === "LinkedIn") return "LinkedIn is open. Download the picture here, then add it with the picture icon there.";
-    return `Picture copied. Press ⌘V in your post on ${site}.${left.trim() ? " Then use Copy caption for your caption." : ""}`;
-  }, `Couldn't open ${site}. Try again.`));
+    if (name === "LinkedIn") return "LinkedIn is open. Download the picture here, then add it with the picture icon there.";
+    return `Picture copied. Press ⌘V in your post on ${name}.${left.trim() ? " Then use Copy caption for your caption." : ""}`;
+  }, `Couldn't open ${name}. Try again.`));
 
-  const native = button("Share via macOS", () => void run(async (picture) => {
+  const native = button([icon(Share), "macOS"], () => void run(async (picture) => {
     const { left, top, right, bottom } = trigger.getBoundingClientRect();
     const { call } = await backend();
     await call("share_image", { picture, caption: caption.value, rect: { left, top, right, bottom } });
@@ -398,21 +430,32 @@ function shareActions(image: HTMLImageElement, note: HTMLElement, keep: (picture
   copyCaption.disabled = true;
   caption.addEventListener("input", () => { copyCaption.disabled = !caption.value.trim(); });
   const destinations = [
-    open("Open X composer", "X", "https://x.com/intent/tweet", true),
-    open("Open LinkedIn composer", "LinkedIn", "https://www.linkedin.com/feed/?shareActive=true", true),
-    open("Open Facebook", "Facebook", "https://www.facebook.com/post/create", false),
+    open(XLogo, "X", "https://x.com/intent/tweet", true),
+    open(LinkedInLogo, "LinkedIn", "https://www.linkedin.com/feed/?shareActive=true", true),
+    open(FacebookLogo, "Facebook", "https://www.facebook.com/post/create", false),
   ];
-  const help = h("p", { class: "viewer-share-help", id: "viewer-share-help" }, "These copy the picture too.");
-  for (const destination of destinations) destination.setAttribute("aria-describedby", help.id);
-  const copyImage = button("Copy image", () => void run(async (picture) => {
+  for (const destination of destinations) destination.title = "Copies the picture too";
+  native.title = "Share via macOS";
+  const copyImage = button([icon(Copy), "Copy image"], () => void run(async (picture) => {
     await copyDisplayedImage(image, picture);
     keep(picture);
     return "Image copied.";
   }, "Couldn't copy the image. Try again."));
   const blogs = blogShare(caption, captionField, async () => (await backend()).call, run);
   // Read on each use, since the blogs' controls arrive once their list is read.
-  const controls = (): HTMLElement[] => [native, caption, ...blogs.controls, copyCaption, ...destinations, copyImage];
-  panel.append(native, captionField, blogs.section, copyCaption, ...destinations, help, copyImage);
+  const controls = (): HTMLElement[] => [copyImage, native, ...destinations, blog, ...blogs.controls, caption, copyCaption];
+  const blog = button(site(NotebookPen, "Blog"), () => {
+    blogs.show(blogs.section.hidden);
+    blog.setAttribute("aria-expanded", String(!blogs.section.hidden));
+  });
+  blog.title = "Save a draft on your blog";
+  blog.setAttribute("aria-expanded", "false");
+  panel.append(
+    h("div", { class: "viewer-share-quick" }, copyImage, native),
+    h("div", { class: "viewer-share-sites" }, ...destinations, blog),
+    blogs.section, captionField,
+    h("div", { class: "viewer-share-foot" }, copyCaption, h("span", {}, "Optional")),
+  );
   return { trigger, panel, controls, dismiss, drafted: blogs.drafted };
 }
 

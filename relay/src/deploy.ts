@@ -1,10 +1,11 @@
-import { verifyToken } from "./clerk";
+import { userNames, verifyToken } from "./clerk";
 import { creditAccount, noVerifiedEmail } from "./creditAccount";
 import type { Env } from "./index";
 import { DEPLOY_CREDITS_PER_MONTH } from "./deployPrice";
 import { DEPLOY_ACCESS, PREVIEW_ACCESS_WORKER, type DeployAccess } from "./deployAccess";
 import type { DeployMeter } from "./deployMeter";
 import { jsonWithin } from "./body";
+import { hostsName } from "./text";
 
 /** Deploying a person's static site to a preview URL. Off unless DEPLOY_ENABLED is "1", and only
  * for the Clerk user ids in DEPLOY_ALLOWED_USERS: until user sites have an account and domain of
@@ -43,6 +44,8 @@ export const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
 export const MAX_MODULES = 100;
 export const MAX_VARS = 50;
 const MAX_VAR_CHARS = 1024;
+/** The most bytes a Worker secret holds: Cloudflare's own limit. */
+const MAX_SECRET_BYTES = 5 * 1024;
 /** The request body a full bundle needs: its bytes as base64 (4/3), plus each file's path and JSON
  * around it, each module's name, and each variable escaped at worst six characters to one. */
 export const MAX_BODY_BYTES = Math.ceil(MAX_BUNDLE_BYTES / 3) * 4
@@ -126,7 +129,7 @@ export async function scriptName(user: string, project: string): Promise<string>
   return `ydp-${(await sha256(`${user}\n${project}`)).slice(0, 20)}`;
 }
 
-const listed = (list: string | undefined, user: string) => (list ?? "").split(/[\s,]+/).filter(Boolean).includes(user);
+export const listed = (list: string | undefined, user: string) => (list ?? "").split(/[\s,]+/).filter(Boolean).includes(user);
 const allowed = (env: DeployEnv, user: string) => listed(env.DEPLOY_ALLOWED_USERS, user);
 
 type Account = { liveDeploys(): Promise<string[]>; setDeployLive(project: string, live: boolean): Promise<void> };
@@ -214,6 +217,9 @@ export interface WorkerCode {
   compatibility_flags: string[];
   assets: { binding?: string; html_handling: string; not_found_handling: string; run_worker_first: boolean };
   vars: [string, string][];
+  /** The person's keys, name and value. They go to Cloudflare with the upload and nowhere else: never
+   * stored here, logged, or named in an answer. */
+  secrets: [string, string][];
 }
 
 type Parsed = { files: File[]; worker?: WorkerCode } | { error: string; status: number; path?: string };
@@ -279,7 +285,14 @@ function parseWorker(raw: unknown, budget: number): { worker: WorkerCode; bytes:
   if (vars.length > MAX_VARS) return { error: "too_many_vars", status: 413 };
   // Plain text only: a binding to anything else could reach past the outbound policy.
   if (vars.some(([k, v]) => !IDENTIFIER.test(k) || k === binding || typeof v !== "string" || v.length > MAX_VAR_CHARS)) return bad;
-  return { worker: { main, modules, compatibility_date: date, compatibility_flags: flags as string[], assets: { ...(binding ? { binding } : {}), html_handling: html, not_found_handling: notFound, run_worker_first: first }, vars: vars as [string, string][] }, bytes };
+  // The person's keys. A refusal names neither a key nor its value.
+  const rawSecrets = w.secrets ?? {};
+  if (!rawSecrets || typeof rawSecrets !== "object" || Array.isArray(rawSecrets)) return bad;
+  const secrets = Object.entries(rawSecrets as Record<string, unknown>);
+  if (vars.length + secrets.length > MAX_VARS) return { error: "too_many_vars", status: 413 };
+  const taken = new Set([binding, ...vars.map(([k]) => k)]);
+  if (secrets.some(([k, v]) => !IDENTIFIER.test(k) || taken.has(k) || typeof v !== "string" || !v || new TextEncoder().encode(v).length > MAX_SECRET_BYTES)) return bad;
+  return { worker: { main, modules, compatibility_date: date, compatibility_flags: flags as string[], assets: { ...(binding ? { binding } : {}), html_handling: html, not_found_handling: notFound, run_worker_first: first }, vars: vars as [string, string][], secrets: secrets as [string, string][] }, bytes };
 }
 
 /** The bundle the app sends: `{ files: [{ path, data }] }` with `data` in base64. A Worker project
@@ -399,7 +412,8 @@ export async function upload(env: HostedEnv, name: string, files: File[], made: 
       compatibility_flags: code.compatibility_flags,
       tags: [`org-${tenant}`, `project-${name.slice(4)}`],
       bindings: [...(code.assets.binding ? [{ type: "assets", name: code.assets.binding }] : []),
-        ...code.vars.map(([key, text]) => ({ type: "plain_text", name: key, text }))],
+        ...code.vars.map(([key, text]) => ({ type: "plain_text", name: key, text })),
+        ...code.secrets.map(([key, text]) => ({ type: "secret_text", name: key, text }))],
       ...(files.length ? { assets: { jwt: completion, config: { html_handling: code.assets.html_handling, not_found_handling: code.assets.not_found_handling, run_worker_first: code.assets.run_worker_first } } } : {}),
     }));
     for (const m of code.modules) form.append(m.name, new Blob([Uint8Array.from(atob(m.base64), c => c.charCodeAt(0))], { type: m.type }), m.name);
@@ -508,28 +522,38 @@ export async function rollBack(env: DeployEnv, name: string): Promise<string | n
 }
 
 /** /api/deploys/<project>/links: GET lists the links that let people outside the project open the
- * caller's preview, POST makes one, and DELETE …/links/<id> takes one back. `<project>` is the
+ * caller's preview, POST makes one, for several people with `{"shared":true}`, and DELETE …/links/<id>
+ * takes one back. For one of those, POST …/links/<id>/close lets nobody new in, and DELETE
+ * …/links/<id>/people/<person> takes one person off it. `<project>` is the
  * project's own preview, or `<project>.<product>` for a named product's. The preview is named by
  * the caller's own id, so nobody reaches another person's. */
-async function links(request: Request, env: Env, project: string, id?: string): Promise<Response> {
-  if (id ? request.method !== "DELETE" : !["GET", "POST"].includes(request.method)) return json({ error: "method_not_allowed" }, 405);
+async function links(request: Request, env: Env, project: string, id?: string, close?: string, someone?: string): Promise<Response> {
+  if (id ? request.method !== (close ? "POST" : "DELETE") : !["GET", "POST"].includes(request.method)) return json({ error: "method_not_allowed" }, 405);
   const person = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], env);
   if (!person) return json({ error: "unauthorized" }, 401);
   const name = await scriptName(person.user, project);
   const meter = env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name));
   try {
     // Taking someone's way in back is never held up by the allowlist, the switch or the limiter.
-    if (id) return await meter.removeLink(id) ? json({ ok: true }, 200) : json({ error: "no_link" }, 404);
-    if (request.method === "GET") return json({ links: await meter.listLinks() }, 200);
+    if (someone) return await meter.removePerson(id!, someone) ? json({ ok: true }, 200) : json({ error: "no_person" }, 404);
+    if (id) return await (close ? meter.closeLink(id) : meter.removeLink(id)) ? json({ ok: true }, 200) : json({ error: "no_link" }, 404);
+    if (request.method === "GET") {
+      const listed = await meter.listLinks();
+      const names = await userNames(env, listed.flatMap((l) => (l.people ?? []).map((p) => p.user)));
+      return json({ links: listed.map((l) => (l.people ? { ...l, people: l.people.map(({ id, user, at }) => ({ id, at, name: names.has(user) ? hostsName(names.get(user)!) : null })) } : l)) }, 200);
+    }
     if (!allowed(env, person.user)) return json({ error: "not_allowed" }, 403);
     if (env.DEPLOY_ENABLED !== "1") return json({ error: "deploys_off" }, 503);
     if (!env.DEPLOY_LOGIN_ORIGIN) return json({ error: "access_not_configured" }, 503);
     if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `preview-link:${person.user}` })).success) return json({ error: "rate_limited" }, 429);
     if (await env.CREDITS.get(env.CREDITS.idFromName(person.user)).deployBlocked()) return json({ error: "blocked" }, 403);
-    const made = await meter.makeLink(person.user);
+    const read = await jsonWithin<{ shared?: unknown }>(request);
+    if (read instanceof Response) return read;
+    const several = read.body?.shared === true;
+    const made = await meter.makeLink(person.user, several);
     if (!made.ok) return json({ error: made.error }, made.error === "nothing_live" ? 404 : 409);
     // In the fragment, which browsers never send, so the secret is in no request address or log.
-    return json({ id: made.id, url: `${env.DEPLOY_LOGIN_ORIGIN}/preview/${name}#link=${made.secret}`, expires: made.expires }, 200);
+    return json({ id: made.id, url: `${env.DEPLOY_LOGIN_ORIGIN}/preview/${name}#link=${made.secret}`, expires: made.expires, ...(several ? { shared: true } : {}) }, 200);
   } catch (e) {
     console.error("preview links failed", e instanceof Error ? e.message : e);
     return json({ error: "links_unavailable" }, 502);
@@ -567,8 +591,8 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
   if (path === "") return hosted(request, env);
   const blocked = path.match(/^\/block\/(user_[A-Za-z0-9]{1,64})$/)?.[1];
   if (blocked) return block(request, env, blocked);
-  const [, shared, id] = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)\/links(?:\/([0-9a-f]{32}))?$/) ?? [];
-  if (shared) return links(request, env, shared, id);
+  const [, shared, id, close, someone] = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)\/links(?:\/([0-9a-f]{32})(?:\/(close)|\/people\/([0-9a-f]{32}))?)?$/) ?? [];
+  if (shared) return links(request, env, shared, id, close, someone);
   const [, project, action] = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)(\/(?:rollback|access|grant))?$/) ?? [];
   const rollback = action === "/rollback";
   if (!project) return json({ error: "not_found" }, 404);
@@ -588,8 +612,9 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     try {
       if (action === "/access") { const meter = await meterFor(); return json({ access: await meter.guarded() ? await meter.access() : null }, 200); }
       // `workers` says whether this relay takes a Worker project's code, so the Mac knows before
-      // building whether to send one or the project's static site.
-      return json({ ...(await (await meterFor()).status()), workers: hostsWorkers(env) }, 200);
+      // building whether to send one or the project's static site. `worker_secrets` says it also
+      // takes that Worker's keys: a relay from before them would drop them without a word.
+      return json({ ...(await (await meterFor()).status()), workers: hostsWorkers(env), worker_secrets: hostsWorkers(env) }, 200);
     } catch (e) {
       console.error("deploy status failed", e instanceof Error ? e.message : e);
       return json({ error: "status_unavailable" }, 502);
@@ -691,7 +716,7 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     }
     if (!paid.ok) {
       if (!quota.was_live) await account.setDeployLive(project, false);
-      return json({ error: paid.error, price_credits: DEPLOY_CREDITS_PER_MONTH }, paid.error === "not_project_owner" ? 403 : 402);
+      return json({ error: paid.error, price_credits: DEPLOY_CREDITS_PER_MONTH }, paid.error === "not_project_owner" ? 403 : paid.error === "billing_hold" ? 409 : 402);
     }
     let url: string;
     const made: { worker: boolean; script?: string; tenant?: string; uncertain?: boolean } = { worker: false };

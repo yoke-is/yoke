@@ -2,7 +2,7 @@
 // Clicking it opens the whole text, with Show as regular text and Copy.
 import { read } from "../messageReads";
 import { ClipboardList, Copy, X } from "lucide";
-import { h } from "../dom";
+import { focusKeyed, h } from "../dom";
 import { lineCount, summarize } from "../pasteLogic";
 import { dismissible } from "./dismiss";
 import { icon, iconButton } from "./icons";
@@ -96,12 +96,18 @@ export function sentPaste(text: string, n: number, scope: string): HTMLElement {
     else expanded.delete(key);
   };
   const slot = h("div", { class: "paste-sent" });
+  // The pill and the button that folds the text back take turns, so they share one focus key. A press
+  // passes on the key as it is on the page, where an open thread has marked it as its own copy's.
+  const keyed = <T extends HTMLElement>(el: T): T =>
+    key ? focusKeyed(el, slot.querySelector<HTMLElement>("[data-focus-key]")?.dataset.focusKey ?? `paste:${key}`) : el;
   const draw = () => {
     if (!isOpen()) {
-      slot.replaceChildren(pastedPill(text, n, { asText: () => (setOpen(true), draw(), slot.querySelector<HTMLElement>(".paste-fold")?.focus()) }));
+      const pill = pastedPill(text, n, { asText: () => (setOpen(true), draw(), slot.querySelector<HTMLElement>(".paste-fold")?.focus()) });
+      keyed(pill.querySelector<HTMLElement>(".paste-open")!);
+      slot.replaceChildren(pill);
       return;
     }
-    const fold = h("button", { type: "button", class: "paste-fold" }, icon(ClipboardList, 14), h("span", {}, `${title(n)} · Show as a pill`));
+    const fold = keyed(h("button", { type: "button", class: "paste-fold" }, icon(ClipboardList, 14), h("span", {}, `${title(n)} · Show as a pill`)));
     fold.addEventListener("click", () => {
       setOpen(false);
       draw();

@@ -1,4 +1,4 @@
-import { h } from "../dom";
+import { h, pressKeepsFocus } from "../dom";
 import { HelpAskIcon } from "./helpAsk";
 import { iconButton } from "./icons";
 
@@ -40,6 +40,7 @@ export function hideSensitiveControl(onChange: (hide: boolean) => void): HideSen
   // Hidden or not, it stays the checkbox's description for a screen reader.
   const note = h("p", { class: "hide-sensitive-note", id: "hide-sensitive-help", hidden: "" }, HIDE_SENSITIVE_HELP);
   const why = iconButton(HelpAskIcon, "What Hide sensitive data hides", () => show(note.hidden), "hide-sensitive-why");
+  pressKeepsFocus(why);
   why.setAttribute("aria-expanded", "false");
   why.setAttribute("aria-controls", note.id);
   const element = h("div", { class: "hide-sensitive" },

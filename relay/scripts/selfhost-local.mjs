@@ -16,8 +16,9 @@ import { connect } from "node:net";
 import { join, resolve } from "node:path";
 import { frontHeaders } from "../selfhost/front.mjs";
 import limiter, { MAX_KEYS } from "../selfhost/ratelimit.js";
+import { freePorts } from "./free-ports.mjs";
 import { noticesFor, packageServer, SECRET_SHAPES } from "./package-selfhost.mjs";
-import { dir, endAfter, freePort, run, twoPeopleAcrossRestart, until } from "./workerd-local.mjs";
+import { dir, endAfter, run, twoPeopleAcrossRestart, until } from "./workerd-local.mjs";
 
 const node = process.execPath;
 const WORKERD = resolve("node_modules/.bin/workerd");
@@ -119,7 +120,7 @@ async function check() {
   console.log("PASS refuses to start without its sign-in settings:");
   bare.stderr.trim().split("\n").forEach(shown);
 
-  const [port, clerkPort, tlsPort] = [await freePort(), await freePort(), await freePort()];
+  const [port, clerkPort, tlsPort] = await freePorts(3);
   run(node, ["scripts/fake-clerk.mjs", dir, String(clerkPort)]);
   const [host, guest] = await until("the stand-in Clerk", async () => Promise.all(["host.json", "visitor.json"].map(async (f) => JSON.parse(await readFile(join(dir, f), "utf8")))));
   // Without the stand-in's mailbox key, so the launcher makes and keeps its own.
@@ -141,6 +142,16 @@ async function check() {
   assert.match(open.stderr, /HTTPS is needed/);
   console.log("PASS refuses plain HTTP on an address other machines reach:");
   shown(open.stderr.trim());
+
+  const misaddressed = once({ NODE_SERVER_ORIGIN: "yoke.example.com" });
+  assert.equal(misaddressed.status, 2);
+  assert.match(misaddressed.stderr, /NODE_SERVER_ORIGIN should be the address people reach this server at, with no path, query, fragment or user name, such as https:\/\/yoke\.example\.com, not yoke\.example\.com\./);
+  for (const bad of ["localhost:8787", "https://yoke.example.com/join", "ftp://yoke.example.com", "https://me@yoke.example.com", "https://yoke.example.com/?"])
+    assert.equal(once({ NODE_SERVER_ORIGIN: bad }, ["--print-config"]).status, 2, `NODE_SERVER_ORIGIN=${bad} is refused`);
+  for (const good of ["https://Yoke.Example.com/", "https://yoke.example.com:443", "http://127.0.0.1:8787"])
+    assert.equal(once({ NODE_SERVER_ORIGIN: good }, ["--print-config"]).status, 0, `NODE_SERVER_ORIGIN=${good} is taken`);
+  console.log("PASS refuses a NODE_SERVER_ORIGIN that isn't an address:");
+  shown(misaddressed.stderr.trim());
 
   const damaged = join(dir, "damaged-data");
   await mkdir(damaged, { mode: 0o700 });

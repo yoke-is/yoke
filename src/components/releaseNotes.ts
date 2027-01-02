@@ -15,7 +15,8 @@ import { demo } from "./whatsNewDemos";
 /** `version` is the release the notes are for: a bullet shows a real capture only in its own release. */
 export function releaseNotes(notes: string, version?: string, captures: Captures = BUNDLED_CAPTURES): HTMLElement[] {
   return notesParts(notes).flatMap((part) => {
-    const body = markdown(part.body);
+    // No project is behind these notes, so a pull request's pill would have nowhere to read its state.
+    const body = markdown(part.body, undefined, undefined, "", undefined, null, undefined, false, "", false);
     for (const block of body) {
       for (const [li, id] of takeMarks(block)) {
         const capture = captureFor(captures, version, id);

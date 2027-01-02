@@ -163,6 +163,10 @@ pub struct Agent {
     pub boot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
+    /// Its last Stop failed and left something of it, perhaps suspended. Its `life` stays `running`,
+    /// which an older node or app can read: a word it doesn't know would cost it the whole roster.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unstopped: bool,
     /// The model and effort it was started with, for a message that wakes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -447,6 +451,7 @@ impl Agents {
                 && !a.leader_may_run()
             {
                 a.life = Life::Exited;
+                a.unstopped = false;
             }
         }
         let a = Agents { dir, by_id, listed };
@@ -700,6 +705,7 @@ impl Agents {
                 started: None,
                 boot: None,
                 code: None,
+                unstopped: false,
                 model: s.model.clone(),
                 effort: s.effort.clone(),
                 session: from.and_then(|from| from.session.clone()),
@@ -759,6 +765,18 @@ impl Agents {
         self.save()
     }
 
+    /// Mark that a Stop of agent `id` left something of it; the caller's [`Agents::set`] saves it.
+    /// Whether the Stop before it hadn't.
+    pub fn mark_unstopped(&mut self, id: &str) -> bool {
+        (self.by_id.get_mut(id)).is_some_and(|a| !std::mem::replace(&mut a.unstopped, true))
+    }
+
+    /// Whether what a failed Stop left of agent `id` may still run, now that its own process ended.
+    pub fn left_by_stop(&self, id: &str) -> bool {
+        (self.by_id.get(id))
+            .is_some_and(|a| a.unstopped && (self.listed)().is_none_or(|procs| a.runs(&procs)))
+    }
+
     pub fn set(
         &mut self,
         id: &str,
@@ -771,6 +789,7 @@ impl Agents {
             if a.life == Life::Stopped && life == Life::Exited {
                 a.code = code;
             } else {
+                a.unstopped &= matches!(life, Life::Running | Life::Unconfirmed);
                 a.life = life;
                 if let Some(p) = pid {
                     a.pid = Some(p);

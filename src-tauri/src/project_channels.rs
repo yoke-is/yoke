@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::bridge::{BridgeError, Result};
-use crate::channels::{self, Channel, Listed, Took, View, Was};
+use crate::channels::{self, Asked, Channel, Listed, Took, View, Was};
 use crate::project_tasks::{Refusal, Server};
 use crate::store::Project;
 
@@ -83,7 +83,7 @@ pub(crate) fn refresh(
     // Again when the host changed a channel meanwhile, or one has to be added there again.
     for _ in 0..3 {
         carry(dir, project, server, None, running)?;
-        if read(dir, project, server)? == Took::All {
+        if read(dir, project, server, running)? == Took::All {
             return Ok(());
         }
     }
@@ -91,23 +91,29 @@ pub(crate) fn refresh(
 }
 
 /// Read `project`'s channels from its server, and make those here the same.
-fn read(dir: &Path, project: &str, server: &dyn Server) -> std::result::Result<Took, String> {
+fn read(
+    dir: &Path,
+    project: &str,
+    server: &dyn Server,
+    running: &dyn Fn() -> bool,
+) -> std::result::Result<Took, String> {
+    let ask = |path: &str| -> std::result::Result<Value, String> {
+        if !running() {
+            return Err("everything was stopped while channels were being read".into());
+        }
+        Ok(server.ask("GET", path, None)?)
+    };
     let known = channels::known(dir, project).map_err(|e| e.to_string())?;
-    let said = server.ask("GET", "/channels", None)?;
+    let said = ask("/channels")?;
     let listed: Vec<Listed> =
         serde_json::from_value(said["channels"].clone()).map_err(|e| e.to_string())?;
-    let lists_all = known.misses(&listed) && is_creator(server)?;
-    channels::take(dir, project, &known, &listed, lists_all).map_err(|e| e.to_string())
-}
-
-/// Whether the person `server` is asked as made the project, so it lists them every private
-/// channel.
-fn is_creator(server: &dyn Server) -> std::result::Result<bool, String> {
-    let Some(me) = server.person() else {
-        return Ok(false);
+    // Whoever made the project is listed every private channel.
+    let me = server.person().filter(|_| known.misses(&listed));
+    let lists_all = match me {
+        Some(me) => ask("/members")?["host"].as_str() == Some(&me),
+        None => false,
     };
-    let said = server.ask("GET", "/members", None)?;
-    Ok(said["host"].as_str() == Some(&me))
+    channels::take(dir, project, &known, &listed, lists_all).map_err(|e| e.to_string())
 }
 
 /// Add each channel that isn't on the server there, or `only` that one: those this Mac made before
@@ -141,6 +147,10 @@ fn carry(
                     Some(still.collect::<Vec<_>>())
                 }
             };
+            // Reading the members took a while.
+            if !running() {
+                return Err("everything was stopped while channels were being added".into());
+            }
             let body = json!({ "id": id, "name": c.name, "agents": c.agents, "people": people });
             Ok(Some((id, server.ask("POST", "/channels", Some(body)))))
         };
@@ -183,10 +193,13 @@ fn carry(
 }
 
 fn member_ids(server: &dyn Server) -> std::result::Result<BTreeSet<String>, String> {
-    let said = server.ask("GET", "/members", None)?;
-    Ok((said["members"].as_array().into_iter().flatten())
+    Ok(ids_of(&server.ask("GET", "/members", None)?["members"]))
+}
+
+fn ids_of(members: &Value) -> BTreeSet<String> {
+    (members.as_array().into_iter().flatten())
         .filter_map(|m| m["id"].as_str().map(str::to_string))
-        .collect())
+        .collect()
 }
 
 fn made_id(made: &Value) -> std::result::Result<&str, String> {
@@ -220,6 +233,69 @@ fn as_it_is(dir: &Path, project: &str, id: &str) -> Result<Option<Channel>> {
     Ok(all.into_iter().find(|c| c.id == id))
 }
 
+/// `project`'s channels, read from `server` first when the project moved to it and channel `id`
+/// isn't only here. None is added there for it, but one asked for already may be.
+pub fn latest(dir: &Path, project: &str, server: Option<&dyn Server>, id: &str) -> Result<View> {
+    let shared = !channels::is_refused(dir, project, id)?;
+    if let Some(server) = server.filter(|_| shared) {
+        let mut reads = (0..3).map(|_| {
+            look(dir, project, server).map_err(|why| {
+                if stopped(dir) {
+                    refused_stopped()
+                } else {
+                    BridgeError::Refused(why)
+                }
+            })
+        });
+        let settled = reads.find(|r| !matches!(r, Ok(Took::Stale)));
+        settled.unwrap_or_else(|| {
+            Err(BridgeError::Refused(
+                "The project's channels kept changing while they were read. Try again.".into(),
+            ))
+        })?;
+    }
+    channels::view(dir, project)
+}
+
+/// A project's server, asked nothing more once everything is stopped.
+struct UntilStopped<'a> {
+    dir: &'a Path,
+    server: &'a dyn Server,
+}
+
+impl Server for UntilStopped<'_> {
+    fn ask(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> std::result::Result<Value, Refusal> {
+        if stopped(self.dir) {
+            return Err(Refusal {
+                code: None,
+                why: crate::beads::STOPPED_ON_SERVER.into(),
+            });
+        }
+        self.server.ask(method, path, body)
+    }
+
+    fn person(&self) -> Option<String> {
+        self.server.person()
+    }
+}
+
+/// Read `project`'s channels from its server without adding this Mac's others there. One asked for
+/// already may be in the list, not known for this Mac's until its answer is recorded, so those are
+/// asked for again first. Ends once everything is stopped.
+fn look(dir: &Path, project: &str, server: &dyn Server) -> std::result::Result<Took, String> {
+    let server = &UntilStopped { dir, server };
+    for id in channels::unanswered(dir, project).map_err(|e| e.to_string())? {
+        carry(dir, project, server, Some(&id), &|| !stopped(dir))?;
+    }
+    // `UntilStopped` refuses once everything is stopped.
+    read(dir, project, server, &|| true)
+}
+
 /// Why the server didn't change a channel, in words for the host.
 fn refused(code: &str, why: String) -> BridgeError {
     BridgeError::Refused(match code {
@@ -242,13 +318,15 @@ fn why_not(r: Refusal) -> BridgeError {
 
 /// Ask `server` for a change to a channel. With no answer the server may have made it all the same,
 /// so its channels are read again: when they show it, by `made`, it is made, and is logged like
-/// any other. None is its answer then. Not asked once everything is stopped.
+/// any other. None is its answer then. When they can't be read either, `unsure` logs that it may have
+/// been made. Not asked once everything is stopped.
 fn ask_change(
     dir: &Path,
     project: &str,
     server: &dyn Server,
     (method, path, body): (&str, &str, Value),
     made: &dyn Fn(&[Channel]) -> bool,
+    unsure: &dyn Fn(),
 ) -> Result<Option<Value>> {
     if stopped(dir) {
         return Err(refused_stopped());
@@ -257,18 +335,10 @@ fn ask_change(
         Ok(said) => Ok(Some(said)),
         Err(r) if r.code.is_some() => Err(why_not(r)),
         Err(r) => {
-            // This change is no reason to add this Mac's other channels there, but one asked for
-            // already may be in the list, not known for this Mac's until its answer is recorded.
-            let look = || {
-                for id in channels::unanswered(dir, project).map_err(|e| e.to_string())? {
-                    carry(dir, project, server, Some(&id), &|| !stopped(dir))?;
-                }
-                read(dir, project, server)
-            };
-            let mut reads = (0..3).map(|_| look());
+            let mut reads = (0..3).map(|_| look(dir, project, server));
             let settled = reads.find(|r| *r != Ok(Took::Stale));
             if !settled.is_some_and(|r| r.is_ok()) {
-                return Err(BridgeError::Refused(format!(
+                let why = format!(
                     "{} Yoke couldn't check whether the change was made: look at the channel \
                      again once the server can be reached.",
                     if r.unread() {
@@ -276,7 +346,12 @@ fn ask_change(
                     } else {
                         &r.why
                     }
-                )));
+                );
+                if !r.maybe_done() {
+                    return Err(BridgeError::Refused(why));
+                }
+                unsure();
+                return Err(BridgeError::MaybeMade(why));
             }
             if made(&channels::view(dir, project)?.channels) {
                 Ok(None)
@@ -325,7 +400,20 @@ pub fn add(
             .cloned()
     };
     let change = ("POST", "/channels", body);
-    match ask_change(dir, project, server, change, &|all| new(all).is_some())? {
+    // It has no id here until the server's list shows it.
+    let unnamed = Channel {
+        id: String::new(),
+        ..channel.clone()
+    };
+    let unsure = || channels::log_unsure(dir, project, &unnamed, Asked::Add, by);
+    match ask_change(
+        dir,
+        project,
+        server,
+        change,
+        &|all| new(all).is_some(),
+        &unsure,
+    )? {
         Some(made) => channel.id = made_id(&made).map_err(BridgeError::Failed)?.to_string(),
         None => {
             channel = new(&channels::view(dir, project)?.channels)
@@ -334,6 +422,43 @@ pub fn add(
     }
     let view = channels::add_made(dir, project, &channel, by)?;
     Ok((channel, view))
+}
+
+/// Undo of `remove`: `add` a channel as `was`, under a new id, with those who had joined it in it.
+/// Its server takes only people who are in the project, so a private one goes without those who have
+/// left it since: their names are answered too.
+pub fn put_back(
+    dir: &Path,
+    project: &str,
+    server: Option<&dyn Server>,
+    was: Channel,
+    by: &str,
+) -> Result<(Channel, View, Vec<String>)> {
+    let (people, left) = match (server, was.people) {
+        (Some(server), Some(people)) => still_in(&UntilStopped { dir, server }, people)?,
+        (_, people) => (people, Vec::new()),
+    };
+    let (channel, _) = add(dir, project, server, &was.name, was.agents, people, by)?;
+    let (channel, view) = channels::rejoin(dir, project, &channel.id, was.joined, by)?;
+    Ok((channel, view, left))
+}
+
+/// Those of `people` who are still in the project, and the names of those who aren't.
+fn still_in(
+    server: &dyn Server,
+    people: Vec<String>,
+) -> Result<(Option<Vec<String>>, Vec<String>)> {
+    let said = (server.ask("GET", "/members", None)).map_err(|r| BridgeError::Refused(r.why))?;
+    let is_in = ids_of(&said["members"]);
+    let (still, left): (Vec<_>, Vec<_>) = people.into_iter().partition(|p| is_in.contains(p));
+    let name = |id: &String| {
+        (said["former"].as_array().into_iter().flatten())
+            .find(|f| f["id"].as_str() == Some(id))
+            .and_then(|f| f["name"].as_str())
+            .unwrap_or("someone")
+            .to_string()
+    };
+    Ok((Some(still), left.iter().map(name).collect()))
 }
 
 /// Channel `here` as it was before a change to it that the server `said` it made, which answers with
@@ -367,9 +492,20 @@ pub fn set_people(
         let path = format!("/channels/{its}");
         there = Some(its);
         let change = ("PATCH", path.as_str(), json!({ "people": people }));
-        let said = ask_change(dir, project, server, change, &|all| {
+        let made = |all: &[Channel]| {
             (all.iter().find(|c| c.id == id)).is_some_and(|c| same(&c.people, &people))
-        })?;
+        };
+        let unsure = || {
+            if let Some(here) = &here {
+                let asked = Channel {
+                    people: people.clone(),
+                    ..here.clone()
+                };
+                let before = Asked::People(here.people.as_deref());
+                channels::log_unsure(dir, project, &asked, before, by);
+            }
+        };
+        let said = ask_change(dir, project, server, change, &made, &unsure)?;
         was = was_there(here, said);
     }
     channels::set_people_from(dir, project, id, people, by, was, there.as_deref())
@@ -392,9 +528,20 @@ pub fn set_agents(
         let path = format!("/channels/{its}");
         there = Some(its);
         let change = ("PATCH", path.as_str(), json!({ "agents": agents }));
-        let said = ask_change(dir, project, server, change, &|all| {
+        let made = |all: &[Channel]| {
             (all.iter().find(|c| c.id == id)).is_some_and(|c| same(&c.agents, &agents))
-        })?;
+        };
+        let unsure = || {
+            if let Some(here) = &here {
+                let asked = Channel {
+                    agents: agents.clone(),
+                    ..here.clone()
+                };
+                let before = Asked::Agents(here.agents.as_deref());
+                channels::log_unsure(dir, project, &asked, before, by);
+            }
+        };
+        let said = ask_change(dir, project, server, change, &made, &unsure)?;
         was = was_there(here, said);
     }
     channels::set_agents_from(dir, project, id, agents, by, was, there.as_deref())
@@ -427,9 +574,13 @@ pub fn remove(
         let path = format!("/channels/{its}");
         let change = ("DELETE", path.as_str(), json!({}));
         _removing = channels::Removing::new(dir, project, id);
-        let said = ask_change(dir, project, server, change, &|all| {
-            !all.iter().any(|c| c.id == id)
-        })?;
+        let made = |all: &[Channel]| !all.iter().any(|c| c.id == id);
+        let unsure = || {
+            if let Some(here) = &here {
+                channels::log_unsure(dir, project, here, Asked::Remove, by);
+            }
+        };
+        let said = ask_change(dir, project, server, change, &made, &unsure)?;
         was = was_there(here, said);
         there = Some(its);
     }

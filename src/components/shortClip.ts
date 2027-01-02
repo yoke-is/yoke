@@ -3,11 +3,12 @@
 // the MP4. Sharing is the person's: Show in Finder, or each site's upload page in their browser.
 import { call, render } from "../app";
 import { button, h } from "../dom";
+import { screenSettingsButton } from "../screenAccess";
 import { closeX } from "./closeX";
 import { dismissible } from "./dismiss";
 import { CLIP_LENGTHS, UPLOAD_PAGES, clipEnd, clipMessage, type ClipEnd, type ClipLength } from "../shortClipLogic";
 
-type State = { length: ClipLength; recording: boolean; end: ClipEnd | null };
+type State = { length: ClipLength; recording: boolean; end: ClipEnd | null; el?: HTMLElement };
 
 let state: State | null = null;
 
@@ -27,8 +28,15 @@ function close() {
 async function record() {
   const s = state;
   if (!s || s.recording) return;
+  s.el = undefined;
   s.recording = true;
   s.end = null;
+  // Without the permission the dialog stays: stepping aside would look like a recording.
+  if ((await call<string>("screenshot_access").catch(() => "unavailable")) === "not_granted") {
+    s.recording = false;
+    s.end = { kind: "screen-denied" };
+    return render();
+  }
   render();
   // The dialog has to be off screen before the first frame: wait for the redraw to paint.
   // A hidden window runs no animation frames, so a plain timer ends the wait too; the Mac then
@@ -79,7 +87,7 @@ function result(end: ClipEnd): HTMLElement[] {
     ];
   }
   if (end.kind === "screen-denied") {
-    return [note, h("div", { class: "actions" }, button("Open Screen Recording settings", () => void call("screenshot_open_settings"), "btn"))];
+    return [note, h("div", { class: "actions" }, screenSettingsButton(call))];
   }
   return [note];
 }
@@ -88,6 +96,11 @@ function result(end: ClipEnd): HTMLElement[] {
 export function shortClipModal(): HTMLElement | null {
   const s = state;
   if (!s || s.recording) return null;
+  // The same element for each redraw: a new one would shut the length list and take the keyboard away.
+  return (s.el ??= dialog(s));
+}
+
+function dialog(s: State): HTMLElement {
   const scrim = h(
     "div",
     { class: "whats-new-scrim" },

@@ -1,6 +1,7 @@
 // One question above the window: are the agents recorded under another account that goes by the
 // signed-in person's name, or while nobody was signed in, theirs? The core marks those agents (`ask`, `earlier_accounts` in
-// src-tauri/src/owners.rs) and keeps the answer, so each account is asked about once. Until a yes
+// src-tauri/src/owners.rs) and keeps the answer, so each account is asked about once. With only one
+// person ever signed in on this Mac it asks nothing about the latter (src/assumedOwners.ts lists them). Until a yes
 // Yoke never moves them. One account at a time, and the last answer stays with its Undo until OK.
 import { call, refreshProject, render, state } from "../app";
 import { agentName } from "../agentLogic";
@@ -102,7 +103,7 @@ export function ownerAskBar(): HTMLElement | null {
     q ? h("div", { class: "limit-moved" },
       h("span", {},
         h("strong", {}, one(q.names) ? "Is this agent yours?" : `Are these ${q.names.length} agents yours?`),
-        ` ${listed(q.names)} ${one(q.names) ? "was" : "were"} added ${q.was.startsWith(THIS_MAC) ? "here while nobody was signed in to Yoke" : `under another Yoke account named “${q.account}”`}. If that was you, say yes, and Yoke can move ${one(q.names) ? "it" : "them"} off a full Claude account. If not, ${one(q.names) ? "it stays" : "they stay"} where ${one(q.names) ? "it is" : "they are"}. Your answer covers all ${q.was.startsWith(THIS_MAC) ? "agents added that way so far" : "of that account's agents"}, in every project.`),
+        ` ${listed(q.names)} ${one(q.names) ? "was" : "were"} added ${q.was.startsWith(THIS_MAC) ? `here while nobody was signed in to Yoke. Yoke can't tell who added ${one(q.names) ? "it" : "them"}, because more than one person may use this Mac` : `under another Yoke account named “${q.account}”`}. If that was you, say yes, and Yoke can move ${one(q.names) ? "it" : "them"} off a full Claude account. If not, ${one(q.names) ? "it stays" : "they stay"} where ${one(q.names) ? "it is" : "they are"}. Your answer covers all ${q.was.startsWith(THIS_MAC) ? "agents added that way so far" : "of that account's agents"}, in every project.`),
       h("div", { class: "limit-moved-actions" },
         press(one(q.names) ? "Yes, it's mine" : "Yes, they're mine", "owner-ask-yes", () => void answer(q, true), "btn primary"),
         press("No", "owner-ask-no", () => void answer(q, false))),
