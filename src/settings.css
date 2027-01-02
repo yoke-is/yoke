@@ -18,7 +18,7 @@
 .settings .settings-search-results button { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; overflow-wrap: anywhere; }
 .settings-search-results small { font-size: 11px; }
 .settings-search-results p { margin: 6px 10px; color: var(--ink-2); }
-@media (max-height: 900px) {
+@media (max-height: 1100px) {
   .settings .settings-nav button { padding: 1px 10px; font-size: 12px; line-height: 1.25; }
 }
 @media (max-height: 585px) {
