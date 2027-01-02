@@ -511,6 +511,25 @@ describe("the sidebar's Leave", () => {
     expect(document.querySelector("dialog")).toBeNull();
     await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("guest_leave", { id: "r" }));
   });
+  it("doesn't say the project won't let them in while it is being left", async () => {
+    const { guestBanner, guestLeaveButton, watchGuest } = await import("./guest");
+    // Shut out, so the press asks nothing first.
+    app.state.joined = [view({ removed: true })];
+    let fail!: (e: unknown) => void;
+    app.call.mockImplementation((cmd: string) =>
+      cmd === "guest_leave" ? new Promise((_, no) => (fail = no)) : Promise.resolve(cmd === "guest_view" ? view({ not_let_in: true }) : cmd === "chat_history" ? [] : null));
+    watchGuest();
+    guestLeaveButton(rocket as never)!.click();
+    await vi.waitFor(() => expect(fail).toBeDefined());
+    const said = () => guestBanner(HERE)?.textContent ?? "";
+    const look = () => (window.dispatchEvent(new Event("focus")), new Promise((r) => setTimeout(r, 0)));
+    await look();
+    expect(said()).not.toContain("isn't letting your Yoke account in");
+    fail({ kind: "failed", message: "probe didn't stop, so this project stays on this Mac: still running. Try Leave again." });
+    await new Promise((r) => setTimeout(r, 0));
+    await look();
+    expect(said()).toContain("isn't letting your Yoke account in");
+  });
   it("takes the project's unsent words with it once left, and not when leaving fails", async () => {
     const { guestLeaveButton } = await import("./guest");
     const { keepSettingsDraft, settingsDraft } = await import("./settingsDrafts");
