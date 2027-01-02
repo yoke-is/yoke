@@ -4797,13 +4797,20 @@ fn remote_resume_script(
     while command.lines().any(|line| line == end) {
         end.push('_');
     }
+    // A test's fake Mac brings its own launchctl: without one the start is refused, so no test
+    // starts a job on the Mac it runs on.
+    let stand_in_only = if cfg!(test) {
+        "case \"$(command -v launchctl)\" in ''|/bin/*|/usr/bin/*) echo 'This fake Mac has no launchctl of its own.' >&2; exit 1 ;; esac\n"
+    } else {
+        ""
+    };
     format!(
         r#"{{
 deadline=$(( $(date +%s) + {seconds} ))
 if [ "$(uname -s)" != Darwin ]; then
 {plain}
 fi
-domain="gui/$(id -u)"
+{stand_in_only}domain="gui/$(id -u)"
 launchctl print "$domain" >/dev/null 2>&1 || {{
   echo 'Starting agents requires a logged-in desktop session on the remote Mac. Log in to its desktop as the SSH account, then try again.' >&2
   exit 1
@@ -7832,6 +7839,16 @@ esac
         fs::write(d.join("claude"), "#!/bin/sh\nexit 0\n").unwrap();
         fs::set_permissions(d.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
         rig
+    }
+
+    #[test]
+    fn a_fake_mac_with_no_launchctl_of_its_own_never_gets_the_real_one() {
+        let rig = gui_rig();
+        fs::remove_file(rig.dir.path().join("launchctl")).unwrap();
+        let argv = ["kitchen".into(), "resume-only".into()];
+        let out = rig.bridge.run("box", None, &argv, CALL_TIMEOUT).unwrap();
+        assert!(!out.success());
+        assert!(out.stderr.contains("no launchctl of its own"), "{out:?}");
     }
 
     #[test]
