@@ -43,7 +43,7 @@ for (const shown of ['host', 'guest', 'guest-no-agent']) {
     await mine.locator('details.msg-menu > summary').click();
     const back = mine.locator('button.delete-message');
     if (noAgent) {
-      await mine.locator('details.msg-menu[open] button').first().waitFor();
+      await mine.locator('details.msg-menu[open] .draft-label').waitFor();
       assert.equal(await back.filter({ visible: true }).count(), 0, 'no agent has it to drop');
     } else {
       await back.waitFor();

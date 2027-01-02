@@ -79,5 +79,7 @@ async function run(engine) {
   }
 }
 
-for (const engine of [chromium, webkit]) await run(engine).catch((e) => { console.log(`FAIL ${e.message.split('\n')[0]}`); process.exitCode = 1; });
-if (!process.exitCode) console.log('ok');
+const failures = [];
+for (const engine of [chromium, webkit]) await run(engine).catch((e) => { console.log(`${engine.name()} FAILED: ${e.message.split('\n')[0]}`); failures.push(e); });
+if (failures.length) throw failures[0];
+console.log('ok');

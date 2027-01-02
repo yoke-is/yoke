@@ -11,6 +11,7 @@
 use crate::accounts::{self, AccountView, SignIn};
 use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Result, Sent};
 use crate::owners::Who;
+use crate::reserved::Reserved;
 use crate::spend::Listed;
 use crate::store::{read_json, write_json, Store};
 use serde::{Deserialize, Serialize};
@@ -1582,6 +1583,17 @@ fn held_lines(store: &Store, now: i64) -> Result<BTreeMap<(String, String), serd
     Ok(latest)
 }
 
+/// The agents of `project` whose work is going to a replacement at `now` (seconds). A handover that
+/// fails is logged at once, so one that started over 5 minutes ago was cut off by a quit.
+pub(crate) fn handing_over(store: &Store, project: &str, now: u64) -> Result<BTreeSet<String>> {
+    let held = held_lines(store, now as i64)?.into_iter();
+    Ok(held
+        .filter(|((p, _), line)| p == project && line["how"] == HANDOFF_PENDING)
+        .filter(|(_, line)| line["at"].as_u64().is_some_and(|at| now < at + 5 * 60))
+        .map(|((_, cook), _)| cook)
+        .collect())
+}
+
 /// Undo `last`: move its agent from the account it went to back to the one it left. A person
 /// asks for this, so the old account needn't have room. Refused when the agent isn't on the new
 /// account any more or isn't the signed-in person's; Stop prevents it like any move.
@@ -2012,6 +2024,13 @@ fn limit_stopped<'v>(
 trait Hands {
     /// The names of the agents in the project now.
     fn names(&self) -> Result<Vec<String>>;
+    /// The names in the swarm kept for one person, agents that left included; an error when that
+    /// can't be read.
+    fn reserved(&self) -> Result<Vec<String>>;
+    /// Reserve `to` for the person `from` is reserved for.
+    fn reserve(&self, from: &str, to: &str) -> Result<()>;
+    /// Forget the reservation of `name`, which has stopped.
+    fn unreserve(&self, name: &str) -> Result<()>;
     /// The new agent an earlier, failed try to move `cook` hired ([`tried_before`]).
     fn tried_before(&self, cook: &str) -> Result<Option<String>>;
     /// Hire `name` on the move's new account; `Some` is a problem in plain words.
@@ -2034,6 +2053,8 @@ trait Hands {
 /// after it has stopped, so a ticket completed during the hire isn't run twice. Returns the
 /// replacement's name, or `None` when the old agent took a ticket during the check-in below
 /// [`REPLACE_BUSY_AT`]: the unused replacement is stopped again and the agent keeps its turn.
+/// The replacement of an agent reserved for one person is reserved for them before it starts, so
+/// it is never open to shared work. Each keeps its reservation until it is known to have stopped.
 fn rehire(
     h: &dyn Hands,
     m: &Move,
@@ -2049,7 +2070,25 @@ fn rehire(
             )));
         }
     }
-    let name = free_name(&m.cook, &names);
+    let kept = h.reserved().map_err(|e| {
+        eprintln!("yoke: not moving {}: {e}", m.cook);
+        failed(&format!(
+            "the agent {} \"{}\": Yoke couldn't read which agents are reserved for one person",
+            stays(m),
+            m.from_label
+        ))
+    })?;
+    // A name still reserved is that person's, even with no such agent now.
+    let taken: Vec<String> = names.iter().chain(&kept).cloned().collect();
+    let name = free_name(&m.cook, &taken);
+    let reserved = kept.contains(&m.cook);
+    let stopped = |name: &str| {
+        if reserved {
+            if let Err(e) = h.unreserve(name) {
+                eprintln!("yoke: couldn't forget the reservation of {name}: {e}");
+            }
+        }
+    };
     let stays = |why: String| {
         let why = without_names(&why, &[(&name, "the new agent"), (&m.cook, "the agent")]);
         failed(&format!(
@@ -2058,9 +2097,24 @@ fn rehire(
             m.from_label
         ))
     };
+    if reserved {
+        h.reserve(&m.cook, &name).map_err(|e| {
+            eprintln!("yoke: couldn't reserve {name} for the person {} is for: {e}", m.cook);
+            failed(&format!(
+                "the agent {} \"{}\": Yoke couldn't keep the new agent reserved for the same person",
+                self::stays(m),
+                m.from_label
+            ))
+        })?;
+    }
     match h.hire(&name) {
         Ok(None) => {}
-        Ok(Some(problem)) => return Err(stays(problem)),
+        Ok(Some(problem)) => {
+            if h.names().is_ok_and(|now| !now.contains(&name)) {
+                stopped(&name);
+            }
+            return Err(stays(problem));
+        }
         Err(e) => {
             eprintln!("yoke: couldn't confirm the hire of {name}: {e}");
             return Err(failed(&format!(
@@ -2076,6 +2130,9 @@ fn rehire(
     if !ready {
         // Stopped again, so a later try starts clean; if that fails, `tried_before` finds it.
         let gone = h.retire(&name).is_ok();
+        if gone {
+            stopped(&name);
+        }
         return Err(failed(&format!(
             "the agent {} \"{}\": the new agent started but didn't report ready, so the agent keeps its work.{}",
             self::stays(m),
@@ -2094,6 +2151,7 @@ fn rehire(
                 m.from_label,
             )));
         }
+        stopped(&name);
         return Ok(None);
     }
     // What the old agent still holds is read again now the new one is ready: it may have
@@ -2117,6 +2175,7 @@ fn rehire(
             "{HANDOFF_PROBLEM}The new agent is ready but Yoke couldn't confirm that the old one stopped. Check both agents before sending their tickets again."
         ))
     })?;
+    stopped(&m.cook);
     // A tracker that doesn't answer (bd waits behind another writer) doesn't hold back the
     // tickets: the new agent is told to take the tasks over itself.
     let tasks = h.transfer_tasks(&m.cook, &name);
@@ -2665,6 +2724,7 @@ impl Mover for Live<'_> {
             cook: &m.cook,
             project: &p,
             kitchen: &k,
+            swarm: status.kitchen_id,
             folder,
             profile,
             to: &m.to,
@@ -2851,6 +2911,8 @@ struct LiveHands<'a> {
     cook: &'a str,
     project: &'a crate::store::Project,
     kitchen: &'a crate::store::KitchenRef,
+    /// The swarm's own id, which reservations are filed under.
+    swarm: String,
     folder: String,
     profile: crate::agents::Profile,
     to: &'a str,
@@ -2867,6 +2929,22 @@ impl Hands for LiveHands<'_> {
             .into_iter()
             .map(|a| a.name)
             .collect())
+    }
+
+    fn reserved(&self) -> Result<Vec<String>> {
+        let kept = Reserved::read(self.b, &self.kitchen.host)?;
+        Ok(kept.names(&self.swarm).map(str::to_string).collect())
+    }
+
+    fn reserve(&self, from: &str, to: &str) -> Result<()> {
+        if self.stop.is_stopped() {
+            return Err(failed("Stop is on"));
+        }
+        crate::reserved::carry(self.b, &self.kitchen.host, &self.swarm, from, to)
+    }
+
+    fn unreserve(&self, name: &str) -> Result<()> {
+        crate::reserved::forget(self.b, &self.kitchen.host, &self.swarm, name)
     }
 
     fn tried_before(&self, cook: &str) -> Result<Option<String>> {
@@ -5397,6 +5475,7 @@ mod tests {
                 cook: "eng",
                 project: &p,
                 kitchen: &k,
+                swarm: String::new(),
                 folder: String::new(),
                 profile: crate::agents::Profile::default(),
                 to: "work",
@@ -5549,6 +5628,11 @@ mod tests {
     struct FakeHands {
         names: Vec<String>,
         hire_says: std::result::Result<Option<String>, String>,
+        /// The names kept for one person; `None`: they can't be read.
+        kept: Option<Vec<String>>,
+        reserve_fails: bool,
+        /// Once asked to start it, the swarm lists the new agent.
+        on_hire_lists: bool,
         /// What an earlier failed try hired.
         earlier: Option<&'static str>,
         prepare_fails: bool,
@@ -5569,7 +5653,27 @@ mod tests {
 
     impl Hands for FakeHands {
         fn names(&self) -> Result<Vec<String>> {
-            Ok(self.names.clone())
+            let mut names = self.names.clone();
+            if self.on_hire_lists && !self.steps.borrow().is_empty() {
+                names.push("eng-moved".into());
+            }
+            Ok(names)
+        }
+        fn reserved(&self) -> Result<Vec<String>> {
+            self.kept.clone().ok_or_else(|| failed("Not a directory"))
+        }
+        fn reserve(&self, from: &str, to: &str) -> Result<()> {
+            self.steps
+                .borrow_mut()
+                .push(format!("reserve {to} as {from}"));
+            if self.reserve_fails {
+                return Err(failed("disk full"));
+            }
+            Ok(())
+        }
+        fn unreserve(&self, name: &str) -> Result<()> {
+            self.steps.borrow_mut().push(format!("unreserve {name}"));
+            Ok(())
         }
         fn tried_before(&self, _cook: &str) -> Result<Option<String>> {
             Ok(self.earlier.map(str::to_string))
@@ -5750,6 +5854,9 @@ mod tests {
         FakeHands {
             names: vec!["eng".into(), "qa".into()],
             hire_says,
+            kept: Some(Vec::new()),
+            reserve_fails: false,
+            on_hire_lists: false,
             earlier: None,
             prepare_fails: false,
             retire_fails: false,
@@ -5806,6 +5913,177 @@ mod tests {
                 "ticket eng-moved"
             ]
         );
+    }
+
+    fn reserved_eng(says: std::result::Result<Option<String>, String>) -> FakeHands {
+        FakeHands {
+            kept: Some(vec!["eng".into()]),
+            ..hands(says)
+        }
+    }
+
+    #[test]
+    fn a_reserved_agents_replacement_is_reserved_before_it_starts() {
+        let h = reserved_eng(Ok(None));
+        rehire(&h, &eng_to_work(), &[], &[]).unwrap();
+        assert_eq!(
+            *h.steps.borrow(),
+            [
+                "reserve eng-moved as eng",
+                "hire eng-moved",
+                "ready? eng-moved",
+                "prepare eng-moved",
+                "retire eng",
+                "unreserve eng",
+                "ticket eng-moved"
+            ]
+        );
+    }
+
+    #[test]
+    fn no_agent_moves_while_who_is_reserved_cant_be_read_or_kept() {
+        let unread = FakeHands {
+            kept: None,
+            ..hands(Ok(None))
+        };
+        let e = rehire(&unread, &eng_to_work(), &[], &[]).unwrap_err();
+        assert!(e.to_string().contains("which agents are reserved"), "{e}");
+        assert!(unread.steps.borrow().is_empty());
+        let unwritten = FakeHands {
+            reserve_fails: true,
+            ..reserved_eng(Ok(None))
+        };
+        let e = rehire(&unwritten, &eng_to_work(), &[], &[]).unwrap_err();
+        assert!(e.to_string().contains("for the same person"), "{e}");
+        assert_eq!(*unwritten.steps.borrow(), ["reserve eng-moved as eng"]);
+    }
+
+    #[test]
+    fn a_reservation_goes_only_once_its_agent_is_known_to_have_stopped() {
+        let gone = |h: &FakeHands, m: &Move| {
+            let _ = rehire(h, m, &[], &[]);
+            let steps = h.steps.borrow();
+            let gone = steps.iter().filter_map(|s| s.strip_prefix("unreserve "));
+            gone.map(str::to_string).collect::<Vec<_>>()
+        };
+        let m = eng_to_work();
+        // Refused, so it never started; still in the swarm; and an answer that was lost.
+        let refused = || reserved_eng(Ok(Some("signed out".into())));
+        assert_eq!(gone(&refused(), &m), ["eng-moved"]);
+        let mut there = refused();
+        there.on_hire_lists = true;
+        assert!(gone(&there, &m).is_empty());
+        assert!(gone(&reserved_eng(Err("timed out".into())), &m).is_empty());
+        for retire_fails in [false, true] {
+            let unready = FakeHands {
+                checks_in: Some(false),
+                retire_fails,
+                ..reserved_eng(Ok(None))
+            };
+            let busy = FakeHands {
+                busy_now: Some(true),
+                retire_fails,
+                ..reserved_eng(Ok(None))
+            };
+            let at_97 = Move {
+                at_percent: Some(97),
+                ..m.clone()
+            };
+            let want: &[&str] = if retire_fails { &[] } else { &["eng-moved"] };
+            assert_eq!(gone(&unready, &m), want);
+            assert_eq!(gone(&busy, &at_97), want);
+        }
+        let unconfirmed = FakeHands {
+            retire_fails: true,
+            ..reserved_eng(Ok(None))
+        };
+        assert!(gone(&unconfirmed, &m).is_empty());
+    }
+
+    #[test]
+    fn a_replacement_never_takes_a_name_kept_for_someone() {
+        let h = FakeHands {
+            kept: Some(vec!["eng-moved".into()]),
+            ..hands(Ok(None))
+        };
+        let name = rehire(&h, &eng_to_work(), &[], &[]).unwrap();
+        assert_eq!(name.as_deref(), Some("eng-moved2"));
+        // This one is nobody's, so nothing is reserved or forgotten.
+        assert!(!h.steps.borrow().iter().any(|s| s.contains("reserve")));
+    }
+
+    /// The whole move on a stand-in swarm, with the reservations on disk.
+    #[test]
+    fn a_reserved_agent_moved_to_another_login_stays_that_persons() {
+        use crate::bridge::tests::Rig;
+        use crate::store::LOCAL;
+        for readable in [true, false] {
+            let rig = Rig::with_status("{}");
+            signed_in_claude(&rig);
+            let root = rig.dir.path();
+            let dir = root.join(".yoke/reserved");
+            if readable {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("i1.eng"), "m1").unwrap();
+            } else {
+                std::fs::create_dir_all(root.join(".yoke")).unwrap();
+                std::fs::write(&dir, "").unwrap();
+            }
+            let eng =
+                format!(r#"{{"name":"eng","role":"eng","state":"idle","paused":"{WINDOW}"}}"#);
+            let new = r#"{"name":"eng-moved","role":"eng","state":"idle"}"#;
+            // The swarm before the move, with both agents, and once the old one has stopped.
+            let both = format!("{eng},{new}");
+            for (file, agents) in [("before", eng.as_str()), ("both", &both), ("after", new)] {
+                let swarm = format!(
+                    r#"{{"kitchen_id":"i1","tickets":[],"reports":[],"agents":[{agents}]}}"#
+                );
+                std::fs::write(root.join(file), swarm).unwrap();
+            }
+            rig.kitchen_cases(
+                r#"  status) r=$(dirname "$0"); f=before; [ -e "$r/hired" ] && f=both; [ -e "$r/left" ] && f=after
+    cat "$r/$f"; exit 0 ;;
+  hire) r=$(dirname "$0"); cat "$r/.yoke/reserved/i1.eng-moved" > "$r/hired"; exit 99 ;;
+  clock-out) : > "$(dirname "$0")/left"; exit 99 ;;"#,
+            );
+            let store = rig.bridge.store();
+            let chef = rig.project(LOCAL, "chef", root.to_str().unwrap());
+            let owner = crate::owners::current(&rig.bridge).unwrap();
+            crate::owners::hired(store, &chef.id, "eng", Some(owner)).unwrap();
+            crate::hired_on::hired(store, &chef.id, "eng", Some("work")).unwrap();
+            let stop = crate::stop::Stop::load(store.dir());
+            let live = Live {
+                b: &rig.bridge,
+                stop: &stop,
+                threads: None,
+            };
+            let m = Move {
+                project: chef.id.clone(),
+                from: "work".into(),
+                from_label: "Work".into(),
+                to: "claude-default".into(),
+                to_label: "This Mac".into(),
+                ..eng_to_work()
+            };
+            let moved = live.apply(&m, "auto");
+            let said = moved.err().map(|e| e.to_string());
+            let left = rig.calls().iter().any(|c| c[0] == "clock-out");
+            if readable {
+                assert!(
+                    left,
+                    "the old agent was replaced: {said:?} {:?}",
+                    rig.calls()
+                );
+                // As the new agent started, and after the move.
+                assert_eq!(std::fs::read_to_string(root.join("hired")).unwrap(), "m1");
+                let kept = std::fs::read_to_string(dir.join("i1.eng-moved")).unwrap();
+                assert_eq!(kept, "m1");
+                assert!(!dir.join("i1.eng").exists());
+            } else {
+                assert!(said.unwrap().contains("which agents are reserved"));
+                assert!(!left && !rig.calls().iter().any(|c| c[0] == "hire"));
+            }
+        }
     }
 
     #[test]
@@ -6103,7 +6381,8 @@ mod tests {
         assert!(!qa_moves());
         answer(Some(true));
         assert!(qa_moves());
-        // The same for one recorded while nobody was signed in.
+        // The same for one recorded while nobody was signed in, on a Mac someone else uses too.
+        crate::owners::tests::someone_else_signed_in(store);
         let nobody = Who {
             name: "DROdio".into(),
             user_id: None,

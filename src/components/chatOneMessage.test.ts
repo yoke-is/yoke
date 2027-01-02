@@ -19,7 +19,8 @@ const pixel = "data:image/png;base64,iVBORw0KGgo=";
 
 type Loaded = [typeof import("../chat"), typeof import("./chatView"), typeof import("../chatImages")];
 let loaded: Loaded;
-beforeAll(async () => { loaded = await Promise.all([import("../chat"), import("./chatView"), import("../chatImages")]); }, 60_000);
+// One after another: they import each other in a circle, and Vitest can wait forever when such modules load at once.
+beforeAll(async () => { loaded = [await import("../chat"), await import("./chatView"), await import("../chatImages")]; }, 60_000);
 beforeEach(() => {
   observeStop(false);
   app.state.projects = [project];
@@ -364,4 +365,52 @@ it("marks another project's Concierge once that project's agents are read", () =
   app.state.status.set("q", { kitchen_id: "k2", agents: [{ name: "nell", role: "sous", backend: "codex", state: "idle", active: null }] });
   expect(mark()).not.toBe(before);
   app.state.status.delete("q");
+});
+
+it("puts Copy and Download on every picture of a reply, your message, an attachment and an agent's line, and Download all where there are two", async () => {
+  const jpeg = "data:image/jpeg;base64,dGhlcmU=";
+  const two = `Two looks\n\n![Dark](${pixel})\n\n![Light](${jpeg})`;
+  const c = chatOf("t1",
+    asked("t1", 1, two),
+    answer("t1", 2, two),
+    asked("t2", 3, `Compare\n\n![Mine](${pixel})\n\nAttached:\n- /a/shot.png\n- /a/deck.pdf\n\n![shot.png](${jpeg})\n\n![deck.pdf](${pixel})`),
+    // Answered, so the chat keeps it from one draw to the next.
+    answer("t2", 3, "The second."),
+    asked("t3", 4, `One\n\n![Only](${pixel})`),
+    { type: "agent_chat", id: "a1", at: 5, from: { project: "p", name: "atlas" }, to: { project: "p", name: "AD" }, text: `${two}\n\n<!-- yoke:needs-answer -->` });
+  const labels = (el: Element, sel: string) => [...el.querySelectorAll(`${sel} button`)].map((b) => b.getAttribute("aria-label")).filter((l) => /picture/i.test(l ?? ""));
+  const { el } = c.draw();
+  const seen = (key: string) => {
+    const msg = [...el.querySelectorAll<HTMLElement>(`[data-msg="${key}"]`)].at(-1)!;
+    return [labels(msg, ".who"), labels(msg, ".message-media"), labels(msg, ".attach-sent")];
+  };
+  const each = ["Copy picture", "Download picture"];
+  expect(seen("t1")).toEqual([["Download all 2 pictures"], [...each, ...each], []]);
+  expect(seen("t1#0")).toEqual([["Download all 2 pictures"], [...each, ...each], []]);
+  expect(seen("t2")).toEqual([["Download all 2 pictures"], each, each]);
+  expect(seen("t3")).toEqual([[], each, []]);
+  expect(seen("a1")).toEqual([["Download all 2 pictures"], [...each, ...each], []]);
+
+  // Drawn again while a picture's button says Copied, the kept message still counts as up to date.
+  vi.stubGlobal("ClipboardItem", class {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write: async () => {} } });
+  const copy = el.querySelector<HTMLButtonElement>('[data-msg="t2"] .message-media [aria-label="Copy picture"]')!;
+  copy.click();
+  await vi.waitFor(() => expect(copy.getAttribute("aria-label")).toBe("Copied"));
+  const kept = c.msg("t2", el);
+  expect(c.msg("t2") === kept).toBe(true);
+  expect(copy.getAttribute("aria-label")).toBe("Copied");
+
+  // The attached one saves from its own file, which only the host's Mac holds.
+  let done!: (names: string[]) => void;
+  answers.picture_download = () => new Promise((resolve) => { done = resolve; });
+  document.body.replaceChildren(el);
+  el.querySelector<HTMLButtonElement>('[data-msg="t2"] .attach-sent [aria-label="Download picture"]')!.click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("picture_download", { id: "p", pictures: [{ name: "shot.png", data: jpeg, msg: "t2", path: "/a/shot.png" }] }));
+  // Nor does a redraw while it is being saved.
+  const save = el.querySelector<HTMLButtonElement>('[data-msg="t2"] .attach-sent [aria-label="Download picture"]')!;
+  expect(save.getAttribute("aria-disabled")).toBe("true");
+  expect(c.msg("t2") === kept).toBe(true);
+  done(["shot.png"]);
+  await vi.waitFor(() => expect(save.hasAttribute("aria-disabled")).toBe(false));
 });

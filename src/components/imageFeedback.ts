@@ -1,5 +1,5 @@
-// The toolbar on an image in a chat message: thumbs up, thumbs down and Sketch. Each one
-// answers with a reply quoting that image, so the thread keeps it and the agent gets it.
+// The toolbar on an image in a chat message: thumbs up, thumbs down, Copy, Download and Sketch. The
+// thumbs and Sketch each answer with a reply quoting that image, so the thread keeps it and the agent gets it.
 import { Check, ThumbsDown, ThumbsUp } from "lucide";
 import { render } from "../app";
 import { used } from "../called";
@@ -20,6 +20,7 @@ import { currentChannel } from "./channelsPanel";
 import { replyTo } from "./composer";
 import { icon, iconButton, SketchPencilIcon } from "./icons";
 import type { ImageTools } from "./messageImage";
+import { pictureButtons } from "./pictureActions";
 
 const NAMES: Record<Reaction, string> = { up: "thumbs up", down: "thumbs down" };
 
@@ -98,7 +99,7 @@ export function imageTools(p: Project, key: string, panel = false): ImageTools {
     const annotate = roleIn(p.id) === "host"
       ? iconButton(SketchPencilIcon, "Sketch", () => void annotateImage(p, ref, src, img), "image-tool")
       : null;
-    const bar = h("div", { class: "image-tools", role: "toolbar", "aria-label": `${alt || "Image"}: feedback` }, ...buttons, annotate);
+    const bar = h("div", { class: "image-tools", role: "toolbar", "aria-label": `${alt || "Image"}: feedback` }, ...buttons, ...pictureButtons(p.id, key, { src, name: alt, index }, "image-tool", panel ? "thread" : "chat"), annotate);
     const shown = (["up", "down"] as Reaction[]).filter((r) => counts[r] > 0);
     const badge = shown.length
       ? h(
