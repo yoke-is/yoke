@@ -10,8 +10,9 @@ import type { Project } from "../logic";
 import { openDialog } from "./dialogs";
 import { draw, viewing } from "./attachments";
 import { ChatIcon, DiscussIcon, icon, SketchIcon, type Icon } from "./icons";
-import { inlineSketch, keepInlineSketch } from "./inlineSketch";
+import { inlineSketch } from "./inlineSketch";
 import { needsYouTasks } from "./needsYouTasks";
+import { projectView, showChat } from "./projectView";
 import { withShortcut } from "../shortcuts";
 import { browserGuest } from "../platform";
 import { Hammer, PackageCheck, Plus, UserPlus, Rocket } from "lucide";
@@ -32,7 +33,7 @@ import { ownName } from "../people";
  *  and Here/Away. Agents aren't among the people: the Agents panel shows each with its state and
  *  adds more. Every other page has a breadcrumb bar; People's also has Invite people, which the
  *  sidebar offers too, beside People.
- *  The Yoke logo stays in the sidebar; Chat | Sketch is in `buildBar`. */
+ *  The Yoke logo stays in the sidebar, where it opens the chat; Chat | Sketch is in `buildBar`. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
   const owner = !!admittedOwner(p?.id);
@@ -197,16 +198,6 @@ function inviteButton(p: Project, content: Node[], cls: string): HTMLElement | n
   return withContext(b, controlContext(`Invite someone to ${p.name}'s chat`, p));
 }
 
-/** Chat or Board when one of them is open. A guest without Owner tabs falls back to Chat. */
-function projectView(): "chat" | "board" | null {
-  const { view, selected } = state;
-  if (view === "chat" || view === "board") return view;
-  const p = selectedProject();
-  if (view === "library" || (view === "catchup" && p && catchUpShown(p)) || (view === "memory" && featuresIn(selected).memory)) return null;
-  if (guestHere() && ((view !== "deploy" && view !== "shipped") || !admittedOwner(selected))) return "chat";
-  return null;
-}
-
 /** The bar under the app bar: Chat | Sketch on Discuss, the board's filters on Build. */
 export function buildBar(p: Project): HTMLElement {
   if (projectView() === "board") return h("div", { class: "sub-bar build-bar" }, backToCatchUp(p), boardFilters(p.id));
@@ -230,12 +221,6 @@ export function buildBar(p: Project): HTMLElement {
 function openSketch(p: Project): Promise<unknown> {
   if (state.view !== "chat") setView("chat");
   return draw(p);
-}
-
-/** Back to the chat from an open sketch, which is kept for the next press of Sketch. */
-function showChat(p: Project) {
-  keepInlineSketch(p.id);
-  setView("chat");
 }
 
 /** Puts that bar at the top of a project's Chat or Board; every other main is left as it is. */

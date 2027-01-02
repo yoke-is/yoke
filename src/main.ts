@@ -5,7 +5,7 @@ import { startHandsPolling } from "./components/hands";
 import { notePlace } from "./nav";
 import { ownerAskBar } from "./components/ownerAsk";
 import { limitBar, setLimitAccountsFromSettings, setLimitMovePaused, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
-import { installCommandPalette } from "./commandPalette";
+import { installCommandPalette, withChatSearch } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
 import { registerSecretItemPublisher } from "./components/secretLinkButton";
@@ -15,6 +15,7 @@ import { waitingRoom } from "./components/waitingRoom";
 import { callOwner, admittedOwner, featuresIn, guestHere, guestShutOut, guestWindow } from "./role";
 import { browserGuest } from "./platform";
 import { startTheme } from "./theme";
+import { keepingPlace } from "./components/firstRun";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, focusKeyed, h, keepingFocus, mount } from "./dom";
 import { keepingScroll } from "./scroll";
@@ -22,13 +23,14 @@ import { addForm } from "./components/addForm";
 import { agentsPanel, agentsPanelOpener, foldedRestarts } from "./components/agentsPanel";
 import { agentChatLogPanel, dropAgentChatLogs } from "./components/agentChatLogPanel";
 import { shipView } from "./components/shipView";
+import { mergeQueueSection } from "./components/mergeQueue";
 import { shippedView } from "./components/shippedView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
 import { leaveLibrary, libraryView } from "./components/libraryView";
-import { chatView, dropScrollers, threadsView, tickClocks } from "./components/chatView";
+import { chatView, dropScrollers, newChatView, threadsView, tickClocks } from "./components/chatView";
 import { watchChannels } from "./components/channelsPanel";
-import { threadsListed } from "./threadOpen";
+import { newChatShown, threadsListed } from "./threadOpen";
 import { chatHidden } from "./components/readAloudSwitch";
 import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
@@ -39,7 +41,7 @@ import { chat, loadBots, noteDraw, startPolling, threadTurns, watchThreads } fro
 import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
 import { leaveThread, threadPanel } from "./components/threadPanel";
-import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
+import { chatTaskPanel, chatTaskRequest, clearChatTask, inboxTaskPanel, inboxTaskRequest } from "./components/chatTaskPanel";
 import { leaveBoard, onBoardTask } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
@@ -52,14 +54,16 @@ import { roomForTicket } from "./components/ticketRoom";
 import { provideSelectionTicket, provideTicket, ticketAskedHere } from "./supportTicket";
 import { startTicketPolling } from "./supportTickets";
 import { agentPanel, keepAgentPanelFor } from "./components/agentPanel";
-import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
+import { channelSettingsPanel, dropChannelSettings, keepChannelSettingsFor } from "./components/channelsPanel";
 import { installPersonCard, redrawPersonCard } from "./components/personCard";
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
+import { startCheckIns } from "./checkIns";
 import { directoryView, leaveDirectory } from "./components/directoryView";
 import { closeSettings, focusSettingsSection, settingsDrawn, settingsView } from "./settings";
 import { OPEN_SETTINGS_EVENT } from "./settingsLink";
 import { cachedForm, dropForms } from "./components/forms";
+import { pendingJoin } from "./role";
 import { sidebar } from "./components/sidebar";
 import { madeBeforeBar } from "./components/madeBeforeHide";
 import { markOnlyShown } from "./components/channelsPanel";
@@ -83,7 +87,9 @@ import { profileOverlay } from "./profile";
 import { loadPerson, signInOverlay, signedIn, signedInPerson } from "./signin";
 import { logUiErrors } from "./uiErrors";
 import { showWindowTitle } from "./windowTitle";
+import { watchRepairs } from "./components/repairDialog";
 import { stopBar, watchStop } from "./stop";
+import { watchActions } from "./components/team";
 import { installShortcuts, shortcutSheet } from "./shortcuts";
 import { openSharedItem, watchSharedItemLinks } from "./sharedItemNavigation";
 import type { BrowserSharedItem } from "./web/sharedItemLink";
@@ -214,11 +220,11 @@ function renderWindow(came?: ReadonlySet<string>) {
   if (starting) {
     // The form's fields are kept between renders; so is the focus and caret in them.
     // The Sign in step stays on the page, or its error would be read out again on each redraw.
-    keepingFocus(() => mount(root, [...top, welcome(start), signInOverlay()]));
+    keepingPlace(root, () => mount(root, [...top, welcome(start), signInOverlay()]));
     return;
   }
   if (inSetup()) {
-    root.replaceChildren(...top, h("main", { class: "form-view welcome" }, setupView()));
+    keepingPlace(root, () => mount(root, [...top, setupView()]));
     return;
   }
   // Building a view can move the focused element (the composer is one element, re-parented
@@ -238,10 +244,12 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   const later = chosen?.on_mac ? chosen : undefined;
   const p = later ? undefined : chosen;
   const guest = guestHere();
-  const taskRequest = p && state.mode.kind === "view" && state.view !== "board" ? chatTaskRequest(p.id) : null;
+  const inboxTask = inboxTaskRequest();
+  const taskRequest = p && state.mode.kind === "view" && state.view !== "board" ? chatTaskRequest(p.id) : inboxTask;
   if (!taskRequest) clearChatTask();
   const waiting = p && guest && (state.view === "board" || state.view === "library") ? waitingRoom(p, state.view) : null;
   let main: HTMLElement;
+  const joining = pendingJoin();
   const stays = mainStays(came);
   if (stays) main = drawn!.main;
   else if (state.mode.kind === "settings") {
@@ -258,7 +266,8 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     main = h(
       "main",
       { class: "empty" },
-      h("p", {}, state.loaded ? "No projects." : "Loading…"),
+      h("p", {}, !state.loaded ? "Loading…"
+        : joining ? joining.problem ?? "Opening your project…" : "No projects."),
       state.loaded && !browserGuest ? h("p", { class: "note" }, "You don't need agents to make a project.") : null,
       state.loaded ? button("Add project", () => setMode({ kind: "add" }), "btn primary") : null,
       // The way back to installing tools and opening a first kitchen.
@@ -266,11 +275,12 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     );
   else if (state.view === "deploy" && !guest) main = shipView(p);
   else if (state.view === "shipped" && !guest) main = shippedView(p);
-  else if (admittedOwner(p.id) && (state.view === "deploy" || state.view === "shipped")) {
-    const deploy = state.view === "deploy";
-    main = h("main", { class: "form-view" }, h("h2", {}, deploy ? "Ship" : "Use"), h("p", { class: "note" }, deploy
-      ? callOwner("Deploy settings for this project are on the owner’s Mac.", p.id)
-      : callOwner("Shipped products for this project are listed on the owner’s Mac.", p.id)));
+  else if (state.view === "deploy" && featuresIn(p.id).deploy) {
+    main = h("main", { class: "deploy-view", "aria-label": "Ship" }, h("h2", {}, "Ship"),
+      h("p", { class: "note" }, callOwner("Deploy settings for this project are on the owner’s Mac.", p.id)), mergeQueueSection(p.id));
+  }
+  else if (state.view === "shipped" && admittedOwner(p.id)) {
+    main = h("main", { class: "form-view" }, h("h2", {}, "Use"), h("p", { class: "note" }, callOwner("Shipped products for this project are listed on the owner’s Mac.", p.id)));
   }
   else if (waiting && state.view === "board") main = h("main", { class: "board waiting-room" }, waiting);
   else if (waiting) main = h("main", { class: "form-view waiting-room" }, waiting);
@@ -278,7 +288,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   else if (state.view === "library") main = libraryView(p);
   else if (state.view === "catchup" && catchUpShown(p)) main = catchUpView(p);
   else if (state.view === "memory" && featuresIn(p.id).memory) main = memoryView(p);
-  else markNarrowChat(main = threadsListed(p.id) ? threadsView(p) : chatView(p));
+  else markNarrowChat(main = threadsListed(p.id) ? threadsView(p) : newChatShown(p.id) ? newChatView(p) : chatView(p));
   if (!stays) withBuildBar(main, p);
   leaveCatchUp();
   // Chat has the guest's notice above its thread. Once the guest is shut out, every other view shows it too, for its Leave.
@@ -299,7 +309,12 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   }
   // The log and the task take turns when both are requested. The task is laid over the normal view.
   // Settings and other modes leave it as it was: it shows again on the way back.
-  if (p) keepAgentPanelFor(p.id);
+  // Each panel below is only asked while none before it shows, so one that closes when something else
+  // changes is closed here, or where that change is made, never only in its own function.
+  if (p) {
+    keepAgentPanelFor(p.id);
+    keepChannelSettingsFor(p.id);
+  }
   // A conversation with the Yoke team belongs to no project, so it shows with none on screen too.
   const side = state.mode.kind !== "view" ? (p && ticketAskedHere() ? ticketPanel(p) : null) : !p ? supportDmPanel() : agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? supportDmPanel() ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) ?? ticketPanel(p);
   markOnlyShown(main, side?.dataset.panel);
@@ -309,7 +324,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   const folded = !side && !!p && main.classList.contains("chat") && !compact && agentsPanelCollapsed();
   const parts = new Map<string, HTMLElement>();
   const panel = settled(parts, "side", came, side) ?? settled(parts, "agents", came, p && main.classList.contains("chat") && !folded ? agentsPanel(p) : null);
-  const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;
+  const taskPanel = inboxTask ? inboxTaskPanel() : p && taskRequest && !side ? chatTaskPanel(p) : null;
   const thread = p && main.classList.contains("chat") ? threadPanel(p, side ? `${side.dataset.panel}|${side.getAttribute("aria-label")}` : "") : null;
   if (p && guest && state.mode.kind === "view") {
     main.dataset.askProject = p.id;
@@ -336,6 +351,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     focusGuestPane("projects");
     go();
   }, dismissGuestProjects, true) : settled(parts, "sidebar", came, sidebar());
+  withChatSearch(main);
   // On the row the panel's own title takes, one below the app bar, so folding moves the counts along
   // it. It stays with a task or a thread open: those start below this row while it is here (--over-top).
   const opener = settled(parts, "agents opener", stays ? came : undefined, folded && p ? agentsPanelOpener(p) : null);
@@ -439,6 +455,7 @@ function start() {
   const loaded = loadProjects();
   startLights();
   startPolling();
+  startCheckIns();
   startDmPolling();
   provideTicket(roomForTicket);
   provideSelectionTicket(roomForTicket);
@@ -453,7 +470,6 @@ function start() {
   startHandsPolling();
   if (state.joined.length) watchGuest(browserGuest ? openReadySharedItem : undefined);
   if (state.role !== "guest") startHosting(loaded);
-  if (!browserGuest) installDragToChat();
   openTaskChatWith(chatAboutTask);
   watchBanners(() => chat.threads.keys());
   return loaded;
@@ -524,6 +540,8 @@ async function boot() {
     return;
   }
   registerSecretItemPublisher(itemSharePublisher);
+  // From the first run on: with no project open yet, a drag says why it takes no picture.
+  installDragToChat();
   window.addEventListener("focus", () => {
     // Back from Claude's sign-in in Terminal.
     if (state.setup) void refreshSetup();
@@ -535,8 +553,10 @@ async function boot() {
   if (state.role === "host") void resumeSetup();
   void startUpdates(updateSafety);
   watchStop();
+  watchRepairs();
   watchChannels();
   watchThreads();
+  watchActions();
   const person = loadPerson();
   void watchSharedItemLinks(Promise.allSettled([projects, person]));
   watchRelay();

@@ -37,13 +37,27 @@ it("takes release pictures with a made-up name for the sample data's other Mac",
     setDefaultTimeout() {}, goto: async () => {}, locator: () => ({ waitFor: async () => {} }),
     route: async (url: string, answer: (route: unknown) => Promise<void>) => { routes.set(url, answer); },
   };
-  await openMock({ newContext: async () => ({ newPage: async () => page }) }, new URL("http://127.0.0.1/dev/mock.html"), "");
+  const granted: unknown[] = [];
+  const context = { newPage: async () => page, grantPermissions: async (...args: unknown[]) => { granted.push(args); } };
+  await openMock({ newContext: async () => context }, new URL("http://127.0.0.1:4321/dev/mock.html"), "");
+  // Without these a copy is refused, and the Share pictures show that.
+  expect(granted).toEqual([[["clipboard-read", "clipboard-write"], { origin: "http://127.0.0.1:4321" }]]);
   let sent = "";
   await routes.get("**/dev/mock.ts*")!({ fetch: async () => ({ text: async () => code }), fulfill: async (answer: { body: string }) => { sent = answer.body; } });
   expect(sent).toContain('id: "01SEEDREMOTE", name: "Sunroom iMac"');
   expect(sent).toContain('name: "sunroom-imac"');
   if (words.join(" ") !== "Sunroom iMac") expect(sent).not.toMatch(new RegExp(words.join("[ -]?"), "i"));
   expect(() => madeUpMac("no sample Mac here")).toThrow(/could show in a picture/);
+});
+
+it("finds task ids, the sample Macs' computer names and internal tool names in a release picture's text", async () => {
+  const { internalWords, sampleHosts } = await import("./screenshots/release-features.mjs");
+  const hosts = sampleHosts(readFileSync(join(fileURLToPath(new URL("../", import.meta.url)), "dev/mock.ts"), "utf8"));
+  expect(hosts).toEqual(expect.arrayContaining(["studio-mini", "den-imac", "imac", "offline.local"]));
+  const shown = "Unblocked task-7k2.6 and srch-52\nOne login on studio-mini. No limits from imac yet\nKnightwatch reviews\nPlow\nThe Kitchen there is too old";
+  expect(internalWords(shown, hosts)).toEqual(["task-7k2.6", "srch-52", "Knightwatch", "Plow", "Kitchen", "studio-mini", "imac"]);
+  for (const name of ["Sunroom-iMac.local", "Studio-Mac-mini.local"]) expect(internalWords(`SSH address: ${name}`, hosts)).toEqual([name]);
+  expect(internalWords("Sunroom iMac, task-based, yoke-app, a design studio, plowed, GPT-5, SHA-256, offlineXlocal", hosts)).toEqual([]);
 });
 
 it("points each step at the middle of what shows of its control, in percent of the picture", async () => {
@@ -531,7 +545,7 @@ it("loads the mock page again when the dev server drops the first connection", a
     },
     locator: () => ({ async waitFor() {} }),
   };
-  const browser = { newContext: async () => ({ newPage: async () => page, async close() {} }) };
+  const browser = { newContext: async () => ({ newPage: async () => page, async grantPermissions() {}, async close() {} }) };
   try {
     await openMock(browser, url, "default-src 'self'");
     expect(served).toEqual([{ body: "<h1>Mock</h1>", csp: "default-src 'self'" }]);

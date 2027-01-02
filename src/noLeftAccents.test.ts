@@ -8,7 +8,7 @@ const SRC = fileURLToPath(new URL(".", import.meta.url));
 // Neutral one-pixel boundaries separate panes, tree branches, and segmented controls.
 const DIVIDERS = new Set([
   "board.css:.board-view .lane", "board.css:.board-view .drawer",
-  "agents.css:.live-view", "styles.css:.panel", "styles.css:.side-panel", "canvas/canvas.css:.board-view .canvas-panel",
+  "agents.css:.live-view", "styles.css:.panel", "styles.css:.side-panel",
   "shipBoard.css:.ship-column", "shipBoard.css:.ship-board .ship-tasks",
 ]);
 function files(dir: string): string[] {

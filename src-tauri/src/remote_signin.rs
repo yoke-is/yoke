@@ -19,7 +19,7 @@ use crate::account_launch::{hire_help_has_account, launcher_of};
 use crate::account_signin::{pasted_code, screen_text, spawn_pty, stop_child, wipe};
 use crate::accounts::SignIn;
 use crate::bridge::{BridgeError, KitchenBridge, CALL_TIMEOUT};
-use crate::limit_move::{now_secs, remote_accounts, remote_hosts, Mover, Remote};
+use crate::limit_move::{now_secs, per_kitchen, remote_accounts, remote_hosts, Mover, Remote};
 use crate::owners::Who;
 use crate::quote::{sh_join, sh_quote};
 use crate::stop::Stop;
@@ -519,9 +519,22 @@ printf %s "$dir"
         Ok(launchers
             .iter()
             .map(|(id, l)| {
-                format!(
+                let ask = format!(
                     "who {}\nknown || {{ echo unsure {}; exit 0; }}\n{then}",
                     sh_join(l),
+                    sh_quote(id)
+                );
+                if !per_kitchen(l) {
+                    return ask;
+                }
+                // Each kitchen there can hold another login for it. With none, it is asked once as it is.
+                format!(
+                    r#"set --
+for k in "${{config%/*}}"/kitchens/*; do [ -d "$k/accounts/"{} ] && set -- "$@" "${{k##*/}}"; done
+[ $# -gt 0 ] || set -- ""
+for YOKE_KITCHEN do export YOKE_KITCHEN
+{ask}done
+"#,
                     sh_quote(id)
                 )
             })

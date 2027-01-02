@@ -50,7 +50,7 @@ async function run(engine) {
       await page.evaluate(() => window.letGo());
 
       if (why === 'refused') {
-        await page.locator('.add-form .error').filter({ hasText: "This link can't let your Yoke account in." }).waitFor();
+        await page.locator('.first-run-join .error').filter({ hasText: "This link can't let your Yoke account in." }).waitFor();
       } else {
         const step = page.getByRole('dialog', { name: 'Sign up or log in' });
         await step.waitFor();
@@ -71,5 +71,6 @@ async function run(engine) {
 }
 
 const results = await Promise.allSettled([chromium, webkit].map(run));
-const failed = results.flatMap((r) => (r.status === 'rejected' ? [r.reason.message] : []));
-assert.deepEqual(failed, [], failed.join('\n\n'));
+const failed = results.flatMap((r) => (r.status === 'rejected' ? [r.reason] : []));
+for (const e of failed) console.log(`FAILED: ${e.message}`);
+if (failed.length) throw failed[0];
