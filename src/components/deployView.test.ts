@@ -67,7 +67,7 @@ it("asks the project's Concierge once and switches to Chat only after sending su
  expect(setView).toHaveBeenCalledTimes(2);
  expect(sendMessage).toHaveBeenCalledTimes(1);
 });
-it("opens Chat at the newest request, also once it was cancelled, and never at another message", async () => {
+it("opens Chat at the newest request, once sent and from the link, whichever agent it went to, and never at another message", async () => {
  vi.mocked(sendMessage).mockResolvedValue(true);
  const state = {loading:false,sending:false,sent:false,value:{repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true}};
  discoveryView(project,state,vi.fn()).querySelector<HTMLButtonElement>(".deploy-document")!.click();
@@ -76,9 +76,17 @@ it("opens Chat at the newest request, also once it was cancelled, and never at a
  const text = vi.mocked(sendMessage).mock.calls[0][1];
  const turn = (id: string, more: Partial<Turn> = {}): Turn => ({ id, at: 1, text, to: project.id, label: "AD", replies: [], answered: false, author: { name: "Dana", role: "host" }, ...more });
  const press = () => discoveryView(project,state,vi.fn()).querySelector<HTMLButtonElement>(".deploy-chat-link")!.click();
- vi.mocked(threadTurns).mockReturnValue([turn("old"), turn("request", { cancelled: true }), turn("agent", { cook: "finch" }), turn("later", { text: "Thanks" })]);
+ vi.mocked(threadTurns).mockReturnValue([turn("old"), turn("cancelled", { cancelled: true }), turn("later", { text: "Thanks" })]);
  press();
- expect(vi.mocked(showInChat).mock.calls).toEqual([[project.id, "request"]]);
+ vi.mocked(threadTurns).mockReturnValue([turn("old"), turn("agent", { cook: "finch" })]);
+ press();
+ expect(vi.mocked(showInChat).mock.calls).toEqual([[project.id, "cancelled"], [project.id, "agent"]]);
+ // Sending it goes there too.
+ state.sent = false;
+ discoveryView(project,state,vi.fn()).querySelector<HTMLButtonElement>(".deploy-document")!.click();
+ await vi.waitFor(()=>expect(state.sending).toBe(false));
+ expect(vi.mocked(showInChat).mock.calls.slice(2)).toEqual([[project.id, "agent"]]);
+ expect(setView).toHaveBeenCalledTimes(1);
  vi.mocked(threadTurns).mockReturnValue([]);
 });
 it("renders a failed request without claiming the file was written", async () => {

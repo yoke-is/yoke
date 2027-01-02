@@ -253,11 +253,10 @@ function undoNote(p: Project, state: Loaded, refresh: () => void, now: string | 
   return now === null && state.changeError ? h("div", {}, status, h("p", { role: "alert" }, state.changeError)) : status;
 }
 
-const asksForNote = (turn: Turn, projectId: string) => turn.to === projectId && !turn.cook && !turn.bot && turn.text === REQUEST;
-
-/** Chat, at the newest request to document deployment; Chat as it was left when the thread has none. */
+/** Chat, at the newest request to document deployment, whichever agent it went to; Chat as it was
+ *  left when the thread has none. */
 function showRequest(p: Project) {
-  const turn = [...threadTurns(p.id)].reverse().find((t) => asksForNote(t, p.id));
+  const turn = [...threadTurns(p.id)].reverse().find((t) => t.text === REQUEST);
   if (turn) showInChat(p.id, turn.id);
   else setView("chat");
 }
@@ -265,7 +264,7 @@ function showRequest(p: Project) {
 /** The Concierge's final reply to the newest request to document deployment, if one has come. */
 export function conciergeReply(turns: Turn[], projectId: string): string | null {
   for (const turn of [...turns].reverse()) {
-    if (turn.cancelled || !asksForNote(turn, projectId)) continue;
+    if (turn.to !== projectId || turn.cook || turn.bot || turn.cancelled || turn.text !== REQUEST) continue;
     const reply = [...turn.replies].reverse().find(r => r.isFinal && !r.note && !isRoomConversation(r.text) && stripMarkers(r.text).trim());
     return reply ? stripMarkers(reply.text).trim() : null;
   }
