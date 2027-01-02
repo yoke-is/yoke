@@ -58,6 +58,8 @@ async function run(engine) {
     const errors = [];
     page.on('pageerror', (e) => { if (!/access control/.test(e.message)) errors.push(e.message); });
     await page.addInitScript(([id, events]) => localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events)), [ID, events]);
+    // Read threads too, or the list is too short to scroll.
+    await page.addInitScript(() => localStorage.setItem('yoke.threads-list', JSON.stringify({ all: true, mentions: false })));
     await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.evaluate(async (id) => {

@@ -165,11 +165,14 @@ function run(id: string, source: "key" | "menu"): boolean {
     return true;
   }
   if (modalOpen() && !OVER_MODALS.has(id)) return false;
-  if (source === "menu" && HISTORY.has(id) && shownPopup()) return false;
+  // ⌘[ in a drawing orders its shapes, and the menu hears that key too.
+  if (source === "menu" && HISTORY.has(id) && (shownPopup() || inDrawing(document.activeElement))) return false;
   const ran = ACTIONS[id]?.() ?? false;
   if (ran) last = { id, source, at: now };
   return ran;
 }
+
+const inDrawing = (t: EventTarget | null) => t instanceof Element && !!t.closest(".canvas-host");
 
 const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || t.matches("input, textarea, select") || !!t.closest(".xterm"));
 
@@ -228,7 +231,7 @@ export function installShortcuts(): () => void {
     // menu, nothing should move.
     if (s.id === "back-arrow" && editable(e.target)) return;
     // A drawing has its own uses for these keys.
-    if (HISTORY.has(s.id) && ((e.target instanceof Element && !!e.target.closest(".canvas-host")) || shownPopup(e.target))) return;
+    if (HISTORY.has(s.id) && (inDrawing(e.target) || shownPopup(e.target))) return;
     if (s.id === "settings-search") {
       // A sketch has a find of its own, for while the keyboard is in it. Left open, that listens on
       // the window and would take the keyboard from anywhere else, Find included.

@@ -155,8 +155,15 @@ it("leaves Back on the collapsed drawing surface to the editor", () => {
   document.body.append(host);
   // ⌘[ and ⌘] order the shapes there.
   for (const key of ["ArrowLeft", "BracketLeft", "BracketRight"]) expect(press(key, { metaKey: true }, host.querySelector(".drawing-surface")!).defaultPrevented, key).toBe(false);
+  // The app's menu hears those two as well.
+  host.querySelector<HTMLElement>(".drawing-surface")!.focus();
+  menu("back");
+  menu("forward");
   expect(nav.goBack).not.toHaveBeenCalled();
   expect(nav.goForward).not.toHaveBeenCalled();
+  host.querySelector<HTMLElement>(".drawing-surface")!.blur();
+  menu("forward");
+  expect(nav.goForward).toHaveBeenCalledOnce();
   expect(press("ArrowLeft", { metaKey: true }).defaultPrevented).toBe(true);
   expect(nav.goBack).toHaveBeenCalledOnce();
 });

@@ -3,7 +3,7 @@
 import { render, select, setMode, setView, state } from "./app";
 import { boardLabel, boardTask, closeBoardTask, filterBoardLabel, forgetLeftBoard, landOn, openBead } from "./board";
 import { channelGone, currentChannel, moveTo } from "./components/channelsPanel";
-import { chatTask, clearChatTask, openChatTask } from "./components/chatTaskPanel";
+import { chatTask, clearChatTask, inboxTaskRequest, openChatTask, openInboxTask } from "./components/chatTaskPanel";
 import { readAt, readingPlace, type ReadingPlace } from "./components/chatView";
 import { NavHistory, type Place } from "./navLogic";
 import { bringBack, nameThread, newPlace, spots, type Spots } from "./navScroll";
@@ -16,6 +16,9 @@ const history = new NavHistory<Kept>();
 let last: Place | null = null;
 /** Drawing a place gone back to: only what those draws end at is noted. */
 let restoring = false;
+/** A place was noted in this turn of the page. Going somewhere can take several draws (the project, then
+ *  its view), and only what the last of them shows is ever on screen. */
+let sameTurn = false;
 /** Stops the card gone back to from opening once the Board lists it. */
 let dropCard = () => {};
 
@@ -23,6 +26,8 @@ let dropCard = () => {};
 function here(): Place | null {
   const mode = state.mode.kind;
   if (state.mode.kind === "people" && state.mode.person !== undefined) return { project: state.selected, mode: "people", view: state.view, task: null, person: state.mode.person, ...(state.mode.inbox && { inbox: true as const }) };
+  const over = inboxTaskRequest();
+  if (mode === "inbox" && over) return { project: state.selected, mode, view: state.view, task: boardTask(over.project) ?? over.id, taskOf: over.project };
   if (mode === "settings" || mode === "add" || mode === "inbox" || mode === "people") return { project: state.selected, mode, view: state.view, task: null };
   if (mode !== "view" || !state.selected) return null;
   const p = state.selected;
@@ -45,9 +50,13 @@ const keep = (): Kept => ({ spots: spots(), chat: last?.project && last.channel 
 export function notePlace() {
   const place = restoring ? null : here();
   if (!place) return;
-  if (history.visit(place, keep)) {
+  if (history.visit(place, keep, sameTurn)) {
     dropCard();
     newPlace();
+    if (!sameTurn) {
+      sameTurn = true;
+      queueMicrotask(() => { sameTurn = false; });
+    }
   }
   last = place;
   markButtons();
@@ -58,7 +67,7 @@ export function notePlace() {
 const canShow = (id: string) => state.projects.some((x) => x.id === id && (!browserGuest || !!x.on_mac || state.joined.some((v) => v.room === id)));
 
 /** Its project is still in Yoke, and its channel still there. */
-const exists = (p: Place) => p.project === null || (canShow(p.project) && (p.channel === undefined || !channelGone(p.project, p.channel)));
+const exists = (p: Place) => p.project === null || (canShow(p.project) && (p.channel === undefined || !channelGone(p.project, p.channel)) && (p.taskOf === undefined || canShow(p.taskOf)));
 
 export const canGoBack = () => history.can(-1, exists);
 export const canGoForward = () => history.can(1, exists);
@@ -101,7 +110,10 @@ function restore(place: Place, chat: ReadingPlace | null) {
   if (place.mode !== "view") {
     // A full-window screen opens over the project it was opened from.
     if (place.project && state.selected !== place.project) select(place.project);
+    // Before the Inbox draws, which would open the task it had last.
+    if (place.mode === "inbox") clearChatTask();
     setMode(place.mode === "people" && place.person !== undefined ? { kind: "people", person: place.person, ...(place.inbox && { inbox: true as const }) } : { kind: place.mode });
+    if (place.task && place.taskOf) openInboxTask(place.taskOf, place.task, null);
     return;
   }
   const project = place.project!;

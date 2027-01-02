@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => {
   const state = { mode: { kind: "view" } as { kind: string }, view: "chat", selected: "a" as string | null, projects: [{ id: "a" }, { id: "b" }] as { id: string; on_mac?: true }[], joined: [] as { room: string }[] };
   return {
@@ -24,10 +24,12 @@ vi.mock("./board", () => ({
   openBead: vi.fn((id: string) => { board.task = id; }),
   onBoardTask: (fn: () => void) => { board.notify = fn; },
 }));
-const chatPanel = vi.hoisted(() => ({ task: null as string | null }));
+const chatPanel = vi.hoisted(() => ({ task: null as string | null, inbox: null as { project: string; id: string } | null }));
 vi.mock("./components/chatTaskPanel", () => ({
   chatTask: () => chatPanel.task,
-  clearChatTask: vi.fn(() => { chatPanel.task = null; }),
+  clearChatTask: vi.fn(() => { chatPanel.task = null; chatPanel.inbox = null; }),
+  inboxTaskRequest: () => (app.state.mode.kind === "inbox" ? chatPanel.inbox : null),
+  openInboxTask: vi.fn((project: string, id: string) => { chatPanel.inbox = { project, id }; }),
   openChatTask: vi.fn((_p: string, id: string) => { chatPanel.task = id; }),
 }));
 const chatAt = vi.hoisted(() => ({ channel: "general", gone: new Set<string>(), at: "end" }));
@@ -46,6 +48,10 @@ import { forgetLeftBoard, landOn, openBead } from "./board";
 import { openChatTask } from "./components/chatTaskPanel";
 import { readAt } from "./components/chatView";
 
+// Each `go` below is a turn of its own, as a click is.
+const sameTurn = queueMicrotask;
+beforeEach(() => void vi.stubGlobal("queueMicrotask", (fn: () => void) => fn()));
+afterEach(() => void vi.unstubAllGlobals());
 const go = (fn: () => void) => { fn(); notePlace(); };
 
 it("goes back from a message opened on the Board to the Board with that card still open", () => {
@@ -283,4 +289,45 @@ it("passes over another project in the web app, which has one open at a time, bu
     app.state.projects = projects;
     app.state.joined = [];
   }
+});
+
+it("takes the draws of one click as one step, and a click that ends where it began as none", async () => {
+  const reset = () => { app.state.mode = { kind: "view" }; app.state.selected = "a"; app.state.view = "chat"; board.task = null; chatPanel.task = null; closeThreadList(); dropThread(); chatAt.channel = "general"; };
+  go(reset);
+  go(() => { app.state.mode = { kind: "inbox" }; });
+  vi.stubGlobal("queueMicrotask", sameTurn);
+  // A label of a task over the Inbox: that project's Chat is drawn on the way to its Board.
+  go(() => { app.state.mode = { kind: "view" }; });
+  go(() => { app.state.selected = "b"; });
+  go(() => { app.state.view = "board"; board.label = "size:S"; });
+  await Promise.resolve();
+  go(() => { app.state.view = "library"; board.label = null; });
+  go(() => { app.state.view = "board"; board.label = "size:S"; });
+  await Promise.resolve();
+  expect(goBack()).toBe(true);
+  expect([app.state.mode.kind, app.state.selected]).toEqual(["inbox", "a"]);
+  await Promise.resolve();
+  expect(goForward()).toBe(true);
+  expect([app.state.mode.kind, app.state.selected, app.state.view, board.label]).toEqual(["view", "b", "board", "size:S"]);
+  await Promise.resolve();
+  board.label = null;
+  go(reset);
+});
+
+it("goes back to the task open over the Inbox, then to the Inbox without it", () => {
+  go(() => { app.state.mode = { kind: "view" }; app.state.selected = "a"; app.state.view = "chat"; });
+  go(() => { app.state.mode = { kind: "inbox" }; });
+  go(() => { chatPanel.inbox = { project: "b", id: "t9" }; });
+  go(() => { app.state.mode = { kind: "settings" }; });
+  goBack();
+  expect([app.state.mode.kind, chatPanel.inbox]).toEqual(["inbox", { project: "b", id: "t9" }]);
+  goBack();
+  expect([app.state.mode.kind, chatPanel.inbox]).toEqual(["inbox", null]);
+  goBack();
+  expect([app.state.mode.kind, app.state.selected]).toEqual(["view", "a"]);
+  goForward();
+  goForward();
+  expect(chatPanel.inbox).toEqual({ project: "b", id: "t9" });
+  goBack();
+  goBack();
 });

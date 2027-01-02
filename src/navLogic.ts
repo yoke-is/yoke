@@ -5,8 +5,10 @@ export interface Place {
   project: string | null;
   mode: "view" | "settings" | "add" | "inbox" | "people";
   view: View;
-  /** The task or epic open on the Board, or beside another view. */
+  /** The task or epic open on the Board, beside another view, or over the Inbox. */
   task: string | null;
+  /** The project of a task open over the Inbox, which lists every project's. */
+  taskOf?: string;
   /** On the Board, the label its lanes are narrowed to. */
   label?: string;
   /** In Chat, the channel on screen. */
@@ -24,7 +26,7 @@ export interface Place {
 }
 
 /** A full-window screen is the same whatever view waits behind it. */
-const parts = (p: Place) => [p.project, p.mode, p.mode === "view" ? p.view : null, p.task, p.label, p.channel, p.thread, !!p.threads, !!p.newChat, p.person, !!p.inbox];
+const parts = (p: Place) => [p.project, p.mode, p.mode === "view" ? p.view : null, p.task, p.taskOf, p.label, p.channel, p.thread, !!p.threads, !!p.newChat, p.person, !!p.inbox];
 export const samePlace = (a: Place, b: Place) => between(a, b, b);
 /** Every part of `p` is as it is at `a` or at `b`. */
 function between(p: Place, a: Place, b: Place): boolean {
@@ -46,15 +48,26 @@ export class NavHistory<K = undefined> {
   static readonly MAX = 50;
   private steps: Step<K>[] = [];
   private at = -1;
+  /** The step the person is at is the one made last. */
+  private made = false;
   /** `from`: the first place drawn on the way. */
   private restoring: { from?: Place } | null = null;
 
-  /** Take in the place drawn now; true when it is a new step. `leave` reads what to keep of the last one. */
-  visit(place: Place, leave?: () => K): boolean {
+  /** Take in the place drawn now; true when it is a new step. `leave` reads what to keep of the last one.
+   *  `sameTurn`: nothing was on screen since the last call, so a step it made was only on the way here. */
+  visit(place: Place, leave?: () => K, sameTurn = false): boolean {
     const here = this.steps[this.at];
     if (here && samePlace(here.place, place)) {
       this.restoring = null;
       return false;
+    }
+    if (here && sameTurn && this.made) {
+      const before = this.steps[this.at - 1];
+      if (before && samePlace(before.place, place)) {
+        this.steps.length = this.at--;
+        this.made = false;
+      } else here.place = place;
+      return true;
     }
     if (this.restoring && between(place, (this.restoring.from ??= place), here.place)) return false;
     // Left before it was restored, it still has what was kept of it.
@@ -63,6 +76,7 @@ export class NavHistory<K = undefined> {
     this.steps.splice(this.at + 1, Infinity, { place });
     if (this.steps.length > NavHistory.MAX + 1) this.steps.shift();
     this.at = this.steps.length - 1;
+    this.made = true;
     return true;
   }
 
@@ -92,6 +106,7 @@ export class NavHistory<K = undefined> {
     if (to < 0) return undefined;
     if (!this.restoring) this.steps[this.at].kept = leave?.();
     this.at = to;
+    this.made = false;
     this.restoring = {};
     return this.steps[to];
   }

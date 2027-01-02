@@ -137,6 +137,22 @@ describe("NavHistory", () => {
     expect(back(h)).toEqual(board());
   });
 
+  it("puts a place in the step before it when that was only on the way there", () => {
+    const h = new NavHistory<string>();
+    h.visit(chat("a"));
+    h.visit(chat("b"), () => "a at 10");
+    expect(h.visit(board(null, "b"), () => "never on screen", true)).toBe(true);
+    expect(h.go(-1, () => true, () => "board")).toEqual({ place: chat("a"), kept: "a at 10" });
+    h.visit(chat("a"));
+    // Back at the place it left: no step at all.
+    h.visit(chat("c"));
+    h.visit(chat("a"), undefined, true);
+    expect(h.can(-1, () => true)).toBe(false);
+    // Going on from there in the same turn leaves that place behind, as any step does.
+    h.visit(board(), undefined, true);
+    expect(h.go(-1, () => true)?.place).toEqual(chat("a"));
+  });
+
   it("tells apart the channels and threads of one chat", () => {
     const h = new NavHistory();
     const general = { ...chat(), channel: "general" };
