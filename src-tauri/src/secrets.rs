@@ -187,8 +187,10 @@ fn keys_as_written(text: &str) -> Vec<Range<usize>> {
             false => b.is_ascii_alphanumeric() || more.contains(b),
         };
         let tail = &bytes[m.end()..];
-        // Enough of it to judge by, so a long run of near misses isn't read over and over.
-        let start = tail.iter().take(200).take_while(is_key);
+        // Enough of it to judge by, so a long run of near misses isn't read over and over. A web
+        // token's first part can be long, and what tells it comes after that.
+        let enough = if prefix == "eyJ" { 8192 } else { 200 };
+        let start = tail.iter().take(enough).take_while(is_key);
         let (mut len, mut telling) = (0, false);
         for b in start {
             len += 1;
@@ -657,6 +659,7 @@ mod tests {
         let (begin, end) = (["-----BEGIN PRI", "VATE KEY-----"].concat(), "-----END");
         let aws = ["AKI", "A1B2C3D4E5F6G7H8J"].concat();
         let web = ["eyJhbGciOiJIUzI1NiJ9", ".eyJzdWIiOiIxMjM0In0.abc_DEF-123"].concat();
+        let long_web = ["eyJ", &tail.repeat(100), ".eyJzdWIiOiIxMjM0In0.abc_DEF"].concat();
         for (text, found) in [
             (format!("TOKEN={token}\n"), token.clone()),
             (format!("\"a\\n{token}\""), token.clone()),
@@ -666,6 +669,7 @@ mod tests {
             (key(["glp", "at-"]), key(["glp", "at-"])),
             (format!("id: {aws};"), aws.clone()),
             (format!("'{web}'"), web.clone()),
+            (format!("'{long_web}'"), long_web.clone()),
             (key(["sk_li", "ve_"]), key(["sk_li", "ve_"])),
             (key(["np", "m_"]), key(["np", "m_"])),
             (
