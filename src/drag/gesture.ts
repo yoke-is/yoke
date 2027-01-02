@@ -358,9 +358,9 @@ export function installDragToChat(): void {
       drawing?.remove();
       drawing = null;
       if (target?.closest(".image-scrim")) return;
+      if (popover && !target?.closest(".yk-pop")) dismiss();
       // Someone reaching for the recorded area's edge isn't taking a picture, which would land in the video.
       if (onRecordingLine(e.clientX, e.clientY)) return;
-      if (popover && !target?.closest(".yk-pop")) dismiss();
       const on = dragCaptureOn();
       const alt = e.altKey && on;
       const project = selectedProject();
