@@ -502,8 +502,13 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         };
-        for suspends in [true, false] {
+        for (suspends, says_starting) in
+            [(true, false), (true, true), (false, false), (false, true)]
+        {
             let f = Fake::new(STUCK);
+            if says_starting {
+                f.set("says-starting", "");
+            }
             let kitchens = std::sync::Arc::new(f.rig.another_yoke());
             f.stop.set_kitchens(kitchens as _);
             f.set("block", "");
@@ -521,7 +526,7 @@ mod tests {
                 press.join().unwrap().unwrap_err()
             });
             assert!(!f.changes().iter().any(|c| c.starts_with("start-delivery")));
-            assert_eq!(f.has("down"), suspends, "{said}");
+            assert_eq!(f.has("down"), suspends, "{said} {says_starting}");
             if suspends {
                 assert!(said.contains("Everything is stopped"), "{said}");
             } else {

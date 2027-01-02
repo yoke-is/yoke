@@ -902,11 +902,14 @@ fn run(
         Started::Refused { .. } | Started::Failed { .. } if !unstopped() => Started::Stopped,
         started => started,
     };
-    if command == START_OVER && matches!(started, Started::Busy { attempt: Some(_) }) && unstopped()
-    {
+    if let (START_OVER, Started::Busy { attempt: Some(a) }) = (command, &started) {
         // Kitchen has taken this one: the next look only reads how it stands.
-        set_lost(key, true);
-        return started;
+        if unstopped() {
+            set_lost(key, true);
+            return started;
+        }
+        let attempt = Some(a.clone());
+        return ended(stop, k, &target.kitchen.id, key, Started::Up { attempt });
     }
     let started = if let Started::Up { attempt } = started {
         let running = KitchenInfo {
