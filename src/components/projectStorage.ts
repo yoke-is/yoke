@@ -1,5 +1,5 @@
 import { environments, type Environment } from "../registryLogic";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 
 type Choice = [value: string, label: string];
 function component(key: string, label: string, choices: Choice[]) {
@@ -58,6 +58,8 @@ export function projectStorage() {
     h("legend", {}, "Project storage"), environment.row,
     h("div", { class: "storage-components" }, tasks.row, memories.row, chat.row),
     postgres, archive, log, remote);
+  // Folded away: nobody needs to choose, and what nobody changes stays on this Mac.
+  const fold = h("details", { class: "project-storage-fold" }, focusKeyed(h("summary", {}, "I'm technical, let me decide"), "project-storage"), element);
   function refresh() {
     postgres.hidden = !pgParts().length;
     archive.hidden = chat.select.value !== "webdav";
@@ -76,11 +78,17 @@ export function projectStorage() {
     }
     return { ...(environment.select.value === "local" ? {} : {environment:environment.select.value as Environment}), tasks: tasks.select.value, memories: memories.select.value, chat: chat.select.value, credentials };
   }
-  function error() {
+  function missing() {
     const c = value().credentials;
     if (!postgres.hidden && !c.database?.trim()) return "Enter a Postgres connection URL.";
     if (!archive.hidden && (!c.archive?.startsWith("https://") || !c.username || !c.password)) return "Enter a private WebDAV HTTPS folder, username and app password.";
     return null;
   }
-  return { element, value, error };
+  /** What a choice still needs, with the fold opened on its field. */
+  function error() {
+    const issue = missing();
+    if (issue) fold.open = true;
+    return issue;
+  }
+  return { fold, element, value, error };
 }

@@ -54,7 +54,7 @@ pub(crate) use people::{
 mod reaction;
 mod reply_model;
 mod secret_link;
-pub(crate) use people::to_people;
+pub(crate) use people::{names_to_mention, to_people};
 pub use reaction::EMOJI as REACTIONS;
 pub use secret_link::{LinkAsk, LinkMade, LinkRefusal, Links};
 

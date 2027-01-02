@@ -18,6 +18,9 @@ pub struct Scope {
     pub name: String,
     /// The project's folder on the sous's machine.
     pub folder: String,
+    /// The @name that reaches each of the project's people, without its @
+    /// ([`crate::chat::names_to_mention`]).
+    pub people: Vec<String>,
     /// A delegated reply gets its own file while citations name the original message.
     pub helper_reply: Option<String>,
     /// The block that goes ahead of a person's words, such as what they selected. Kept apart from
@@ -429,6 +432,19 @@ fn asked_brief(lines: &[String]) -> String {
     out
 }
 
+/// The preamble's line on how to @-mention the project's people: a name an agent knows someone by
+/// from elsewhere reaches nobody.
+fn people_brief(names: &[String]) -> String {
+    if names.is_empty() {
+        return String::new();
+    }
+    let names: Vec<String> = names.iter().map(|n| format!("@{}", inline(n))).collect();
+    format!(
+        "- People here: {}. Mention them by exactly these names: no other reaches them.\n",
+        names.join(", ")
+    )
+}
+
 /// Free text that goes inside a preamble line: one line.
 pub(crate) fn inline(s: &str) -> String {
     s.chars()
@@ -610,7 +626,7 @@ pub(crate) fn pull_order() -> String {
 /// tracker, where a bare agent name doesn't say whose agent it is, and a swarm's repo may hold no
 /// tracker. A file that can't be read claims nothing. Two plain lines, not JSON, since this goes in
 /// every lead's preamble, which has a size budget.
-const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] || { read -r p; read -r d; :; } <"$c" || exit 2; as=$p$me; "#;
+pub(crate) const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] || { read -r p; read -r d; :; } <"$c" || exit 2; as=$p$me; "#;
 
 /// What a cook runs when its ticket is done: claim the first task in the work order it can take
 /// and queue that task to itself, so no lead hands it out. It claims only while this Mac has room
@@ -618,6 +634,7 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// room:" it checks again up to twice, `YOKE_ROOM_WAIT_S` (60) seconds apart, before giving up;
 /// a reading it couldn't get (a sandbox refusing sysctl or top) won't change, so that gives up
 /// at once. It claims under the name and in the folder the swarm set, if any (`CLAIM_AS`).
+/// The ticket carries the task's budget lines (`crate::task_budget`) where Yoke has written that script.
 /// It never claims a needs-you, human-only, needs-access, very-high, one-reading, discussion,
 /// ticket, blocked or stalled task, and skips a task another agent claimed first.
 /// bd's claim is atomic; a refused claim counts as lost only when the task now names another
@@ -736,7 +753,7 @@ if [ \"$undone\" = yes ]; then \
 if [ -n \"$again\" ] || [ $(($(date +%s) - began)) -gt 240 ]; then echo \"No task was claimed: the claim on $id could not be sent, so it was undone. Run this again.\" >&2; exit 2; fi; \
 again=1; continue 2; fi; \
 printf 'Could not send the claim on yet (%s); the next tracker sync will. Another Mac may claim it until then: run bd show %s again before you open a pull request.\\n' \"$why\" \"$id\" >&2; fi; \
-if kitchen ticket \"$me\" \"$line (claimed from the work order)
+if kitchen ticket \"$me\" \"$line (claimed from the work order)$(sh \"$HOME/.yoke/keep-busy/budget.sh\" --ticket \"$id\" 2>/dev/null)
 {picture}\"; then echo \"Claimed $id\"; exit 0; fi; \
 if bd --actor \"$as\" update \"$id\" --assignee '' --status open >&2; \
 then if sync_or_why push; then echo \"Couldn't queue $id, so it is released.\" >&2; else printf 'Couldn\\047t queue %s, so it is released here but not sent on yet (%s): run bd show %s, and release it again if it still names %s.\\n' \"$id\" \"$why\" \"$id\" \"$as\" >&2; fi; \
@@ -859,6 +876,7 @@ fn scope(id: &str) -> Scope {
         id: id.into(),
         name: "Proj".into(),
         folder: "/work/proj".into(),
+        people: Vec::new(),
         helper_reply: None,
         context: None,
         delivery_hint: None,
@@ -1165,6 +1183,7 @@ pub fn render_with_risks(
         ("library", &library),
         ("jobs", project.jobs.as_deref().unwrap_or_default()),
         ("waiting", project.waiting.as_deref().unwrap_or_default()),
+        ("people", &people_brief(&project.people)),
         ("asked", &asked_brief(&project.asked)),
         (
             "name_thread",
@@ -1290,6 +1309,8 @@ mod tests {
             "money",
             "acting as the owner with people outside",
             "a step only a person can do",
+            "Below that, ship the smallest version that works and is safe now and improve it after",
+            "give an open question a sensible default instead of waiting",
             "\"Approve?\"",
         ] {
             assert!(first.contains(reason), "{reason}: {first}");
@@ -1305,6 +1326,7 @@ mod tests {
             first.contains("Autonomy is Teammate. Act on everything below Medium risk"),
             "{first}"
         );
+        assert!(!first.contains("smallest version"), "{first}");
         let guest = render_with_risks(
             "01J",
             &scope("P"),
@@ -4120,6 +4142,9 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         s.library = Some("\n  - lib-01A: pasted text \"Brief\", file \"01A.txt\"".into());
         s.asked = vec!["- Pat asked for yoke-1; Sam is Accountable.".into()];
         s.names_thread = true;
+        s.people = ["DROdio", "Mark-Smith", "Mark-Ku", "Andi"]
+            .map(String::from)
+            .into();
         let loaded = head(render_with("01J", &s, &host("Pat"), "Be brief.", "hi", 0));
         let own = head(crate::standing::tests::already_there(&render_with(
             "01J",

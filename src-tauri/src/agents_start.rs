@@ -1,7 +1,7 @@
 //! Start agents: brings a project's stopped kitchen back with the same agents, one attempt at a
-//! time. It runs `kitchen resume-only`, which brings the saved agents back with their own
-//! conversations or changes nothing, and never `close` or a fresh conversation. `open --resume` is
-//! only for `bring_back`, where Kitchen has no `resume-only` (`open_again`).
+//! time. Ordinary starts use `resume-only` and failed lead changes use `recover-change`.
+//! Both preserve saved conversations or change nothing. `bring_back` alone uses `open --resume`
+//! where Kitchen has no `resume-only` (`open_again`).
 //!
 //! The kitchen is the one Yoke recorded for the project. Its Mac's `kitchen ls` has to show the
 //! same id and folder, or nothing is started.
@@ -50,6 +50,7 @@ const LOST_FOR: Duration = Duration::from_secs(300);
 /// The Kitchen command this needs, as `kitchen ls` lists it. A build without it isn't asked: it
 /// could only offer `open --resume`, which can replace a lead whose conversation it can't continue.
 const RESUME_ONLY: &str = "resume-only";
+const RECOVER_CHANGE: &str = "recover-change";
 
 /// The Kitchen command that hands agents that came back the work that waited.
 const START_DELIVERY: &str = "start-delivery";
@@ -269,7 +270,15 @@ fn start_only(b: &KitchenBridge, stop: &Arc<Stop>, id: &str, only: Option<&str>)
     let _claim = IndependentStart::begin(b, k);
     loop {
         let started = joined(b, k, |key| {
-            run(b, stop, k, key, || find_only(b, &project, only), &|| false)
+            run(
+                b,
+                stop,
+                k,
+                key,
+                || find_only(b, &project, only),
+                &|| false,
+                RESUME_ONLY,
+            )
         });
         if !matches!(&started, Started::Refused { code, .. } if code == "setup_cancelled") {
             return started;
@@ -281,6 +290,46 @@ fn start_only(b: &KitchenBridge, stop: &Arc<Stop>, id: &str, only: Option<&str>)
 /// their work. Starts nothing.
 pub fn can_bring_back(b: &KitchenBridge, host: &str) -> crate::bridge::Result<bool> {
     Ok(list(b, host)?.can_resume())
+}
+
+/// Whether this engine can undo a failed lead change without replacing its conversation.
+pub(crate) fn can_recover_change(b: &KitchenBridge, k: &KitchenRef) -> crate::bridge::Result<bool> {
+    let program = b.kitchen_program(k)?;
+    let listed = list_by(b, &k.host, &program)?;
+    if ![RESUME_ONLY, START_DELIVERY, RECOVER_CHANGE]
+        .iter()
+        .all(|needed| listed.operations.iter().any(|o| o == needed))
+    {
+        return Ok(false);
+    }
+    // Even that serving client can be newer than its running supervisor.
+    let answer = match b.kitchen_call_by(
+        &k.host,
+        &program,
+        &k.name,
+        &[RECOVER_CHANGE, "--check"],
+        CALL_TIMEOUT,
+    ) {
+        Ok(answer) => answer,
+        // An older supervisor can accept model changes but not this newer client's probe.
+        Err(BridgeError::Failed(said))
+            if said.contains("UNSUPPORTED:")
+                && said.contains(r#"doesn't know the request op "check-change-recovery""#) =>
+        {
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
+    };
+    let answer: serde_json::Value = serde_json::from_str(&answer).map_err(|_| {
+        BridgeError::Failed("The engine's recovery check could not be read.".into())
+    })?;
+    match answer["code"].as_str() {
+        Some("supported") => Ok(true),
+        Some("version_unsupported") => Ok(false),
+        _ => Err(BridgeError::Failed(
+            "The engine's recovery support could not be confirmed.".into(),
+        )),
+    }
 }
 
 /// Bring back kitchen `k`, which Yoke suspended or a Mac restart ended, by its `id` when known, and
@@ -378,6 +427,30 @@ pub(crate) fn bring_back_within(
     wait: Duration,
     cancelled: &dyn Fn() -> bool,
 ) -> Started {
+    bring_back_operation(b, stop, k, id, wait, cancelled, RESUME_ONLY)
+}
+
+/// Undo a failed lead change using the engine's advertised transaction and follow readiness.
+pub(crate) fn recover_change_within(
+    b: &KitchenBridge,
+    stop: &Stop,
+    k: &KitchenRef,
+    id: Option<&str>,
+    wait: Duration,
+) -> Started {
+    let _claim = IndependentStart::begin(b, k);
+    bring_back_operation(b, stop, k, id, wait, &|| false, RECOVER_CHANGE)
+}
+
+fn bring_back_operation(
+    b: &KitchenBridge,
+    stop: &Stop,
+    k: &KitchenRef,
+    id: Option<&str>,
+    wait: Duration,
+    cancelled: &dyn Fn() -> bool,
+    operation: &str,
+) -> Started {
     let id = id.map_or_else(|| recorded(b, k), str::to_string);
     let _coming_back = ComingBack::begin(key(b, k));
     let found = std::cell::RefCell::new(id.clone());
@@ -402,7 +475,7 @@ pub(crate) fn bring_back_within(
             return setup_cancelled();
         }
         unstopped = stop.unstopped_while_borrowed();
-        let started = joined(b, k, |key| run(b, stop, k, key, find, cancelled));
+        let started = joined(b, k, |key| run(b, stop, k, key, find, cancelled, operation));
         if cancelled() {
             return setup_cancelled();
         }
@@ -766,6 +839,7 @@ fn run(
     key: &Key,
     find: impl FnOnce() -> Result<Target, Started>,
     cancelled: &dyn Fn() -> bool,
+    operation: &str,
 ) -> Started {
     if cancelled() {
         return setup_cancelled();
@@ -822,9 +896,9 @@ fn run(
     }
     let go = || unstopped() && !cancelled();
     let asked = match &build {
-        Build::Runs => resume_only(b, &k.host, "kitchen", &target.kitchen.id),
-        Build::Other(path) => resume_only(b, &k.host, path, &target.kitchen.id),
-        Build::Newer { from, to, back } => moved(b, k, &target, from, to, *back, &go),
+        Build::Runs => resume_only(b, &k.host, "kitchen", &target.kitchen.id, operation, &go),
+        Build::Other(path) => resume_only(b, &k.host, path, &target.kitchen.id, operation, &go),
+        Build::Newer { from, to, back } => moved(b, k, &target, (from, to), *back, &go, operation),
     };
     let started = match asked {
         // Kitchen refuses a start that a Stop suspended while it was under way.
@@ -970,15 +1044,16 @@ fn moved(
     b: &KitchenBridge,
     k: &KitchenRef,
     target: &Target,
-    from: &str,
-    to: &str,
+    builds: (&str, &str),
     back: bool,
     go: &dyn Fn() -> bool,
+    operation: &str,
 ) -> Started {
+    let (from, to) = builds;
     let id = &target.kitchen.id;
     let with_from = || {
         if back {
-            resume_only(b, &k.host, from, id)
+            resume_only(b, &k.host, from, id, operation, go)
         } else {
             Started::Unsupported
         }
@@ -987,7 +1062,7 @@ fn moved(
         eprintln!("yoke: couldn't note which build serves kitchen {id}, so it keeps it: {e}");
         return with_from();
     }
-    let started = resume_only(b, &k.host, to, id);
+    let started = resume_only(b, &k.host, to, id, operation, go);
     let refused = match &started {
         Started::Failed { .. } => true,
         Started::Refused { code, .. } => builds_own(code),
@@ -1264,10 +1339,62 @@ fn text(v: &serde_json::Value) -> Option<String> {
     v.as_str().map(str::to_string)
 }
 
-fn resume_only(b: &KitchenBridge, host: &str, program: &str, id: &str) -> Started {
-    let args = [RESUME_ONLY, "--kitchen-id", id];
+fn resume_only(
+    b: &KitchenBridge,
+    host: &str,
+    program: &str,
+    id: &str,
+    operation: &str,
+    go: &dyn Fn() -> bool,
+) -> Started {
+    let serving;
+    let program = if operation == RECOVER_CHANGE && program == "kitchen" {
+        serving = match b.kitchen_program(&KitchenRef {
+            host: host.into(),
+            name: id.into(),
+        }) {
+            Ok(program) => program,
+            Err(e) => return unanswered(e),
+        };
+        serving.as_str()
+    } else {
+        program
+    };
+    if operation == RECOVER_CHANGE {
+        match list_by(b, host, program) {
+            Ok(listed)
+                if listed.can_resume() && listed.operations.iter().any(|o| o == RECOVER_CHANGE) => {
+            }
+            Ok(_) => return Started::Unsupported,
+            Err(e) => return unanswered(e),
+        }
+    }
+    if !go() {
+        return setup_cancelled();
+    }
+    let args = [operation, "--kitchen-id", id];
     match b.kitchen_call_by(host, program, "", &args, START_TIMEOUT) {
-        Ok(answer) => read_answer(&answer),
+        Ok(answer) => {
+            let started = read_answer(&answer);
+            if operation == RESUME_ONLY
+                && matches!(&started, Started::Refused { code, .. } if code == "binding_unknown")
+                && go()
+            {
+                // Recovery uses the same build that refused this start, never another build's
+                // capability advertisement or a legacy open that could replace the conversation.
+                let recovered = resume_only(b, host, program, id, RECOVER_CHANGE, go);
+                if !matches!(&recovered, Started::Unsupported) {
+                    return recovered;
+                }
+            }
+            if operation == RECOVER_CHANGE
+                && matches!(&started, Started::Refused { code, .. } if code == "version_unsupported")
+            {
+                Started::Unsupported
+            } else {
+                started
+            }
+        }
         Err(e) => unconfirmed(&e),
     }
 }
@@ -1354,7 +1481,7 @@ mod tests {
     root=$(dirname "$0"); running=false
     if [ -e "$root/slow-ls" ] && [ ! -e "$root/listing" ]; then : > "$root/listing"; while [ -e "$root/slow-ls" ]; do sleep 0.05; done; fi
     { [ -e "$root/up" ] || [ -d "$root/lock" ]; } && running=true
-    ops=',"operations":["open","resume-only","start-delivery"]'; [ -e "$root/old-kitchen" ] && ops=$(cat "$root/old-kitchen")
+    ops=',"operations":["open","resume-only","start-delivery","recover-change"]'; [ -e "$root/no-recover-change" ] && ops=',"operations":["open","resume-only","start-delivery"]'; [ -e "$root/old-kitchen" ] && ops=$(cat "$root/old-kitchen")
     other=; [ -e "$root/namesake" ] && other='{"id":"i2","name":"chef","cwd":"/work/other","running":true},'
     echo "{\"kitchens\":[$other{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":$running,\"state_format\":16}],\"formats\":{\"state\":17}$ops}"; exit 0 ;;
   status)
@@ -1366,8 +1493,11 @@ mod tests {
     elif [ ! -d "$root/lock" ]; then echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" >&2; exit 1; fi
     if [ -r "$root/plain-status" ]; then cat "$root/plain-status"; exit 0; fi
     echo "{\"kitchen_id\":\"i1\",\"agents\":[{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"$state\",\"ready\":$ready,\"blocked\":$blocked,\"paused\":$paused,\"agent\":{\"name\":\"sous\",\"ready\":$ready,\"blocked\":$blocked,\"paused\":$paused},\"alive\":$alive}],\"delivery\":{\"awaiting_release\":$waits}}"; exit 0 ;;
-  resume-only)
+  resume-only|recover-change)
     root=$(dirname "$0")
+    case " $* " in *" --check "*) if [ -e "$root/old-supervisor" ]; then echo "UNSUPPORTED: this kitchen doesn't know the request op \"check-change-recovery\"." >&2; exit 1; else echo '{"code":"supported"}'; fi; exit 0 ;; esac
+    if [ -e "$root/unfinished-change" ] && [ "$1" = resume-only ]; then echo '{"code":"binding_unknown","text":"An unfinished model or account change."}'; exit 0; fi
+    if [ -e "$root/old-supervisor" ] && [ "$1" = recover-change ]; then echo '{"code":"version_unsupported"}'; exit 0; fi
     if [ -e "$root/elsewhere" ]; then rm "$root/elsewhere"; : > "$root/up"; echo '{"code":"busy","text":"t"}'; exit 0; fi
     if [ -e "$root/says" ]; then code=$(cat "$root/says"); : > "$root/refused"; text="Kitchen's words."; [ -e "$root/words" ] && text=$(cat "$root/words"); echo "{\"code\":\"$code\",\"text\":\"$text\"}"; exit 0; fi
     if ! mkdir "$root/lock" 2>/dev/null; then echo '{"code":"starting","text":"t","attempt":"a1"}'; exit 0; fi
@@ -1376,7 +1506,7 @@ mod tests {
     while [ -e "$root/block" ]; do sleep 0.05; done
     if [ -e "$root/paused" ]; then rm "$root/paused"; rmdir "$root/lock"; echo '{"code":"suspended","text":"Suspended."}'; exit 0; fi
     if [ -e "$root/fails" ]; then rmdir "$root/lock"; echo '{"code":"start_timed_out","text":"No check-in."}'; exit 0; fi
-    : > "$root/up"; rmdir "$root/lock"
+    : > "$root/up"; rm -f "$root/unfinished-change"; rmdir "$root/lock"
     echo '{"code":"resumed","text":"t","attempt":"a1"}'; exit 0 ;;
   open) root=$(dirname "$0"); rm -f "$root/says"
     while [ -e "$root/open-block" ]; do : > "$root/opening"; sleep 0.05; done
@@ -1511,6 +1641,65 @@ echo "Connection to box closed by remote host." >&2; exit 255
     }
 
     #[test]
+    fn start_recovers_an_interrupted_change_only_when_the_engine_supports_it() {
+        for limitation in [None, Some("no-recover-change"), Some("old-supervisor")] {
+            let f = Fake::on("local");
+            f.set("unfinished-change");
+            if let Some(limitation) = limitation {
+                f.set(limitation);
+            }
+            let started = press(&f.b, &f.stop, &f.id);
+            if limitation.is_none() {
+                assert_eq!(started, up());
+                assert_eq!(f.leads(), 1);
+                assert_eq!(f.asked("start-delivery"), 1);
+                assert!(!f.has("unfinished-change"));
+            } else {
+                assert!(
+                    matches!(started, Started::Refused { code, .. } if code == "binding_unknown")
+                );
+                assert_eq!(f.leads(), 0);
+                assert_eq!(f.asked("start-delivery"), 0);
+            }
+            assert_eq!(f.asked("open"), 0);
+        }
+    }
+
+    #[test]
+    fn change_recovery_uses_the_shared_wire_contract_and_capability_gate() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/recover-change.json")).unwrap();
+        assert_eq!(fixture["operation"], RECOVER_CHANGE);
+        assert_eq!(read_answer(&fixture["success"].to_string()), up());
+        let f = Fake::on("local");
+        let k = f.b.store().get_project(&f.id).unwrap().kitchen;
+        f.set("no-recover-change");
+        assert!(!can_recover_change(&f.b, &k).unwrap());
+        assert_eq!(
+            recover_change_within(&f.b, &f.stop, &k, Some("i1"), Duration::from_secs(2)),
+            Started::Unsupported
+        );
+        assert_eq!(f.asked("recover-change") + f.asked("resume-only"), 0);
+        f.unset("no-recover-change");
+        f.set("old-supervisor");
+        assert!(!can_recover_change(&f.b, &k).unwrap());
+        assert_eq!(
+            recover_change_within(&f.b, &f.stop, &k, Some("i1"), Duration::from_secs(2)),
+            Started::Unsupported
+        );
+        assert_eq!(f.leads(), 0, "capability probes must never start a lead");
+        f.unset("old-supervisor");
+        assert!(can_recover_change(&f.b, &k).unwrap());
+        assert_eq!(
+            recover_change_within(&f.b, &f.stop, &k, Some("i1"), Duration::from_secs(2)),
+            up()
+        );
+        assert_eq!(f.asked("recover-change"), 4);
+        assert_eq!(f.asked("resume-only"), 0);
+        assert_eq!(f.asked("start-delivery"), 1);
+    }
+
+    #[test]
     fn ten_presses_at_once_start_one_lead_and_all_get_its_answer() {
         for host in ["local", "box"] {
             let f = Fake::on(host);
@@ -1616,7 +1805,12 @@ echo "Connection to box closed by remote host." >&2; exit 255
                     vec![]
                 } else {
                     fs::write(f.dir.path().join("says"), &code).unwrap();
-                    vec!["ls".into(), "resume-only --kitchen-id i1".into()]
+                    let mut calls = vec!["ls".into(), "resume-only --kitchen-id i1".into()];
+                    if code == "binding_unknown" {
+                        calls.push("ls".into());
+                        calls.push("recover-change --kitchen-id i1".into());
+                    }
+                    calls
                 };
                 let Started::Refused { code: said, .. } = press(&f.b, &f.stop, &f.id) else {
                     panic!("{code} on {host}");
@@ -1629,7 +1823,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
                     .map(|(p, _)| p)
                     .collect();
                 assert!(ours(&f, &now), "{code} on {host}: {now:?}");
-                // Kitchen was asked for nothing else, so nothing could suspend, close or replace.
+                // An unfinished binding permits only the advertised recovery, which also refused.
                 assert_eq!(f.calls()[calls..], wanted[..], "{code} on {host}");
                 free(&f, 41_943_040);
             }

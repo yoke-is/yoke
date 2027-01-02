@@ -158,7 +158,7 @@ async function run(engine) {
     await shot('thread-secret-link-button');
     await panel.locator('.side-panel-head').getByRole('button', { name: 'Secret link', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Share a secret link' });
-    await dialog.getByText('Holds the messages in the thread', { exact: false }).waitFor();
+    await dialog.getByText('later messages are added while Yoke is open', { exact: false }).waitFor();
     await page.waitForFunction(() => window.shared);
     const shared = await page.evaluate(() => window.shared);
     assert.equal(shared.target.id, 'thread-a');

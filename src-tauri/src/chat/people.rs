@@ -13,6 +13,8 @@ use super::*;
 use crate::mention::{handles, mention_key};
 use regex::Regex;
 use std::sync::LazyLock;
+use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::UnicodeNormalization;
 
 /// `MENTION` in src/thread.ts: an @handle at the start of a word.
 static MENTION: LazyLock<Regex> = LazyLock::new(|| {
@@ -279,6 +281,22 @@ fn reachable(names: impl Iterator<Item = String>, mac: &str) -> HashSet<String> 
         .collect()
 }
 
+/// The handles of the owner's other projects, those projects' leads and agents, and the owner's Plow
+/// agents, which the owner can write to from `project`.
+fn owners_other_names(bridge: &KitchenBridge, project: &Project) -> Result<HashSet<String>> {
+    let store = bridge.store();
+    let plow = crate::bots::load(store)?.aliases;
+    let mut names: HashSet<String> = plow.keys().map(|a| mention_key(a)).collect();
+    let all = store.load_projects()?.unwrap_or_default();
+    for p in all.iter().filter(|p| p.id != project.id) {
+        names.insert(super::agent::slug(&p.name));
+        names.extend(handles(&p.chief).into_iter().next());
+        let agents = bridge.agent_names(p).unwrap_or_default();
+        names.extend(agents.iter().map(|n| mention_key(n)));
+    }
+    Ok(names)
+}
+
 /// The handles of the groups `author` is in (channels for chosen people), by the rules of
 /// `madeGroupMentions` in src/groupMentionLogic.ts: a name that already means someone else gives
 /// none, apart from this project's own agents' and lead's, which [`only_people_by`] looks for. A
@@ -307,14 +325,7 @@ fn made_groups(
     }
     // The owner can write to their other projects and Plow agents from here.
     if author.role == Role::Host {
-        let plow = crate::bots::load(store)?.aliases;
-        taken.extend(plow.keys().map(|a| mention_key(a)));
-        let all = store.load_projects()?.unwrap_or_default();
-        for p in all.iter().filter(|p| p.id != project.id) {
-            taken.extend([&p.name, &p.chief].into_iter().filter_map(|n| whole(n)));
-            let agents = bridge.agent_names(p).unwrap_or_default();
-            taken.extend(agents.iter().map(|n| mention_key(n)));
-        }
+        taken.extend(owners_other_names(bridge, project)?);
     }
     groups.retain(|g| !taken.contains(g));
     Ok(groups)
@@ -403,15 +414,24 @@ fn only_people_by(
             return false;
         }
     }
-    // A name an agent answers to stays the agent's, as in `personMentions`.
-    let lead = ["Concierge", project.chief.as_str(), project.name.as_str()];
-    let mut agents: HashSet<String> = lead
-        .into_iter()
-        .flat_map(|n| handles(n).into_iter().next())
-        .collect();
-    let Some(mut spoken_to) = bridge.agent_names(project) else {
+    let Some((agents, spoken_to)) = agents_answer_to(bridge, project) else {
         return false;
     };
+    !named.iter().any(|n| agents.contains(n)) && !spoken_to.iter().any(|n| says_name(text, n))
+}
+
+/// The handles that reach an agent of `project` or its lead, which stay theirs when a person has the
+/// name too, as in `personMentions`; and the names those agents go by. None when they aren't known.
+fn agents_answer_to(
+    bridge: &KitchenBridge,
+    project: &Project,
+) -> Option<(HashSet<String>, Vec<String>)> {
+    let mut agents: HashSet<String> = ["Concierge", project.chief.as_str()]
+        .into_iter()
+        .flat_map(|n| handles(n).into_iter().next())
+        .chain([super::agent::slug(&project.name)])
+        .collect();
+    let mut spoken_to = bridge.agent_names(project)?;
     // And the names they are shown under in this project.
     match crate::agents::load_aliases(bridge.store()) {
         Ok(mut all) => {
@@ -424,12 +444,133 @@ fn only_people_by(
         }
         Err(e) => {
             eprintln!("yoke: agents' names, for a message to people: {e}");
-            return false;
+            return None;
         }
     }
     spoken_to.extend(["Concierge".to_string(), project.chief.clone()]);
     agents.extend(spoken_to.iter().map(|n| mention_key(n)));
-    !named.iter().any(|n| agents.contains(n)) && !spoken_to.iter().any(|n| says_name(text, n))
+    Some((agents, spoken_to))
+}
+
+/// The @name that reaches each person in `project`, its owner first, for its agents to use: the
+/// first name, or the whole one where the first is someone else's too, by the rules of
+/// `personMentions` in src/peopleMentionLogic.ts in the owner's window, where the most names are
+/// taken. Empty when nobody else is let in, or when the agents' names aren't known. Anyone whose
+/// @name can't be worked out here ([`as_written`] says whose) is left out, so each one given does
+/// reach them.
+pub(crate) fn names_to_mention(bridge: &KitchenBridge, project: &Project) -> Vec<String> {
+    let mac = bridge.host_author().name;
+    let owner = crate::room::shared_host(crate::auth::last_known_person(), &mac).name;
+    names_to_mention_by(bridge, project, owner)
+}
+
+/// [`names_to_mention`], where everyone in the project sees its owner as `owner`.
+fn names_to_mention_by(bridge: &KitchenBridge, project: &Project, owner: String) -> Vec<String> {
+    let members = match crate::room::HostRoom::load(bridge.store().dir(), &project.id) {
+        Ok(h) => h.map(|h| h.room.members).unwrap_or_default(),
+        Err(e) => {
+            eprintln!("yoke: the people agents can mention: {e}");
+            return Vec::new();
+        }
+    };
+    let admitted = (members.into_iter()).filter(|m| m.admitted).map(|m| m.name);
+    let names: Vec<String> = [owner].into_iter().chain(admitted).collect();
+    if names.len() < 2 {
+        return Vec::new();
+    }
+    let Some((mut used, _)) = agents_answer_to(bridge, project) else {
+        return Vec::new();
+    };
+    match owners_other_names(bridge, project) {
+        Ok(others) => used.extend(others),
+        Err(e) => {
+            eprintln!("yoke: the people agents can mention: {e}");
+            return Vec::new();
+        }
+    }
+    used.insert("help".into());
+    let mut seen = HashSet::new();
+    let names: Vec<String> = (names.iter())
+        .filter(|n| seen.insert(n.trim().to_lowercase()))
+        .map(|n| spaced_as_handle(n))
+        .collect();
+    let keys: Vec<Vec<String>> = names.iter().map(|n| handles(n)).collect();
+    // Whole names first, so a first name is never someone else's whole name.
+    let whole: Vec<bool> = (keys.iter())
+        .map(|k| k.first().is_some_and(|w| used.insert(w.clone())))
+        .collect();
+    let mut out = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        let firsts = keys.iter().enumerate();
+        let shared = (firsts.filter(|(j, _)| *j != i)).any(|(_, k)| k.last() == keys[i].last());
+        let first = keys[i].get(1).filter(|_| !shared);
+        let short = first.is_some_and(|f| used.insert(f.clone()));
+        let Some(written) = as_written(name) else {
+            continue;
+        };
+        if short {
+            out.extend(written.split('-').next().map(str::to_string));
+        } else if whole[i] {
+            out.push(written);
+        }
+    }
+    out
+}
+
+/// `name` with its words apart where its handle has a hyphen, as `fullHandle` in
+/// src/peopleMentionLogic.ts has it: a letter of no one script goes ("Kaʻiulani" is `Kaiulani`), as
+/// does a space inside a Chinese or Korean name, and letters of two scripts come apart.
+fn spaced_as_handle(name: &str) -> String {
+    static CJK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[\p{scx=Han}\p{scx=Hangul}]{2}$").unwrap());
+    static NO_SCRIPT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[[\p{sc=Common}\p{sc=Inherited}]&&\p{L}]$").unwrap());
+    let kept = |c: &char| {
+        let letter = c.to_string();
+        !NO_SCRIPT.is_match(&letter) || super::agent::one_script(&letter)
+    };
+    let mut out = String::new();
+    let (mut last, mut space) = (None::<char>, false);
+    for c in name.trim().chars().filter(kept) {
+        if c.is_whitespace() {
+            space = true;
+            continue;
+        }
+        if let Some(l) = last {
+            let pair = format!("{l}{c}");
+            let letters = l.is_alphabetic() && c.is_alphabetic();
+            let two_scripts = letters && !super::agent::one_script(&pair);
+            if two_scripts || (space && !CJK.is_match(&pair)) {
+                out.push(' ');
+            }
+        }
+        out.push(c);
+        space = false;
+        if !is_combining_mark(c) {
+            last = Some(c);
+        }
+    }
+    out
+}
+
+/// `name` ([`spaced_as_handle`]) as one @name, in its own letters and case ("Zoë O'Neil" is
+/// `Zoë-O-Neil`), or None when the app might write it another way: one of several words that isn't in
+/// Latin letters.
+fn as_written(name: &str) -> Option<String> {
+    static LATIN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\p{Latin}\p{N}_-]+$").unwrap());
+    // Zero-width joiners belong inside some Persian and Indic names.
+    const JOINERS: [char; 2] = ['\u{200C}', '\u{200D}'];
+    let part =
+        |c: char| c.is_alphanumeric() || c == '_' || is_combining_mark(c) || JOINERS.contains(&c);
+    let words = name.split(|c: char| !part(c));
+    let whole = words
+        .map(|w| w.trim_matches(JOINERS))
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let whole: String = whole.nfc().collect();
+    (LATIN.is_match(&whole) || super::agent::one_script(&whole.replace(JOINERS, "")))
+        .then_some(whole)
 }
 
 impl Threads {
@@ -549,6 +690,137 @@ mod tests {
                 author,
             )
             .unwrap()
+    }
+
+    /// Lets `names` in to the project, in place of whoever was.
+    fn let_in(s: &Swarm, names: &[&str]) {
+        let dir = s.rig.bridge.store().dir();
+        let mut h = crate::room::HostRoom::load(dir, &s.project.id)
+            .unwrap()
+            .unwrap();
+        let members: Vec<_> = (names.iter().enumerate())
+            .map(|(i, n)| serde_json::json!({"id": format!("m{i}"), "name": n, "admitted": true}))
+            .collect();
+        h.room.members = serde_json::from_value(members.into()).unwrap();
+        let room = h.room.clone();
+        drop(h);
+        crate::room::HostRoom::new(dir, room).unwrap();
+    }
+
+    #[test]
+    fn agents_are_given_the_name_that_reaches_each_person() {
+        let s = shared();
+        let given = || names_to_mention_by(&s.rig.bridge, &s.project, "Pat Host".into());
+        // Sam isn't let in yet.
+        assert_eq!(given(), ["Pat", "Dana", "Lee"]);
+        for (people, names) in [
+            (vec!["Andi"], vec!["Pat", "Andi"]),
+            // A first name two people share, or an agent has, is no one person's.
+            (
+                vec!["Mark Ku", "Mark Smith"],
+                vec!["Pat", "Mark-Ku", "Mark-Smith"],
+            ),
+            (vec!["Otter Lee"], vec!["Pat", "Otter-Lee"]),
+            (vec!["Otter"], vec!["Pat"]),
+            (
+                vec!["Zoë O'Neil", "Jean-Luc Roy"],
+                vec!["Pat", "Zoë", "Jean"],
+            ),
+            // And one that is someone's whole name is theirs, whoever came first.
+            (
+                vec!["Mark", "Mark Smith"],
+                vec!["Pat", "Mark", "Mark-Smith"],
+            ),
+            (
+                vec!["Mark Smith", "Mark"],
+                vec!["Pat", "Mark-Smith", "Mark"],
+            ),
+            (vec!["李雷", "李 雷", "Иван"], vec!["Pat", "李雷", "Иван"]),
+            // A name that isn't given still keeps others from its @name.
+            (vec!["李 雷", "李雷"], vec!["Pat", "李雷"]),
+            (vec!["Mark雷", "Mark Smith"], vec!["Pat", "Mark-Smith"]),
+            (
+                vec!["ʻOlina Kai", "Olina Smith"],
+                vec!["Pat", "Olina-Kai", "Olina-Smith"],
+            ),
+            (
+                vec!["ليلى", "علی\u{200C}رضا", "प्रिया", "マーク", "あい子"],
+                vec!["Pat", "ليلى", "علی\u{200C}رضا", "प्रिया", "マーク"],
+            ),
+            (vec![], vec![]),
+        ] {
+            let_in(&s, &people);
+            assert_eq!(given(), names, "{people:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_the_owners_other_projects_have_is_no_persons() {
+        let s = shared();
+        let store = s.rig.bridge.store();
+        let mut other = s.project.clone();
+        other.id = "p-other".into();
+        other.name = "Lee".into();
+        other.chief = "Marlow".into();
+        store
+            .save_projects(&[s.project.clone(), other.clone()])
+            .unwrap();
+        crate::bots::set_alias(store, "grok", "cht_abc").unwrap();
+        agents(&s, &["robin"]);
+        s.rig.bridge.status(&other).unwrap();
+        agents(&s, &["otter"]);
+        let_in(
+            &s,
+            &[
+                "Robin Smith",
+                "Marlow Reed",
+                "Grok Ito",
+                "Lee Wong",
+                "Dana Test",
+            ],
+        );
+        assert_eq!(
+            names_to_mention_by(&s.rig.bridge, &s.project, "Pat Host".into()),
+            [
+                "Pat",
+                "Robin-Smith",
+                "Marlow-Reed",
+                "Grok-Ito",
+                "Lee-Wong",
+                "Dana"
+            ]
+        );
+        // A project goes by its slug, here the whole name of someone whose first name is shared.
+        let named = |p: &Project| Project {
+            name: "Lee_Wong".into(),
+            ..p.clone()
+        };
+        let_in(&s, &["Lee Wong", "Lee Smith"]);
+        let given = |p: &Project| names_to_mention_by(&s.rig.bridge, p, "Pat Host".into());
+        store
+            .save_projects(&[s.project.clone(), named(&other)])
+            .unwrap();
+        assert_eq!(given(&s.project), ["Pat", "Lee-Smith"]);
+        store
+            .save_projects(std::slice::from_ref(&s.project))
+            .unwrap();
+        assert_eq!(given(&s.project), ["Pat", "Lee-Wong", "Lee-Smith"]);
+        assert_eq!(given(&named(&s.project)), ["Pat", "Lee-Smith"]);
+    }
+
+    #[test]
+    fn a_ticket_names_the_projects_people_as_the_chat_marks_them() {
+        let s = shared();
+        send(&s, &Author::default(), "Who should look at this?", None);
+        let ticket = (s.rig.calls().into_iter().filter(|c| c[0] == "ticket"))
+            .map(|c| c.last().unwrap().clone())
+            .next()
+            .unwrap();
+        assert!(ticket.contains("- People here: "), "{ticket}");
+        let line = ticket.split("- People here: ").nth(1).unwrap();
+        let line = line.split('\n').next().unwrap();
+        assert!(line.contains("@Dana, @Lee"), "{line}");
+        assert!(!line.contains("Sam"), "{line}");
     }
 
     fn reply_to(source: &str) -> String {
@@ -875,6 +1147,7 @@ mod tests {
         )
         .unwrap();
         assert!(handed.contains(WORDS_LEFT_OUT) && !handed.contains("old bucket"));
+        assert!(handed.contains("@Dana, @Lee. Mention them"), "{handed}");
     }
 
     /// An agent asked in a thread gets a file of what was said there.

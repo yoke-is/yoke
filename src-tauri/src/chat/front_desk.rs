@@ -478,6 +478,7 @@ pub(super) fn handed_on(
         name: project.name.clone(),
         folder: project.folder.clone(),
         helper_reply: Some(reply_id.into()),
+        people: super::names_to_mention(b, project),
         storage: crate::storage::brief(b.store(), project)?,
         card_discussion,
         owner: b.asked_by_owner(project, author),

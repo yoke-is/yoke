@@ -1319,6 +1319,17 @@ impl KitchenBridge {
         argv: &[String],
         timeout: Duration,
     ) -> Result<Output> {
+        self.run_command(host, cwd, argv, timeout, false)
+    }
+
+    fn run_command(
+        &self,
+        host: &str,
+        cwd: Option<&str>,
+        argv: &[String],
+        timeout: Duration,
+        kitchen_command: bool,
+    ) -> Result<Output> {
         self.no_guest()?;
         let (first, rest) = argv
             .split_first()
@@ -1333,10 +1344,14 @@ impl KitchenBridge {
         let starts_agents = matches!(
             rest.first().map(String::as_str),
             Some("open" | "resume-only")
-        );
+        ) || (rest.first().is_some_and(|a| a == "recover-change")
+            && !rest.iter().any(|a| a == "--check"));
         let id = self.kitchen_named(host, first, &program, rest);
         // A build of its own is given by its path (`kitchen_builds`).
-        let script = if (first == "kitchen" || first.ends_with("/kitchen")) && starts_agents {
+        // A configured Kitchen can have another filename; its caller knows what it runs.
+        let script = if (kitchen_command || first == "kitchen" || first.ends_with("/kitchen"))
+            && starts_agents
+        {
             remote_resume_script(cwd, &full, id.as_deref(), timeout)
         } else {
             remote_script(cwd, &full, id.as_deref())
@@ -1990,7 +2005,7 @@ impl KitchenBridge {
         let mut argv = vec![program.to_string(), sub.to_string()];
         argv.extend(kitchen_selector(kitchen));
         argv.extend(rest.iter().map(|s| s.to_string()));
-        let out = self.run(host, None, &argv, timeout)?;
+        let out = self.run_command(host, None, &argv, timeout, true)?;
         if !out.success() {
             return Err(kitchen_failed(sub, host, &out));
         }
@@ -2635,6 +2650,7 @@ impl KitchenBridge {
             None => context,
         };
         scope.asked = self.asked_lines(project, author, thread, threads, quote, &text);
+        scope.people = crate::chat::names_to_mention(self, project);
         // A person's message says where messages that join it wait, so its turn answers them.
         let person = matches!(author.role, Role::Host | Role::Guest);
         scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
@@ -4345,6 +4361,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         id: me.id.clone(),
         name: me.name.clone(),
         folder: me.folder.clone(),
+        people: Vec::new(),
         peers,
         plow: None,
         improving: me.improving,
@@ -7880,7 +7897,10 @@ root=$(dirname "$0")
 printf '%s\n' "$1" >>"$root/lifecycle.log"
 case "$1" in
   suspend) exit 0 ;;
-  open|resume-only)
+  open|resume-only|recover-change)
+    if [ "$1" = recover-change ]; then
+      case " $* " in *" --check "*) echo '{"code":"supported"}'; exit 0 ;; esac
+    fi
     if [ "$GUI_SESSION" != yes ]; then echo 'Claude is not logged in' >&2; exit 1; fi
     command -v claude >/dev/null || exit 2
     printf '%s\n' "$@"
@@ -7981,6 +8001,95 @@ esac
         assert!(log.contains("bootout gui/"));
         let dir = fs::read_to_string(rig.dir.path().join("job-dir")).unwrap();
         assert!(!Path::new(&dir).exists());
+    }
+
+    fn recovery_program(rig: &Rig, named: Option<&str>) -> String {
+        let Some(name) = named else {
+            return "kitchen".into();
+        };
+        let program = rig.dir.path().join(name);
+        if name != "kitchen" {
+            fs::copy(rig.dir.path().join("kitchen"), &program).unwrap();
+        }
+        program.to_str().unwrap().into()
+    }
+
+    #[test]
+    fn remote_change_recovery_uses_the_desktop_for_named_and_selected_builds() {
+        for named in [None, Some("kitchen"), Some("chosen-engine")] {
+            let rig = gui_rig();
+            let program = recovery_program(&rig, named);
+            fs::write(rig.dir.path().join("resume-success"), "").unwrap();
+            let answer = rig
+                .bridge
+                .kitchen_call_by(
+                    "box",
+                    &program,
+                    "",
+                    &["recover-change", "--kitchen-id", "i1"],
+                    CALL_TIMEOUT,
+                )
+                .unwrap();
+            assert_eq!(answer, "recover-change\n--kitchen-id\ni1\n");
+            let log = fs::read_to_string(rig.dir.path().join("launchctl.log")).unwrap();
+            assert!(log.contains("bootstrap gui/"));
+            assert!(log.contains("bootout gui/"));
+            let dir = fs::read_to_string(rig.dir.path().join("job-dir")).unwrap();
+            assert!(!Path::new(&dir).exists());
+        }
+    }
+
+    #[test]
+    fn remote_change_recovery_refuses_without_a_desktop_and_never_falls_back_to_ssh() {
+        for named in [None, Some("kitchen"), Some("chosen-engine")] {
+            for marker in ["no-gui", "deny-bootstrap"] {
+                let rig = gui_rig();
+                let program = recovery_program(&rig, named);
+                fs::write(rig.dir.path().join(marker), "").unwrap();
+                let error = rig
+                    .bridge
+                    .kitchen_call_by(
+                        "box",
+                        &program,
+                        "",
+                        &["recover-change", "--kitchen-id", "i1"],
+                        CALL_TIMEOUT,
+                    )
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    error.contains(if marker == "no-gui" {
+                        "logged-in desktop session"
+                    } else {
+                        "bootstrap denied"
+                    }),
+                    "{named:?} {marker}: {error}"
+                );
+                assert!(!rig.dir.path().join("lifecycle.log").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn remote_change_recovery_check_needs_no_desktop_and_starts_no_job() {
+        for named in [None, Some("kitchen"), Some("chosen-engine")] {
+            let rig = gui_rig();
+            let program = recovery_program(&rig, named);
+            fs::write(rig.dir.path().join("no-gui"), "").unwrap();
+            let answer = rig
+                .bridge
+                .kitchen_call_by(
+                    "box",
+                    &program,
+                    "chef",
+                    &["recover-change", "--check"],
+                    CALL_TIMEOUT,
+                )
+                .unwrap();
+            assert_eq!(answer.trim(), r#"{"code":"supported"}"#);
+            assert!(!rig.dir.path().join("launchctl.log").exists());
+            assert!(!rig.dir.path().join("job-dir").exists());
+        }
     }
 
     #[test]

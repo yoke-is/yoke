@@ -26,6 +26,19 @@ it("defaults to local and asks just once for a shared database", async () => {
   copy.mockRestore();
 });
 
+it("is folded until someone opens it or a choice needs something", () => {
+  const { fold, element, error } = projectStorage();
+  expect(fold.open).toBe(false);
+  expect(fold.contains(element)).toBe(true);
+  expect(error()).toBeNull();
+  expect(fold.open).toBe(false);
+  const chat = element.querySelector<HTMLSelectElement>("[name=chat]")!;
+  chat.value = "webdav";
+  chat.dispatchEvent(new Event("change"));
+  expect(error()).toMatch(/WebDAV/);
+  expect(fold.open).toBe(true);
+});
+
 it("offers no Memory Stack for saved memories", () => {
   const { element } = projectStorage();
   expect([...element.querySelectorAll("[name=memories] option")].map((o) => o.textContent)).toEqual(["Local · Beads", "Local · Markdown", "Postgres"]);
