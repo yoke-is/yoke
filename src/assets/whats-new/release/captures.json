@@ -1,6 +1,6 @@
 {
   "version": "0.1.60",
-  "source": "5782e45cb61b125d8269a196b198c925bf5d68ff",
+  "source": "1aea6165671c34c26796dda1406d17d0ff422c9e",
   "images": [
     {
       "id": "own-agent-sign-in",
@@ -31,7 +31,7 @@
         },
         {
           "text": "Replies written later are added to the same link.",
-          "x": 49.9,
+          "x": 49.6,
           "y": 58.5
         }
       ]
