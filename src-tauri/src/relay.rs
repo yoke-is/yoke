@@ -418,16 +418,55 @@ pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), RoomErro
     .map_err(RoomError::answered)
 }
 
+#[derive(Debug, PartialEq)]
+pub enum LeaveRoom {
+    Left,
+    JoinedAgain(Option<String>),
+}
+
 /// Tell a room the signed-in guest left it, so a host who hadn't admitted them yet stops
 /// waiting on them. A member already admitted stays until the host removes them, unless the
 /// project is on the server: there it takes them out.
-pub fn leave_room(base: &str, token: &Token, room: &str) -> Result<(), String> {
-    agent()
+pub fn leave_room(
+    base: &str,
+    token: &Token,
+    room: &str,
+    membership: Option<&str>,
+) -> Result<LeaveRoom, String> {
+    let bearer = bearer(token, base)?;
+    let sent = agent()
         .post(&format!("{base}/api/rooms/{room}/leave"))
-        .set("Authorization", &bearer(token, base)?)
-        .call()
-        .map(drop)
-        .map_err(why)
+        .set("Authorization", &bearer)
+        .send_json(membership.map_or_else(
+            || serde_json::json!({}),
+            |id| serde_json::json!({"membership": id}),
+        ));
+    match sent {
+        Ok(_) => Ok(LeaveRoom::Left),
+        Err(ureq::Error::Status(409, response)) => {
+            let said: serde_json::Value = response
+                .into_json()
+                .map_err(|_| SHARING_FAILED.to_string())?;
+            if said["error"] != "joined_again" {
+                return Err(SHARING_FAILED.into());
+            }
+            let current = match said.get("membership") {
+                Some(serde_json::Value::String(id)) => Some(id.clone()),
+                Some(serde_json::Value::Null) => None,
+                // The first membership-aware relay returned only the refusal. An admitted
+                // member can recover its own current id from the project API on that relay.
+                _ => agent()
+                    .get(&format!("{base}/api/projects/{room}/members"))
+                    .set("Authorization", &bearer)
+                    .call()
+                    .ok()
+                    .and_then(|r| r.into_json::<serde_json::Value>().ok())
+                    .and_then(|v| v["membership"].as_str().map(str::to_owned)),
+            };
+            Ok(LeaveRoom::JoinedAgain(current))
+        }
+        Err(error) => Err(why(error)),
+    }
 }
 
 /// Tell a room the signed-in person just changed their name or photo, so it asks Clerk at once
@@ -601,7 +640,7 @@ fn item_share_error(error: ureq::Error) -> String {
             "This shared item is unavailable. Make a new link if the sharing service supports it."
                 .into()
         }
-        ureq::Error::Status(413, _) => "This item is too large to share as a link.".into(),
+        ureq::Error::Status(413, _) => crate::item_shares::TOO_LARGE.into(),
         error => identity(error),
     }
 }
@@ -2208,7 +2247,7 @@ mod tests {
             ),
             (
                 "leave_room",
-                Box::new(|| leave_room(&base, &token, "r1").is_err()),
+                Box::new(|| leave_room(&base, &token, "r1", None).is_err()),
             ),
             (
                 "profile_changed",

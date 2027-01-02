@@ -171,7 +171,8 @@ async function check(kind, name) {
     assert.ok(beside > 0, 'a card opened in the narrow chat');
     // The last one is above the tools, a little further from the name: the pointer still reaches it.
     const far = await card.boundingBox();
-    await page.mouse.move(far.x + 60, far.y + far.height - 20, { steps: 12 });
+    // In Chromium, with one stop between them: each step there can take 0.1 s, and the card waits 0.25 s in all.
+    await page.mouse.move(far.x + 60, far.y + far.height - 20, { steps: name === 'webkit' ? 12 : 2 });
     await page.waitForTimeout(700);
     assert.equal(await card.count(), 1, 'the card stays while the pointer goes to it past the tools');
 

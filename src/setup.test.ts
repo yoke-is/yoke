@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), loadProjects: vi.fn(), select: vi.fn(), setMode: vi.fn(), makingProject: vi.fn(), state: { setup: true as boolean, loaded: true, projects: [] as unknown[], joined: [], selected: null, status: new Map<string, unknown>() } }));
 vi.mock("./app", () => app);
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+const dialog = vi.hoisted(() => ({ open: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => dialog);
 const stored = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v), removeItem: (k: string) => void stored.delete(k) });
 
@@ -11,6 +12,17 @@ const { installAll, refreshSetup, resumeSetup, setupView, startSetup } = await i
 
 const steps = (done: Record<string, boolean>) =>
   ["kitchen", "bd", "claude", "tmux", "sign_in"].map((id) => ({ id, done: !!done[id], detail: done[id] ? `/x/${id}` : "not installed" }));
+
+const tools = { kitchen: true, bd: true, claude: true, tmux: true };
+/** Every tool there, and a sign-in that couldn't be checked. */
+const signInUnknown = () => steps(tools).map((s) => (s.id === "sign_in" ? { ...s, unchecked: true, detail: "couldn't check: /x/claude: timed out after 20s" } : s));
+/** What the screen says with every fold closed, and what Details says. */
+const plain = () => {
+  const view = setupView().cloneNode(true) as HTMLElement;
+  view.querySelectorAll("details > :not(summary)").forEach((e) => e.remove());
+  return view.textContent!;
+};
+const reason = () => setupView().querySelector(".first-run-problem details p")?.textContent;
 
 describe("host setup", () => {
   it("installs only what's missing, in order, and leaves the sign-in to the host", async () => {
@@ -36,7 +48,9 @@ describe("host setup", () => {
     await startSetup();
     await installAll();
     expect(installed).toEqual(["kitchen"]);
-    expect(setupView().textContent).toContain("Swarm engine: SHA256SUMS isn't signed");
+    expect(plain()).toContain("Yoke couldn't add Swarm engine. Try again, and use Report a problem if it keeps happening.");
+    expect(plain()).not.toContain("SHA256SUMS");
+    expect(reason()).toBe("SHA256SUMS isn't signed");
   });
 
   it("is pending from the moment hosting is chosen, before the check returns", async () => {
@@ -70,10 +84,12 @@ describe("host setup", () => {
   it("clears a failed check once a later one works", async () => {
     app.call.mockRejectedValueOnce({ kind: "failed", message: "timed out" });
     await startSetup();
-    expect(setupView().textContent).toContain("Couldn't check the steps: timed out");
+    expect(plain()).toContain("Yoke couldn't check what this Mac still needs.");
+    expect(plain()).not.toContain("timed out");
+    expect(reason()).toBe("timed out");
     app.call.mockResolvedValue(steps({}));
     [...setupView().querySelectorAll("button")].find((b) => b.textContent === "Check again")!.click();
-    await vi.waitFor(() => expect(setupView().textContent).not.toContain("Couldn't check"));
+    await vi.waitFor(() => expect(setupView().textContent).not.toContain("couldn't check"));
   });
 
   it("says in plain words what each part is for, whether it is ready, and what adds it", async () => {
@@ -92,7 +108,7 @@ describe("host setup", () => {
   });
 
   it("says a sign-in couldn't be checked, and shows no file paths", async () => {
-    app.call.mockResolvedValue(steps({ bd: true }).map((s) => (s.id === "sign_in" ? { ...s, detail: "couldn't check: /x/claude: timed out after 20s" } : s)));
+    app.call.mockReset().mockResolvedValue(signInUnknown());
     await startSetup();
     expect(setupView().querySelector("li .error")!.textContent).toContain("Yoke couldn't check whether you're signed in.");
     expect(setupView().textContent).not.toContain("/x/");
@@ -112,7 +128,7 @@ describe("host setup", () => {
     const tmux = () => document.querySelector<HTMLButtonElement>("[data-focus-key=setup-tmux]")!;
     tmux().focus();
     tmux().click();
-    await vi.waitFor(() => expect(document.querySelector(".first-run-card > .error")?.textContent).toBe("tmux: offline"));
+    await vi.waitFor(() => expect(document.querySelector(".first-run-problem details p")?.textContent).toBe("offline"));
     await vi.waitFor(() => expect(document.activeElement).toBe(tmux()));
     app.render.mockReset();
     document.body.replaceChildren();
@@ -178,6 +194,93 @@ describe("host setup", () => {
     Object.assign(app.state, { projects: [] });
   });
 
+  it("lets someone whose sign-in couldn't be checked go on, check again or sign in", async () => {
+    app.call.mockReset().mockResolvedValue(signInUnknown());
+    Object.assign(app.state, { projects: [garden] });
+    await startSetup();
+    expect(setupView().textContent).toContain("Start agents in Garden");
+    Object.assign(app.state, { projects: [] });
+    expect(setupView().querySelector(".first-run-tally")!.textContent).toBe("Five parts, each with one job. Four are already on this Mac.");
+    expect(setupView().textContent).toContain("Choose a folder and open its lead agent…");
+    expect(setupView().textContent).not.toContain("Install what's missing");
+    press("Sign in…");
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("setup_install", { step: "sign_in" }));
+    await vi.waitFor(() => expect(setupView().querySelector<HTMLButtonElement>("[data-focus-key=setup-next]")!.disabled).toBe(false));
+    expect([...setupView().querySelectorAll("button")].filter((b) => b.textContent === "Check again")).toHaveLength(1);
+    app.call.mockResolvedValue(ready());
+    press("Check again");
+    await vi.waitFor(() => expect(setupView().textContent).not.toContain("couldn't check"));
+    expect(setupView().textContent).toContain("All of them are ready.");
+  });
+
+  it("holds setup up for someone it knows is signed out", async () => {
+    app.call.mockReset().mockResolvedValue(steps(tools));
+    await startSetup();
+    expect(setupView().textContent).not.toContain("Choose a folder and open its lead agent");
+  });
+
+  it("says plainly that a folder didn't open, and keeps Details open as it was", async () => {
+    app.call.mockReset().mockImplementation(async (cmd: string) => (cmd === "setup_status" ? ready() : null));
+    app.makingProject.mockRejectedValueOnce({ kind: "failed", message: "Permission denied (os error 13)" });
+    dialog.open.mockResolvedValue("/x/shop");
+    await startSetup();
+    press("Choose a folder and open its lead agent…");
+    await vi.waitFor(() => expect(plain()).toContain("Yoke couldn't open that folder. Try again, "));
+    expect(plain()).not.toContain("os error");
+    expect(reason()).toBe("Permission denied (os error 13)");
+    const fold = () => setupView().querySelector<HTMLDetailsElement>(".first-run-problem details")!;
+    const shown = fold();
+    expect(shown.open).toBe(false);
+    shown.open = true;
+    shown.dispatchEvent(new Event("toggle"));
+    expect(fold().open).toBe(true);
+  });
+
+  it("shows Yoke's own words as they are, with no Details that only repeat them", async () => {
+    const said = async (e: object) => {
+      app.call.mockReset().mockImplementation(async (cmd: string) => {
+        if (cmd === "setup_install") throw e;
+        return steps({});
+      });
+      await startSetup();
+      press("Sign in…");
+      await vi.waitFor(() => expect(plain()).toContain("Yoke couldn't open the sign-in to Claude: "));
+      return [setupView().querySelector(".first-run-card > .error")!.textContent!.trim(), reason()];
+    };
+    expect(await said({ kind: "refused", message: "Install Claude Code first." })).toEqual(["Yoke couldn't open the sign-in to Claude: Install Claude Code first.", undefined]);
+    const swarm = "Could not prepare this project's swarm. Try again.";
+    expect(await said({ kind: "failed", message: `command failed: ${swarm}` })).toEqual([`Yoke couldn't open the sign-in to Claude: ${swarm}`, undefined]);
+  });
+
+  it("drops a step's failure once that step is done some other way", async () => {
+    app.call.mockReset().mockImplementation(async (cmd: string) => {
+      if (cmd === "setup_install") throw { kind: "refused", message: "Install it with Homebrew." };
+      return steps({});
+    });
+    await startSetup();
+    press("Use Yoke's");
+    await vi.waitFor(() => expect(plain()).toContain("Install it with Homebrew."));
+    app.call.mockResolvedValue(steps({ bd: true }));
+    await refreshSetup();
+    expect(plain()).toContain("Install it with Homebrew.");
+    app.call.mockResolvedValue(steps({ tmux: true }));
+    await refreshSetup();
+    expect(plain()).not.toContain("Install it with Homebrew.");
+  });
+
+  it("folds the storage choices away, and opens them when one still needs something", async () => {
+    app.call.mockReset().mockResolvedValue(ready());
+    await startSetup();
+    const fold = () => setupView().querySelector<HTMLDetailsElement>(".project-storage-fold")!;
+    expect(fold().open).toBe(false);
+    const tasks = fold().querySelector<HTMLSelectElement>("select[name=tasks]")!;
+    tasks.value = "postgres";
+    tasks.dispatchEvent(new Event("change", { bubbles: true }));
+    press("Choose a folder and open its lead agent…");
+    expect(plain()).toContain("Enter a Postgres connection URL.");
+    expect(fold().open).toBe(true);
+  });
+
   it("says that starting agents trusts the folder, only where they can be started", async () => {
     const trusts = "Starting a project's agents tells Claude to trust its folder";
     Object.assign(app.state, { projects: [garden] });
@@ -221,8 +324,12 @@ describe("host setup", () => {
       press("Start agents in Garden");
       if (skipped) press("Skip");
       fail({ kind: "failed", message: "no room" });
-      const said = "Starting agents in Garden: no room";
-      await vi.waitFor(() => expect(skipped ? (app.state as { notice?: string | null }).notice : setupView().textContent).toContain(said));
+      if (skipped) await vi.waitFor(() => expect((app.state as { notice?: string | null }).notice).toBe("Agents didn't start in Garden. Try again, and use Report a problem if it keeps happening."));
+      else {
+        await vi.waitFor(() => expect(plain()).toContain("Agents didn't start in Garden. Try again, "));
+        expect(plain()).not.toContain("no room");
+        expect(reason()).toBe("no room");
+      }
       expect(app.state.setup).toBe(!skipped);
     }
     Object.assign(app.state, { projects: [], notice: null, setup: false });

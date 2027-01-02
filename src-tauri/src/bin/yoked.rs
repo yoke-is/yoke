@@ -102,7 +102,11 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
         eprintln!("yoked: finding kitchen and bd: {e}");
         std::env::var("PATH").unwrap_or_default()
     });
-    let kitchen: Arc<dyn kitchen::Kitchen> = Arc::new(kitchen::Local { path: path.clone() });
+    let kitchen: Arc<dyn kitchen::Kitchen> = Arc::new(kitchen::Local {
+        path: path.clone(),
+        home: home.to_path_buf(),
+        settings: Store::new(Store::app_dir()),
+    });
     let agents_path = yoked::agents_path(
         &yoked::agents_shell(std::env::var("SHELL").ok()),
         &std::env::var("PATH").unwrap_or_default(),

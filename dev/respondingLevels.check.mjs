@@ -27,10 +27,10 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       const column = Object.assign(document.createElement('div'), { className: 'col' }); column.append(vc.el);
       document.querySelector('.composer-wrap').replaceChildren(column);
       await vc.controller.init(); vc.controller.setBackground(false);
-      const body = document.createElement('div'); body.textContent = 'Measured reply audio keeps its waveform while muted. '.repeat(30);
+      const body = document.createElement('div'); body.textContent = 'Measured reply audio draws its waveform. '.repeat(30);
       chatShown('measured-reply', false); chatShown('measured-reply', true);
       readNewReply('measured-reply:new', Date.now() + 1000, 'measured-reply:new', () => body);
-      // RMS from the fixed sentence in the silent native speech probe, before mute gain.
+      // RMS from the fixed sentence in the silent native speech probe.
       const measured = [.001253, .015654, .098757, .138389, .165922, .202365, .232613, .227344, .226416, .245995];
       let sample = 0;
       const startLevels = () => setInterval(() => {
@@ -46,12 +46,9 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     await page.waitForFunction(() => document.querySelector('.vc-state')?.textContent === 'Responding' && window.measuredOutput.levels.includes(.232613));
     assert(await page.locator('.vc-level i.on').count() > 1);
     await page.screenshot({ path: join(out, `measured-responding-${name}.png`) });
-    await page.getByRole('button', { name: 'Mute reply audio', exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('.vc-state')?.textContent === 'Muted' && window.measuredOutput.levels.includes(.232613));
-    await page.screenshot({ path: join(out, `measured-muted-${name}.png`) });
     assert.equal(await page.evaluate(() => window.__tts.filter(x => x[0] === 'tts_charge').length), 1);
     await page.evaluate(() => { clearInterval(window.measuredFixture.timer); window.measuredFixture.player.stop(); });
     await page.waitForFunction(() => window.measuredFixture.calls.filter(x => x === 'start').length === 2);
-    console.log(`${name}: measured levels, mute retention, one charge and capture resumption PASS`);
+    console.log(`${name}: measured levels, one charge and capture resumption PASS`);
   } finally { await browser.close(); }
 }
