@@ -226,6 +226,32 @@ it("counts the threads that wait in a channel, opened or not, and drops each as 
   app.call.mockImplementation(reads);
 });
 
+it("counts an invited person's reply that didn't go with the thread it was written in", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, dropScrollers } = await import("./chatView");
+  const { encodeReply } = await import("../replyLogic");
+  dropScrollers(new Set());
+  const own = { ...p, id: "joined" };
+  const channels = { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "bugs", at: 1 }], placed: { t0: "c1", a: "c1" }, names: {} };
+  const reply = { id: "o1", text: "Blue", context: encodeReply({ id: "t0", source: "message|t0", from: "AD", text: "words" }), channel: "c1", at: 70, ack: { status: "refused" } };
+  const fresh = { id: "o2", text: "One more thing", channel: "c1", at: 80, ack: { status: "refused" } };
+  const count = (outbox: unknown[]) => {
+    Object.assign(app.state, { joined: [{ room: "joined", member: "sam", name: "Sam", host: { name: "Dan" }, admitted: true, connected: true, access: "collaborator", outbox, channels }] });
+    return chatView(own as never).querySelector('[data-channel="c1"] .channel-waiting')?.textContent ?? null;
+  };
+  chat.threads.set("joined", [...thread(1), { type: "posted", id: "a", at: 60, file: "a.md", text: `${NEEDS_ANSWER_MARKER}\nWhich color?`, answers: "t0" }]);
+  app.state.role = "guest";
+  try {
+    expect(count([])).toBe("1");
+    expect(count([reply])).toBe("1");
+    expect(count([reply, fresh])).toBe("2");
+  } finally {
+    app.state.role = "host";
+    app.state.joined = null;
+    chat.threads.delete("joined");
+  }
+});
+
 it("takes a shown message's highlight away after two seconds, and does nothing once the page is gone", async () => {
   const { chat } = await import("../chat");
   const { chatView, showInChat, dropScrollers } = await import("./chatView");
