@@ -2451,8 +2451,8 @@ function unansweredMarks(p: Project, turns: readonly Turn[]): Unanswered[] {
   });
 }
 
-/** Which disclosures of routine updates are open, by project and first update: a redraw keeps them,
- *  also when the answer joins one to the updates before it. */
+/** The updates in the disclosures that are open, by project and update: a redraw keeps them, also
+ *  when the answer joins one to the updates before it, or one of a line's posts gets a thread. */
 const openFolds = new Set<string>();
 
 /** A run of routine progress updates as one keyboard-reachable line, "3 agent updates · AD", with
@@ -2463,7 +2463,7 @@ function updatesFold(keys: string[], names: string[], senders: (AgentState | und
   const summary = focusKeyed(h("summary", { class: "chat-fold-line" }, ...kinds.map(kindIcon), ...foldLabel(names).split(/(?= · )/).map((part) => h("span", {}, part))), `chat-fold:${key}`);
   const box = h("details", { class: "chat-fold", "data-fold": key }, summary, h("div", { class: "chat-fold-body" }, ...nodes)) as HTMLDetailsElement;
   box.open = read(() => keys.some((k) => openFolds.has(k)));
-  const keep = (open: boolean) => void (open ? openFolds.add(key) : keys.forEach((k) => openFolds.delete(k)));
+  const keep = (open: boolean) => keys.forEach((k) => open ? openFolds.add(k) : openFolds.delete(k));
   // A press is kept at once, so a redraw before the toggle event lands doesn't undo it.
   summary.addEventListener("click", (e) => void (e.defaultPrevented || keep(!box.open)));
   box.addEventListener("toggle", () => keep(box.open));
