@@ -646,6 +646,9 @@ impl Sous for App<'_> {
     fn thread(&self) -> Result<Vec<crate::chat::Event>, String> {
         Ok(Vec::new())
     }
+    fn recorded(&self) -> Result<Vec<crate::chat::Event>, String> {
+        Ok(Vec::new())
+    }
     fn beads(&self) -> Result<Value, String> {
         Ok(json!([]))
     }
