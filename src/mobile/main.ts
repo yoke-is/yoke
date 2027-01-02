@@ -347,7 +347,12 @@ async function withdrawInbox(row?: string) {
   if (!s || !item || !id || !s.busy || s.phase !== "queued") return;
   const withdrawn = await invoke<boolean>("withdraw_command", { id }).catch(() => false);
   if (inboxStates.get(item.id) !== s || s.command !== id) return;
-  if (withdrawn) { s.busy = false; s.command = null; s.phase = null; s.notice = s.actionNotice = s.sentDraft === null ? "Not sent." : "Not sent. Your comment is still here."; }
+  if (withdrawn) {
+    s.busy = false; s.command = null; s.phase = null;
+    s.notice = s.sentDraft === null ? "Not sent." : "Not sent. Your comment is still here.";
+    // An open taken back is no answer: nothing about it stays once the item does open.
+    if (!s.reading) s.actionNotice = s.notice;
+  }
   else refreshInbox();
   render();
 }

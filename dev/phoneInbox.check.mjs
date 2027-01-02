@@ -112,7 +112,7 @@ function core() {
       if (args.action !== 'keep') window.core.last = id;
       requests[id] = args; commands[id] = { state: 'queued' };
       const reopenTask = args.action === 'open' && args.item === 'task' && ++taskOpens > 1;
-      if (['close', 'seen', 'keep'].includes(args.action) || (args.action === 'open' && args.item !== 'task') || reopenTask) queueMicrotask(() => void window.core.dispatch(id));
+      if (!window.core.holdOpens && (['close', 'seen', 'keep'].includes(args.action) || (args.action === 'open' && args.item !== 'task') || reopenTask)) queueMicrotask(() => void window.core.dispatch(id));
       return id;
     },
     command_state: ({ id }) => commands[id] ?? null,
@@ -164,6 +164,22 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     await page.getByRole('button', { name: 'Mentions', exact: true }).tap();
     assert.deepEqual(await titles(), ['Mentions item', 'Ann Moss']);
     await page.getByRole('button', { name: 'All', exact: true }).tap();
+
+    const tops = await page.locator('.inbox-filter').evaluateAll((all) => all.map((b) => Math.round(b.getBoundingClientRect().top)));
+    assert.equal(new Set(tops).size, 1, `${name}: the filters fit on one line`);
+
+    // An open still on the phone can be taken back from its row, and leaves no word of it once the item opens.
+    await page.evaluate(() => { window.core.holdOpens = true; });
+    await row('Mentions item').tap();
+    await page.getByRole('button', { name: 'Back to Inbox', exact: true }).tap();
+    const mention = page.locator('li[data-inbox-item="item0"]');
+    await mention.getByRole('button', { name: "Don't send", exact: true }).tap();
+    await mention.getByRole('button', { name: "Don't send", exact: true }).waitFor({ state: 'detached' });
+    await page.evaluate(() => { window.core.holdOpens = false; });
+    await row('Mentions item').tap();
+    await page.getByRole('button', { name: 'Comment', exact: true }).waitFor();
+    assert.equal(await page.getByText('Not sent.', { exact: false }).count(), 0, `${name}: an opened item doesn't say it wasn't sent`);
+    await page.getByRole('button', { name: 'Back to Inbox', exact: true }).tap();
 
     // The chat it came from, and back to the same item.
     await page.evaluate(async () => { window.core.mirror.projects = [{ id: 'bakery', name: 'Bakery website', agents: [] }]; await window.core.pulse(); });
@@ -251,7 +267,9 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       const before = el.scrollTop;
       el.scrollBy({ top: 600, behavior: 'smooth' });
       const samples = [];
-      for (let i = 0; i < 45; i++) {
+      // A busy Mac can take longer than any fixed number of frames: it is over once it holds still.
+      const still = () => samples.length >= 45 && samples.slice(-15).every((v) => v === el.scrollTop);
+      for (let i = 0; i < 600 && !still(); i++) {
         await new Promise(requestAnimationFrame);
         if (i % 4 === 0) await window.core.pulse(true);
         samples.push(el.scrollTop);

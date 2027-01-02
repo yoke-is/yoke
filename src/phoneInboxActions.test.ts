@@ -292,7 +292,7 @@ it("keeps a reply editor mounted while a new DM is being reread", async () => {
   await inbox.act({ item: copy.id, revision: copy.revision, action: "open", view: "phone" });
   copy = inbox.items()[0];
   const state = { ...newInbox(), selected: copy, draft: "A reply I am typing", opened: true };
-  const act = { openItem: vi.fn(), closeItem: vi.fn(), draft: vi.fn(), inboxAction: vi.fn(), withdrawInbox: vi.fn() };
+  const act = { openItem: vi.fn(), closeItem: vi.fn(), draft: vi.fn(), inboxAction: vi.fn(), withdrawInbox: vi.fn(), rowAction: vi.fn(), filterInbox: vi.fn(), openChat: vi.fn() };
   const page = document.createElement("div");
   page.append(inboxView([copy], state, act)); document.body.append(page);
   const box = page.querySelector("textarea")!; box.focus();

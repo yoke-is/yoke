@@ -42,8 +42,8 @@ button { font: inherit; color: inherit; border: 0; background: none; padding: 0;
 .action { min-height: 44px; padding: 0 16px; border-radius: 6px; background: var(--ink); color: var(--white); font-weight: 600; }
 .action.danger { background: var(--danger); }
 /* The Inbox: what waits on the person first, each with its answer on the row. */
-.inbox-filters { display: flex; flex-wrap: wrap; gap: 8px; }
-.inbox-filter { min-height: 44px; padding: 0 12px; border: 1px solid var(--rule); border-radius: 6px; font-size: 15px; }
+.inbox-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.inbox-filter { min-height: 44px; padding: 0 9px; border: 1px solid var(--rule); border-radius: 6px; font-size: 15px; }
 .inbox-filter.on { border-color: var(--ink); background: var(--ink); color: var(--white); }
 .phone-inbox section { margin-top: 22px; }
 .phone-inbox h2 { margin: 0; font-size: 14px; font-weight: 600; color: var(--muted); }
@@ -62,7 +62,7 @@ button { font: inherit; color: inherit; border: 0; background: none; padding: 0;
 .row-answers { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
 .row-answer { min-height: 44px; padding: 0 16px; border-radius: 6px; background: var(--amber); color: var(--on-light); font-weight: 600; }
 .row-other { min-height: 44px; min-width: 44px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
-.tab-count { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 6px; background: var(--danger); color: var(--on-colour); font-size: 12px; font-weight: 700; }
+.tab-count { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 6px; background: var(--danger); color: var(--white); font-size: 12px; font-weight: 700; }
 /* One item. Its answer box sits at the bottom of a short one, and ends a long one. */
 .inbox-where { margin: 0; font-size: 13px; color: var(--muted); }
 .inbox-detail { display: flex; flex-direction: column; min-height: 100%; overflow-wrap: anywhere; }
