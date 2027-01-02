@@ -118,6 +118,11 @@ fn project_beads(bridge: &KitchenBridge, project: &str) -> Result<(String, Vec<B
     Ok((project.name, beads))
 }
 
+/// Background agent requests can wait for the tracker before preparing or retrying a link.
+pub(crate) fn refresh_for_agent(bridge: &KitchenBridge, project: &str) -> Result<(), String> {
+    project_beads(bridge, project).map(|_| ())
+}
+
 /// The project's name as the shared page's banner shows it.
 fn shown_name(name: &str) -> Option<String> {
     Some(shared_text(name)).filter(|n| !n.is_empty())

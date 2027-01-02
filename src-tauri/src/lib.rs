@@ -9605,6 +9605,7 @@ impl AgentLinks {
                 (None, None) => None,
             };
             // A saved address doesn't waive the item's current eligibility checks.
+            item_share_snapshots::refresh_for_agent(&self.bridge, id)?;
             let snapshot =
                 item_share_snapshot(&self.bridge, &self.rooms, id, target, self.words(ask))?;
             let (room, api) = (self
@@ -13995,7 +13996,6 @@ mod tests {
             let first = d.request();
             assert!(first.starts_with("POST "));
             list("Use the new billing instruction");
-            crate::beads::list(&d.bridge, &d.p).unwrap();
             let (link, why) = d.ask_reopened("b.md", &what);
             assert!(link.is_none() && why.is_some());
             let path = first.split_whitespace().nth(1).unwrap();
@@ -14006,6 +14006,92 @@ mod tests {
             );
             assert!(d.ask_reopened("c.md", &what).0.is_none());
             assert!(d.requests.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn unchanged_items_keep_their_reserved_link_after_an_unrelated_tracker_write() {
+        for (kind, visibility) in [
+            ("message", "members"),
+            ("message", "anyone"),
+            ("task", "anyone"),
+            ("epic", "anyone"),
+        ] {
+            let d = LinkDesk::new(&[]);
+            let folder = std::path::Path::new(&d.p.folder);
+            let noms = folder.join(".beads/embeddeddolt/project/.dolt/noms");
+            std::fs::create_dir_all(&noms).unwrap();
+            let manifest = noms.join("manifest");
+            std::fs::write(&manifest, "root-1").unwrap();
+            std::fs::write(
+                folder.join(".beads/metadata.json"),
+                r#"{"backend":"dolt","dolt_mode":"embedded"}"#,
+            )
+            .unwrap();
+            let issue_type = if kind == "epic" { "epic" } else { "task" };
+            let items = serde_json::json!([{"id":"yoke-7k2", "title":"Access",
+                "description":"Keep read-only access.", "status":"open", "issue_type":issue_type}]);
+            std::fs::write(d.home.path().join("list.json"), items.to_string()).unwrap();
+            d.say("m1", "Keep read-only access.");
+            d.say("m2", "Make me a link to that anyone can open");
+            let named = if kind == "message" {
+                "msg-m1".into()
+            } else {
+                format!("{kind}-7k2")
+            };
+            let what = format!(r#""{kind}":"{named}","visibility":"{visibility}","hide":true"#);
+            d.fail_next_post
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            assert!(d.ask("a.md", &what).0.is_none());
+            let first = d.request();
+            assert!(first.starts_with("POST "));
+            std::fs::write(&manifest, "root-2").unwrap();
+            let (link, why) = d.ask_reopened("b.md", &what);
+            assert_eq!(why, None, "{kind} {visibility}");
+            let link = link.unwrap();
+            let path = first.split_whitespace().nth(1).unwrap();
+            assert!(d.request().starts_with(&format!("POST {path} ")));
+            assert!(
+                opened_with(link.lines().next().unwrap(), &sent_to_relay(&first))["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("read-only")
+            );
+            if visibility == "anyone" {
+                assert!(d.request().starts_with(&format!("PUT {path}/full ")));
+            }
+            assert!(d.requests.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn an_unreadable_tracker_refuses_a_reserved_link_retry_without_sending() {
+        for kind in ["message", "task", "epic"] {
+            let d = LinkDesk::new(&[]);
+            let issue_type = if kind == "epic" { "epic" } else { "task" };
+            let items = serde_json::json!([{"id":"yoke-7k2", "title":"Access",
+                "description":"Keep access.", "status":"open", "issue_type":issue_type}]);
+            std::fs::write(d.home.path().join("list.json"), items.to_string()).unwrap();
+            d.say("m1", "Keep access.");
+            d.say("m2", "Make me a link to that anyone can open");
+            let named = if kind == "message" {
+                "msg-m1".into()
+            } else {
+                format!("{kind}-7k2")
+            };
+            let what = format!(r#""{kind}":"{named}","visibility":"anyone""#);
+            d.fail_next_post
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            assert!(d.ask("a.md", &what).0.is_none());
+            assert!(d.request().starts_with("POST "));
+            std::fs::write(d.home.path().join("list.json"), "not json").unwrap();
+            let (link, why) = d.ask_reopened("b.md", &what);
+            assert!(link.is_none());
+            assert!(why.unwrap().contains("couldn't read this project's tasks"));
+            assert!(
+                d.requests.try_recv().is_err(),
+                "no stale or replacement send"
+            );
         }
     }
 
