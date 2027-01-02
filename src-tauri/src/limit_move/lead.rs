@@ -271,11 +271,16 @@ impl Lead<'_> {
     pub(super) fn run(&self, m: &Move, began: impl FnOnce() -> Result<()>) -> Result<()> {
         self.allowed(m)
             .ok_or_else(|| failed("the lead keeps its account"))?;
+        if !crate::agents_start::can_recover_change(self.b, self.kitchen)? {
+            return Err(failed(
+                "This version cannot safely recover an account change; the lead keeps its account.",
+            ));
+        }
         let before = self
             .look()
             .filter(|l| l.works_on(&m.from) && l.session.is_some())
             .ok_or_else(|| failed("the lead isn't running on that account"))?;
-        let mut args = vec!["move", "--cutover"];
+        let mut args = vec!["move", "--cutover", "--recoverable"];
         if let Some(to) = crate::accounts::saved_id(Some(&m.to)) {
             (self.known.register)(to)?;
             args.extend(["--account", to]);
@@ -542,15 +547,15 @@ impl Lead<'_> {
         }
         // As with the move, what Kitchen then says of the lead is what counts, not this reply.
         if let Some(stop) = self.known.stop {
-            let reopened = crate::agents_start::bring_back_within(
+            let reopened = crate::agents_start::recover_change_within(
                 self.b,
                 stop,
                 self.kitchen,
                 Some(&self.kitchen_id),
                 self.waits.ready,
-                &|| false,
             );
-            if matches!(&reopened, crate::agents_start::Started::Refused { code, .. } if matches!(code.as_str(), "binding_unknown" | "still_exiting"))
+            if matches!(&reopened, crate::agents_start::Started::Unsupported)
+                || matches!(&reopened, crate::agents_start::Started::Refused { code, .. } if matches!(code.as_str(), "binding_unknown" | "still_exiting"))
             {
                 return format!("Its change of account remains unfinished, so the project has no working lead. {START_IT}");
             }

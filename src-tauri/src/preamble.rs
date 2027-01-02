@@ -1267,6 +1267,8 @@ mod tests {
             "money",
             "acting as the owner with people outside",
             "a step only a person can do",
+            "Below that, ship the smallest version that works and is safe now and improve it after",
+            "give an open question a sensible default instead of waiting",
             "\"Approve?\"",
         ] {
             assert!(first.contains(reason), "{reason}: {first}");
@@ -1282,6 +1284,7 @@ mod tests {
             first.contains("Autonomy is Teammate. Act on everything below Medium risk"),
             "{first}"
         );
+        assert!(!first.contains("smallest version"), "{first}");
         let guest = render_with_risks(
             "01J",
             &scope("P"),
