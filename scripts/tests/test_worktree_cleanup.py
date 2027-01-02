@@ -156,7 +156,7 @@ class CleanupTest(unittest.TestCase):
                 remove.side_effect = lambda *a: (self.assertIn('"removing"', manifest.read_text()), cleanup.shutil.rmtree(a[0]))[1]
                 report = cleanup.clean(self.reader, True, manifest=manifest)
         self.assertEqual(report["free_bytes"], {"before": 100, "after": 175})
-        rows = [cleanup.json.loads(line) for line in manifest.read_text().splitlines()]
+        rows = [cleanup.json.loads(line) for line in manifest.read_text().splitlines() if line]
         self.assertEqual([r["action"] for r in rows], ["removing", "removed"])
         self.assertEqual({(r["worktree"], r["artifact"], r["head"]) for r in rows}, {(str(self.path), "node_modules", "1" * 40)})
 
@@ -645,8 +645,8 @@ class ProjectTest(unittest.TestCase):
             return json.dumps(self.prs)
         raise AssertionError(args)
 
-    def worktree(self, name, message, merged=True, base="main"):
-        path = self.repo / "wt" / name
+    def worktree(self, name, message, merged=True, base="main", parent="wt"):
+        path = self.repo / parent / name
         self.git("worktree", "add", "-q", "-b", name, str(path), "main")
         self.git("commit", "-q", "--allow-empty", "-m", message, at=path)
         target = path / "src-tauri" / "target"
@@ -1251,6 +1251,28 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(self.reasons(), {"open": "work is not a closed task", "kind": "work is not a closed task", "dash": "work is not a closed task",
                                           "unknown": "its commits cite a task no tracker here has", "closed": "would-remove"})
 
+    def test_an_ordinary_word_after_a_kind_is_no_task(self):
+        for n, words in enumerate(("add a feature-flag", "now bug-free", "task-based queue", "Feature-X", "a task-list-2 pill")):
+            with self.subTest(words):
+                self.worktree(f"w{n}", f"app-a1b {words}")
+                self.assertEqual(self.reasons()[f"w{n}"], "would-remove")
+        self.worktree("alone", "add a feature-flag")
+        self.assertEqual(self.reasons()["alone"], "its commits cite no task")
+        # A task still counts beside such a word, inside it, or when it is all letters itself.
+        for n, (words, why) in enumerate((("bug-free, see task-a1c", "its commits cite a task no tracker here has"),
+                                          ("task-list.2", "its commits cite a task no tracker here has"),
+                                          ("task-qzkf", "its commits cite a task no tracker here has"),
+                                          ("feature-flag-app-open", "work is not a closed task"),
+                                          ("task-open", "work is not a closed task"))):
+            with self.subTest(words):
+                self.worktree(f"k{n}", f"app-a1b {words}")
+                self.assertEqual(self.reasons()[f"k{n}"], why)
+
+    def test_a_project_named_like_a_kind_has_every_word_after_it_counted(self):
+        self.trackers[str(self.folder)] += [{"id": "feature-a1", "status": "closed", "issue_type": "task"}]
+        self.worktree("named", "app-a1b add a feature-flag")
+        self.assertEqual(self.reasons()["named"], "its commits cite a task no tracker here has")
+
     def test_a_link_in_another_worktrees_packages_counts_as_a_use(self):
         path = self.worktree("done", "app-a1b")
         target = path / "src-tauri" / "target"
@@ -1502,6 +1524,20 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(self.reasons()["done"], "dirty checkout")
         self.assertTrue((target / "big").exists())
 
+    def test_a_claim_after_a_line_a_crash_cut_off_is_still_put_back(self):
+        path = self.worktree("done", "app-a1b")
+        target = path / "src-tauri" / "target"
+        def killed(_path):
+            raise KeyboardInterrupt
+        killed.avoids_symlink_attacks = True
+        manifest = self.home / "m.jsonl"
+        manifest.write_text('{"worktree": "/somewhere/else", "artif')
+        with patch.object(cleanup.shutil, "rmtree", killed), self.assertRaises(KeyboardInterrupt):
+            cleanup.project(self.folder, apply=True, only=str(path), manifest=manifest)
+        target.rename(target.parent / ".yoke-cleanup-abc")
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        self.assertTrue((target / "big").exists())
+
     def test_a_folder_only_named_like_a_claim_is_never_put_back_or_cleared(self):
         path = self.worktree("done", "app-a1b")
         target = path / "src-tauri" / "target"
@@ -1633,6 +1669,36 @@ class ProjectTest(unittest.TestCase):
         shutil.rmtree(other / "src-tauri" / "target")
         (other / "src-tauri" / "target").symlink_to(path / "src-tauri" / "target")
         self.assertEqual(self.reasons()["done"], "another worktree uses it")
+
+    def test_an_ended_node_agent_with_a_message_waiting_keeps_its_folder(self):
+        path = self.worktree("done", "app-a1b")
+        app, node = self.home / "Library" / "Application Support" / "is.yoke.app", self.home / ".yoke" / "yoked" / "agents"
+        (app / "guest-rooms").mkdir(parents=True)
+        node.mkdir(parents=True)
+        roster = json.dumps({"r2": {"id": "r2", "was": ["r0", "r1"], "folder": str(path), "life": "exited"},
+                             "x1": {"id": "x1", "folder": str(self.home), "life": "exited"}})
+        (node / "agents.json").write_text(roster)
+        works = "an agent or scheduled command works in it"
+        for room in (app / "guest.json", app / "guest-rooms" / "01J.json"):
+            for asks, reason in (([("r2", "waiting")], works), ([("r1", "waiting")], works), ([("r2", "ended"), ("r2", "queued")], works),
+                                 ([("r2", "ended"), ("x1", "waiting"), ("gone", "waiting"), (None, "waiting")], "would-remove"), ([], "would-remove")):
+                with self.subTest(room=room.name, asks=asks):
+                    room.write_text(json.dumps({"room": "01J", **({"asks": [{"step": {"step": step}, **({"node": to} if to else {})} for to, step in asks]} if asks else {})}))
+                    self.assertEqual(self.reasons()["done"], reason)
+        # What can't be read may name it.
+        waiting = json.dumps({"asks": [{"node": "r2", "step": {"step": "waiting"}}]})
+        for file, words, other in ((room, "zqxv\udcff", roster), (room, "{half", roster), (room, "[]", roster), (room, '{"asks": [{"node": "r2"}]}', roster),
+                                   (node / "agents.json", "{half", waiting), (node / "agents.json", '{"r2": {}}', waiting)):
+            with self.subTest(file=file.name, words=words):
+                (room if file != room else node / "agents.json").write_text(other)
+                file.write_text(words, errors="surrogateescape")
+                report = self.look()
+                self.assertEqual(report["items"], [])
+                self.assertIn("a message may wait for an agent, but Yoke's files can't be read", report["failed"][0])
+                self.assertNotIn("zqxv", report["failed"][0])  # a room's file holds its key
+        # No node here: nothing to wake.
+        (node / "agents.json").unlink()
+        self.assertEqual(self.reasons()["done"], "would-remove")
 
     def test_a_swarm_of_another_project_on_this_mac_counts_too(self):
         path = self.worktree("done", "app-a1b")
@@ -1857,6 +1923,8 @@ class ProjectTest(unittest.TestCase):
         (self.home / "link").symlink_to(path / "app")
         self.assertEqual(seen(self.home / "link"), "a project's folder is inside it")
         self.assertEqual(seen(path), "would-remove")
+        (self.home / "saved").symlink_to(path)
+        self.assertEqual(seen(self.home / "saved"), "would-remove")
         # Saved through a link in the worktree, it is somewhere else, and what it links to is in use.
         (path / "app").rmdir()
         project = self.home / "elsewhere"
@@ -1870,6 +1938,16 @@ class ProjectTest(unittest.TestCase):
         # Two folders on a disk that tells case apart.
         leads = {"leads": [("/v/fix", "/v/Fix/src-tauri/target")]}
         self.assertTrue(cleanup.used_elsewhere(leads, "/v/Fix/src-tauri/target"))
+
+    @unittest.skipUnless(hasattr(cleanup.fcntl, "F_GETPATH"), "only a Mac gives a folder its on-disk name")
+    def test_a_worktree_listed_in_another_case_does_not_count_as_using_itself(self):
+        (self.repo / "wt").mkdir()
+        if not (self.repo / "WT").is_dir():
+            self.skipTest("needs a disk that treats letter case as the same name")
+        path = self.worktree("done", "app-a1b", parent="WT")
+        self.assertIn(str(path), self.git("worktree", "list", "--porcelain"))
+        self.assertNotEqual(str(path), cleanup.one_name(path))
+        self.assertEqual(self.reasons()["done"], "would-remove")
 
     def test_a_worktrees_own_links_dont_keep_it_wherever_it_is(self):
         bare = self.home / "b.git"

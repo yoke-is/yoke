@@ -27,6 +27,10 @@ DAY = 24 * 60 * 60
 ARTIFACTS = ("src-tauri/target", "node_modules")
 # What Yoke writes in place of a task id's prefix (src/beadReferenceLogic.ts).
 KINDS = ("task", "epic", "bug", "feature", "chore")
+# What people write after one of those that names no task. A task's own letters can look like any other word.
+WORDS = frozenset("""alias assignee audit aware bar based branch change changes chat complete detail details discussion driven
+fix fixes flag flags free gated label level list lists media name only page panel pill related report request set specific
+sync title tracker wide x""".split())
 # The file each tool leaves in what it made. A directory without it may hold something a person put
 # there, whatever its name and .gitignore say, so it is kept.
 MADE_BY = {"src-tauri/target": "CACHEDIR.TAG", "node_modules": ".package-lock.json"}
@@ -380,6 +384,22 @@ def one_swarm(folder, which):
     return folders, waiting
 
 
+def messaged():
+    """The folders of this Mac's node agents that a message from a joined project isn't over for. One that
+    ended has no process and is in no swarm, but the message starts it there again."""
+    app, roster = Path.home() / "Library/Application Support/is.yoke.app", Path.home() / ".yoke/yoked/agents/agents.json"
+    more = app / "guest-rooms"
+    try:
+        rooms = [app / "guest.json", *(more / name for name in (os.listdir(more) if there(more) else ()) if name.endswith(".json"))]
+        asks = [ask for room in rooms if there(room) for ask in json.loads(room.read_text("utf-8")).get("asks", ())]
+        asked = {ask["node"] for ask in asks if ask["step"]["step"] != "ended" and ask.get("node")}
+        # Each message that wakes an agent gives it a new id.
+        agents = json.loads(roster.read_text("utf-8")) if asked and there(roster) else {}
+        return [os.fspath(row["folder"]) for key, row in agents.items() if asked & {key, *row.get("was", ())}]
+    except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+        raise ValueError(f"a message may wait for an agent, but Yoke's files can't be read: {error}") from error
+
+
 def listed(folder, cwd):
     """The worktrees of the checkout a folder is in, or was in if it's gone; none if it's in no
     checkout. One git can't list raises: what it holds isn't known."""
@@ -439,6 +459,7 @@ class ProjectReader(Reader):
         others, closed, homes, self.names = on_this_mac(self.root)
         self.swarms = [*self.own, *others]
         folders, waiting = swarm(self.root, self.swarms)
+        folders += messaged()
         seen = super().snapshot()
         for why, places in (("a swarm that isn't open", closed), ("a project Yoke can't tell enough about", self.unsure)):
             for place in places:
@@ -481,14 +502,19 @@ class ProjectReader(Reader):
         for key in snapshot["issues"]:
             for name in (key, *(f"{kind}-{key.rpartition('-')[2]}" for kind in KINDS)):
                 ids.setdefault(name.lower(), set()).add(key)
-        prefixes = sorted({key.rpartition("-")[0] for key in ids} - {""} | set(KINDS), key=len, reverse=True)
-        shaped = r"(?<![a-z0-9])(?:" + "|".join(map(re.escape, prefixes)) + r")-[a-z0-9][\w-]*(?:\.\d+)*"
+        projects = {key.rpartition("-")[0].lower() for key in snapshot["issues"]} - {""}
+        prefixes = sorted(projects | set(KINDS), key=len, reverse=True)
+        shaped = r"(?<![a-z0-9])(" + "|".join(map(re.escape, prefixes)) + r")-[a-z0-9][\w-]*(?:\.\d+)*"
         cited, words, at = set(), re.sub("[\u2010-\u2015\u2212]", "-", text.lower()), 0
         while match := re.compile(shaped).search(words, at):
             word = match.group()
             known = next((word[:end] for end in range(len(word), 0, -1)
                           if word[:end] in ids and not re.match(r"[a-z0-9]|\.\d", word[end:])), None)
-            # Anything shaped like a task counts as one: it may be open where this Mac can't look.
+            # A task can follow an ordinary word: feature-flag-app-a1.
+            if known is None and match[1] not in projects and re.match(r"\w+(?:\.\d+)*", words[match.end(1) + 1:])[0] in WORDS:
+                at = match.end(1) + 1
+                continue
+            # Anything else shaped like a task counts as one: it may be open where this Mac can't look.
             if known is None:
                 raise Kept("its commits cite a task no tracker here has")
             cited.update(ids[known])
@@ -567,6 +593,7 @@ def leads(snapshot):
         for folder in snapshot.get("sharing") or trees:
             if there(folder) is None:
                 continue  # git still lists one deleted by hand
+            folder = one_name(folder)
             for name in ARTIFACTS:
                 real = one_name(os.path.join(folder, name))
                 if name == "node_modules" and real not in copies:
@@ -580,6 +607,7 @@ def used_elsewhere(snapshot, artifact):
     """Whether a link in another worktree, or its build folder, leads into this one."""
     artifact = str(artifact)
     own = [artifact.removesuffix("/" + name) for name in ARTIFACTS]
+    own += [one_name(folder) for folder in own]
     return any(folder not in own and any(under(real, one) for one in own) for folder, real in leads(snapshot))
 
 
@@ -695,7 +723,8 @@ def record(manifest, row):
     if manifest is None:
         return
     with open(manifest, "a", encoding="utf-8") as out:
-        out.write(json.dumps(row) + "\n")
+        # Starts on a line of its own even after one a crash cut off.
+        out.write("\n" + json.dumps(row) + "\n")
         out.flush()
         os.fsync(out.fileno())
 

@@ -13,7 +13,8 @@ const words = (n) => 'The relay keeps what it was sent for a day, then lets it g
 const now = Date.now();
 const posted = (id, min, text) => ({ type: 'posted', id, at: now - min * 60_000, file: `${id}.md`, text });
 const events = [
-  ...Array.from({ length: 40 }, (_, i) => posted(`q${i}`, 300 - i, `Post ${i}. ${words(1 + (i % 5) * 2)}`)),
+  // Questions, since plain news from an agent folds under one line.
+  ...Array.from({ length: 40 }, (_, i) => posted(`q${i}`, 300 - i, `Post ${i}? ${words(1 + (i % 5) * 2)}`)),
   { type: 'sent', id: 'ask', at: now - 90 * 60_000, to: ID, label: 'Concierge', text: 'Can we ship it?' },
   { type: 'reply', id: 'ask', at: now - 89 * 60_000, file: 'ask.md', seq: null, is_final: true, text: `Yes.\n\n\`\`\`\n${Array.from({ length: 90 }, (_, i) => `line ${i} ${words(2)}`).join('\n')}\n\`\`\`` },
   // Taller than the chat, so at the end its top is always out of view.
