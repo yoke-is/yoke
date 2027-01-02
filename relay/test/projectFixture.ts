@@ -1,6 +1,6 @@
 // A project on the server, with people let in to it, for the project API's tests. Clerk is mocked:
 // it knows everyone `person` made until `gone` names them, and puts on a team only who `teams` lists.
-import { SELF, env } from "cloudflare:test";
+import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { SignJWT, importPKCS8 } from "jose";
 import { expect, vi } from "vitest";
 
@@ -75,11 +75,14 @@ export async function call(who: Someone | null, method: string, path: string, bo
 
 export const requestId = () => crypto.randomUUID();
 
-export async function project({ moved = true } = {}) {
+/** `team`: only people on the host's team can be let in, as in rooms made before `guest_scope`, which a Mac's app has used. */
+export async function project({ moved = true, team = false } = {}) {
   const host = await person("host");
   joinTeam("org_t", host);
-  const { body: { room } } = await call(host, "POST", "/api/rooms", { org: "org_t", guest_scope: "project" });
+  const { body: { room } } = await call(host, "POST", "/api/rooms", { org: "org_t", ...(!team && { guest_scope: "project" }) });
   expect(room).toMatch(/^[0-9a-f]{32}$/);
+  const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
+  if (team) await runInDurableObject(stub, (_, ctx) => void ctx.storage.sql.exec("INSERT INTO meta (k, v) VALUES ('host_app', '1')"));
   const api = (who: Someone | null, method: string, path: string, body?: Msg) =>
     call(who, method, `/api/projects/${room}${path}`, body && { id: requestId(), ...body });
   /** Moves the project here with `tasks`, in batches as a Mac sends them. */
@@ -106,7 +109,7 @@ export async function project({ moved = true } = {}) {
   };
   /** `host` invites an address; the body and status as the route answers them. */
   const invite = (email: string, role = "collaborator") => api(host, "POST", "/invites", { email, role });
-  return { invite, room: room as string, host, api, move, rooms, join, member, stub: env.ROOMS.get(env.ROOMS.idFromName(room)) };
+  return { invite, room: room as string, host, api, move, rooms, join, member, stub };
 }
 
 /** A socket that keeps what it is sent. `log` connects to the project's log, else to the room's frames. */

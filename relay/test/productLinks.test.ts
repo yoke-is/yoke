@@ -4,11 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handle, type HostingEnv } from "../../hosting/src/dispatcher";
 import worker, { type Env } from "../src/index";
 import { scriptName } from "../src/deploy";
+import { signedUp } from "./signedUp";
 
 const RELAY = "https://relay-staging.yoke.is";
 const CHECK_KEY = "local-only-test-key-not-a-real-secret";
-type Row = { id: string; made: number; expires: number | null; used: number | null };
-type Stored = { id: string; expires: number; used?: unknown };
+type Row = { id: string; made: number; expires: number | null; used: number | null; taken?: number; people?: { id: string; at: number; name: string | null }[] };
+type Stored = { id: string; expires: number; used?: unknown; shared?: { until: number; taken: number } };
 
 let sequence = 0;
 let owner: string;
@@ -18,6 +19,8 @@ let hosting: HostingEnv;
 let clerkUp: boolean;
 let allow: boolean;
 let limited: string[];
+/** What Clerk has for someone; anyone else is called Guest, and null is an account that is gone. */
+let accounts: Record<string, object | null>;
 /** Every body the relay answered, to look for what must not be in it. */
 let answers: string[];
 
@@ -27,7 +30,7 @@ const ask = async (request: Request) => {
   answers.push(await response.clone().text());
   return response;
 };
-const token = async (user: string, claims: Record<string, string>, typ: string) => new SignJWT(claims)
+const token = async (user: string, claims: Record<string, string>, typ: string) => (await signedUp(user), new SignJWT(claims))
   .setProtectedHeader({ alg: "RS256", typ }).setSubject(user).setIssuer(env.CLERK_ISSUER).setExpirationTime("5m")
   .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
 
@@ -40,8 +43,8 @@ async function mac(method: string, path = "", body?: unknown, as = owner): Promi
 }
 const deploy = (room?: string, product = "") => mac("POST", product, { files: [{ path: "/index.html", data: btoa("<h1>hi</h1>") }], ...(room ? { room } : {}) });
 const list = async () => (await (await mac("GET", "/links")).json<{ links: Row[] }>()).links;
-async function addLink(): Promise<{ id: string; secret: string }> {
-  const answer = await mac("POST", "/links");
+async function addLink(body?: unknown): Promise<{ id: string; secret: string }> {
+  const answer = await mac("POST", "/links", body);
   expect(answer.status).toBe(200);
   const { id, url } = await answer.json<{ id: string; url: string }>();
   const address = new URL(url);
@@ -97,6 +100,7 @@ beforeEach(async () => {
   clerkUp = true;
   allow = true;
   limited = [];
+  accounts = {};
   answers = [];
   settings = {
     ...env, DEPLOY_ENABLED: "1", DEPLOY_ALLOWED_USERS: `${owner} user_other`, DEPLOY_HOSTING_CHECK_KEY: CHECK_KEY,
@@ -111,6 +115,12 @@ beforeEach(async () => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     if (url.origin === "https://cf.test") return Response.json({ success: true, result: url.pathname.endsWith("/assets-upload-session") ? { jwt: "upload-jwt" } : null });
     if (url.origin === "https://sparkle.test") return new Response(null, { status: 204 });
+    if (url.href.startsWith("https://api.clerk.test/v1/users?") && clerkUp) {
+      expect(url.searchParams.get("limit")).toBe("100");
+      const ids = url.searchParams.getAll("user_id");
+      expect(ids.length).toBeLessThanOrEqual(100);
+      return Response.json(ids.filter((id) => accounts[id] !== null).map((id) => ({ id, first_name: "Guest", ...accounts[id], primary_email_address_id: "e1", email_addresses: [{ id: "e1", email_address: `${id}@example.com` }] })));
+    }
     if (url.origin === "https://api.clerk.test" && clerkUp) return Response.json({ id: url.pathname.split("/").pop(), first_name: "Guest" });
     throw new TypeError(`no answer from ${url.origin}`);
   });
@@ -351,5 +361,201 @@ describe("a link for one person", () => {
     allow = false;
     expect((await mac("POST", "/links")).status).toBe(429);
     expect((await mac("DELETE", `/links/${last}`)).status).toBe(200);
+  });
+});
+
+describe("a link for several people", () => {
+  const several = () => addLink({ shared: true });
+  const change = (shared: Partial<NonNullable<Stored["shared"]>>) => edit((link) => link.shared ? { ...link, shared: { ...link.shared, ...shared } } : link);
+  const people = async () => (await list())[0]!.people!;
+
+  it("lets several in to its one product, and lists them for the owner by name", async () => {
+    const docs = await scriptName(owner, "site.docs");
+    expect((await deploy(undefined, ".docs")).status).toBe(200);
+    accounts = { user_ada: { first_name: "Ada", last_name: "Park" } };
+    const answer = await mac("POST", "/links", { shared: true });
+    const { id, url, expires, ...rest } = await answer.json<{ id: string; url: string; expires: number }>();
+    expect(rest).toEqual({ shared: true });
+    const secret = url.split("#link=")[1]!;
+    expect(await list()).toEqual([{ id, made: expires - 7 * 24 * 60 * 60 * 1000, expires, used: null, limit: 25, taken: 0, people: [] }]);
+    const ada = browser("user_ada"), sam = browser("user_sam");
+    for (const person of [ada, sam]) expect(await person.open(secret)).toBe(200);
+    // Again without the link, and with it, which takes no second place.
+    for (const link of [undefined, secret]) expect(await browser("user_ada").open(link)).toBe(200);
+    for (const link of [undefined, secret]) expect(await browser("user_ada", docs).open(link)).toBe(403);
+    const at = expect.any(Number), person = expect.stringMatching(/^[0-9a-f]{32}$/);
+    expect(await list()).toEqual([{ id, made: at, expires, used: at, limit: 25, taken: 2, people: [{ id: person, at, name: "Ada Park" }, { id: person, at, name: "Guest" }] }]);
+  });
+
+  it("gives its last place to one person, even when two use it at once", async () => {
+    const { secret } = await several();
+    expect(await browser("user_ada").open(secret)).toBe(200);
+    await change({ taken: 24 });
+    const both = await Promise.all(["user_sam", "user_eve"].map((user) => browser(user).open(secret)));
+    expect(both.sort()).toEqual([200, 403]);
+    expect((await list())[0]).toMatchObject({ taken: 25, people: { length: 2 } });
+    expect(await browser("user_ada").open(secret)).toBe(200);
+  });
+
+  it("lets 25 people in, and not a 26th once someone is taken off", async () => {
+    const { id, secret } = await several();
+    for (let n = 0; n < 25; n++) expect(await meter().issueGrant(`user_n${n}`, false, secret)).not.toBeNull();
+    expect((await mac("DELETE", `/links/${id}/people/${(await people())[0]!.id}`)).status).toBe(200);
+    expect(await meter().issueGrant("user_late", false, secret)).toBeNull();
+    expect((await list())[0]).toMatchObject({ taken: 25, people: { length: 24 } });
+  });
+
+  it("refuses a full, closed, expired, removed or made-up one with the same answer, and leaves in who came before", async () => {
+    const full = await several(), ada = browser("user_ada");
+    const refused = async (secret?: string) => { const r = await browser("user_eve").grant(secret); return [r.status, await r.text()]; };
+    const no = [403, '{"error":"not_member"}'];
+    expect(await ada.open(full.secret)).toBe(200);
+    await change({ taken: 25 });
+    expect(await refused(full.secret)).toEqual(no);
+    await change({ taken: 1, until: Date.now() - 1 });
+    expect(await refused(full.secret)).toEqual(no);
+    expect(await ada.file()).toBe(200);
+    expect(await list()).toHaveLength(1);
+    const closed = await several(), sam = browser("user_sam");
+    expect(await sam.open(closed.secret)).toBe(200);
+    // Removing or closing is never held up by the limiter or the switch.
+    allow = false;
+    settings = { ...settings, DEPLOY_ENABLED: "0" } as Env;
+    for (let times = 0; times < 2; times++) expect((await mac("POST", `/links/${closed.id}/close`)).status).toBe(200);
+    allow = true;
+    settings = { ...settings, DEPLOY_ENABLED: "1" } as Env;
+    expect(await refused(closed.secret)).toEqual(no);
+    expect(await sam.file()).toBe(200);
+    expect(await browser("user_sam").open()).toBe(200);
+    expect((await list())[1]!.expires).toBeLessThanOrEqual(Date.now());
+    const removed = await several();
+    expect((await mac("DELETE", `/links/${removed.id}`)).status).toBe(200);
+    for (const secret of [removed.secret, "f".repeat(64)]) expect(await refused(secret)).toEqual(no);
+    // One that is closed with nobody in by it has nothing left to show.
+    const empty = await several();
+    expect((await mac("POST", `/links/${empty.id}/close`)).status).toBe(200);
+    expect(await list()).toHaveLength(2);
+  });
+
+  it("loses only the person taken off it, at their next file, and lets them in again by no link of its kind", async () => {
+    const { id, secret } = await several(), other = await several();
+    const ada = browser("user_ada"), old = browser("user_ada"), sam = browser("user_sam");
+    for (const person of [ada, old, sam]) expect(await person.open(secret)).toBe(200);
+    const { token: pending } = await (await ada.grant()).json<{ token: string }>();
+    const gone = (await people())[0]!.id;
+    expect((await mac("DELETE", `/links/${other.id}/people/${gone}`)).status).toBe(404);
+    expect((await mac("DELETE", `/links/${id}/people/${gone}`)).status).toBe(200);
+    expect((await mac("DELETE", `/links/${id}/people/${gone}`)).status).toBe(404);
+    expect(await ada.file()).toBe(403);
+    expect(await ada.enter(pending)).toBe(403);
+    expect(await sam.file()).toBe(200);
+    expect(await people()).toHaveLength(1);
+    for (const link of [secret, other.secret, undefined]) expect(await ada.open(link)).toBe(403);
+    // Also once the link they were taken off is gone, by one made later.
+    expect((await mac("DELETE", `/links/${id}`)).status).toBe(200);
+    expect(await ada.open((await several()).secret)).toBe(403);
+    // A link for one person does, without bringing back the old session or grant.
+    expect(await browser("user_ada").open((await addLink()).secret)).toBe(200);
+    expect(await old.file()).toBe(403);
+    expect(await old.enter(pending)).toBe(403);
+  });
+
+  it("ends everyone's access when it's removed, but not another link's or a project member's", async () => {
+    const room = await roomWith();
+    expect((await deploy(room.id)).status).toBe(200);
+    const { id, secret } = await several(), single = await addLink();
+    const [ada, sam, eve] = ["user_ada", "user_sam", "user_eve"].map((user) => browser(user));
+    for (const person of [ada!, sam!]) expect(await person.open(secret)).toBe(200);
+    expect(await eve!.open(single.secret)).toBe(200);
+    await room.admit("user_sam");
+    expect((await mac("DELETE", `/links/${id}`)).status).toBe(200);
+    for (const person of [ada!, sam!]) expect(await person.file()).toBe(403);
+    expect(await ada!.open(secret)).toBe(403);
+    expect(await sam!.open()).toBe(200);
+    expect(await eve!.file()).toBe(200);
+    expect(await list()).toMatchObject([{ id: single.id }]);
+  });
+
+  it("goes with the product when it's taken down, and so does who was taken off it", async () => {
+    const { id, secret } = await several(), ada = browser("user_ada"), sam = browser("user_sam");
+    for (const person of [ada, sam]) expect(await person.open(secret)).toBe(200);
+    expect((await mac("DELETE", `/links/${id}/people/${(await people())[0]!.id}`)).status).toBe(200);
+    expect(await stored("access_out")).toEqual(["user_ada"]);
+    expect((await mac("DELETE")).status).toBe(200);
+    expect(await stored("access_out")).toBeUndefined();
+    expect((await deploy()).status).toBe(200);
+    for (const person of [ada, sam]) expect(await person.open(secret)).toBe(403);
+    expect(await ada.open((await several()).secret)).toBe(200);
+  });
+
+  it("shows a name as plain text on one line, never an address, and still lists people it has no name for", async () => {
+    const { secret } = await several();
+    accounts = {
+      user_a: { first_name: "<b onclick=x>Eve</b>", last_name: "\"&amp;'\n\u202Eadmin\u2066" }, user_b: { first_name: "sam@example.com", username: "sam" },
+      user_c: { first_name: "sam@example.com", username: "s@example.com" }, user_d: { first_name: "\u200B" }, user_e: null,
+    };
+    for (const user of Object.keys(accounts)) expect(await browser(user).open(secret)).toBe(200);
+    expect((await people()).map((p) => p.name)).toEqual([`<b onclick=x>Eve</b> "&amp;' admin`, "sam", "Someone with no name", "Someone with no name", null]);
+    clerkUp = false;
+    const unread = await people();
+    expect(unread.map((p) => p.name)).toEqual([null, null, null, null, null]);
+    expect(answers.filter((body) => body.includes("@example.com") || body.includes("user_"))).toEqual([]);
+  });
+
+  it("asks Clerk for 100 names at a time, and signs out no one for good when more than 100 come", async () => {
+    const granted: (string | null)[] = [];
+    for (let n = 0; n < 5; n++) {
+      const { secret } = await several();
+      for (let m = 0; m < 25; m++) granted.push(await meter().issueGrant(`user_n${n * 25 + m}`, false, secret));
+    }
+    const before = vi.mocked(fetch).mock.calls.length;
+    expect((await list()).flatMap((l) => l.people!.map((p) => p.name))).toEqual(Array(125).fill("Guest"));
+    expect(vi.mocked(fetch).mock.calls.length - before).toBe(2);
+    // The product keeps the newest 100 grants: the first people to come sign in again, without the link.
+    expect(await browser("user_n0").enter(granted[0]!)).toBe(403);
+    expect(await browser("user_n124").enter(granted[124]!)).toBe(200);
+    expect(await browser("user_n0").open()).toBe(200);
+  });
+
+  it("keeps its secret out of every log, list, error and store, and is the owner's alone to change", async () => {
+    const logs = (["log", "info", "warn", "error", "debug"] as const).map((level) => vi.spyOn(console, level));
+    const { id, secret } = await several();
+    expect(await browser("user_ada").open(secret)).toBe(200);
+    const person = (await people())[0]!.id;
+    const paths: [string, string][] = [["POST", `/links/${id}/close`], ["DELETE", `/links/${id}/people/${person}`], ["DELETE", `/links/${id}`]];
+    for (const [method, path] of paths) {
+      for (const as of ["user_ada", "user_other"]) expect((await mac(method, path, undefined, as)).status).toBe(404);
+      expect((await ask(new Request(`${RELAY}/api/deploys/site${path}`, { method }))).status).toBe(401);
+      expect((await mac("PUT", path)).status).toBe(405);
+    }
+    clerkUp = false;
+    await list();
+    settings = { ...settings, DEPLOY_METERS: { idFromName: () => "x", get: () => ({ listLinks: () => { throw new Error("storage"); }, issueGrant: () => { throw new Error("storage"); } }) } } as unknown as Env;
+    expect((await mac("GET", "/links")).status).toBe(502);
+    expect((await browser("user_eve").grant(secret)).status).toBe(503);
+    expect(answers.filter((body) => body.includes(secret))).toHaveLength(1);
+    expect(JSON.stringify(logs.map((log) => log.mock.calls))).toContain("storage");
+    for (const hidden of [secret, "user_ada"]) expect(JSON.stringify(logs.map((log) => log.mock.calls))).not.toContain(hidden);
+    expect(JSON.stringify(await stored("access_links"))).not.toContain(secret);
+  });
+
+  it("is one of the page's 50 links, and only `shared: true` makes one", async () => {
+    for (const body of [undefined, {}, { shared: "true" }, { shared: 1 }, []]) await addLink(body);
+    expect((await list()).filter((l) => l.people)).toEqual([]);
+    const single = (await list())[0]!.id;
+    expect((await mac("POST", `/links/${single}/close`)).status).toBe(404);
+    for (let n = 5; n < 50; n++) expect((await meter().makeLink(owner, true)).ok).toBe(true);
+    expect((await mac("POST", "/links", { shared: true })).status).toBe(409);
+    expect(limited.at(-1)).toBe(`preview-link:${owner}`);
+    allow = false;
+    expect((await mac("POST", "/links", { shared: true })).status).toBe(429);
+  });
+
+  it("is kept by a relay from before it, which can neither match nor drop it", async () => {
+    await several();
+    const [link] = await stored("access_links") as [Record<string, unknown>];
+    expect(link).not.toHaveProperty("hash");
+    expect(link).not.toHaveProperty("used");
+    expect(link.expires).toBe(Number.MAX_SAFE_INTEGER);
   });
 });

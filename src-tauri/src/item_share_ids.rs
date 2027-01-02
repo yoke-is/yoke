@@ -4,6 +4,7 @@
 //! words name without a pill, and each PR or issue number, is masked in place.
 
 use regex::Regex;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -141,8 +142,7 @@ impl Ids {
     /// place of `yoke-site` would leave the `#4` of `acme/yoke-site#4` with no repo before it, and
     /// one in place of the number of `pr-482.5`, an id where `pr` is a prefix, would leave the `.5`.
     fn hidden(&self, text: &str, masked: bool) -> String {
-        let mut spans = self.ids(text, masked);
-        spans.extend(number_spans(text).map(|digits| (digits, MASK.to_string())));
+        let mut spans = self.spans(text, masked);
         // A stable sort: an id comes before the number it starts with, which it hides too.
         spans.sort_by_key(|(span, _)| span.start);
         let mut out = String::with_capacity(text.len());
@@ -157,7 +157,22 @@ impl Ids {
         }
         out.push_str(&text[at..]);
         // Again, for a number that only follows a mask: the `#34` of `PR #12#34`.
-        numbers(&out)
+        chained(&numbers(&out))
+    }
+
+    /// Each id `text` spells, then each PR or issue number, with what it becomes.
+    pub fn spans(&self, text: &str, masked: bool) -> Vec<(Range<usize>, String)> {
+        let mut spans = self.ids(text, masked);
+        spans.extend(number_spans(text).map(|digits| (digits, MASK.to_string())));
+        // And each number that goes straight on from one, as in `chained`.
+        let mut ends: HashSet<usize> = spans.iter().map(|(span, _)| span.end).collect();
+        for next in NEXT.captures_iter(text) {
+            let digits = next.get(2).unwrap().range();
+            if ends.contains(&next.get(0).unwrap().start()) && ends.insert(digits.end) {
+                spans.push((digits, MASK.to_string()));
+            }
+        }
+        spans
     }
 
     /// Each id `text` spells, in order, with what it becomes.
@@ -228,7 +243,7 @@ fn prefix(id: &str) -> Option<String> {
 /// `pull request 12`, `issue #4`, `pull/12`, `owner/repo#12` and a bare `#1979`.
 static NUMBERS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
     [
-        r"(?i)\b((?:PRs?|pull requests?|issues?)[\s:#-]*)([0-9]+)\b",
+        r"(?i)\b((?:PRs?|pull\s+requests?|issues?)[\s:#-]*)([0-9]+)\b",
         // Before the next: once that has masked `pull/123`, the `#4` after it is no longer a repo's.
         r"\b([\w.-]+/[\w.-]+#)([0-9]+)\b",
         // Also a route such as `docs/pr/2024`: hiding a number costs less than sealing one.
@@ -246,6 +261,33 @@ fn numbers(text: &str) -> String {
             .replace_all(&text, format!("${{1}}{MASK}"))
             .into_owned()
     })
+}
+
+/// A number that may go straight on from another, after what links them.
+static NEXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"((?:/[\w.-]*)?#)([0-9]+)\b").unwrap());
+
+/// `text`, its ids and numbers hidden, with each number that goes straight on from one masked too,
+/// though it has a single digit: the `#2` of `a/b#1/c#2`, the `#9` of `PR #8/#9`, or the `#4` of
+/// `yoke-7k2.5#4`.
+fn chained(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for found in NEXT.captures_iter(text) {
+        let (link, digits) = (found.get(1).unwrap(), found.get(2).unwrap());
+        out.push_str(&text[at..link.start()]);
+        let hidden = ends_hidden(&out);
+        out.push_str(link.as_str());
+        out.push_str(if hidden { MASK } else { digits.as_str() });
+        at = digits.end();
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// Whether `text` ends with a mask or a pill's alias.
+fn ends_hidden(text: &str) -> bool {
+    let name = text.trim_end_matches(|c: char| c.is_ascii_digit());
+    text.ends_with(MASK) || name.len() < text.len() && name.ends_with("hidden-")
 }
 
 /// Where the digits of each PR or issue number in `text` are; one that two shapes find comes twice.
@@ -318,6 +360,18 @@ mod tests {
             ids().text("Merged PR #1979, pull request 12, issue #4, yoke-is/yoke#2241 and #1830."),
             "Merged PR #•••, pull request •••, issue #•••, yoke-is/yoke#••• and #•••."
         );
+    }
+
+    #[test]
+    fn a_pull_request_number_is_masked_however_its_words_are_spaced() {
+        for space in [" ", "  ", "\n", "\t", " \r\n ", "\u{a0}"] {
+            let text = format!("pull{space}request #4, Pull{space}requests{space}1979");
+            let want = format!("pull{space}request #•••, Pull{space}requests{space}•••");
+            assert_eq!(ids().text(&text), want);
+            assert_eq!(ids().masked(&text), want);
+        }
+        let apart = "pullrequest 1979, pull the request 1979";
+        assert_eq!(ids().text(apart), apart);
     }
 
     #[test]
@@ -472,7 +526,31 @@ mod tests {
     }
 
     #[test]
+    fn each_number_in_a_chain_of_repos_is_masked() {
+        for (text, want) in [
+            ("a/b#1/c#2", "a/b#•••/c#•••"),
+            ("a/b#1/c#2/d#3, a/b#4#5", "a/b#•••/c#•••/d#•••, a/b#•••#•••"),
+            ("PR #1#2#34", "PR #•••#•••#•••"),
+            ("PR #8/#9/#10", "PR #•••/#•••/#•••"),
+        ] {
+            assert_eq!(ids().text(text), want);
+            assert_eq!(ids().masked(text), want);
+        }
+    }
+
+    #[test]
+    fn a_number_right_after_a_hidden_id_is_masked() {
+        for ids in [Ids::new([], []), Ids::new([], ["yoke"])] {
+            assert_eq!(ids.or_any(true).text("pr-ab1cd.12#4"), "task-•••#•••");
+        }
+        assert_eq!(ids().text("yoke-0cajl.5#4"), "hidden-1#•••");
+        assert_eq!(ids().masked("yoke-0cajl.5#4"), "task-•••#•••");
+    }
+
+    #[test]
     fn a_single_digit_after_a_hash_and_entities_stay() {
         assert_eq!(ids().text("#1 priority, &#39;"), "#1 priority, &#39;");
+        let after = "PR #12, #1 priority; yoke-0cajl.5 is #2";
+        assert_eq!(ids().text(after), "PR #•••, #1 priority; hidden-1 is #2");
     }
 }

@@ -1,20 +1,20 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), showNotice: vi.fn(), state: { role: "fresh", joined: null as unknown, status: new Map(), relayUp: true } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), showNotice: vi.fn(), state: { role: "fresh", joined: [] as unknown[], status: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-vi.mock("./chat", () => ({ agentGroupsFrom: vi.fn(), replaceThread: vi.fn(), chat: {}, threadTurns: () => [] }));
+vi.mock("./chat", () => ({ agentGroupsFrom: vi.fn(), ownerAgentsFrom: vi.fn(), replaceThread: vi.fn(), chat: {}, threadTurns: () => [] }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 vi.mock("./setup", () => ({ startSetup: vi.fn(), SETUP_PENDING: "yoke.setupPending" }));
 vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
 const board = vi.hoisted(() => ({ landOn: vi.fn() }));
 vi.mock("./board", () => board);
 
-vi.mock("./components/helpCard", () => ({ openHelp: vi.fn() }));
 vi.mock("./components/versionLabel", () => ({ updateMenuItems: () => [], updateReady: () => false }));
 
-const { loadPerson, resetSignIn, signedIn, signedInPerson, signInOverlay } = await import("./signin");
+const { awaitsSignIn, dropSignIn, loadPerson, resetSignIn, signedIn, signedInPerson, signInOverlay } = await import("./signin");
+const { focusKeyed, keepingFocus } = await import("./dom");
 const { accountMenu, resetAccountMenu } = await import("./components/accountMenu");
 /** The sidebar's account row, or null while signed out. */
 const personChip = () => (signedInPerson() ? accountMenu() : null);
@@ -30,6 +30,9 @@ const ANA: { user_id: string; name: string; email: string; org: string | null; o
   org: "org_9",
   org_name: "Hooli hackathon",
 };
+const SIGN_UP_THERE = "Sign up on the page Yoke opened in your browser. Yoke comes back here by itself when you're done.";
+const LOG_IN_THERE = "Log in on the page Yoke opened in your browser. Yoke comes back here by itself when you're done.";
+const DID_NOT_FINISH = "Sign-in didn't finish. Try again.";
 const project = { id: "p1", name: "Site", folder: "/x", kitchen: { host: "local", name: "site" } };
 const calls = () => app.call.mock.calls.map((c) => c[0]);
 const click = (root: ParentNode, text: string) => [...root.querySelectorAll("button")].find((b) => b.textContent === text)!.click();
@@ -68,13 +71,178 @@ beforeEach(async () => {
 });
 
 describe("sign-in", () => {
-  it("never asks while hosting: Host on this Mac and the sidebar work signed out", async () => {
-    click(welcome(() => {}), "Host on this Mac");
+  it("never asks while hosting: Start a project and the sidebar work signed out", async () => {
+    click(welcome(() => {}), "Start a project");
     await settle();
     expect(calls()).toContain("choose_host");
     expect(signInOverlay()).toBeNull();
     expect(personChip()).toBeNull();
     expect(calls()).not.toContain("auth_sign_in");
+  });
+
+  it("is modal: focus moves in and stays through redraws, Escape cancels only it, and focus goes back", async () => {
+    const draw = () => {
+      const o = signInOverlay();
+      if (o && !o.isConnected) document.body.append(o);
+      else if (!o) document.querySelector(".whats-new-scrim")?.remove();
+    };
+    app.render.mockImplementation(() => keepingFocus(draw));
+    const opener = document.body.appendChild(document.createElement("button"));
+    opener.focus();
+    const then = vi.fn();
+    signedIn("make a thing", then);
+    await settle();
+    expect(document.activeElement?.textContent).toBe("Sign up");
+    app.render();
+    expect(document.activeElement?.textContent).toBe("Sign up");
+    const under = vi.fn();
+    window.addEventListener("keydown", under);
+    const key = (k: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+    for (let i = 0; i < 4; i++) {
+      key("Tab");
+      expect(document.activeElement?.closest(".signin")).not.toBeNull();
+    }
+    under.mockClear();
+    key("Escape");
+    window.removeEventListener("keydown", under);
+    expect(under).not.toHaveBeenCalled();
+    expect(document.querySelector(".signin")).toBeNull();
+    await settle();
+    expect(document.activeElement).toBe(opener);
+    expect(then).not.toHaveBeenCalled();
+
+    // Waiting for the browser, the line that says what to do there has focus, and another press does nothing.
+    signedIn("make a thing", then);
+    await settle();
+    let fail = (_: unknown) => {};
+    app.call.mockImplementation((cmd: string) => (cmd === "auth_sign_in" ? new Promise((_, no) => (fail = no)) : Promise.resolve(null)));
+    const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+    document.activeElement!.dispatchEvent(held);
+    expect(held.defaultPrevented).toBe(true);
+    (document.activeElement as HTMLElement).click();
+    expect(document.activeElement?.textContent).toBe(SIGN_UP_THERE);
+    (document.activeElement as HTMLElement).click();
+    expect(calls().filter((c) => c === "auth_sign_in")).toHaveLength(1);
+    fail({ kind: "auth", message: "It didn't work." });
+    await settle();
+    expect(document.activeElement?.textContent).toBe("Sign up");
+
+    // Off the page through a key press and back, it is still modal.
+    document.querySelector(".whats-new-scrim")!.remove();
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    app.render();
+    await settle();
+    expect(document.activeElement?.textContent).toBe("Sign up");
+    key("Escape");
+    expect(document.querySelector(".signin")).toBeNull();
+    opener.remove();
+    app.render.mockReset();
+  });
+
+  it("after a failed Log in, focus is on Log in, and the reason is one alert that redraws leave in place", async () => {
+    app.render.mockImplementation(() => keepingFocus(() => {
+      const o = signInOverlay();
+      if (o && !o.isConnected) document.body.append(o);
+      else if (!o) document.querySelector(".whats-new-scrim")?.remove();
+    }));
+    const alerts = () => [...document.querySelectorAll('.signin [role="alert"]')];
+    const focused = () => document.activeElement as HTMLElement;
+    let fail = (_: unknown) => {};
+    signedIn("make a thing", () => {});
+    await settle();
+    app.call.mockImplementation((cmd: string) => (cmd === "auth_sign_in" ? new Promise((_, no) => (fail = no)) : Promise.resolve(null)));
+    for (const pressed of ["Log in", "Sign up"]) {
+      const b = [...document.querySelectorAll<HTMLButtonElement>(".signin button")].find((x) => x.textContent === pressed)!;
+      b.focus();
+      b.click();
+      expect(focused().textContent).toBe(pressed === "Log in" ? LOG_IN_THERE : SIGN_UP_THERE);
+      expect(alerts()).toEqual([]);
+      fail({ kind: "auth", message: "It didn't work." });
+      await settle();
+      expect(focused().textContent).toBe(pressed);
+      expect(alerts().map((a) => a.textContent)).toEqual([DID_NOT_FINISH]);
+      // Put in again, it would be read out again on every redraw.
+      const said = alerts()[0];
+      const moved = new MutationObserver(() => {});
+      moved.observe(said.parentElement!, { childList: true });
+      app.render();
+      expect(alerts()[0]).toBe(said);
+      expect(moved.takeRecords().flatMap((r) => [...r.addedNodes, ...r.removedNodes])).not.toContain(said);
+      moved.disconnect();
+    }
+    dropSignIn("make a thing");
+    app.render.mockReset();
+  });
+
+  it("closing the step gives focus back to the sidebar's Sign up or log in, redrawn meanwhile", async () => {
+    const side = document.body.appendChild(document.createElement("div"));
+    app.render.mockImplementation(() => keepingFocus(() => {
+      side.replaceChildren(accountMenu());
+      const o = signInOverlay();
+      if (o && !o.isConnected) document.body.append(o);
+      else if (!o) document.querySelector(".whats-new-scrim")?.remove();
+    }));
+    app.render();
+    const row = side.querySelector<HTMLButtonElement>("button.sign-in")!;
+    row.focus();
+    row.click();
+    await settle();
+    expect(document.activeElement?.textContent).toBe("Sign up");
+    dropSignIn("sign up or log in");
+    await settle();
+    expect(document.activeElement).toBe(side.querySelector("button.sign-in"));
+    expect(document.activeElement).not.toBe(row);
+
+    // Signed in, the person's own row has taken the button's place.
+    (document.activeElement as HTMLElement).click();
+    await settle();
+    (document.activeElement as HTMLElement).click();
+    await settle();
+    expect(document.querySelector(".signin")).toBeNull();
+    expect(document.activeElement?.className).toBe("account-row");
+    expect(document.activeElement?.textContent).toContain("Ana Lee");
+    side.remove();
+    app.render.mockReset();
+  });
+
+  it("gives focus to what a redraw put in place of the control that had it", async () => {
+    let bar = document.body.appendChild(document.createElement("button"));
+    app.render.mockImplementation(() => keepingFocus(() => {
+      const o = signInOverlay();
+      const next = focusKeyed(document.createElement("button"), "bar");
+      bar.replaceWith(next);
+      bar = next;
+      if (o && !o.isConnected) document.body.append(o);
+      else if (!o) document.querySelector(".whats-new-scrim")?.remove();
+    }));
+    app.render();
+    bar.focus();
+    signedIn("make a thing", () => {});
+    await settle();
+    expect(document.activeElement?.closest(".signin")).not.toBeNull();
+    dropSignIn("make a thing");
+    await settle();
+    expect(document.activeElement).toBe(bar);
+    bar.remove();
+    app.render.mockReset();
+  });
+
+  it("forgets what was dropped, whether it waits on the step or on a look at the saved session", async () => {
+    const then = vi.fn();
+    signedIn("make a thing", then);
+    dropSignIn("something else");
+    expect(signInOverlay()).not.toBeNull();
+    dropSignIn("make a thing");
+    expect(signInOverlay()).toBeNull();
+    resetSignIn();
+    void loadPerson();
+    signedIn("make a thing", then);
+    expect(awaitsSignIn("make a thing")).toBe(true);
+    dropSignIn("make a thing");
+    expect(awaitsSignIn("make a thing")).toBe(false);
+    await settle();
+    expect(signInOverlay()).toBeNull();
+    expect(then).not.toHaveBeenCalled();
   });
 
   it("puts Sign in before Create room, then creates it", async () => {
@@ -92,7 +260,7 @@ describe("sign-in", () => {
     void prepareInvite(p);
     await settle();
     expect(signInOverlay()).not.toBeNull();
-    expect(shown()).toEqual(["Share a secret link", "Invite by email"]);
+    expect(shown()).toEqual(["Invite people"]);
     signInOverlay()!.querySelector<HTMLButtonElement>(".dialog-x")!.click();
     expect(signInOverlay()).toBeNull();
     expect(shown()).toEqual(["Invite someone to this project"]);
@@ -104,14 +272,14 @@ describe("sign-in", () => {
     await loadRoom({ online: true, members: [], held: [] }, "p2");
     roomFacts({ ...project, id: "p2" });
     await settle();
-    click(roomFacts({ ...project, id: "p2" }), "Create secret link");
+    click(roomFacts({ ...project, id: "p2" }), "Copy secret link");
     expect(calls()).not.toContain("room_link");
     await signInFromStep("Share the Site project");
     await settle();
     expect(copy).toHaveBeenCalledWith("https://yoke.is/join/r#k=x&i=s");
   });
 
-  it("Share from a card's canvas: outside a room it offers Create room first; in one, the first card's link opens on that card", async () => {
+  it("Share from a card's canvas: outside a room it offers Create room first; in one, the link made opens on that card", async () => {
     await loadRoom(null, "p8");
     const outside = roomFacts({ ...project, id: "p8" }, "t-1");
     expect([...outside.querySelectorAll("button")].map((x) => x.textContent)).toEqual(["Invite someone to this project"]);
@@ -120,10 +288,10 @@ describe("sign-in", () => {
     await loadRoom({ online: true, members: [], held: [] }, "p9");
     roomFacts({ ...project, id: "p9" }, "t-1");
     await settle();
-    click(roomFacts({ ...project, id: "p9" }, "t-1"), "Create secret link");
+    click(roomFacts({ ...project, id: "p9" }, "t-1"), "Copy secret link");
     if (signInOverlay()) await signInFromStep("Share the Site project");
     await settle();
-    expect(app.call).toHaveBeenCalledWith("room_link", { id: "p9", role: "owner", name: "Site", lasts: null });
+    expect(app.call).toHaveBeenCalledWith("room_link", { id: "p9", role: "collaborator", name: "Site", lasts: null });
     expect(copy).toHaveBeenCalledWith("https://yoke.is/join/r#k=x&i=s&b=t-1");
   });
 
@@ -153,6 +321,29 @@ describe("sign-in", () => {
     expect((app.state as { view?: string }).view).toBe("chat");
   });
 
+  it.each(["signs in", "cancels"])("opens the step when a support ticket's Send finds the saved session ended, and the person %s", async (does) => {
+    const ticket = await import("./supportTicket");
+    let ended = true;
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "auth_sign_in") ended = false;
+      if (cmd === "support_ticket_create" && ended) throw { kind: "auth", message: "Sign in to Yoke to make a ticket." };
+      return cmd === "support_ticket_create" ? { number: 42, messages: [] } : cmd.startsWith("auth_") ? ANA : null;
+    });
+    await loadPerson();
+    (await import("./stopSignal")).observeStop(false);
+    ticket.startTicket(project as never, "");
+    ticket.openTicket()!.draft = "help";
+    void ticket.sendTicket("help");
+    await settle();
+    if (does === "signs in") await signInFromStep("Create a ticket");
+    else signInOverlay()!.querySelector<HTMLButtonElement>("[aria-label=Close]")!.click();
+    await settle();
+    expect(signInOverlay()).toBeNull();
+    expect(calls().filter((c) => c === "support_ticket_create")).toHaveLength(does === "signs in" ? 2 : 1);
+    expect(ticket.openTicket()).toMatchObject(does === "signs in" ? { draft: "", ticket: { number: 42 } } : { draft: "help", ticket: null, error: null });
+    ticket.resetTicket();
+  });
+
   it.each([
     ["room_create", "Share the Site project"],
     ["room_link", "Share the Site project"],
@@ -179,7 +370,7 @@ describe("sign-in", () => {
     } else {
       roomFacts({ ...project, id });
       await settle();
-      click(roomFacts({ ...project, id }), command === "room_create" ? "Invite someone to this project" : "Create secret link");
+      click(roomFacts({ ...project, id }), command === "room_create" ? "Invite someone to this project" : "Copy secret link");
     }
     await vi.waitFor(() => expect(signInOverlay()?.querySelector("h2")?.textContent).toBe(heading));
     expect(personChip()).toBeNull();
@@ -213,7 +404,7 @@ describe("sign-in", () => {
     } else {
       roomFacts({ ...project, id });
       await settle();
-      click(roomFacts({ ...project, id }), command === "room_create" ? "Invite someone to this project" : "Create secret link");
+      click(roomFacts({ ...project, id }), command === "room_create" ? "Invite someone to this project" : "Copy secret link");
     }
     await vi.waitFor(() => expect(signInOverlay()?.querySelector("h2")?.textContent).toBe(heading));
     await signInFromStep(heading);
@@ -222,6 +413,49 @@ describe("sign-in", () => {
     expect(signInOverlay()).toBeNull();
     const shown = command === "guest_join" ? welcome(() => {}).textContent : roomFacts({ ...project, id }).textContent;
     expect(shown).toContain("didn't accept your sign-in");
+  });
+
+  it.each([
+    ["is refused", { kind: "failed", message: "This link can't let your Yoke account in." }],
+    ["finds the session ended, once the Sign in step is closed", { kind: "auth", message: "signed out; sign in again" }],
+  ])("Join keeps focus while it joins, and has it when the join %s", async (_, failure) => {
+    const page = document.body.appendChild(document.createElement("div"));
+    let link: string | undefined;
+    app.render.mockImplementation(() => keepingFocus(() => {
+      page.replaceChildren(welcome(() => {}));
+      if (link) page.querySelector("textarea")!.value = link;
+      const o = signInOverlay();
+      if (o && !o.isConnected) document.body.append(o);
+      else if (!o) document.querySelector(".whats-new-scrim")?.remove();
+    }));
+    let fail = (_: unknown) => {};
+    app.call.mockImplementation((cmd: string) =>
+      cmd === "guest_join" ? new Promise((_, no) => (fail = no)) : Promise.resolve(cmd === "auth_person" ? ANA : null));
+    app.state.role = "fresh";
+    await loadPerson();
+    link = "https://yoke.is/join/r#k=x&i=y";
+    app.render();
+    const join = [...page.querySelectorAll("button")].find((b) => b.textContent === "Join")!;
+    join.focus();
+    join.click();
+    await vi.waitFor(() => expect(calls()).toContain("guest_join"));
+    const joining = document.activeElement as HTMLButtonElement;
+    expect(joining.textContent).toBe("Joining…");
+    expect(joining.getAttribute("aria-disabled")).toBe("true");
+    joining.click();
+    fail(failure);
+    await settle();
+    if (failure.kind === "auth") {
+      expect(document.querySelector(".signin")).not.toBeNull();
+      dropSignIn("join this project");
+      await settle();
+    }
+    expect(document.querySelector(".signin")).toBeNull();
+    expect(document.activeElement?.textContent).toBe("Join");
+    expect(document.activeElement?.hasAttribute("aria-disabled")).toBe(false);
+    expect(calls().filter((c) => c === "guest_join")).toHaveLength(1);
+    page.remove();
+    app.render.mockReset();
   });
 
   it("puts Sign in before Join, then joins under the Clerk name", async () => {
@@ -287,7 +521,7 @@ describe("sign-in", () => {
     app.call.mockImplementation((cmd: string) => (cmd === "auth_sign_in" ? new Promise((_, no) => (finish = no)) : Promise.resolve(null)));
     click(roomFacts({ ...project, id: "p3" }), "Invite someone to this project");
     click(signInOverlay()!, "Sign up");
-    expect(signInOverlay()!.textContent).toContain("Waiting for your browser");
+    expect(signInOverlay()!.textContent).toContain(SIGN_UP_THERE);
     signInOverlay()!.querySelector<HTMLElement>("[aria-label=Close]")!.click();
     expect(calls()).toContain("auth_cancel_sign_in");
     finish({ kind: "cancelled", message: "Sign-in was cancelled" });
@@ -338,7 +572,7 @@ describe("sign-in", () => {
     expect(chip.textContent).toBe("Welcome, AnaAAna Lee");
     openMenu();
     // Project access lives in the Invite dialog; the org page no longer controls project rooms.
-    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["AAna LeeHooli hackathon", "Edit profile", "Settings", "Help", "Sign out", "AAna Lee"]);
+    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["AAna LeeHooli hackathon", "Edit profile", "Settings", "Sign out", "AAna Lee"]);
     click(personChip()!, "Sign out");
     await settle();
     expect(calls()).toContain("auth_sign_out");
@@ -457,7 +691,7 @@ it("offers only the project-specific sign-in action and welcomes the automatical
   click(roomFacts({ ...project, id: "first-person" }), "Invite someone to this project");
   const step = signInOverlay()!;
   expect(step.querySelector("h2")!.textContent).toBe("Share the Site project");
-  expect(step.querySelector(".help")).toBeNull();
+  expect(step.querySelector(".help")!.textContent).toBe("Sharing needs a free Yoke account: it's your own, and your agents don't need one.");
   expect(step.textContent).not.toMatch(/team|owner/i);
   // Sign up leads, Log in sits beside it, and only the X closes: there is no Cancel.
   const labels = [...step.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent);
@@ -469,6 +703,119 @@ it("offers only the project-specific sign-in action and welcomes the automatical
   expect(identity.textContent).toContain("Welcome, DROdio");
   expect(identity.querySelector(".account-row")!.textContent).toContain("DROdio");
   expect(identity.textContent).not.toMatch(/team|owner/i);
+});
+
+describe("waiting for the browser", () => {
+  type Page = { logIn: boolean; finish: (p: typeof ANA) => void; fail: (e: unknown) => void };
+  /** Each browser page opened, answered by the test. */
+  let pages: Page[];
+  const then = vi.fn();
+  const step = () => signInOverlay()!;
+  const labels = () => [...step().querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent);
+  const cancels = () => calls().filter((c) => c === "auth_cancel_sign_in").length;
+  beforeEach(() => {
+    pages = [];
+    then.mockReset();
+    app.call.mockImplementation((cmd: string, args: { logIn: boolean }) =>
+      cmd === "auth_sign_in" ? new Promise((finish, fail) => pages.push({ logIn: args.logIn, finish, fail })) : Promise.resolve(null));
+    signedIn("share the Site project", then);
+  });
+
+  it("says what each sign-in is for, before the browser opens", () => {
+    const said = (what: string) => {
+      dropSignIn("share the Site project");
+      signedIn(what, then);
+      const text = step().querySelector(".help")!.textContent;
+      dropSignIn(what);
+      return text;
+    };
+    expect(said("share this item")).toBe("Sharing needs a free Yoke account: it's your own, and your agents don't need one.");
+    expect(said("join this project")).toBe("This needs a free Yoke account: it's your own, and your agents don't need one.");
+    expect(said("sign up or log in")).toBe("A Yoke account is free: it's your own, and your agents don't need one.");
+    expect(calls()).not.toContain("auth_sign_in");
+  });
+
+  it("says what to do there, and Open it again opens the same page while the step stays", async () => {
+    click(step(), "Log in");
+    expect(step().querySelector("h2")!.textContent).toBe("Share the Site project");
+    expect(step().querySelector('[role="status"]')!.textContent).toBe(LOG_IN_THERE);
+    expect(labels()).toEqual(["Close", "Cancel", "Open it again"]);
+    click(step(), "Open it again");
+    expect(pages.map((p) => p.logIn)).toEqual([true, true]);
+    // The page it replaced ends as cancelled: the step still waits, with nothing to say.
+    pages[0].fail({ kind: "cancelled", message: "sign-in cancelled" });
+    await settle();
+    expect(labels()).toEqual(["Close", "Cancel", "Open it again"]);
+    expect(step().querySelector('[role="alert"]')).toBeNull();
+    pages[1].finish(ANA);
+    await settle();
+    expect(signInOverlay()).toBeNull();
+    expect(then).toHaveBeenCalledTimes(1);
+  });
+
+  it("the first page finishing after Open it again signs in once and ends the other wait", async () => {
+    click(step(), "Sign up");
+    click(step(), "Open it again");
+    pages[0].finish(ANA);
+    await settle();
+    expect(signedInPerson()).toEqual(ANA);
+    expect(signInOverlay()).toBeNull();
+    expect(cancels()).toBe(1);
+    pages[1].fail({ kind: "cancelled", message: "sign-in cancelled" });
+    await settle();
+    expect(then).toHaveBeenCalledTimes(1);
+    expect(signInOverlay()).toBeNull();
+  });
+
+  it("a page left until the wait runs out, or refused, says so in plain words and offers both buttons", async () => {
+    for (const message of ["sign-in failed: timed out waiting for the browser", "sign-in refused: access_denied"]) {
+      click(step(), "Sign up");
+      pages.at(-1)!.fail({ kind: "auth", message });
+      await settle();
+      expect(step().querySelector('[role="alert"]')!.textContent).toBe(DID_NOT_FINISH);
+      expect(labels()).toEqual(["Close", "Log in", "Sign up"]);
+    }
+    // Words the backend wrote for people are shown as they are.
+    click(step(), "Sign up");
+    pages.at(-1)!.fail({ kind: "account", message: "This Mac's sign-in isn't for that server." });
+    await settle();
+    expect(step().querySelector('[role="alert"]')!.textContent).toBe("This Mac's sign-in isn't for that server.");
+    expect(then).not.toHaveBeenCalled();
+  });
+
+  it("Cancel closes the step at once, and asking again doesn't wait for the old page", async () => {
+    click(step(), "Sign up");
+    click(step(), "Cancel");
+    expect(signInOverlay()).toBeNull();
+    expect(cancels()).toBe(1);
+    signedIn("share the Site project", then);
+    expect(labels()).toEqual(["Close", "Log in", "Sign up"]);
+    click(step(), "Sign up");
+    expect(pages).toHaveLength(2);
+    // The old page's end leaves the new wait alone.
+    pages[0].fail({ kind: "cancelled", message: "sign-in cancelled" });
+    await settle();
+    expect(labels()).toEqual(["Close", "Cancel", "Open it again"]);
+    expect(then).not.toHaveBeenCalled();
+  });
+
+  it("a cancelled page that ends later says nothing on the next step", async () => {
+    click(step(), "Sign up");
+    click(step(), "Cancel");
+    signedIn("share the Site project", then);
+    pages[0].fail({ kind: "auth", message: "sign-in failed: timed out waiting for the browser" });
+    await settle();
+    expect(step().querySelector('[role="alert"]')).toBeNull();
+    expect(labels()).toEqual(["Close", "Log in", "Sign up"]);
+  });
+
+  it("the second click of a double click on Sign up neither cancels nor opens a second page", () => {
+    click(step(), "Sign up");
+    for (const label of ["Cancel", "Open it again"])
+      [...step().querySelectorAll("button")].find((b) => b.textContent === label)!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }));
+    expect(pages).toHaveLength(1);
+    expect(labels()).toEqual(["Close", "Cancel", "Open it again"]);
+  });
 });
 
 it("a signed-in person on no team goes straight to sharing, with no second sign-in", async () => {
@@ -823,11 +1170,11 @@ describe("Remove this Mac and Delete account", () => {
     expect(personChip()).not.toBeNull();
     expect(buttons()).toEqual(["Close", "Cancel", "Sign out", "Unpair and sign out"]);
     // Words that weren't written to be shown aren't.
-    unpairFail = { kind: "failed", message: "command failed: os error 13" };
+    unpairFail = { kind: "refused", message: "This Mac's Yoke node refused: couldn't forget the pairing: Permission denied (os error 13)" };
     click(dialog(), "Unpair and sign out");
     await settle();
     await settle();
-    expect(dialog().querySelector("[role=alert]")!.textContent).toBe("Couldn't unpair this Mac, so Yoke didn't sign you out. Try again.");
+    expect(dialog().querySelector("[role=alert]")!.textContent).toBe("Couldn't unpair this Mac, so Yoke didn't sign you out. Try again, and use Report a problem if it keeps happening.");
   });
 
   it("an unpair that fails because the session ended says so, and offers nothing more", async () => {

@@ -1,6 +1,6 @@
 # Instant concierge: a real reply within two seconds
 
-**Status:** DROdio chose this approach on 2026-12-22 and asked for this design so Yoke can implement it. Sections 15 and 16 were added in review. Where they differ from an earlier section, they apply, and section 16 applies over section 15.
+**Status:** The founder chose this approach on 2026-12-22 and asked for this design so Yoke can implement it. Sections 15 and 16 were added in review. Where they differ from an earlier section, they apply, and section 16 applies over section 15.
 **Code read at:** `yoke-is/yoke` main `18e281cec0`. Line numbers are from that commit.
 **For:** Dragon (the project lead) and the agents who build it. Section 12 is the task list to file.
 
@@ -8,7 +8,7 @@
 
 When a person posts in Yoke, they should feel at once that someone has them. Today they wait minutes.
 
-DROdio's words: "I don't want the human to be waiting more than a couple seconds. Ideally, even less than a second... I'm just looking for the human to feel held and taken care of." Replies such as "I passed this to a researcher" or "I'm reading your message, and I'll reply once I have a more in-depth answer" are fine. DROdio is happy to spend tokens, and to use several Claude accounts, to get this.
+The founder's words: "I don't want the human to be waiting more than a couple seconds. Ideally, even less than a second... I'm just looking for the human to feel held and taken care of." Replies such as "I passed this to a researcher" or "I'm reading your message, and I'll reply once I have a more in-depth answer" are fine. The founder is happy to spend tokens, and to use several Claude accounts, to get this.
 
 **The change in one line:** split Dragon into a *front line* that only talks to people and a *lead* that runs the agents. People still see one Dragon.
 
@@ -54,7 +54,7 @@ From this project's chat history, 2026-12-11 to 2026-12-22, for messages from th
 Measured on the MacBook Pro on 2026-12-22, over about 3 hours unless stated:
 
 1. **One agent does two jobs.** The lead handled 273 agent reports and 13 messages from people. It was mid-turn for 137 of 180 minutes, and its longest turn was 352 s. A person can't be answered during a turn, even with an empty queue.
-2. **The swarm's queue is first in, first out.** At 6:56 PM the lead had 26 queued tickets, nearly all automated. A message DROdio sent at 5:46 PM was 22nd. Reports appeared to be delivered ahead of queued tickets. This is what we observed; it wasn't confirmed in Kitchen's code.
+2. **The swarm's queue is first in, first out.** At 6:56 PM the lead had 26 queued tickets, nearly all automated. A message the founder sent at 5:46 PM was 22nd. Reports appeared to be delivered ahead of queued tickets. This is what we observed; it wasn't confirmed in Kitchen's code.
 3. **Later messages wait on the first.** Messages in the waiting folder (`src-tauri/src/waiting.rs`) are read only when the queued one they joined gets its turn. Three were stuck this way.
 4. **The tracker blocks turns.** Commands that used `bd` had a median of 26 s and a maximum of 142 s, against 0.9 s median on the iMac. Between 8 and 13 `bd` commands were waiting on one lock. Some came from the Yoke app itself.
 5. **The app adds delay of its own.**
@@ -120,7 +120,7 @@ The older Front desk (`src-tauri/src/chat/front_desk.rs`) had the right idea but
 ### What a person sees
 
 ```
-DROdio   Can you look into why the sidebar is slow?
+Marlow   Can you look into why the sidebar is slow?
          ✓ Received
 Dragon   I'm passing the slow sidebar to a researcher now. If you know
          when it started, tell me and I'll add it.
@@ -164,7 +164,7 @@ Keep these in the shared interface, because the house rule is that no feature ma
 
 ### 6.2 Where it runs
 
-The house rule in `AGENTS.md` is that Yoke runs agents through its node (`yoked`). So the node owns the pool, and Stop ends every front-line process tree as it does for other agents.
+The house rule in `AGENTS.md` is that Yoke runs agents through its node (`yoked`). So the node runs the sessions, and Stop ends every front-line process tree as it does for other agents. The app decides which to keep, start and end (`src-tauri/src/instant/pool.rs`), since it knows the accounts, the settings and who may read each channel. They end when it does.
 
 **Check this first:** no node was running on the MacBook Pro on 2026-12-22. The app must make sure it's installed and running (`node_local::ensure`) before turning this feature on. If the node isn't there, messages take today's path and the app says so.
 
@@ -240,7 +240,7 @@ A running session remembers what it has seen, so sharing one between channels co
 - A spare session has seen no project content.
 - On its first message it is **bound** to one project, one channel and one audience (the host, or a particular invited person).
 - It never serves any other combination. After 10 idle minutes it is ended, not returned to the pool.
-- It also ends after 40 messages or 60,000 tokens, and a spare takes over using the recent chat.
+- It also ends after 40 messages or 60,000 tokens (counted as a third of the bytes it was sent and answered), and a spare takes over using the recent chat.
 - The snapshot is built from what that person is allowed to see. Section 16.2 says how; it covers task titles, counts and notes as well as chat.
 - Invited people's handoffs keep today's limits. Their words never approve merging, spending or destructive work.
 
@@ -252,7 +252,7 @@ A running session remembers what it has seen, so sharing one between channels co
 | Accounts for those spares | Different, when two have room |
 | When a spare is taken | Start a replacement immediately |
 | Most front-line processes at once | 8, about 1.7 GB |
-| Several messages arriving in a burst | Raise spares to 4 for 10 minutes |
+| Several messages arriving in a burst (3 within a minute) | Raise spares to 4 for 10 minutes |
 | Memory under pressure | Drop to 1 spare; never 0 while the feature is on |
 
 A new spare counts as ready only after it has answered a short warm-up message containing no project content.
@@ -288,7 +288,7 @@ The 1.8-second line is what guarantees the 2-second target. When the real reply 
 
 **Model:** Sonnet 5.6 at low effort, as a setting. Haiku 5.5 was about twice as fast, but in our small test it handed off a simple question about what an agent was doing. Try both on the test set in section 11 and choose with data.
 
-**Token use:** roughly 12,000 to 14,000 input tokens per message, mostly cached, and about 100 output tokens. A raced message costs up to twice that. DROdio has said yes to spending for speed.
+**Token use:** roughly 12,000 to 14,000 input tokens per message, mostly cached, and about 100 output tokens. A raced message costs up to twice that. The founder has said yes to spending for speed.
 
 ### 6.10 Reply review
 
@@ -323,6 +323,8 @@ Yoke checks every open handoff. The status line is built from real state, with n
 | 60 s | Move it up (section 9.1), or to a free researcher if it's a question | Show who has it and since when |
 | 5 min | Say what's ahead of it and what Yoke did about it | Show the agent's latest progress note |
 | 15 min | Mark it as needing attention and tell the lead | Ask the agent for a one-line update |
+
+Each column counts from when it began: the handoff, or the pickup. Time while everything is stopped doesn't count, and a person who asks again starts it over. A question moves once, to a researcher with nothing in hand, and never when the person chose the agent. When it waits for the lead itself, the lead isn't told again. These lines are for a person's own message: one agent's request to another shows none of them to a person.
 
 Before moving a handoff to another agent, withdraw it from the first and confirm that worked. If that can't be confirmed, don't move it. This prevents duplicate work. Kitchen can't cancel a queued ticket, so section 16.5 says how a withdrawal is confirmed.
 
@@ -368,7 +370,7 @@ Start with those seen piling up: new review verdicts (at least 8 unread copies, 
 
 ### 9.3 Fewer interruptions for the lead
 
-273 reports in 3 hours was the largest load. Ask agents to report only when finished, blocked, or needing a decision, and send routine passes to a log the lead can read. Batching reports inside Kitchen would help more, but **changing the Kitchen repo needs DROdio's yes before any push.**
+273 reports in 3 hours was the largest load. Ask agents to report only when finished, blocked, or needing a decision, and send routine passes to a log the lead can read. Batching reports inside Kitchen would help more, but **changing the Kitchen repo needs the founder's yes before any push.**
 
 ### 9.4 The tracker
 
@@ -385,14 +387,14 @@ Another agent was asked on 2026-12-22 to find what holds the lock. Start from it
 |---|---|---|
 | 0 | Timing for every stage (section 11) | A day of numbers from today's path |
 | 1 | Part A, for everyone | "Received" meets its target and no messages are lost |
-| 2 | Front line with 2 spares, Yoke project, DROdio's messages only | 3 days, or 100 messages, meeting the targets, with no false claims |
+| 2 | Front line with 2 spares, Yoke project, the founder's messages only | 3 days, or 100 messages, meeting the targets, with no false claims |
 | 3 | Racing, account switching, bursts, and handoff follow-up | Forced-failure tests pass |
 | 4 | Invited people, then all projects | Private-channel tests pass and an adversarial review is done |
 | 5 | Front line on the Yoke server, for when Macs are off | Follows the hosted project server in the nodes design; needs its own design |
 
 Part C runs beside steps 1 to 3.
 
-There is one setting per project: **Instant replies**, on or off. Off returns to today's path right away, and open handoffs still finish. Retire the old Front desk setting once step 4 is complete.
+There is no setting: the founder asked for instant replies to work for everyone, in every project (msg-01MB47WM7XYC0J5A7AXKDSWBW1), which replaces this section's first plan of one setting per project. So the host's own messages in channels that aren't private get them in every hosted project at once, ahead of the order in the table. Invited people's messages and private channels follow with their tests and the review in step 4. One internal off-switch, which nobody sees in the app, returns to today's path right away, and open handoffs still finish. Retire the old Front desk setting once step 4 is complete.
 
 **Also needed:** list this in `AGENTS.md` beside the other cases where Yoke uses a model, saying what is sent (recent chat, task titles, agent status), to whom (the person's own Claude accounts) and when.
 
@@ -452,7 +454,7 @@ File these under one epic, **"Instant concierge: a real reply within two seconds
 | 10 | Two spares, binding and replacement | 5, 7 | High | Binding tests pass |
 | 11 | Racing, the 1.8-second line and account switching | 8, 10 | Medium | Forced-slow and limit tests pass |
 | 12 | Handoff follow-up at 60 s, 5 min and 15 min | 8 | Medium | No duplicate work in tests |
-| 13 | Instant replies setting, and the `AGENTS.md` entry | 5, 8, 10 | Low | Off returns to today's path at once |
+| 13 | Instant replies on in every project, their internal off-switch, and the `AGENTS.md` entry | 5, 8, 10 | Low | Off returns to today's path at once |
 | 14 | Steer handoffs that wait over 60 s into the lead (section 16.5) | 8 | High | A handoff still waiting at 60 s is taken by 90 s 95% of the time, unless the lead is blocked |
 | 15 | One unread copy of each automated notice | – | Low | Never two unread from one source |
 | 16 | Fewer reports to the lead | – | Medium | Reports per hour at least halved |
@@ -465,7 +467,7 @@ PR #2689, people's messages ahead of tickets Yoke queued, is a task of its own a
 
 **Start with 1, 3, 6, 15, 17 and 19.** They don't depend on one another. #2689 and task 15 bring relief soonest. Task 19 comes before everything in Part B but the snapshot (task 6), which takes its scope as section 16.2 gives it. Tasks 13 and 20 are done before step 2 is turned on.
 
-## 13. Choices made here that DROdio can change
+## 13. Choices made here that the founder can change
 
 1. The front line **answers simple questions itself**, not only acknowledges them.
 2. People see one Dragon, not separate names for each concierge.
@@ -484,9 +486,9 @@ PR #2689, people's messages ahead of tickets Yoke queued, is a task of its own a
 
 These close gaps found when the design was checked against `AGENTS.md` and the code on main. None changes a choice in section 13.
 
-1. **Researchers find, the lead answers.** Today Yoke gives a host's message to a researcher only when the host names one (tests in `src-tauri/src/chat/front_desk.rs`). Section 1 quotes DROdio accepting "I passed this to a researcher", so `HANDOFF researcher` changes that, for the host's own messages only. DROdio's rule that the lead owns the final answer stays (msg-01MAEWX9CWKVAXHPXRZCN9RRVK). Findings show in the thread and the handoff becomes `findings in`: "Findings are in, waiting for Dragon", then "Dragon is finishing the answer" once the lead picks them up. At 60 s Yoke moves the findings up at the lead, at 5 min it says what is ahead of them, and at 15 min it marks the handoff as needing attention. It never goes back to a researcher. The lead's answer marks it `answered`. The PR that turns this on updates `AGENTS.md` and those tests.
+1. **Researchers find, the lead answers.** Today Yoke gives a host's message to a researcher only when the host names one (tests in `src-tauri/src/chat/front_desk.rs`). Section 1 quotes the founder accepting "I passed this to a researcher", so `HANDOFF researcher` changes that, for the host's own messages only. The founder's rule that the lead owns the final answer stays (msg-01MAEWX9CWKVAXHPXRZCN9RRVK). Findings show in the thread and the handoff becomes `findings in`: "Findings are in, waiting for Dragon", then "Dragon is finishing the answer" while its ticket shows the lead at work on them. A lead's ticket completes as its turn starts, so after that the line says only that Dragon has them and hasn't answered yet. At 60 s Yoke moves the findings up at the lead, at 5 min it says what is ahead of them, and at 15 min it marks the handoff as needing attention. It never goes back to a researcher. The lead's answer marks it `answered`. The PR that turns this on updates `AGENTS.md` and those tests.
 2. **Yoke settles who gets a message before it calls the model.** The first line that fits decides:
-   1. The person named one agent, by an @mention or as the composer's chosen recipient: that agent, always as a handoff. A name in plain words doesn't count. Several named agents, or a Send to agents from a canvas, take today's path.
+   1. The person named one agent, by an @mention or as the composer's chosen recipient: that agent, always as a handoff. A name in plain words doesn't count. Several named agents, a Send to agents from a canvas, or a message that @mentions only people (`only_people` in `src-tauri/src/chat/people.rs`), which nobody waits on, take today's path.
    2. It has an attachment or a link: the lead.
    3. An agent has an open question to that person in that thread: the lead. A question is an agent's message marked `yoke:needs-answer`, or one `asks_unmarked` (`src-tauri/src/presence.rs`) finds. The front line's own questions don't count. It closes when an agent next posts there without asking, at `yoke:resolved`, or after 24 hours. Task 7 keeps this record.
    4. It is a bare approval or refusal ("yes", "approve", "go ahead", "no"), by a short word list in code: the lead.
@@ -497,8 +499,8 @@ These close gaps found when the design was checked against `AGENTS.md` and the c
 3. **Notes don't cross channels.** One lead sees every channel, and room filters can't spot private content in its free text. So its "what matters now" note goes only into a snapshot for a channel that nobody but the host can read. The running note of direct answers goes to the lead and into no snapshot. A test checks both.
 4. **The reply names the real target.** The model is told the target when Yoke has settled it. If the final target still differs from the one the model chose, Yoke shows a fixed line naming the real one in place of the model's reply. So text isn't shown until the decision line has been read and checked.
 5. **AI Enabled covers the front line.** With that setting off, every front-line session ends, no spare or warm-up starts, and messages take today's path.
-6. **A second vendor before step 4.** Step 4 waits until a second vendor's adapter runs the front line, or DROdio agrees to an exception that `AGENTS.md` records. Task 18 includes whichever it is.
-7. **`AGENTS.md` and the setting come first.** Task 13 lands before step 2 is turned on. Its entry lists all that is sent: the message, recent chat, people's names, task titles, agent status and the lead's note, and that an invited person's words go to the host's account. It also lists the new things Yoke does by itself: starting front-line sessions, steering the lead and asking an agent for an update.
+6. **A second vendor before step 4.** Step 4 waits until a second vendor's adapter runs the front line, or the founder agrees to an exception that `AGENTS.md` records. Task 18 includes whichever it is.
+7. **`AGENTS.md` and the off-switch come first.** Task 13 lands with the front line's first use. Its entry lists all that is sent: the message, recent chat, people's names, task titles, agent status and the lead's note, and that an invited person's words go to the host's account. It also lists the new things Yoke does by itself: starting front-line sessions, steering the lead and asking an agent for an update.
 8. **At the limit of 8.** The limit includes the spares. A new conversation takes a spare even if it is the last, and the bound session idle longest is ended to make room for a new one. If there is neither a spare nor an idle session, the message goes at once to the target Yoke settled, else the lead, with a fixed line saying so.
 9. **The quality set is part of task 7.**
 
@@ -509,7 +511,9 @@ Task 19 puts these types on main before anything is built on them. Names may cha
 ### 16.1 Receipt and delivery
 
 - `Event::Sent` is saved first, with `ticket` empty. Its line in the file is the receipt.
-- `Event::Delivery { id, at, attempt, state, ticket }` follows once the result is known. `id` is the message's id, and `state` is `queued`, `unconfirmed` or `refused`. The latest line for an id holds.
+- `Event::Delivery { id, at, attempt, state, ticket, lead }` records each step of sending it. `id` is the message's id. The latest line for an id holds. `state` is `saved`, written with `Event::Sent` in one write; `sending`, written just before the ticket is asked for; then `queued`, `unconfirmed` or `refused` once the result is known. `lead` is set only when the agent `Event::Sent` names had left the swarm and the lead took the message: it is the lead's label, and readers take the message as the lead's.
+- After a restart, a message still at `saved` is sent, unless it is a day old or its sender may no longer write there (then it is `refused`, with a note), and one at `sending` becomes `unconfirmed` and is never sent again on its own. Yoke's timed resend skips both. A message sent before this has no `Delivery` line and is never taken for one that waits. Whoever sends a message holds a lock on it, so another process can tell that it is still being sent.
+- A send that fails for certain while its sender waits is recorded as `refused` and taken back out of the thread with a deleted `Event::Cancelled`, and the error goes to the sender, who still has the words. One that fails so after a restart stays in the thread, with a note.
 - Readers ask one function for a message's ticket. It returns the latest `Delivery`, else the ticket in `Sent`, so threads written before this still work.
 - An older app skips a line it can't read (`Threads::load`). It then sees a message with no ticket, which it already treats as one it can't look up. The host's app keeps `Delivery` lines out of what it sends the room.
 
@@ -527,7 +531,7 @@ Every message carries one scope, made when it is saved and never rebuilt from an
 
 `author` is the person who wrote it, for as long as the message lives. A handoff, retry, fallback or steer never goes out as the host for someone else's message.
 
-One function, `authorize(scope, target, act)`, is called for each of `infer`, `handoff`, `retry`, `fallback`, `steer` and `publish`. For the host it checks Stop, AI Enabled and the channel's agents. For an invited person it also makes the checks `take_send` makes in `src-tauri/src/room.rs`, in the same order and through the same code:
+One function, `authorize(scope, target, act)`, is called for each of `infer`, `handoff`, `retry`, `fallback`, `steer`, `answer` (asking the lead to answer from findings) and `publish`. For the host it checks Stop, AI Enabled and the channel's agents. For an invited person it also makes the checks `take_send` makes in `src-tauri/src/room.rs`, in the same order and through the same code:
 
 | Check | If it fails |
 |---|---|
@@ -535,11 +539,13 @@ One function, `authorize(scope, target, act)`, is called for each of `infer`, `h
 | Viewer | Refused |
 | Not admitted | Held for Admit; no model call |
 | Project moved, or the channel is closed to them or doesn't hold the target | Refused |
+| The project's channels can't be read | Held until they can; no model call. `take_send` refuses this one, since its sender can send again. A saved message can't, so it waits |
 | Approval and autonomy (`passes`) | Held for Approve; no model call |
 | Daily cap (`cap`) | Held, with the cap's own words; no model call |
 
+- **A refusal says what it is about.** It is the author (they lost access), the message (the project moved, say) or only this target (the channel doesn't hold it, or it left the project). The first two end the message. The third doesn't: the lead gets it, once `authorize` passes for the lead, and it ends only if that is refused too.
 - **An approval is kept.** `authorize` reads it, so an approved message isn't held again for the same target. It covers only that target. It doesn't lift the cap: as today (`release` in `src-tauri/src/room.rs`), an approved message over the cap stays held, and goes without a second press once the day turns or the limit is raised.
-- **The cap counts a message once,** when it first passes, against the settled target. An `ANSWER` counts too, since it uses the host's account. A retry or steer to the same target adds nothing. A changed target is counted first, and then the old count is given back. A message that reached no one, model included, is given back.
+- **The cap counts a message once,** when it first passes, against the settled target. An `ANSWER` counts too, since it uses the host's account. A retry or steer to the same target adds nothing, and nor does `answer`: the message stays counted against the agent that found. A changed target is counted first, and then the old count is given back. A message that reached no one, model included, is given back. The count is kept with the message's id, so counting it or giving it back again after a crash changes nothing.
 - **Changed access.** `authorize` always checks access as it is now. Epochs only decide which sessions may go on, so a message held for Admit goes once its author is admitted, whatever its scope's epochs say. Each person has an epoch per project. It goes up when they are removed or leave, their role or admission changes, or approval for them is withdrawn. Each channel, General included, has one too. It goes up when its readers or agents change either way, so someone let in ends the sessions that knew what only the earlier readers might see, the host's included. 
   - An author **loses access** when they leave or are removed, are made a Viewer, stop being admitted, or can no longer read the channel.
   - While a leave can't be checked, their sessions end and their handoffs wait: nothing is sent, and nothing is ended. If the check shows they never left, the handoffs go on. A ticket already out isn't pulled back for this: it was allowed when it went, as a queued ticket is today. If the agent takes it meanwhile, its turn runs as usual.
@@ -582,8 +588,9 @@ Each message has one record, `front-line/<message id>.json`. It is changed only 
 | The winner fails after `HANDOFF` | A fixed line naming the target. The handoff goes on |
 | Yoke decided | A fixed line naming the target |
 | The session is ended by changed access, and the author still passes `authorize` | Before a decision: a spare with fresh facts, inside the same 8 s. After one: as if the winner had failed |
-| `authorize` says held, and the author hasn't lost access | The partial text goes. With no handoff saved, a fixed line says the message waits for the host, and the decision goes back to `held`. With one saved, the fixed line names its target, the decision stays `made`, and that same handoff goes on: unsent, once it may; sent, as it is, since it was allowed when it went |
-| `authorize` says refused, and the author hasn't lost access | The partial text goes, and a fixed line gives the refusal's own words. The decision becomes `refused`, and any handoff is settled exactly as for an author who loses access |
+| `authorize` says held, and the author hasn't lost access | The partial text goes. With no handoff saved, or one that wasn't sent, a fixed line says the message waits for the host, and it is listed for approval. With none saved, the decision goes back to `held`. With one unsent, the decision stays `made` and the handoff goes to `held` for the same target; the line naming the target shows once it may go. With one already sent, the fixed line names its target, and it goes on as it is, since it was allowed when it went |
+| `authorize` refuses only this target | The partial text goes. The handoff is withdrawn, if nobody took it, and a new attempt goes to the lead through `authorize`; with none saved, one is made for the lead. A fixed line names the lead. If the lead is refused too, the next row applies |
+| `authorize` refuses the message, and the author hasn't lost access | The partial text goes, and a fixed line gives the refusal's own words. The decision becomes `refused`, and any handoff is settled exactly as for an author who loses access |
 | The author lost access, whatever `authorize` says | None; the partial text goes. A Viewer sees the room's own words for why a Viewer can't ask |
 | The app restarts with no final text | As if the winner had failed, or as if Yoke had decided when the decision is still `open` |
 
@@ -592,7 +599,7 @@ Each message has one record, `front-line/<message id>.json`. It is changed only 
 | State | Meaning | Next |
 |---|---|---|
 | `saved` | Recorded; the reply can show. It waits here while Stop is on, or while the swarm or the agent's Mac can't be reached | `sending`, `held` |
-| `held` | A new target didn't pass section 16.2 | `saved` once it does |
+| `held` | Nothing was sent, and its target, a new one or the same, is held by section 16.2. The thread says it waits for the host, and it is listed for approval | `saved` once it passes |
 | `sending` | Saved just before the ticket is asked for | `queued`, `unconfirmed`, `refused`, or back to `saved` when it certainly didn't go (`BridgeError::NotDelivered`) |
 | `queued` | Kitchen gave a ticket id | `taken`, `withdrawn`; for words in the ticket, `findings in` or `answered` |
 | `unconfirmed` | It may have gone out | As `queued` |
@@ -604,8 +611,10 @@ Each message has one record, `front-line/<message id>.json`. It is changed only 
 
 - **An uncertain send is never repeated.** `sending` found after a restart becomes `unconfirmed`. This keeps today's rule in `src-tauri/src/chat/front_desk.rs`, where only `Refused` is a certain no. The thread shows it's unconfirmed, and it moves on only when the agent takes it or Yoke withdraws it. Ask again withdraws it first and then saves a new handoff; if it can't be withdrawn, Yoke says so and sends nothing.
 - **Who owns the retry.** A message with this record is retried only by these rules. The timed resend and the older waiting list skip it.
-- **Ending.** A cancel or the host's no ends a handoff at once in the record, and follow-up stops. A late answer isn't shown. The same save lists what is left to do: withdraw or delete the file, which is tried until it is done, after a restart too; and tell an agent that has it to stop. That note names the message and attempt, so it means nothing once the turn is over, and it is sent once, under the rule for uncertain sends.
-- **An author who loses access, or a message that is now refused.** The record is marked `last_turn`, and nothing is sent for the handoff again. If Yoke confirms the file is withdrawn, or nothing was sent, it is `ended`. If an agent has the file, or its words are in the ticket, that one turn may finish. Its answer makes it `answered`. Findings the lead hasn't been asked about, or a turn that stops with neither, make it `ended`, and the host sees what was left. If the lead has already been asked to answer from findings, that turn may finish in the same way. The record says `lead_asked` just before the ask goes, so an ask that may have gone counts as asked, and it isn't repeated by itself. If Yoke then can't see the lead working on it, it is settled 15 minutes after `lead_asked`: under `last_turn` it is `ended` with nothing more sent, and the host sees the findings and that nobody answered; otherwise it needs attention, with Ask again. If Yoke can't tell yet, it looks again until it can.
+- **Ending.** A cancel or the host's no ends a handoff at once in the record, and follow-up stops. A late answer isn't shown. The same save lists what is left to do: withdraw or delete the file, which is tried until it is done, after a restart too; and tell an agent that has it to stop. That note names the message and attempt, so it means nothing once the turn is over, and it is sent once, under the rule for uncertain sends. One that certainly didn't go, because the swarm is down or everything is stopped, is still owed.
+- **A target that is refused.** When `authorize` refuses only the handoff's target, at any point before `findings in`, the message goes on to the lead: a file nobody took is withdrawn at once, a turn under way may finish, and one that ends with nothing is withdrawn then. A new attempt goes to the lead through `authorize`. In `findings in` nothing changes, since the answer is the lead's to give.
+- **Tries.** After 5 attempts with no answer, the handoff stays `withdrawn` and needs the person. Ask again gives it 5 more. A file that is in none of the folders needs the person too, since its agent may have taken it and deleted it: Yoke looks at what that agent posted, and sends the handoff again only when the person presses Ask again and the agent isn't in the turn it was sent for. Under `last_turn` there is nothing to send, so it is `ended` unless that turn is seen running, and the host sees that nobody answered. An agent that took the file, has posted nothing for 15 minutes and whose turn can't be read needs the person until it posts, its turn is seen running, or its turn is over.
+- **An author who loses access, or a message refused by `authorize`** (its author or the message itself, or its target and then the lead). The record is marked `last_turn`, and nothing is sent for the handoff again. If Yoke confirms the file is withdrawn, or nothing was sent, it is `ended`. If an agent has the file, or its words are in the ticket, that one turn may finish. Its answer makes it `answered`. Findings the lead hasn't been asked about, or a turn that stops with neither, make it `ended`, and the host sees what was left. If the lead has already been asked to answer from findings, that turn may finish in the same way. The record says `lead_asked` just before the ask goes, so an ask that may have gone counts as asked, and it isn't repeated by itself. If Yoke then can't see the lead working on it, it is settled 15 minutes after `lead_asked`: under `last_turn` it is `ended` with nothing more sent, and the host sees the findings and that nobody answered; otherwise it needs attention, with Ask again. If Yoke can't tell yet, it looks again until it can.
 
 ### 16.5 Taking, withdrawing and steering
 
@@ -650,9 +659,11 @@ Each is a test. `>` separates saved states.
 
 ```json
 {"id":"01A","scope":{"project":"p1","channel":"general","author":{"role":"host"},"epoch":{"person":3,"channel":4}},
- "decision":{"state":"made","by":"fl-01","line":"HANDOFF researcher"},
- "reply":{"file":"front-01A","text":"I'm passing the slow sidebar to a researcher now."},
- "handoff":{"n":1,"to":"researcher-1","state":"queued","ticket":"9f2c"}}
+ "target":{"name":"sous"},
+ "decision":{"state":"made","by":"fl-01","choice":"handoff"},
+ "reply":{"text":"I'm passing the slow sidebar to a researcher now.","written":true,"shown":true},
+ "handoff":{"n":1,"to":{"name":"researcher-1","researcher":true},"state":"queued","ticket":"9f2c"},
+ "reached":true}
 ```
 
 | # | Given | Then |
@@ -696,5 +707,9 @@ Each is a test. `>` separates saved states.
 | 37 | Sam's leave can't be checked while a handoff is `queued`; a later check shows Sam never left | No new send and nothing ended meanwhile; then it goes on. If the queued ticket runs first, it is `taken` as usual |
 | 38 | Sam is removed in `findings in`, before the lead is asked, and again after | Before: `ended`, and the lead isn't asked. After: the lead's turn may finish, `answered`. If the app stopped between `lead_asked` and the ask: no second ask, and `ended` 15 minutes after `lead_asked` |
 | 39 | Sam's leave can't be checked, or the host withdraws Sam's approval, while the reply streams | The text goes, and the fixed line shows. After `ANSWER`: `held`, then one handoff made by Yoke once it may go. After `HANDOFF`: `made`, and the one saved handoff goes on |
-| 40 | The target leaves the channel while the reply streams | The text goes, the refusal shows, and the decision is `refused`; the handoff nobody took is `ended` |
+| 40 | The target leaves the channel while the reply streams | The text goes; attempt 1 is `withdrawn`; attempt 2 goes to the lead, and the fixed line names the lead. If the lead is refused too: the refusal shows, the decision is `refused`, and it is `ended` |
 | 41 | Sam is removed while the reply streams, and `authorize` reports it as held | Treated as lost access: no waiting line, and nothing more is sent |
+| 42 | The project moves after the agent took Sam's handoff, so `authorize` refuses the message | That turn may finish: `answered`. If it stops with neither answer nor findings: `ended`, no new attempt, and the host sees it is unanswered |
+| 43 | The target leaves the channel after it took the handoff | That turn may finish: `answered`. If it stops with neither: attempt 1 is `withdrawn`, and attempt 2 goes to the lead |
+| 44 | The project moves with Sam's handoff in `findings in`, before the lead is asked, and again after | Before: `ended`, and the lead isn't asked. After: the lead's turn may finish, `answered` |
+| 45 | The researcher leaves the channel with its handoff in `findings in` | The lead is asked, and answers |

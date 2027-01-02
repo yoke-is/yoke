@@ -12,9 +12,21 @@ it("shows the task's comments in its discussion, oldest first, without mutating 
   const el = boardView({ ...room, folder: "/work" }, call as never, false);
   await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
   await openBead(beads[0].id);
-  await vi.waitFor(() => expect(el.querySelector(".drawer .card-discussion h3")?.textContent).toBe("Discussion (2)"));
+  await vi.waitFor(() => expect(el.querySelectorAll(".drawer .discussion-line")).toHaveLength(2));
   expect([...el.querySelectorAll(".drawer .card-comment .text")].map((n) => n.textContent)).toEqual(["Older comment", "Newest comment"]);
   expect(comments[0].text).toBe("Newest comment");
+});
+
+it("draws a task alone in backticks as its pill in a comment, and keeps a command as code", async () => {
+  const comments = [{ author: "AD", text: "Waits on `demo-1`, then task-1. Run `bd show demo-1`.", created_at: "2026-12-13T09:00:00Z" }];
+  const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? beads : { bead: beads[0], comments });
+  const el = boardView({ ...room, folder: "/work" }, call as never, false);
+  await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+  await openBead(beads[0].id);
+  await vi.waitFor(() => expect(el.querySelector(".drawer .card-comment .text")).not.toBeNull());
+  const text = el.querySelector(".drawer .card-comment .text")!;
+  expect([...text.querySelectorAll(".pill-id")].map((p) => p.textContent)).toEqual(["task-1", "task-1"]);
+  expect([...text.querySelectorAll("code")].map((c) => c.textContent)).toEqual(["bd show demo-1"]);
 });
 
 /** The board with a blocked `beads[0]` that needs the person open, `bead_show` answering from
@@ -50,7 +62,7 @@ it("shows a posted comment on the task at once, while the Concierge hears of it 
   );
   approve();
   await vi.waitFor(() => expect(shown()).toEqual(["Unblock: approve the staging deploy.", "Approved. Go ahead."]));
-  expect(el.querySelector(".drawer .card-discussion h3")?.textContent).toBe("Discussion (2)");
+  expect(el.querySelectorAll(".drawer .discussion-line")).toHaveLength(2);
   stale();
   await new Promise((r) => setTimeout(r, 0));
   expect(shown(), "a read from before the write doesn't take it away").toEqual(["Unblock: approve the staging deploy.", "Approved. Go ahead."]);

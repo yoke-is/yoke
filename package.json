@@ -1,16 +1,19 @@
 {
   "name": "yoke",
   "private": true,
-  "version": "0.1.35",
+  "version": "0.1.59",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "build:web": "tsc --noEmit && vite build --config vite.web.config.ts && mv -f dist-web/web.html dist-web/index.html && node scripts/check-web-build.mjs",
+    "build": "bash scripts/slot.sh -- npm run build:now --",
+    "build:now": "tsc --noEmit && vite build",
+    "build:web": "bash scripts/slot.sh -- npm run build:web:now --",
+    "build:web:now": "tsc --noEmit && vite build --config vite.web.config.ts && mv -f dist-web/web.html dist-web/index.html && node scripts/check-web-build.mjs",
     "deploy:web:production": "npm run build:web && ./relay/node_modules/.bin/wrangler deploy --env production --config web/wrangler.toml --var BUILD_COMMIT:$(git rev-parse HEAD)$(git diff --quiet HEAD || echo -dirty)",
     "test": "vitest run",
     "test:affected": "node scripts/test-affected.mjs",
-    "build:mobile": "tsc --noEmit && vite build --config vite.mobile.config.ts",
+    "build:mobile": "bash scripts/slot.sh -- npm run build:mobile:now --",
+    "build:mobile:now": "tsc --noEmit && vite build --config vite.mobile.config.ts",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -26,7 +29,6 @@
     "lucide": "1.90.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "roughjs": "4.6.4",
     "yjs": "^13.6.33"
   },
   "devDependencies": {

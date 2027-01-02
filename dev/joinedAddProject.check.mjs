@@ -31,9 +31,9 @@ try {
   await add.waitFor();
   await shot('1-joined-only');
   await add.click();
-  await page.getByText('Set up this Mac to create projects of your own').waitFor();
+  await page.getByText("You don't need agents to make one. The project you joined stays in Projects.").waitFor();
   await shot('2-add-project');
-  await page.getByRole('button', { name: 'Host on this Mac' }).click();
+  await page.getByRole('button', { name: 'Start a project' }).click();
   // Hosting opens the setup checklist, which ends at opening a local folder (the mock picks new-thing).
   const choose = page.getByRole('button', { name: /Choose a folder and open its lead agent/ });
   await choose.waitFor();

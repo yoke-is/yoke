@@ -56,6 +56,8 @@ async function run(engine) {
     const msg = (key) => channel.locator(`[data-msg="${key}"]`);
     const more = (key) => msg(key).getByRole('button', { name: 'Read more' });
     await msg('last').waitFor();
+    // The posts are a run of plain news, which folds into one line.
+    for (const fold of await channel.locator('.chat-fold:not([open]) > summary').elementHandles()) await fold.click();
     const shot = async (n) => { if (out) await page.screenshot({ path: `${out}/${n}-${name}-${tag}.png` }); };
     await shot('end');
     await msg('eight#0').scrollIntoViewIfNeeded();

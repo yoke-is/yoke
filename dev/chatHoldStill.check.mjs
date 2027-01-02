@@ -22,10 +22,11 @@ async function seed(page) {
   const events = [
     ...Array.from({ length: 150 }, (_, i) => [
       {
+        // Questions, since plain news from an agent folds under one line.
         type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`,
         text: i === PICTURED
-          ? `Question ${i}\n\nAnswer ${i}, with a picture.\n\n![Late picture](data:image/webp;base64,${WEBP})\n\nAfter the picture.\n\nThe last paragraph.`
-          : `Question ${i}\n\nAnswer ${i}, first paragraph.\n\nAnswer ${i}, second paragraph.\n\nAnswer ${i}, third paragraph.`,
+          ? `Question ${i}?\n\nAnswer ${i}, with a picture.\n\n![Late picture](data:image/webp;base64,${WEBP})\n\nAfter the picture.\n\nThe last paragraph.`
+          : `Question ${i}?\n\nAnswer ${i}, first paragraph.\n\nAnswer ${i}, second paragraph.\n\nAnswer ${i}, third paragraph.`,
       },
     ]).flat(),
     { type: 'sent', id: 'w1', at: Date.now(), to: ID, label: 'Concierge', text: 'Still waiting 0' },

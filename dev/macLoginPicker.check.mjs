@@ -15,6 +15,7 @@ try {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.locator('.panel-add-agent').click();
   const dialog = page.getByRole('dialog', { name: 'Add agents' });
+  await dialog.locator('.where-here').click();
   await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
   const select = dialog.getByLabel('Account', { exact: true });
   await select.waitFor();

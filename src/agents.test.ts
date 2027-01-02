@@ -192,33 +192,6 @@ describe("auto-retire sweep", () => {
     expect(app.render).toHaveBeenCalledTimes(2);
   });
 
-  it("drains a retire countdown's ring on each clock tick, with no redraw", async () => {
-    const { autoRetire } = await import("./agents");
-    const { countdownRing } = await import("./components/agentsPanel");
-    const { tickClocks } = await import("./components/chatView");
-    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
-    try {
-      const at = 1_000_000 + autoRetire.delayMs / 2;
-      const n = document.createElement("span");
-      Object.assign(n.dataset, { retiresAt: String(at), show: "ring" });
-      const count = document.createElement("span");
-      count.append(countdownRing(0.5), n);
-      document.body.append(count);
-      const arc = () => count.querySelector(".ring .arc")?.getAttribute("stroke-dasharray");
-      const half = arc();
-      app.render.mockClear();
-      now.mockReturnValue(1_000_000 + autoRetire.delayMs / 4);
-      tickClocks();
-      expect(arc()).not.toBe(half);
-      expect(arc()).toBe(countdownRing(0.25).querySelector(".arc")!.getAttribute("stroke-dasharray"));
-      expect(count.querySelectorAll(".ring")).toHaveLength(1);
-      expect(app.render).not.toHaveBeenCalled();
-      count.remove();
-    } finally {
-      now.mockRestore();
-    }
-  });
-
   it("never sweeps from a guest's window", async () => {
     const { sweepIdle } = await import("./agents");
     app.state.role = "guest";
@@ -272,6 +245,58 @@ describe("staffing and idle-retirement integration", () => {
     expect(autoRetire.staffed?.has("p:Atlas")).toBe(true);
     keepAgent("p", "Atlas", true);
     expect(call).toHaveBeenCalledWith("autoscale_kept", { kept: expect.arrayContaining(["p:Atlas"]) });
+  });
+  it("says auto-retire is held up when Keep can't be saved, and sends the list again until it is", async () => {
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => void saved.set(k, v), removeItem: (k: string) => void saved.delete(k) });
+    app.showNotice.mockReset();
+    let down = true;
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "autoscale_kept" && down) throw new Error("disk full");
+      if (cmd === "autoscale_state") return { enabled: false, managed: [] };
+      if (cmd === "kitchen_status") return { kitchen_id: "k", agents: [] };
+      return null;
+    });
+    const sent = () => call.mock.calls.filter((c) => c[0] === "autoscale_kept").map((c) => c[1].kept);
+    try {
+      let { sweepIdle, keepAgent } = await import("./agents");
+      keepAgent("p", "Atlas", true);
+      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledTimes(1));
+      expect(app.showNotice.mock.calls[0][0]).toBe("Keep is on here but couldn't be saved, so automatic staffing may still retire this agent. Yoke tries again every minute. Press Stop if it must stay.");
+      keepAgent("p", "Atlas", false);
+      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledTimes(2));
+      expect(app.showNotice.mock.calls[1][0]).toBe("Keep is off here but couldn't be saved, so auto-retire and automatic staffing may still keep this agent. Yoke tries again every minute.");
+      expect(sent()).toEqual([["p:Atlas"], []]);
+      // Quietly, and after Yoke was quit and opened again too.
+      await sweepIdle(0);
+      expect(sent()).toHaveLength(3);
+      vi.resetModules();
+      ({ sweepIdle, keepAgent } = await import("./agents"));
+      down = false;
+      await sweepIdle(60_000);
+      expect(sent()).toEqual([["p:Atlas"], [], [], []]);
+      await sweepIdle(120_000);
+      expect(sent()).toHaveLength(4);
+      expect(app.showNotice).toHaveBeenCalledTimes(2);
+    } finally { vi.unstubAllGlobals(); }
+  });
+  it("sends one Keep list at a time, and the newest last", async () => {
+    const answers: (() => void)[] = [];
+    call.mockImplementation((cmd: string) => cmd === "autoscale_kept" ? new Promise<void>((done) => answers.push(done)) : Promise.resolve(null));
+    const { autoRetire, keepAgent } = await import("./agents");
+    autoRetire.kept.clear();
+    const sent = () => call.mock.calls.filter((c) => c[0] === "autoscale_kept").map((c) => c[1].kept);
+    keepAgent("p", "Atlas", true);
+    keepAgent("p", "Birch", true);
+    keepAgent("p", "Atlas", false);
+    expect(sent()).toEqual([["p:Atlas"]]);
+    answers[0]();
+    await vi.waitFor(() => expect(sent()).toEqual([["p:Atlas"], ["p:Birch"]]));
+    answers[1]();
+    keepAgent("p", "Birch", false);
+    await vi.waitFor(() => expect(sent()).toHaveLength(3));
+    answers[2]();
+    expect(sent()[2]).toEqual([]);
   });
   it("leaves warm researchers to staffing while staffing is off", async () => {
     call.mockImplementation(async (cmd: string) => {

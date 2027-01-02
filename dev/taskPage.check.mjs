@@ -11,17 +11,23 @@ const check = process.env.SHOT_TAG !== 'before';
 const longTitle = 'Ask for microphone access on first use and explain how to change the permission if recording is blocked';
 await mkdir(out, { recursive: true });
 
+// Opening or renaming a task draws its panel's top anew a few times, and a measure can land on what was
+// just taken off the page. `measure` answers nothing for that, and is asked again of what replaced it.
+async function measured(locator, measure) {
+  for (;;) {
+    const found = await locator.evaluate(measure);
+    if (found) return found;
+  }
+}
+
 async function checkHeaderButtons(header) {
-  const bounds = await header.boundingBox();
-  assert.ok(bounds, 'the header is visible');
-  const buttons = header.locator('button:visible');
-  assert.ok(await buttons.count() > 1, 'the header has multiple controls to fit');
-  for (const button of await buttons.all()) {
-    const box = await button.boundingBox();
-    assert.ok(box.x >= bounds.x - 1 && box.x + box.width <= bounds.x + bounds.width + 1,
-      `the ${await button.getAttribute('aria-label') ?? await button.textContent()} button fits the header`);
-    const lines = await button.evaluate(element => {
-      const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  const { visible, buttons } = await measured(header, element => {
+    if (!element.isConnected) return null;
+    const bounds = element.getBoundingClientRect();
+    const shown = (e) => e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0 && getComputedStyle(e).visibility === 'visible';
+    return { visible: shown(element), buttons: [...element.querySelectorAll('button')].filter(shown).map(button => {
+      const box = button.getBoundingClientRect();
+      const text = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
       const range = document.createRange();
       const tops = new Set();
       while (text.nextNode()) {
@@ -29,8 +35,14 @@ async function checkHeaderButtons(header) {
         range.selectNodeContents(text.currentNode);
         for (const box of range.getClientRects()) tops.add(Math.round(box.top));
       }
-      return tops.size;
-    });
+      return { name: button.getAttribute('aria-label') ?? button.textContent, lines: tops.size,
+        fits: box.x >= bounds.x - 1 && box.right <= bounds.right + 1 };
+    }) };
+  });
+  assert.ok(visible, 'the header is visible');
+  assert.ok(buttons.length > 1, 'the header has multiple controls to fit');
+  for (const { name, fits, lines } of buttons) {
+    assert.ok(fits, `the ${name} button fits the header`);
     assert.ok(lines <= 1, `a header button wraps to ${lines} lines`);
   }
 }
@@ -40,6 +52,40 @@ function sameChatBounds(before, after) {
   for (const edge of ['x', 'y', 'width', 'height']) {
     assert.ok(Math.abs(before[edge] - after[edge]) < 1, `the task overlaid Chat without changing its ${edge}`);
   }
+}
+
+// A wide panel's title, description, properties and chat each look their own part, with nothing cut off.
+async function checkLayers(drawer) {
+  const seen = await drawer.evaluate((el) => {
+    const q = (s) => el.querySelector(s), box = (s) => q(s).getBoundingClientRect(), css = (s) => getComputedStyle(q(s));
+    const side = box('.task-side'), desc = box('.desc');
+    return {
+      sizes: ['.task-title', '.desc', '.task-side .task-prop'].map((s) => css(s).fontSize),
+      names: [...el.querySelectorAll('.task-side .task-prop')].map((n) => getComputedStyle(n, '::before').content),
+      first: q('.task-side').firstElementChild.className,
+      beside: side.left >= desc.right && Math.abs(side.top - desc.top) < 1,
+      tinted: css('.task-side').backgroundColor !== getComputedStyle(el).backgroundColor,
+      chatBelow: box('.task-chat').top >= box('.task-meta').bottom && box('.task-chat').width === el.clientWidth,
+      cut: [...el.querySelectorAll('.task-side *')].filter((n) => n.getClientRects().length && n.getBoundingClientRect().right > side.right + 1).map((n) => n.className),
+    };
+  });
+  assert.deepEqual(seen, {
+    sizes: ['22px', '14.5px', '12.5px'], names: ['"Priority"', '"Risk"'], first: 'task-state',
+    beside: true, tinted: true, chatBelow: true, cut: [],
+  });
+  // As the panel is dragged, the properties change place at one width, and a name always has room.
+  const at = await drawer.evaluate(async (el) => {
+    const before = el.style.width, found = {};
+    for (const wide of [440, 620, 621, 720, 1000]) {
+      el.style.width = `${wide}px`;
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const row = el.querySelector('.assignee-label .arci-row-value').getBoundingClientRect();
+      found[wide] = [el.querySelector('.task-state').parentElement.className, row.width >= 88];
+    }
+    el.style.width = before;
+    return found;
+  });
+  assert.deepEqual(at, { 440: ['task-top', true], 620: ['task-top', true], 621: ['task-side', true], 720: ['task-side', true], 1000: ['task-side', true] });
 }
 
 async function checkNarrowTaskHeader(browser) {
@@ -149,19 +195,30 @@ try {
       assert.equal(await drawer.locator('details:not(.task-audit)').count(), 0, 'only the audit log collapses');
       const audit = drawer.locator('details.task-audit');
       assert.equal(await audit.evaluate((d) => d.open), false, 'audit log starts closed');
-      assert.equal(await drawer.locator('[data-task-section]').last().getAttribute('data-task-section'), 'audit log');
+      assert.deepEqual((await drawer.locator('[data-task-section]').evaluateAll((all) => all.map((n) => n.dataset.taskSection))).slice(-2), ['audit log', 'discussion']);
       await audit.locator('summary').click();
       await audit.locator('.audit-list li').first().waitFor();
       assert.match(await audit.textContent(), /Mic prompt wired behind the Talk button/);
       await audit.locator('.audit-list li').last().scrollIntoViewIfNeeded();
       await shot('audit');
-      const risk = drawer.locator('[data-task-section="details"] .risk-pill');
-      assert.equal(await risk.textContent(), 'High', 'the Details row names the level beside its Risk label');
+      const risk = drawer.locator('.task-labels .risk-pill');
+      assert.equal(await risk.textContent(), 'High', 'the panel names the level');
       assert.match(await risk.getAttribute('title'), /^High risk: Auth, API keys/);
-      const titleBox = await title.boundingBox();
-      const row = await drawer.locator('.task-assignee').boundingBox();
-      const gap = row.y - (titleBox.y + titleBox.height);
-      assert.ok(gap >= 0 && gap <= 14, `assignee row ${gap}px under the title`);
+      await drawer.locator('.task-scroll').evaluate((el) => { el.scrollTop = 0; });
+      // Under the title, or the status row a narrow panel keeps there: Details and Chat, then what the task is about.
+      const wide = width === 1440;
+      const [titleBox, state, places, about] = await measured(drawer, (el) => el.isConnected && ['.title-edit', '.task-state', '.task-places', '.task-meta > :first-child'].map((part) => {
+        const box = el.querySelector(part)?.getBoundingClientRect();
+        return box?.height ? { y: box.y, height: box.height } : null;
+      }));
+      // Details and Chat are left out where both fit.
+      const down = [[titleBox, 'the title'], ...(wide ? [] : [[state, 'the status row']]), ...(places ? [[places, 'Details and Chat']] : []), [about, 'what the task is about']];
+      for (const [i, [below, what]] of down.slice(1).entries()) {
+        const above = down[i][0];
+        const gap = below.y - (above.y + above.height);
+        assert.ok(gap >= 0 && gap <= 22, `${what} is ${gap}px under what is above it`);
+      }
+      if (wide) await checkLayers(drawer);
     }
 
     await title.fill(longTitle);
@@ -180,7 +237,8 @@ try {
       }
     }
     if (check) {
-      const layout = await title.evaluate(element => {
+      const layout = await measured(title, element => {
+        if (!element.isConnected) return null;
         const style = getComputedStyle(element);
         const line = parseFloat(style.lineHeight);
         const verticalInsets = [style.paddingTop, style.paddingBottom, style.borderTopWidth, style.borderBottomWidth]
@@ -201,7 +259,7 @@ try {
     }
     await shot('task-long');
 
-    const canvasButton = header.getByRole('button', { name: 'Canvas', exact: true });
+    const canvasButton = header.getByRole('button', { name: 'Sketch', exact: true });
     if (check) assert.equal(await canvasButton.getAttribute('aria-pressed'), 'false');
     await canvasButton.click();
     const canvas = page.locator('.canvas-panel');
@@ -210,7 +268,7 @@ try {
     await canvas.locator('.excalidraw').waitFor({ timeout: 60000 });
     await shot('canvas');
     if (check) {
-      const active = canvasHeader.getByRole('button', { name: 'Canvas', exact: true });
+      const active = canvasHeader.getByRole('button', { name: 'Sketch', exact: true });
       assert.equal(await active.getAttribute('aria-pressed'), 'true', 'Canvas is highlighted while open');
       assert.equal(await canvasHeader.getByRole('tab', { name: 'Details', exact: true }).count(), 0);
       await checkHeaderButtons(canvasHeader);

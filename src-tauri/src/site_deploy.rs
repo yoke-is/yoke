@@ -22,6 +22,9 @@ use std::time::Duration;
 pub const MAX_FILES: usize = 2000;
 pub const MAX_BYTES: u64 = 10 * 1024 * 1024;
 const LOG: &str = "deploys.jsonl";
+
+/// Why a deploy that a Stop overtook was refused.
+pub(crate) const STOPPED: &str = "Everything is stopped. Resume to deploy a preview.";
 /// Where a build usually puts a static site, in the order they're tried; "" is the project folder.
 const SITE_DIRS: [&str; 5] = ["dist", "build", "out", "public", ""];
 
@@ -205,7 +208,7 @@ const SECRET_WORDS: [&str; 4] = ["secret", "secrets", "credential", "credentials
 /// is media, a page or a stylesheet; `env` files other than page assets; and separate source maps
 /// (`app.js.map`, `types.d.ts.map`), though a numbered data map (`level.1.map`) is sent. Folders
 /// are judged only by the files in them, so `credentials/index.html` is sent.
-fn secret(name: &str) -> bool {
+pub(crate) fn secret(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     // "types.d.ts.map": stem "types", ext "map", inner "ts". "credentials": no ext, no inner.
     let parts: Vec<&str> = lower.split('.').collect();
@@ -478,6 +481,9 @@ fn takedown_reason(status: u16) -> String {
 
 /// Why a rollback didn't go through, in words a person can act on.
 fn rollback_reason(status: u16, error: &str) -> String {
+    if crate::ai::needs_verified_email(status, Some(error)) {
+        return crate::ai::VERIFY_EMAIL.into();
+    }
     match (status, error) {
         (401, _) => "Log in to Yoke to roll the preview back.".into(),
         (403, "blocked") => {
@@ -487,7 +493,7 @@ fn rollback_reason(status: u16, error: &str) -> String {
         (402, _) => {
             "This preview is paused because there weren't enough credits to renew it. Deploy it again once you have credits.".into()
         }
-        (404, _) => "This preview isn't live, so there's nothing to roll back.".into(),
+        (404, _) => "This preview isn't live for the account you're logged in with. If another account deployed it, log in with that one to roll it back.".into(),
         (409, _) => "There's no earlier upload to roll back to.".into(),
         (429, _) => "Too many requests at once. Wait a minute and try again.".into(),
         (503, _) => "Deploys are switched off right now. Try again later.".into(),
@@ -499,6 +505,9 @@ fn rollback_reason(status: u16, error: &str) -> String {
 /// the relay's `DEPLOYS_PER_DAY` and `LIVE_PREVIEWS` (`relay/src/deploy.ts`); the price is its
 /// `DEPLOY_CREDITS_PER_MONTH` and `DEPLOY_PERIOD_MS` (`relay/src/deployMeter.ts`).
 fn reason(status: u16, error: &str, path: Option<&str>) -> String {
+    if crate::ai::needs_verified_email(status, Some(error)) {
+        return crate::ai::VERIFY_EMAIL.into();
+    }
     match (status, error) {
         (401, _) => "Sign up or log in to Yoke to deploy.".into(),
         (403, "blocked") => {
@@ -601,6 +610,10 @@ pub enum Plan {
 const UNCHECKED: &str =
     "Yoke couldn't check whether its server can host this project's Worker. Check that you're signed in and online, then try again.";
 
+/// The same, while everything is stopped: the relay isn't asked then.
+const UNCHECKED_STOPPED: &str =
+    "Everything is stopped. Resume to check whether Yoke's server can host this project's Worker.";
+
 /// What a deploy of `folder` sends (`Plan`). A project whose wrangler config names a Worker
 /// (`main`) deploys as that Worker only when `hosts_workers` says the relay hosts one; when the
 /// relay says it can't, it deploys as a static site, as every other project does; when the relay
@@ -608,6 +621,16 @@ const UNCHECKED: &str =
 /// refused, not taken for one with no Worker: deploying its static files alone would say Deployed
 /// for a site without its Worker. `hosts_workers` is asked only for a Worker project.
 pub fn plan(id: &str, folder: &Path, hosts_workers: &dyn Fn() -> Option<bool>) -> Plan {
+    plan_or(id, folder, hosts_workers, UNCHECKED)
+}
+
+/// `plan`, saying `unchecked` when `hosts_workers` has no answer for a Worker project.
+fn plan_or(
+    id: &str,
+    folder: &Path,
+    hosts_workers: &dyn Fn() -> Option<bool>,
+    unchecked: &str,
+) -> Plan {
     use crate::worker_deploy as wd;
     let settings = match wd::config_of(folder).map(|c| (wd::read_settings(&c), c)) {
         Some((Err(e), _)) => return Plan::WorkerRefused(e),
@@ -624,7 +647,7 @@ pub fn plan(id: &str, folder: &Path, hosts_workers: &dyn Fn() -> Option<bool>) -
         let assets = settings.assets.as_ref().and_then(|a| a.directory.clone());
         // Without the relay's word either way, neither the Worker nor its static files alone go.
         if hosted.is_none() {
-            return Plan::WorkerRefused(UNCHECKED.into());
+            return Plan::WorkerRefused(unchecked.into());
         }
         return Plan::Worker {
             config,
@@ -719,6 +742,24 @@ pub fn shown(plan: Plan, source: &Path, project: &Path) -> Shown {
     }
 }
 
+/// What the Deploy tab shows for `source`, with `hosts` the relay's word on whether it hosts
+/// Workers (None when it wasn't read). While everything is stopped that word isn't asked for, so a
+/// Worker project says it is stopped rather than to check the sign-in and connection.
+pub fn tab_shown(
+    id: &str,
+    source: &Path,
+    project: &Path,
+    hosts: Option<bool>,
+    stopped: bool,
+) -> Shown {
+    let unchecked = if stopped {
+        UNCHECKED_STOPPED
+    } else {
+        UNCHECKED
+    };
+    shown(plan_or(id, source, &|| hosts, unchecked), source, project)
+}
+
 /// What adding the folder `picked` as a product of `project` would send, said before the product
 /// has a name: the plan its first deploy makes, as for any product, with `hosts_workers` asked
 /// only for a Worker project. A folder a product can't be made from is refused as Add a product
@@ -739,6 +780,70 @@ pub fn picked_shown(
 pub struct Ready {
     files: Bundle,
     worker: Option<serde_json::Value>,
+    /// With a Worker: its config, and whether the relay takes keys, for `with_keys`.
+    keyed: Option<(Box<crate::worker_deploy::Settings>, bool)>,
+}
+
+impl Ready {
+    /// Give the Worker the keys saved for its preview, as they are now: one changed or removed
+    /// while the Worker was built counts. A static site gets none. Refused when a key is written
+    /// in the Worker's code, its vars or its files, or in the name of one, where it wouldn't stay
+    /// secret.
+    pub fn with_keys(mut self, seen: &crate::worker_keys::Seen) -> Result<Ready, String> {
+        let (Some(worker), Some((settings, takes_keys))) = (&mut self.worker, &self.keyed) else {
+            return Ok(self);
+        };
+        let keys = seen.read()?;
+        crate::worker_deploy::check_keys(settings, &keys.names(), *takes_keys)?;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let modules: Vec<(String, Vec<u8>)> = worker["modules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| {
+                let bytes = b64.decode(m["data"].as_str()?).ok()?;
+                Some((m["name"].as_str()?.to_string(), bytes))
+            })
+            .collect();
+        let vars = settings.vars.as_ref().and_then(|v| v.as_object());
+        for (name, value) in keys
+            .0
+            .iter()
+            .filter(|(_, v)| v.len() >= crate::worker_keys::FINDABLE)
+        {
+            let holds = |bytes: &[u8]| bytes.windows(value.len()).any(|w| w == value.as_bytes());
+            let place = modules
+                .iter()
+                .chain(&self.files.files)
+                .find(|(place, bytes)| holds(bytes) || holds(place.as_bytes()))
+                .map(|(place, _)| place)
+                .or_else(|| {
+                    let set = vars?.iter();
+                    set.filter_map(|(k, v)| Some((k, v.as_str()?)))
+                        .find(|(k, v)| holds(v.as_bytes()) || holds(k.as_bytes()))
+                        .map(|(k, _)| k)
+                });
+            if let Some(place) = place {
+                // A name that holds a key would carry it into the log and the window.
+                let place = match seen.show_in(place) {
+                    true => "a file or setting that has a key in its own name",
+                    false => place,
+                };
+                return Err(format!(
+                    "The key {name} is written in {place}, so it wouldn't stay secret. Have the Worker read it from env.{name} instead, then deploy."
+                ));
+            }
+        }
+        if !keys.0.is_empty() {
+            worker["secrets"] = keys
+                .0
+                .iter()
+                .map(|(name, value)| (name.clone(), value.as_str().into()))
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+        }
+        Ok(self)
+    }
 }
 
 /// Read the site in `folder`, building its Worker when it has one, which can take minutes. Why
@@ -749,12 +854,18 @@ pub fn prepare(
     id: &str,
     folder: &Path,
     stopped: &dyn Fn() -> bool,
+    seen: &crate::worker_keys::Seen,
 ) -> Result<Ready, String> {
-    let hosts = || hosts_workers_at(base, token, id);
+    let takes_keys = std::cell::Cell::new(false);
+    let hosts = || {
+        let pack = pack_at(base, token, id)?;
+        takes_keys.set(pack.worker_secrets.unwrap_or(false));
+        Some(pack.workers.unwrap_or(false))
+    };
     let planned = plan(id, folder, &hosts);
     // Signed out, the relay can't be asked: say what to do about that.
     if planned == Plan::WorkerRefused(UNCHECKED.into()) {
-        token().map_err(no_token)?;
+        token(base).map_err(no_token)?;
     }
     match planned {
         Plan::Refused(why) | Plan::WorkerRefused(why) => Err(why),
@@ -762,17 +873,54 @@ pub fn prepare(
             config, settings, ..
         } => {
             // The build takes a while, so a signed-out person hears it first.
-            token().map_err(no_token)?;
+            token(base).map_err(no_token)?;
+            // So does someone whose key is missing or can't be used. `with_keys` checks again.
+            let keys = seen.read()?;
+            crate::worker_deploy::check_keys(&settings, &keys.names(), takes_keys.get())?;
             let built = crate::worker_deploy::prepare(folder, &config, &settings, stopped)?;
             Ok(Ready {
                 files: built.assets,
                 worker: Some(built.worker),
+                keyed: Some((settings, takes_keys.get())),
             })
         }
         Plan::Static(dir) | Plan::StaticWithoutWorker { dir, .. } => Ok(Ready {
             files: bundle(&dir)?,
             worker: None,
+            keyed: None,
         }),
+    }
+}
+
+/// Said in place of a reason that holds a key.
+const HIDDEN: &str = "The deploy didn't go through. The reason had one of this preview's keys in it, so Yoke doesn't show it. Take the key out of the project's files, file names and config, then deploy.";
+
+/// A deploy's `outcome` with no key in it, before it is logged or shown: a reason can quote a
+/// file's name, the config, wrangler or the relay, and a file left out goes by its name. Looks for
+/// the keys saved now and every one `seen` read before, which may since be removed or replaced.
+pub fn without_keys(seen: &crate::worker_keys::Seen, outcome: Outcome) -> Outcome {
+    let _ = seen.read();
+    // Keys that can't be read can't be looked for, so nothing quoted is shown.
+    let unreadable = seen.unreadable();
+    let shows = |text: &str| unreadable.is_some() || seen.show_in(text);
+    match outcome {
+        Outcome::Refused { reason } if shows(&reason) => {
+            refused(unreadable.unwrap_or_else(|| HIDDEN.into()))
+        }
+        Outcome::Deployed { url, skipped } => Outcome::Deployed {
+            url,
+            skipped: skipped
+                .into_iter()
+                .map(|file| {
+                    if shows(&file) {
+                        "a file whose name isn't shown".into()
+                    } else {
+                        file
+                    }
+                })
+                .collect(),
+        },
+        outcome => outcome,
     }
 }
 
@@ -788,16 +936,17 @@ pub fn send(
     let Ready {
         files: Bundle { files, skipped },
         worker,
+        ..
     } = ready;
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")) else {
         return refused("Yoke's server address isn't one it can deploy through.");
     };
-    let token = match token() {
+    let token = match token(base) {
         Ok(token) => token,
         Err(e) => return refused(no_token(e)),
     };
     if stopped() {
-        return refused("Everything is stopped. Resume to deploy a preview.");
+        return refused(STOPPED);
     }
     let b64 = base64::engine::general_purpose::STANDARD;
     let mut body = serde_json::json!({
@@ -838,13 +987,20 @@ pub fn deploy_at(
     folder: &Path,
     stopped: &dyn Fn() -> bool,
 ) -> Outcome {
-    match prepare(base, token, id, folder, stopped) {
+    let seen = crate::worker_keys::Seen::from_now(id);
+    let ready =
+        prepare(base, token, id, folder, stopped, &seen).and_then(|ready| ready.with_keys(&seen));
+    let outcome = match ready {
         Ok(ready) => send(base, token, id, ready, stopped, None),
         Err(reason) => refused(reason),
-    }
+    };
+    without_keys(&seen, outcome)
 }
 
-/// Who can open the caller's preview, as the relay answers: `public`, `permissioned`, or `ungated`
+/// What a preview's access can be set to: anyone, the project's people, or only its owner and Admins.
+const ACCESS: [&str; 3] = ["public", "permissioned", "admins"];
+
+/// Who can open the caller's preview, as the relay answers: one of `ACCESS`, or `ungated`
 /// for one uploaded before previews had a sign-in gate, which anyone with its address can open.
 pub fn access_at(base: &str, token: &Token, id: &str) -> Option<String> {
     let url = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/access")).ok()?;
@@ -853,7 +1009,7 @@ pub fn access_at(base: &str, token: &Token, id: &str) -> Option<String> {
         .redirects(0)
         .build()
         .get(&url)
-        .set("Authorization", &format!("Bearer {}", token().ok()?))
+        .set("Authorization", &format!("Bearer {}", token(base).ok()?))
         .call()
         .ok()?;
     let value: serde_json::Value =
@@ -865,7 +1021,7 @@ pub fn access_at(base: &str, token: &Token, id: &str) -> Option<String> {
             .map(|_| "ungated".into()),
         access => access
             .as_str()
-            .filter(|v| ["public", "permissioned"].contains(v))
+            .filter(|v| ACCESS.contains(v))
             .map(str::to_owned),
     }
 }
@@ -877,8 +1033,8 @@ pub fn set_access_at(
     access: &str,
     room: Option<&str>,
 ) -> Result<String, String> {
-    if !["public", "permissioned"].contains(&access) {
-        return Err("Choose Public or Permissioned.".into());
+    if !ACCESS.contains(&access) {
+        return Err("Choose Public, Permissioned or Admins only.".into());
     }
     let url = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/access"))
         .map_err(|_| "Untrusted server address.")?;
@@ -895,7 +1051,10 @@ pub fn set_access_at(
             "Authorization",
             &format!(
                 "Bearer {}",
-                token().map_err(|_| "Log in to change preview access.")?
+                token(base).map_err(|e| crate::relay::token_refusal(
+                    e,
+                    "Log in to change preview access."
+                ))?
             ),
         )
         .send_json(body)
@@ -906,7 +1065,7 @@ pub fn set_access_at(
     value
         .get("before")
         .and_then(|v| v.as_str())
-        .filter(|v| ["public", "permissioned"].contains(v))
+        .filter(|v| ACCESS.contains(v))
         .map(str::to_owned)
         .ok_or_else(|| "Couldn't read the access change receipt.".into())
 }
@@ -946,7 +1105,10 @@ pub fn open_access_at(
         .post(&endpoint)
         .set(
             "Authorization",
-            &format!("Bearer {}", token().map_err(|_| fail())?),
+            &format!(
+                "Bearer {}",
+                token(base).map_err(|e| crate::relay::token_refusal(e, &fail()))?
+            ),
         )
         .call()
         .map_err(|_| fail())?;
@@ -994,8 +1156,8 @@ pub fn log_access(
     )
 }
 
-/// Every change to who can open a preview: Public or Permissioned (`log_access`), and each link
-/// made or removed (`product_links`).
+/// Every change to who can open a preview: Public, Permissioned or Admins only (`log_access`), and
+/// each link made or removed (`product_links`).
 pub const ACCESS_LOG: &str = "deploy-access.jsonl";
 
 pub fn append_access(store: &Store, line: &serde_json::Value) -> Result<(), String> {
@@ -1020,6 +1182,10 @@ pub struct Pack {
     /// projects, which counts as no (`hosts_workers_at`). Read here, never sent to the window.
     #[serde(default, skip_serializing)]
     pub workers: Option<bool>,
+    /// Whether it takes that Worker's keys too. A relay from before them doesn't say, and would
+    /// drop them, so None counts as no.
+    #[serde(default, skip_serializing)]
+    pub worker_secrets: Option<bool>,
 }
 
 impl Pack {
@@ -1034,7 +1200,7 @@ impl Pack {
 /// waits for it, and a missing line costs less than a slow tab.
 pub fn pack_at(base: &str, token: &Token, id: &str) -> Option<Pack> {
     let url = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")).ok()?;
-    let token = token().ok()?;
+    let token = token(base).ok()?;
     let response = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(3))
         .redirects(0)
@@ -1069,7 +1235,7 @@ pub fn hosted_at(base: &str, token: &Token) -> Option<Vec<Hosted>> {
         previews: Vec<Hosted>,
     }
     let url = crate::ai::endpoint_for(base, "/api/deploys").ok()?;
-    let token = token().ok()?;
+    let token = token(base).ok()?;
     let response = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(3))
         .redirects(0)
@@ -1175,8 +1341,14 @@ pub fn take_down_at(base: &str, token: &Token, id: &str) -> Outcome {
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")) else {
         return refused("Yoke's server address isn't one it can deploy through.");
     };
-    let Ok(token) = token() else {
-        return refused("Log in to Yoke to take the preview down.");
+    let token = match token(base) {
+        Ok(t) => t,
+        Err(e) => {
+            return refused(crate::relay::token_refusal(
+                e,
+                "Log in to Yoke to take the preview down.",
+            ))
+        }
     };
     match agent()
         .delete(&url)
@@ -1196,13 +1368,24 @@ pub fn take_down_at(base: &str, token: &Token, id: &str) -> Outcome {
     }
 }
 
-/// Re-point project `id`'s preview to the upload before the one it shows now.
-pub fn roll_back_at(base: &str, token: &Token, id: &str) -> Outcome {
+/// Re-point project `id`'s preview to the upload before the one it shows now. `refusal` is asked
+/// for a reason not to after the token, which can take a while to renew, and comes before its error.
+pub fn roll_back_at(
+    base: &str,
+    token: &Token,
+    id: &str,
+    refusal: &dyn Fn() -> Option<String>,
+) -> Outcome {
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/rollback")) else {
         return refused("Yoke's server address isn't one it can deploy through.");
     };
-    let Ok(token) = token() else {
-        return refused("Log in to Yoke to roll the preview back.");
+    let token = token(base);
+    if let Some(why) = refusal() {
+        return refused(why);
+    }
+    let token = match token {
+        Ok(token) => token,
+        Err(e) => return not_rolled_back(e),
     };
     match agent()
         .post(&url)
@@ -1240,37 +1423,75 @@ pub struct Who {
     pub product: Option<Named>,
 }
 
-const OTHER_ACCOUNT: &str = "Someone else signed in to Yoke after you pressed Deploy, so nothing was deployed. Deploy again to publish it from the account signed in now.";
+/// `DeployAccount`'s error once another account signed in; the two below word it for the person.
+const OTHER_ACCOUNT: &str = "someone else signed in";
 
-/// Why a deploy without a token to send isn't sent. Only someone signed out is told to log in.
-fn no_token(e: String) -> String {
+/// Why a deploy without a token to send isn't sent. Only someone signed out is told to log in, and
+/// a server this sign-in isn't for is named.
+pub(crate) fn no_token(e: String) -> String {
+    use crate::auth::NoToken;
     if e == OTHER_ACCOUNT {
-        e
-    } else if e == crate::auth::SIGNED_OUT {
-        "Sign up or log in to Yoke to deploy.".into()
-    } else {
-        "Yoke couldn't check your sign-in, so nothing was deployed. Check the connection and deploy again.".into()
+        return "Someone else signed in to Yoke after you pressed Deploy, so nothing was deployed. Deploy again to publish it from the account signed in now.".into();
+    }
+    match crate::auth::no_token(&e) {
+        NoToken::NotCovered => return e,
+        NoToken::SignedOut => "Sign up or log in to Yoke to deploy.",
+        NoToken::NotSetUp => "This copy of Yoke isn't set up for signing in, so it can't deploy.",
+        NoToken::Keychain => "Yoke couldn't read or save your sign-in in the Keychain, so nothing was deployed. Deploy again, and allow Yoke if your Mac asks. If it keeps happening, log in again.",
+        NoToken::Unchecked => "Yoke couldn't check your sign-in, so nothing was deployed. Check the connection and deploy again.",
+    }
+    .into()
+}
+
+/// `no_token` for Roll back.
+pub(crate) fn not_rolled_back(e: String) -> Outcome {
+    use crate::auth::NoToken;
+    if e == OTHER_ACCOUNT {
+        return refused("Someone else signed in to Yoke after you pressed Roll back, so nothing was rolled back. Log in with the account that deployed this preview to roll it back.");
+    }
+    refused(match crate::auth::no_token(&e) {
+        NoToken::NotCovered => return refused(e),
+        NoToken::SignedOut => "Log in to Yoke to roll the preview back.",
+        NoToken::NotSetUp => "This copy of Yoke isn't set up for signing in, so it can't roll the preview back.",
+        NoToken::Keychain => "Yoke couldn't read or save your sign-in in the Keychain, so nothing was rolled back. Try again, and allow Yoke if your Mac asks. If it keeps happening, log in again.",
+        NoToken::Unchecked => "Yoke couldn't check your sign-in, so nothing was rolled back. Check the connection and try again.",
+    })
+}
+
+/// `not_rolled_back` for an account that couldn't be settled as Roll back was pressed. It may be said
+/// after a wait, to someone who has logged in since.
+pub(crate) fn not_settled(e: String) -> Outcome {
+    match crate::auth::no_token(&e) {
+        crate::auth::NoToken::SignedOut => refused("You weren't logged in to Yoke when you pressed Roll back, so nothing was rolled back. Once you're logged in, roll back again."),
+        _ => not_rolled_back(e),
     }
 }
 
-/// The account one change to a preview is made with. Every request takes a current token, since a
-/// build can outlast the one before it, and only a token of the account that began the change: the
-/// log names that account as who published the preview.
+/// Who is signed in, as their id and the name the log shows.
+pub(crate) type SignedIn = Arc<dyn Fn() -> Option<(String, String)> + Send + Sync>;
+
+/// The account one change to a preview is made with. Every request takes a current token for the
+/// server it goes to, since a build can outlast the one before it, and only a token of the account
+/// that began the change: the log names that account as who published the preview.
 pub(crate) struct DeployAccount {
     /// Who began the change; `None` inside when their token doesn't say.
     began: Arc<OnceLock<Option<String>>>,
     source: Token,
     /// Who this Mac knows is signed in, without asking anyone.
     known: fn() -> Option<String>,
+    person: SignedIn,
 }
 
 impl Default for DeployAccount {
     fn default() -> Self {
-        let source = Arc::new(|| crate::auth::access_token().map_err(|e| e.to_string()));
-        Self::asking(source, || match crate::auth::local_user() {
+        let known = || match crate::auth::local_user() {
             crate::auth::LocalUser::Known(user) => Some(user),
             _ => None,
-        })
+        };
+        Self {
+            person: Arc::new(crate::signed_in),
+            ..Self::asking(crate::relay::clerk_token(), known)
+        }
     }
 }
 
@@ -1280,31 +1501,52 @@ impl DeployAccount {
             began: Arc::default(),
             source,
             known,
+            person: Arc::new(|| None),
         }
     }
 
-    /// Settle now whose change this is, or say why nobody can be named: left open, it would be
-    /// whoever is signed in by the first request.
-    pub(crate) fn settle(&self) -> Result<(), String> {
+    #[cfg(test)]
+    pub(crate) fn named(self, person: SignedIn) -> Self {
+        Self { person, ..self }
+    }
+
+    /// The settled account's name for the log: nobody's, if someone else is signed in by now or the
+    /// token didn't say whose it is.
+    pub(crate) fn by(&self) -> Option<String> {
+        let began = self.began.get()?;
+        let (user, name) = (self.person)()?;
+        (began.as_ref() == Some(&user)).then_some(name)
+    }
+
+    /// Settle now whose change this is, or give the error that kept anyone from being named: left
+    /// open, it would be whoever is signed in by the first request.
+    pub(crate) fn settle(&self, relay: &str) -> Result<(), String> {
         match (self.known)() {
             Some(user) => {
                 self.began.get_or_init(|| Some(user));
                 Ok(())
             }
-            None => self.token()().map(drop).map_err(no_token),
+            None => self.token()(relay).map(drop),
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn holding(token: &str) -> Self {
-        let token = token.to_string();
-        Self::asking(Arc::new(move || Ok(token.clone())), || None)
+    pub(crate) fn holding(token: &str, server: &str) -> Self {
+        let (token, only) = (token.to_string(), server.to_string());
+        let source: Token = Arc::new(move |server| {
+            if server == only {
+                Ok(token.clone())
+            } else {
+                Err(format!("{}{server}.", crate::auth::NOT_COVERED))
+            }
+        });
+        Self::asking(source, || None)
     }
 
     pub(crate) fn token(&self) -> Token {
         let began = Arc::clone(&self.began);
         let source = Arc::clone(&self.source);
-        Arc::new(move || match source() {
+        Arc::new(move |server| match source(server) {
             Ok(token) => {
                 let account = crate::auth::sub_claim(&token);
                 if *began.get_or_init(|| account.clone()) == account {
@@ -1347,6 +1589,9 @@ pub struct Entry {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Refused only because everything was stopped, so `reason` holds until Resume.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
     /// How to undo it, for a deploy that went through.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo: Option<String>,
@@ -1428,6 +1673,7 @@ fn entry_for(
             Outcome::Refused { reason } => Some(reason.clone()),
             _ => None,
         },
+        stopped: matches!(outcome, Outcome::Refused { reason } if reason == STOPPED),
         undo: match outcome {
             Outcome::Deployed { .. } => Some("take the preview down".into()),
             Outcome::RolledBack { .. } => Some("roll back again".into()),
@@ -1558,9 +1804,10 @@ pub struct Listed {
 }
 
 /// `project`'s named products that are up, in the order they were first deployed.
-pub fn named(store: &Store, project: &str) -> Vec<Listed> {
+/// An error when the log can't be read: that says nothing of what is up.
+pub fn named(store: &Store, project: &str) -> io::Result<Vec<Listed>> {
     let mut products: Vec<(String, Option<Named>)> = Vec::new();
-    for e in log_text(store)
+    for e in read_log(store)?
         .lines()
         .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
         .filter(|e| e.ok && e.project != project && project_of(&e.project) == project)
@@ -1576,7 +1823,7 @@ pub fn named(store: &Store, project: &str) -> Vec<Listed> {
             products.push((e.project, product));
         }
     }
-    products
+    Ok(products
         .into_iter()
         .filter_map(|(id, product)| {
             Some(Listed {
@@ -1584,7 +1831,7 @@ pub fn named(store: &Store, project: &str) -> Vec<Listed> {
                 product: product?,
             })
         })
-        .collect()
+        .collect())
 }
 
 /// The preview's address while it is up: its newest successful deploy, unless a takedown came
@@ -1597,6 +1844,12 @@ pub fn live(store: &Store, project: &str) -> Option<String> {
 pub fn live_deploy(store: &Store, project: &str) -> Option<Entry> {
     let last = history(store, project).into_iter().next()?;
     (last.action != "take_down").then_some(last)
+}
+
+/// `live_deploy`, or an error when the log can't be read: that doesn't say the preview is down.
+pub fn read_live_deploy(store: &Store, project: &str) -> io::Result<Option<Entry>> {
+    read_log(store)?;
+    Ok(live_deploy(store, project))
 }
 
 /// Every preview `deploys.jsonl` names, newest first, each once.
@@ -1693,6 +1946,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn sets_a_preview_to_admins_only_and_reads_it_back() {
+        let (base, seen) = relay(vec![
+            ("200 OK", r#"{"access":"admins","before":"permissioned"}"#),
+            ("200 OK", r#"{"access":"admins"}"#),
+            ("200 OK", r#"{"access":"public","before":"admins"}"#),
+        ]);
+        let set = |access| set_access_at(&base, &token(), "p", access, None);
+        assert_eq!(set("admins").unwrap(), "permissioned");
+        assert_eq!(access_at(&base, &token(), "p").as_deref(), Some("admins"));
+        assert_eq!(set("public").unwrap(), "admins");
+        assert_eq!(seen.lock().unwrap()[0].1, r#"{"access":"admins"}"#);
+    }
+
+    #[test]
     fn an_older_preview_without_a_gate_is_open_to_anyone_and_opens_at_its_address() {
         let preview = "https://ydp-test.example.workers.dev";
         let null = ("200 OK", r#"{"access":null}"#);
@@ -1771,13 +2038,21 @@ pub(crate) mod tests {
 
     /// A fake relay answering each request in turn, recording its request line and body.
     pub(crate) fn relay(answers: Vec<(&'static str, &'static str)>) -> (String, Seen) {
+        relay_holding(answers, |_| {})
+    }
+
+    /// `relay`, which runs `hold` with each request's number once it has it all, before answering.
+    pub(crate) fn relay_holding(
+        answers: Vec<(&'static str, &'static str)>,
+        hold: impl Fn(usize) + Send + 'static,
+    ) -> (String, Seen) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
         // one-shot: a stand-in relay that answers the test's requests, then ends
         std::thread::spawn(move || {
-            for (code, body) in answers {
+            for (n, (code, body)) in answers.into_iter().enumerate() {
                 let (mut socket, _) = listener.accept().unwrap();
                 let mut request = Vec::new();
                 let mut chunk = [0; 65536];
@@ -1805,6 +2080,7 @@ pub(crate) mod tests {
                 let line = text.lines().next().unwrap_or("").to_string();
                 let body_text = text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
                 log.lock().unwrap().push((line, body_text));
+                hold(n);
                 let response = format!(
                     "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
@@ -1816,7 +2092,45 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn token() -> Token {
-        Arc::new(|| Ok("test-token".into()))
+        Arc::new(|_| Ok("test-token".into()))
+    }
+
+    #[test]
+    fn a_deploy_token_had_for_one_server_is_not_handed_to_another() {
+        let account = DeployAccount::holding("t", "http://127.0.0.1:1");
+        let elsewhere = "This Mac's sign-in isn't for https://not-yoke.invalid.";
+        assert_eq!(
+            account.settle("https://not-yoke.invalid"),
+            Err(elsewhere.into())
+        );
+        let token = account.token();
+        assert_eq!(token("http://127.0.0.1:1"), Ok("t".into()));
+        assert_eq!(token("https://not-yoke.invalid"), Err(elsewhere.into()));
+        assert_eq!(account.settle("http://127.0.0.1:1"), Ok(()));
+    }
+
+    #[test]
+    fn each_preview_request_asks_for_the_token_of_the_relay_it_goes_to() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = Arc::clone(&asked);
+        let token: Token = Arc::new(move |server| {
+            log.lock().unwrap().push(server.to_string());
+            Err("not this server's sign-in".into())
+        });
+        assert_eq!(access_at(&base, &token, "p"), None);
+        assert!(set_access_at(&base, &token, "p", "public", None).is_err());
+        assert!(open_access_at(&base, &token, "p", "https://p.example", false).is_err());
+        assert_eq!(pack_at(&base, &token, "p"), None);
+        assert_eq!(hosted_at(&base, &token), None);
+        let _ = take_down_at(&base, &token, "p");
+        let _ = roll_back_at(&base, &token, "p", &|| None);
+        let asked = asked.lock().unwrap();
+        assert!(asked.len() >= 7, "{asked:?}");
+        assert!(asked.iter().all(|s| *s == base), "{asked:?}");
+        assert!(l.accept().is_err(), "a request went out without a token");
     }
 
     /// The `n`th access token of `user`, one the stand-in relay takes.
@@ -1829,7 +2143,7 @@ pub(crate) mod tests {
     #[test]
     fn a_sign_in_that_cant_be_checked_is_not_called_signed_out() {
         let unchecked: Token =
-            Arc::new(|| Err("sign-in failed: couldn't reach Clerk (Dns)".into()));
+            Arc::new(|_| Err("sign-in failed: couldn't reach Clerk (Dns)".into()));
         let words = refused("Yoke couldn't check your sign-in, so nothing was deployed. Check the connection and deploy again.");
         let site = site(&[("index.html", "hi")]);
         let worker = worker_project(WORKER_CONFIG, BUILDS);
@@ -1840,11 +2154,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_missing_sign_in_is_told_apart_from_a_bad_connection() {
+        use crate::auth::AuthError;
+        let not_set_up = AuthError::NotConfigured("write /Users/x/clerk.json".into()).to_string();
+        let keychain = AuthError::Failed("Keychain read failed (-128)".into()).to_string();
+        let not_covered = AuthError::NotCovered("https://keychain.example".into()).to_string();
+        let names_it = "This Mac's sign-in isn't for https://keychain.example, ";
+        assert!(not_covered.starts_with(names_it), "{not_covered}");
+        for (error, deploy, roll_back) in [
+            (
+                not_covered.clone(),
+                not_covered.as_str(),
+                not_covered.as_str(),
+            ),
+            (
+                not_set_up,
+                "This copy of Yoke isn't set up for signing in, so it can't deploy.",
+                "This copy of Yoke isn't set up for signing in, so it can't roll the preview back.",
+            ),
+            (
+                keychain,
+                "Yoke couldn't read or save your sign-in in the Keychain, so nothing was deployed. Deploy again, and allow Yoke if your Mac asks. If it keeps happening, log in again.",
+                "Yoke couldn't read or save your sign-in in the Keychain, so nothing was rolled back. Try again, and allow Yoke if your Mac asks. If it keeps happening, log in again.",
+            ),
+        ] {
+            assert_eq!(no_token(error.clone()), deploy);
+            assert_eq!(not_rolled_back(error), refused(roll_back));
+        }
+    }
+
+    #[test]
     fn each_request_of_a_deploy_carries_the_newest_token_of_the_same_account() {
         let asked = Arc::new(Mutex::new(0));
         let count = Arc::clone(&asked);
         let account = DeployAccount::asking(
-            Arc::new(move || {
+            Arc::new(move |_| {
                 let mut n = count.lock().unwrap();
                 *n += 1;
                 Ok(token_for("user_a", *n))
@@ -1852,9 +2196,9 @@ pub(crate) mod tests {
             || None,
         );
         let token = account.token();
-        assert_eq!(token(), Ok(token_for("user_a", 1)));
-        assert_eq!(token(), Ok(token_for("user_a", 2)));
-        assert_eq!(account.token()(), Ok(token_for("user_a", 3)));
+        assert_eq!(token("s"), Ok(token_for("user_a", 1)));
+        assert_eq!(token("s"), Ok(token_for("user_a", 2)));
+        assert_eq!(account.token()("s"), Ok(token_for("user_a", 3)));
     }
 
     fn site(files: &[(&str, &str)]) -> tempfile::TempDir {
@@ -2157,6 +2501,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_log_that_can_t_be_read_doesn_t_say_the_preview_is_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().into());
+        assert_eq!(read_live_deploy(&store, "p1").unwrap(), None);
+        let up = Outcome::Deployed {
+            url: "https://own".into(),
+            skipped: vec![],
+        };
+        let entry = log(&store, "p1", "deploy", &up, 1);
+        assert_eq!(read_live_deploy(&store, "p1").unwrap(), Some(entry));
+        std::fs::write(dir.path().join(LOG), [0xff, 0xfe, b'\n']).unwrap();
+        assert!(read_live_deploy(&store, "p1").is_err());
+    }
+
+    #[test]
+    fn a_refusal_says_when_only_a_stop_made_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().into());
+        let site = site(&[("index.html", "x")]);
+        let stopped = deploy_at("http://127.0.0.1:9", &token(), "p1", site.path(), &|| true);
+        assert!(log(&store, "p1", "deploy", &stopped, 1).stopped);
+        let entry = log(&store, "p1", "deploy", &refused("nope"), 2);
+        assert!(!entry.stopped);
+        assert!(!serde_json::to_string(&entry).unwrap().contains("stopped"));
+    }
+
+    #[test]
     fn checks_stop_again_before_sending() {
         let d = site(&[("index.html", "x")]);
         assert_eq!(
@@ -2184,7 +2555,8 @@ pub(crate) mod tests {
                 state: "paused".into(),
                 paid_until: Some(1765000000000),
                 price_credits: 5,
-                workers: None
+                workers: None,
+                worker_secrets: None,
             })
         );
         assert!(seen.lock().unwrap()[0]
@@ -2192,7 +2564,7 @@ pub(crate) mod tests {
             .starts_with("GET /api/deploys/01P "));
         assert_eq!(pack_at(&base, &token(), "01P"), None);
         assert_eq!(pack_at(&base, &token(), "01P"), None);
-        let signed_out: Token = Arc::new(|| Err("signed out".into()));
+        let signed_out: Token = Arc::new(|_| Err("signed out".into()));
         assert_eq!(pack_at("http://127.0.0.1:9", &signed_out, "01P"), None);
     }
 
@@ -2403,6 +2775,134 @@ pub(crate) mod tests {
                 "vars": { "API_URL": "https://api.example" },
             })
         );
+    }
+
+    pub(crate) const TAKES_KEYS: (&str, &str) = (
+        "200 OK",
+        r#"{"state":"none","paid_until":null,"price_credits":5,"workers":true,"worker_secrets":true}"#,
+    );
+
+    /// Keys as saved for a preview, without a project or its log.
+    fn save_keys(id: &str, keys: serde_json::Value) {
+        let item = serde_json::json!({ id: keys });
+        crate::worker_keys::vault::set(project_of(id), item.to_string().as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn sends_a_workers_keys_as_secrets_apart_from_its_vars() {
+        let d = worker_project(
+            &format!("{WORKER_CONFIG}[vars]\nAPI_URL = \"https://api.example\"\n[secrets]\nrequired = [\"API_KEY\"]\n"),
+            BUILDS,
+        );
+        save_keys(
+            "01SENDSKEYS",
+            serde_json::json!({ "API_KEY": "sk_test_1234567890" }),
+        );
+        let (base, seen) = relay(vec![
+            TAKES_KEYS,
+            ("200 OK", r#"{"url":"https://a.example"}"#),
+        ]);
+        let out = deploy_at(&base, &token(), "01SENDSKEYS", d.path(), &|| false);
+        assert!(matches!(out, Outcome::Deployed { .. }), "{out:?}");
+        let seen = seen.lock().unwrap();
+        let mut body: serde_json::Value = serde_json::from_str(&seen[1].1).unwrap();
+        let secrets = body["worker"].as_object_mut().unwrap().remove("secrets");
+        assert_eq!(
+            secrets,
+            Some(serde_json::json!({ "API_KEY": "sk_test_1234567890" }))
+        );
+        // Nowhere else in the request: not a var, a file or the address.
+        assert!(!body.to_string().contains("sk_test_1234567890"));
+        assert!(!seen.iter().any(|(line, _)| line.contains("sk_test_")));
+    }
+
+    #[test]
+    fn refuses_keys_the_worker_would_run_without_or_could_leak() {
+        let refused = |id: &str, config: &str, script: &str, answer, keys| {
+            let d = worker_project(config, script);
+            save_keys(id, keys);
+            let (base, seen) = relay(vec![answer]);
+            let out = deploy_at(&base, &token(), id, d.path(), &|| false);
+            assert_eq!(seen.lock().unwrap().len(), 1, "only the question was asked");
+            match out {
+                Outcome::Refused { reason } => {
+                    assert!(!reason.contains("sk_test_"), "{reason}");
+                    reason
+                }
+                other => panic!("{other:?}"),
+            }
+        };
+        let key = || serde_json::json!({ "API_KEY": "sk_test_1234567890" });
+        // A relay from before keys drops them without a word. Said before the build, which fails.
+        assert_eq!(
+            refused("01OLDRELAY", WORKER_CONFIG, "exit 1", HOSTS_WORKERS, key()),
+            "Yoke's server can't take a Worker's keys yet, so nothing was deployed."
+        );
+        let needs = format!("{WORKER_CONFIG}[secrets]\nrequired = [\"API_KEY\", \"OTHER\"]\n");
+        assert_eq!(
+            refused("01NEEDSKEY", &needs, "exit 1", TAKES_KEYS, key()),
+            "This Worker needs a key named OTHER. Add it under Keys, then deploy."
+        );
+        let both = format!("{WORKER_CONFIG}[vars]\nAPI_KEY = \"x\"\n");
+        assert_eq!(
+            refused("01BOTHKEY", &both, "exit 1", TAKES_KEYS, key()),
+            "The Worker's config already sets API_KEY, which is also the name of a key. Take it out of the config, or remove the key."
+        );
+        let inlined = BUILDS.replace("export default {}", "export default \"sk_test_1234567890\"");
+        assert_eq!(
+            refused("01INLINED", WORKER_CONFIG, &inlined, TAKES_KEYS, key()),
+            "The key API_KEY is written in worker.js, so it wouldn't stay secret. Have the Worker read it from env.API_KEY instead, then deploy."
+        );
+        let page = format!("printf sk_test_1234567890 > public/app.js\n{BUILDS}");
+        assert!(refused("01INPAGE", WORKER_CONFIG, &page, TAKES_KEYS, key())
+            .starts_with("The key API_KEY is written in /app.js,"));
+        let var = format!("{WORKER_CONFIG}[vars]\nHEADER = \"Bearer sk_test_1234567890\"\n");
+        assert!(refused("01INVAR", &var, BUILDS, TAKES_KEYS, key())
+            .starts_with("The key API_KEY is written in HEADER,"));
+    }
+
+    #[test]
+    fn a_static_sites_result_hides_a_key_removed_during_its_upload() {
+        let d = site(&[("index.html", "hi"), ("secrets/sk_test_1234567890", "x")]);
+        save_keys(
+            "01STATICGONE",
+            serde_json::json!({ "API_KEY": "sk_test_1234567890" }),
+        );
+        let ok = ("200 OK", r#"{"url":"https://a.example"}"#);
+        let (base, _) = relay_holding(vec![ok], |_| {
+            crate::worker_keys::vault::delete("01STATICGONE").unwrap();
+        });
+        let out = deploy_at(&base, &token(), "01STATICGONE", d.path(), &|| false);
+        let Outcome::Deployed { skipped, .. } = out else {
+            panic!("{out:?}");
+        };
+        assert_eq!(skipped, ["a file whose name isn't shown"]);
+        assert!(crate::worker_keys::names("01STATICGONE")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn a_static_site_is_sent_without_the_previews_keys() {
+        let d = site(&[("index.html", "hi")]);
+        save_keys(
+            "01STATICKEY",
+            serde_json::json!({ "API_KEY": "sk_test_1234567890" }),
+        );
+        let (base, seen) = relay(vec![("200 OK", r#"{"url":"https://a.example"}"#)]);
+        let out = deploy_at(&base, &token(), "01STATICKEY", d.path(), &|| false);
+        assert!(matches!(out, Outcome::Deployed { .. }), "{out:?}");
+        assert!(!seen.lock().unwrap()[0].1.contains("sk_test_"));
+        // Nor is it held up by keys that can't be read, as a Worker's deploy is.
+        crate::worker_keys::vault::set("01STATICKEY", b"torn").unwrap();
+        let (base, _) = relay(vec![("200 OK", r#"{"url":"https://a.example"}"#)]);
+        let out = deploy_at(&base, &token(), "01STATICKEY", d.path(), &|| false);
+        assert!(matches!(out, Outcome::Deployed { .. }), "{out:?}");
+        let d = worker_project(WORKER_CONFIG, BUILDS);
+        let (base, seen) = relay(vec![TAKES_KEYS]);
+        let out = deploy_at(&base, &token(), "01STATICKEY", d.path(), &|| false);
+        assert!(matches!(out, Outcome::Refused { .. }), "{out:?}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -2786,7 +3286,7 @@ pub(crate) mod tests {
 
     #[test]
     fn asks_a_signed_out_person_to_log_in_before_building_the_worker() {
-        let signed_out: Token = Arc::new(|| Err(crate::auth::SIGNED_OUT.into()));
+        let signed_out: Token = Arc::new(|_| Err(crate::auth::SIGNED_OUT.into()));
         let words = refused("Sign up or log in to Yoke to deploy.");
         let d = worker_project(WORKER_CONFIG, &format!("touch built\n{BUILDS}"));
         assert_eq!(
@@ -2794,6 +3294,14 @@ pub(crate) mod tests {
                 false
             }),
             words
+        );
+        assert!(!d.path().join("built").exists());
+        // Signed in, but not for this server: it is named, and nothing is built.
+        let elsewhere: Token =
+            Arc::new(|server| Err(format!("{}{server}.", crate::auth::NOT_COVERED)));
+        assert_eq!(
+            deploy_at("http://127.0.0.1:9", &elsewhere, "01P", d.path(), &|| false),
+            refused("This Mac's sign-in isn't for http://127.0.0.1:9.")
         );
         assert!(!d.path().join("built").exists());
         let plain = site(&[("dist/index.html", "x")]);
@@ -2874,6 +3382,47 @@ pub(crate) mod tests {
                 refused(words)
             );
         }
+    }
+
+    #[test]
+    fn a_stopped_deploy_tab_says_so_for_a_worker_project() {
+        let d = site(&[
+            (
+                "wrangler.jsonc",
+                "{ \"main\": \"src/index.ts\", \"compatibility_date\": \"2026-10-01\" }",
+            ),
+            ("src/index.ts", "export default {}"),
+        ]);
+        assert_eq!(
+            tab_shown("01P", d.path(), d.path(), None, true),
+            Shown {
+                refused: Some(
+                    "Everything is stopped. Resume to check whether Yoke's server can host this project's Worker.".into()
+                ),
+                ..Shown::default()
+            }
+        );
+        // Not stopped, the relay's word just couldn't be read: check and try again.
+        let unread = tab_shown("01P", d.path(), d.path(), None, false)
+            .refused
+            .unwrap();
+        assert!(
+            unread.starts_with("Yoke couldn't check whether its "),
+            "{unread}"
+        );
+        assert!(
+            unread.ends_with("Check that you're signed in and online, then try again."),
+            "{unread}"
+        );
+        // A word read before the stop still counts.
+        assert_eq!(
+            tab_shown("01P", d.path(), d.path(), Some(true), true),
+            Shown {
+                site: Some(String::new()),
+                worker: Some("wrangler.jsonc".into()),
+                ..Shown::default()
+            }
+        );
     }
 
     #[test]
@@ -3203,6 +3752,10 @@ pub(crate) mod tests {
                 ("502 Bad Gateway", r#"{"error":"credits_unavailable"}"#),
                 "Your Yoke credits couldn't be checked, so nothing was deployed. Try again in a minute.",
             ),
+            (
+                ("409 Conflict", r#"{"error":"verified_email_required"}"#),
+                crate::ai::VERIFY_EMAIL,
+            ),
         ] {
             let (base, _) = relay(vec![answer]);
             assert_eq!(
@@ -3246,6 +3799,7 @@ pub(crate) mod tests {
         let (base, seen) = relay(vec![
             ("200 OK", r#"{"url":"https://a.workers.dev"}"#),
             ("409 Conflict", r#"{"error":"no_previous"}"#),
+            ("409 Conflict", r#"{"error":"verified_email_required"}"#),
             ("404 Not Found", r#"{"error":"nothing_live"}"#),
             ("403 Forbidden", r#"{"error":"blocked"}"#),
             (
@@ -3254,7 +3808,7 @@ pub(crate) mod tests {
             ),
         ]);
         assert_eq!(
-            roll_back_at(&base, &token(), "01PROJECT"),
+            roll_back_at(&base, &token(), "01PROJECT", &|| None),
             Outcome::RolledBack {
                 url: "https://a.workers.dev".into()
             }
@@ -3264,11 +3818,12 @@ pub(crate) mod tests {
             .starts_with("POST /api/deploys/01PROJECT/rollback "));
         for want in [
             "There's no earlier upload to roll back to.",
-            "This preview isn't live, so there's nothing to roll back.",
+            crate::ai::VERIFY_EMAIL,
+            "This preview isn't live for the account you're logged in with. If another account deployed it, log in with that one to roll it back.",
             "Deploys are switched off for this account. Ask for help at yoke.is/support.",
             "This preview is paused because there weren't enough credits to renew it. Deploy it again once you have credits.",
         ] {
-            assert_eq!(roll_back_at(&base, &token(), "01PROJECT"), refused(want));
+            assert_eq!(roll_back_at(&base, &token(), "01PROJECT", &|| None), refused(want));
         }
     }
 
@@ -3415,6 +3970,7 @@ pub(crate) mod tests {
                 paid_until: None,
                 price_credits: 5,
                 workers: None,
+                worker_secrets: None,
             },
         };
         let all = vec![
@@ -3463,7 +4019,7 @@ pub(crate) mod tests {
         log(&store, "p1", "deploy", &deployed("https://own"), 1);
         add("p1.b", "Blog", &refused("nope"), 2);
         assert_eq!(
-            named(&store, "p1"),
+            named(&store, "p1").unwrap(),
             [],
             "a refused first deploy adds nothing"
         );
@@ -3474,11 +4030,11 @@ pub(crate) mod tests {
         let again = log(&store, "p1.a", "deploy", &deployed("https://docs"), 6);
         assert_eq!(again.product, Some(pick("Docs", "site")));
         assert_eq!(
-            named(&store, "p1"),
+            named(&store, "p1").unwrap(),
             [up("p1.a", "Docs"), up("p1.b", "Blog")],
             "oldest first, and a redeploy keeps its place"
         );
-        assert_eq!(named(&store, "p1.a"), []);
+        assert_eq!(named(&store, "p1.a").unwrap(), []);
 
         assert_eq!(live(&store, "p1").as_deref(), Some("https://own"));
         assert_eq!(history(&store, "p1").len(), 1);
@@ -3488,7 +4044,7 @@ pub(crate) mod tests {
 
         let down = log(&store, "p1.a", "take_down", &Outcome::TakenDown, 7);
         assert_eq!(down.product, Some(pick("Docs", "site")));
-        assert_eq!(named(&store, "p1"), [up("p1.b", "Blog")]);
+        assert_eq!(named(&store, "p1").unwrap(), [up("p1.b", "Blog")]);
         assert_eq!(live(&store, "p1").as_deref(), Some("https://own"));
         let text = std::fs::read_to_string(dir.path().join(LOG)).unwrap();
         assert!(!text.lines().next().unwrap().contains("product"));
@@ -3503,7 +4059,15 @@ pub(crate) mod tests {
         let p = project(d.path());
         let (id, _, folder) = new_product(&store, &p, &pick("Field Guide", "handbook")).unwrap();
         let (base, seen) = relay(vec![("200 OK", r#"{"url":"https://g.workers.dev"}"#)]);
-        let ready = prepare(&base, &token(), &id, &folder, &|| false).unwrap();
+        let ready = prepare(
+            &base,
+            &token(),
+            &id,
+            &folder,
+            &|| false,
+            &crate::worker_keys::Seen::from_now(&id),
+        )
+        .unwrap();
         let out = send(&base, &token(), &id, ready, &|| false, Some("room-1"));
         assert_eq!(out, deployed("https://g.workers.dev"));
         let (line, body) = seen.lock().unwrap()[0].clone();

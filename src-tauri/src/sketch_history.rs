@@ -38,6 +38,10 @@ pub struct Entry {
     pub kind: Kind,
     /// When it was last kept, in milliseconds since the epoch.
     pub at: u64,
+    /// The chat channel it was drawn in; none when that isn't known, as in an entry kept before
+    /// channels were saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
 }
 
 /// A line of `removed.json`. One the index lists too isn't removed: the index is written last on a
@@ -102,7 +106,9 @@ fn write_removed(dir: &Path, removed: &[Removed]) -> Result<()> {
     )?)
 }
 
-fn read_capped(path: &Path, cap: usize) -> std::io::Result<Vec<u8>> {
+/// What `path` holds, if that is at most `cap` bytes: never when `path` itself is a link,
+/// and never waiting on a pipe.
+pub(crate) fn read_capped(path: &Path, cap: usize) -> std::io::Result<Vec<u8>> {
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -144,6 +150,7 @@ pub struct Keep {
     pub name: String,
     pub kind: Kind,
     pub scene: String,
+    pub channel: Option<String>,
 }
 
 /// Keep a sketch and its thumbnail `thumb` (a PNG) in `project`'s history, replacing what entry
@@ -155,6 +162,7 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
         name,
         kind,
         scene,
+        channel,
     } = keep;
     let scene = scene.as_str();
     crate::sketch::validate(scene)?;
@@ -168,22 +176,33 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
             "Keep the sketch name under 4,000 bytes.".into(),
         ));
     }
+    crate::sketch::channel_id(channel.as_deref())?;
     if let Some(id) = &id {
         entry_id(id)?;
     }
     let dir = folder(root, project)?;
     let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
     let id = match id {
-        Some(id)
-            if (read_index(&dir)?.iter()).any(|e| e.id == id && e.kind == Kind::Attached)
-                || still_removed(&dir)?.iter().any(|r| r.entry.id == id) =>
-        {
-            None
+        Some(id) => {
+            let index = read_index(&dir)?;
+            let replaces = match index.iter().find(|e| e.id == id) {
+                Some(listed) => listed.kind == Kind::Draft,
+                // When the removed ones can't be read, this may be one of them.
+                None => read_removed(&dir).is_ok_and(|gone| gone.iter().all(|r| r.entry.id != id)),
+            };
+            replaces.then_some(id)
         }
-        id => id,
+        None => None,
     };
     let fresh = id.is_none();
     let id = id.unwrap_or_else(|| ulid::Ulid::new().to_string());
+    let kept = Entry {
+        id: id.clone(),
+        name: name.trim().into(),
+        kind,
+        at: now,
+        channel,
+    };
     let files = [
         dir.join(format!("{id}.excalidraw")),
         dir.join(format!("{id}.png")),
@@ -194,7 +213,7 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
         .and_then(|_| {
             let mut index = read_index(&dir)?;
             index.retain(|e| e.id != id);
-            index.insert(0, entry(&id, name.trim(), kind, now));
+            index.insert(0, kept.clone());
             Ok(crate::store::write_json(&dir.join("index.json"), &index)?)
         });
     if let Err(error) = written {
@@ -206,16 +225,7 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
         }
         return Err(error);
     }
-    Ok(entry(&id, name.trim(), kind, now))
-}
-
-fn entry(id: &str, name: &str, kind: Kind, at: u64) -> Entry {
-    Entry {
-        id: id.into(),
-        name: name.into(),
-        kind,
-        at,
-    }
+    Ok(kept)
 }
 
 /// Where `project`'s sketch history is kept, whether or not it has one.
@@ -223,6 +233,23 @@ pub fn kept_in(root: &Path, project: &str) -> PathBuf {
     root.join("sketches")
         .join("history")
         .join(crate::canvas::scene_sha(project))
+}
+
+/// Whether `project`'s history lists a sketch or has a drawing in its folder, so forgetting the
+/// project would leave the only copy where nothing opens it. Makes no folder.
+pub fn held(root: &Path, project: &str) -> Result<bool> {
+    let dir = kept_in(root, project);
+    let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    let files = match fs::read_dir(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        files => files?,
+    };
+    for file in files {
+        if file?.path().extension().is_some_and(|e| e == "excalidraw") {
+            return Ok(true);
+        }
+    }
+    Ok(!read_index(&dir)?.is_empty())
 }
 
 /// Delete a forgotten project's sketch history. A project with none is fine.
@@ -467,6 +494,7 @@ mod tests {
             name: name.into(),
             kind,
             scene: scene.into(),
+            channel: None,
         };
         put(root, project, keep, thumb, now)
     }
@@ -566,6 +594,30 @@ mod tests {
     }
 
     #[test]
+    fn keeps_the_channel_and_lists_an_entry_kept_before_there_was_one() {
+        let root = tempfile::tempdir().unwrap();
+        let p = root.path();
+        let old = r#"[{"id":"01JF0000000000000000000000","name":"Logo","kind":"draft","at":1}]"#;
+        fs::write(folder(p, "p").unwrap().join("index.json"), old).unwrap();
+        let drawn_in = |channel: &str| Keep {
+            id: None,
+            name: "Plan".into(),
+            kind: Kind::Attached,
+            scene: drawn("a"),
+            channel: Some(channel.into()),
+        };
+        put(p, "p", drawn_in("c1"), PNG, 2).unwrap();
+        let channels: Vec<_> = (list(p, "p").unwrap().into_iter())
+            .map(|l| l.entry.channel)
+            .collect();
+        assert_eq!(channels, [Some("c1".to_string()), None]);
+        for refused in [String::new(), "x".repeat(201)] {
+            assert!(put(p, "p", drawn_in(&refused), PNG, 3).is_err());
+        }
+        assert_eq!(list(p, "p").unwrap().len(), 2);
+    }
+
+    #[test]
     fn each_project_has_its_own_history() {
         let root = tempfile::tempdir().unwrap();
         let kept = keep(root.path(), "a", None, "", Kind::Draft, &drawn("a"), PNG, 1).unwrap();
@@ -624,6 +676,36 @@ mod tests {
         assert!(list(root.path(), "a").unwrap().is_empty());
         assert_eq!(list(root.path(), "b").unwrap().len(), 1);
         forget_project(root.path(), "never-had-one").unwrap();
+    }
+
+    #[test]
+    fn a_history_is_held_while_it_lists_a_sketch_or_has_a_drawing() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        assert!(!held(root, "p").unwrap());
+        assert!(!root.join("sketches").exists(), "asking makes no folder");
+        // Opening the editor lists the history, which makes its folder.
+        assert!(list(root, "p").unwrap().is_empty());
+        assert!(!held(root, "p").unwrap());
+
+        let entry = keep(root, "p", None, "Logo", Kind::Draft, &drawn("a"), PNG, 1).unwrap();
+        assert!(held(root, "p").unwrap());
+        assert!(!held(root, "other").unwrap());
+        // The index alone, or a drawing alone, may be all that is left of one.
+        let dir = folder(root, "p").unwrap();
+        let drawing = dir.join(format!("{}.excalidraw", entry.id));
+        let bytes = fs::read(&drawing).unwrap();
+        fs::remove_file(&drawing).unwrap();
+        assert!(held(root, "p").unwrap());
+        fs::write(&drawing, bytes).unwrap();
+        fs::write(dir.join("index.json"), "[]").unwrap();
+        assert!(held(root, "p").unwrap());
+        fs::remove_file(&drawing).unwrap();
+        assert!(!held(root, "p").unwrap());
+        // One that can't be looked into isn't taken for empty.
+        fs::remove_dir_all(&dir).unwrap();
+        fs::write(&dir, "").unwrap();
+        assert!(held(root, "p").is_err());
     }
 
     #[test]
@@ -923,6 +1005,26 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_is_kept_when_the_list_of_removed_ones_cant_be_read() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let gone = kept(root, "gone", 1);
+        let open = kept(root, "open", 2);
+        remove(root, "p", &gone, "Ada", 10).unwrap();
+        fs::write(folder(root, "p").unwrap().join("removed.json"), "{").unwrap();
+        let again = |id: &str, name: &str, now| {
+            let id = Some(id.to_string());
+            keep(root, "p", id, name, Kind::Draft, &drawn(name), PNG, now).unwrap()
+        };
+        // One the index lists isn't removed, so it is still itself.
+        assert_eq!(again(&open, "open 2", 20).id, open);
+        // Any other may be a removed one, whose files stay as they were.
+        assert_ne!(again(&gone, "later", 30).id, gone);
+        assert_eq!(listed(root), ["later", "open 2"]);
+        assert_eq!(scene(root, "p", &gone).unwrap(), drawn("gone"));
+    }
+
+    #[test]
     fn a_remove_or_undo_cut_short_loses_nothing() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
@@ -986,9 +1088,35 @@ mod tests {
         remove(root, "p", &id, "Ada", 10).unwrap();
         let before = log(root);
         let full = || Err(BridgeError::Invalid("The disk is full.".into()));
-        let gone = entry(&id, "logo", Kind::Draft, 1);
+        let gone = Entry {
+            id: id.clone(),
+            name: "logo".into(),
+            kind: Kind::Draft,
+            at: 1,
+            channel: None,
+        };
         assert!(logged(&dir, 11, "Ada", "restore", &gone, full).is_err());
         assert_eq!(log(root), before);
+    }
+
+    #[test]
+    fn a_removed_sketch_keeps_its_channel_and_undo_brings_it_back_with_it() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let keep = Keep {
+            id: None,
+            name: "Logo".into(),
+            kind: Kind::Draft,
+            scene: drawn("a"),
+            channel: Some("c1".into()),
+        };
+        let id = put(root, "p", keep, PNG, 1).unwrap().id;
+        remove(root, "p", &id, "Ada", 10).unwrap();
+        let gone = removed(root, "p", 11).unwrap();
+        assert_eq!(gone[0].channel.as_deref(), Some("c1"));
+        restore(root, "p", &id, "Ada", 12).unwrap();
+        let back = list(root, "p").unwrap();
+        assert_eq!(back[0].entry.channel.as_deref(), Some("c1"));
     }
 
     #[test]

@@ -86,7 +86,7 @@ it("shows a task its epic, the epic's Discussion and the epic's canvases", async
   expect(section.querySelector("h3")?.textContent).toBe("From its epic");
   expect(section.textContent).toContain("Bead e-1");
   expect(section.querySelector(".epic-discussion-open")?.textContent).toBe("Its Discussion");
-  expect(section.querySelector(".from-epic-canvases")?.textContent).toBe("Its canvases (1)");
+  expect(section.querySelector(".from-epic-canvases")?.textContent).toBe("Its sketches (1)");
   // The task's own canvas stays in its own section, not under the epic's.
   expect([...section.querySelectorAll<HTMLElement>(".canvas-thumb")].map((b) => b.dataset.canvas)).toEqual(["plan"]);
   expect(el.querySelector('.drawer .canvases .canvas-thumb[data-canvas="own"]')).not.toBeNull();
@@ -157,7 +157,7 @@ it("shows a canvas added to the epic while the task's card is open, at the next 
     added("e-1", "later");
     await vi.advanceTimersByTimeAsync(4_500);
     await vi.waitFor(() => expect([...fromEpic(el)!.querySelectorAll<HTMLElement>(".canvas-thumb")].map((b) => b.dataset.canvas)).toEqual(["plan", "later"]));
-    expect(fromEpic(el)!.querySelector(".from-epic-canvases")?.textContent).toBe("Its canvases (2)");
+    expect(fromEpic(el)!.querySelector(".from-epic-canvases")?.textContent).toBe("Its sketches (2)");
   } finally {
     vi.useRealTimers();
   }
@@ -172,13 +172,14 @@ it("reads the epic with the card, not at each redraw, even when the read fails",
   const el = await openCard("t-1", { discussion: () => [] });
   await vi.waitFor(() => expect(reads()).toBe(1));
   // Five redraws of the open card; none reads the epic again.
-  const drawn = el.querySelector(".drawer");
+  const drawn = fromEpic(el);
+  expect(drawn).not.toBeNull();
   for (let i = 0; i < 5; i++) {
     reason += 1;
     view({ discussion: () => [] });
   }
   await new Promise((r) => setTimeout(r, 50));
-  expect(el.querySelector(".drawer")).not.toBe(drawn);
+  expect(fromEpic(el)).not.toBe(drawn);
   expect(reads()).toBe(1);
 });
 
