@@ -6,7 +6,7 @@ set -uo pipefail
 script="$(cd "$(dirname "$0")/../.." && pwd)/scripts/cargo-slot.sh"
 slot="$(cd "$(dirname "$0")/../.." && pwd)/scripts/slot.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$tmp"' EXIT
-export YOKE_SLOT_MAX_LOAD=0 YOKE_SLOT_RETRY=1 # the caps below hold however busy this Mac is
+export YOKE_SLOT_MIN_IDLE=0 YOKE_SLOT_RETRY=1 # the caps below hold however busy this Mac is
 unset CI YOKE_SLOTS YOKE_SLOT_DIR YOKE_SLOT_HELD YOKE_SLOT_TIMEOUT YOKE_CARGO_SLOTS YOKE_CARGO_SLOT_DIR \
   YOKE_CARGO_LOAD CARGO_BUILD_JOBS RUST_TEST_THREADS YOKE_CARGO_MIN_FREE_GIB CARGO_TARGET_DIR GIT_CONFIG_GLOBAL
 
@@ -24,6 +24,7 @@ cat > "$stub" <<'EOF'
 #!/usr/bin/env bash
 echo "args: $*"
 echo "jobs: ${CARGO_BUILD_JOBS:-unset} threads: ${RUST_TEST_THREADS:-unset}"
+[ -z "${STUB_POOL:-}" ] || echo "pool: $YOKE_SLOT_DIR $YOKE_SLOTS held by $YOKE_SLOT_HELD"
 [ -z "${STUB_GIT:-}" ] || echo "git config: ${GIT_CONFIG_GLOBAL:-default}"
 # With STUB_TEMP set, it leaves a write-protected folder in the temp folder it got, as some tests do.
 if [ -n "${STUB_TEMP:-}" ]; then
@@ -60,6 +61,28 @@ expect "the slot is given back afterwards" "" "$(ls "$YOKE_CARGO_SLOT_DIR")"
 fresh
 out=$(CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 bash "$script" test 2>/dev/null)
 expect "settings the caller chose are kept" "jobs: 2 threads: 1" "$(echo "$out" | sed -n 2p)"
+
+# A caller that holds a slot for several builds: they share it, even with every slot taken, and still
+# check the disk. A caller that is gone shares nothing.
+fresh; export YOKE_CARGO_SLOTS=1
+mkfifo "$tmp/hold-in"
+YOKE_SLOT_HELD=$$ bash "$script" --hold --label "a list" < "$tmp/hold-in" > "$tmp/hold-out" 2>&1 & holder=$!
+exec 9> "$tmp/hold-in"
+for _ in $(seq 100); do grep -q held "$tmp/hold-out" && break; sleep 0.1; done
+expect "a held slot is a cargo slot, also for a caller with a general one" "a list" "$(sed -n 3p "$YOKE_CARGO_SLOT_DIR/0/owner" 2>/dev/null)"
+out=$(YOKE_CARGO_SLOT_HELD=$holder YOKE_SLOT_TIMEOUT=0 bash "$script" test one 2>&1)
+expect "a build shares its caller's slot" "args: test one|jobs: 4 threads: 4" "$(echo "$out" | paste -sd '|' -)"
+# cargo-prune.py goes by these: whose slot is this build's own, and which others to wait for.
+expect "a build that shares a slot sees the cargo pool and its holder" \
+  "pool: $YOKE_CARGO_SLOT_DIR 1 held by $(head -1 "$YOKE_CARGO_SLOT_DIR/0/owner")" \
+  "$(STUB_POOL=1 YOKE_SLOT_DIR=/elsewhere YOKE_CARGO_SLOT_HELD=$holder bash "$script" test one 2>/dev/null | grep '^pool')"
+YOKE_CARGO_SLOT_HELD=$holder YOKE_CARGO_FREE_KIB=0 bash "$script" test one > /dev/null 2>&1
+expect "a build that shares a slot still checks the disk" 28 "$?"
+out=$(YOKE_CARGO_SLOT_HELD=999999 YOKE_SLOT_TIMEOUT=0 bash "$script" test one 2>&1)
+expect "a caller that is gone shares nothing" 1 "$(echo "$out" | grep -c 'no slot came free')"
+exec 9>&-; wait "$holder"
+expect "the held slot is given back when the caller closes it" "" "$(ls "$YOKE_CARGO_SLOT_DIR")"
+unset YOKE_CARGO_SLOTS
 
 # With every slot held and the disk full, fmt still runs at once.
 fresh; mkdir -p "$YOKE_CARGO_SLOT_DIR/0"
@@ -114,16 +137,16 @@ for i in 1 2 3; do
 done; wait
 expect "inside scripts/slot.sh the cargo cap still holds" 1 "$(most "$d")"
 
-# Past the load limit, with a build in cargo slot 0: one started under a general slot takes slot 1 at
+# On a busy machine, with a build in cargo slot 0: one started under a general slot takes slot 1 at
 # once, since waiting would keep the general pool shut too. One started by itself waits.
 for under in yes no; do
   fresh; mkdir -p "$YOKE_CARGO_SLOT_DIR/0"
   sleep 60 & live=$!
   printf '%s\n%s\ncargo build (somewhere)\n' "$live" "$(ps -o lstart= -p $live)" > "$YOKE_CARGO_SLOT_DIR/0/owner"
   set -- bash "$script" build; [ $under = no ] || set -- bash "$slot" -- "$@"
-  out=$(YOKE_SLOT_DIR="$tmp/general$n" YOKE_SLOT_MAX_LOAD=50 YOKE_SLOT_LOAD=400 YOKE_SLOT_TIMEOUT=2 "$@" 2>&1)
+  out=$(YOKE_SLOT_DIR="$tmp/general$n" YOKE_SLOT_MIN_IDLE=15 YOKE_SLOT_IDLE=3 YOKE_SLOT_TIMEOUT=2 "$@" 2>&1)
   ran=$(echo "$out" | grep -c '^args: build'); waited=$(echo "$out" | grep -c 'one at a time')
-  expect "past the load limit, a build under slot.sh ($under) runs, and waits only by itself" "1 $([ $under = yes ] && echo 0 || echo 1)" "$ran $waited"
+  expect "on a busy machine, a build under slot.sh ($under) runs, and waits only by itself" "1 $([ $under = yes ] && echo 0 || echo 1)" "$ran $waited"
   kill $live 2>/dev/null; wait $live 2>/dev/null
 done
 

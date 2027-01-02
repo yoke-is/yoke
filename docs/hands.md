@@ -6,6 +6,14 @@ acknowledgement does not approve agent work, finish a task or claim the steps
 succeeded. Source task pills open the task in its project. Live agent choices use
 the existing prompt controls, including their fresh-screen and authority checks.
 
+In the Inbox, an item that stands for a task also shows the task's blocker, the proposed fix
+and what the person can do, from its latest Unblock note, and opens the card a Needs you row
+opens. When the note asks for an approval, Approve on the item reads the task again, then posts
+"Approved. Go ahead." there and tells the Concierge. It approves nothing if the note changed, was
+answered or the task closed meanwhile. A request that mentions a merge gets Review instead, which
+opens the card. Undo posts "Approval withdrawn. Don't go ahead." and tells the Concierge; what
+agents already did stays (`src/components/handsAsk.ts`, `src/components/taskApproval.ts`).
+
 An agent's replies and posts are shown as written: nothing reviews them, and none adds
 to this list. What does is a sweep of open `needs-you` tasks with their current comments.
 It asks the project's Concierge about all the tasks that wait for a review in one ticket,
@@ -29,6 +37,8 @@ This is a quality convenience, not an authorization boundary.
 A Concierge has one review ticket at a time. While it hasn't read or answered it, no other
 goes, and tasks that need a review meanwhile share the next one. What doesn't fit in a
 ticket (about 100 KB of task text) goes in a later one, longest-waiting first.
+A ticket shows each task's latest Unblock whole and up to 8 KB of the newest comments after it,
+2 KB of each (6 KB of the newest when there is no Unblock). It marks a comment it cuts, counts those it leaves out and says how to read them.
 If it read the ticket but hasn't answered an hour after Yoke sees that, or the swarm no longer
 has the ticket, the next one asks about those tasks once more. A task waits 17 minutes at
 most: then it goes on without its review, and a verdict that comes later still counts.

@@ -25,11 +25,11 @@ const STAND_IN: &[Wording] = &[Wording {
 }];
 
 /// Kitchen's lead, in files a test can change: `execution`, `session`, `account`, `phase`, `alive`,
-/// `ready`, `screen`. `on-status` runs at each look with its number in `$n`, and `on-press` after
-/// the key.
-const KITCHEN: &str = r#"  ls) echo '{"operations":["resume-only","start-delivery"],"kitchens":[{"id":"i1","name":"chef","cwd":"/work/chef","running":true}]}' ;;
+/// `ready`, `screen`. `on-status` runs at each look with its number in `$n`, `before-press` as
+/// Kitchen gets the key, before it compares anything, and `on-press` after the key.
+const KITCHEN: &str = r#"  ls) echo '{"operations":["resume-only","start-delivery","recover-change"],"kitchens":[{"id":"i1","name":"chef","cwd":"/work/chef","running":true}]}' ;;
   start-delivery) echo '{"code":"released"}' ;;
-  move|status|peek|press|resume-only)
+  move|status|peek|press|recover-change)
   cd "$(dirname "$0")/lead" || exit 1
   marks() { echo "../kitchens/i1/agents/$(cat execution)/mailbox"; }
   fails() { [ "$(cat phase)" = failed ] || { echo failed > phase; echo false > ready; echo false > alive; }; }
@@ -41,7 +41,7 @@ const KITCHEN: &str = r#"  ls) echo '{"operations":["resume-only","start-deliver
       [ -e refuses-move ] && { . ./refuses-move; echo "ERR_KITCHEN lead cutover refused: the sous already has a move pending" >&2; exit 1; }
       cp account old-account; case " $* " in *" --account "*) printf '"%s"' "$(cat registered)" ;; *) echo null ;; esac > account
       echo e2 > execution; echo awaiting_session > phase; echo false > ready
-      cp dialog screen; mkdir -p "$(marks)"; [ -e no-dialog ] || echo m1 > "$(marks)/dialog"
+      cp dialog screen; mkdir -p "$(marks)"; [ -e no-dialog ] || printf m1 > "$(marks)/dialog"
       [ -e slow-move ] && exec sleep 30
       [ -e garbled-reply ] && { echo "ERR_KITCHEN UNSUPPORTED: supervisor response uses kitchen format version 8" >&2; exit 1; } ;;
     status) n=$(($(cat looks) + 1)); echo $n > looks
@@ -51,10 +51,18 @@ const KITCHEN: &str = r#"  ls) echo '{"operations":["resume-only","start-deliver
         "$([ -n "$(cat phase)" ] && printf '{"phase":"%s"}' "$(cat phase)" || echo null)" ;;
     peek) [ -e on-peek ] && . ./on-peek
       awk 'BEGIN { printf "{\"agent\":\"sous\",\"state\":\"busy\",\"lines\":[" } { printf "%s\"%s\"", (NR > 1 ? "," : ""), $0 } END { print "]}" }' screen ;;
-    press) for a; do case "$a" in --expect=*) want=${a#--expect=} ;; esac; key=$a; done
+    press) of=; mark=; for a; do case "$a" in
+        --expect=*) want=${a#--expect=} ;;
+        --execution=* | --dialog=*) [ -e older ] && { echo "ERR_USAGE error: unexpected argument '$a' found" >&2; exit 1; }
+          case "$a" in --e*) of=${a#*=} ;; *) mark=${a#*=} ;; esac ;;
+      esac; key=$a; done
+      [ -e before-press ] && . ./before-press
+      [ -z "$of" ] || [ "$of" = "$(cat execution)" ] || { echo "ERR_KITCHEN STALE_SESSION: nothing was pressed" >&2; exit 1; }
+      [ -z "$mark" ] || [ "$mark" = "$(cat "$(marks)/dialog")" ] || { echo "ERR_KITCHEN STALE_DIALOG: nothing was pressed" >&2; exit 1; }
       grep -qxF -e "$want" screen || { echo "expected text not found" >&2; exit 1; }
       echo "$key" >> pressed; [ -e on-press ] && . ./on-press ;;
-    resume-only) [ ! -e refuses-resume ] || { printf '{"code":"%s","text":"The change was not finished. kitchen open --resume finishes it."}\n' "$(cat refuses-resume)"; exit 0; }
+    recover-change) case " $* " in *" --check "*) if [ -e old-supervisor ]; then echo '{"code":"version_unsupported"}'; else echo '{"code":"supported"}'; fi; exit 0 ;; esac
+      [ ! -e refuses-resume ] || { printf '{"code":"%s","text":"The change was not finished. kitchen open --resume finishes it."}\n' "$(cat refuses-resume)"; exit 0; }
       [ "$(cat alive)" = true ] && { echo two >> two-leads; exit 1; }
       echo e3 > execution; [ -e no-resume ] && exit 1
       cp old-account account
@@ -117,7 +125,10 @@ impl Stand {
     /// The commands that change something, in order.
     fn did(&self) -> Vec<String> {
         (self.rig.calls().into_iter())
-            .filter(|c| !matches!(c[0].as_str(), "status" | "peek" | "ls"))
+            .filter(|c| {
+                !matches!(c[0].as_str(), "status" | "peek" | "ls")
+                    && !c.iter().any(|a| a == "--check")
+            })
             .map(|c| c[0].clone())
             .collect()
     }
@@ -189,7 +200,10 @@ impl Stand {
             said.ends_with("It is back on Work with its conversation."),
             "{said}"
         );
-        assert_eq!(self.did().iter().filter(|c| *c == "resume-only").count(), 1);
+        assert_eq!(
+            self.did().iter().filter(|c| *c == "recover-change").count(),
+            1
+        );
         for (file, want) in [
             ("execution", "e3"),
             ("session", "s1"),
@@ -244,10 +258,42 @@ fn to_other(project: &str) -> Move {
 }
 
 #[test]
+fn an_engine_without_change_recovery_refuses_before_registering_or_moving() {
+    for client_supports in [false, true] {
+        let s = Stand::new();
+        if client_supports {
+            s.set("old-supervisor", "");
+        } else {
+            s.rig.kitchen_cases(&KITCHEN.replace(
+                r#""resume-only","start-delivery","recover-change""#,
+                r#""resume-only","start-delivery""#,
+            ));
+        }
+        let account = s.get("account");
+        let session = s.get("session");
+        let result = s.run(s.known());
+        assert!(
+            s.did().is_empty(),
+            "an unsupported mutation must never be sent"
+        );
+        assert_eq!(s.get("registered"), "nothing");
+        assert_eq!(s.get("account"), account);
+        assert_eq!(s.get("session"), session);
+        let error = result.unwrap_err();
+        assert!(error.contains("safely recover"), "{error}");
+    }
+}
+
+#[test]
 fn the_exact_dialog_is_answered_once_and_the_lead_works_on_its_new_login() {
     let s = Stand::new();
     s.run(s.known()).unwrap();
     assert_eq!(s.did(), ["move", "press"]);
+    assert!(s
+        .rig
+        .calls()
+        .iter()
+        .any(|c| c.first().is_some_and(|a| a == "move") && c.iter().any(|a| a == "--recoverable")));
     assert_eq!(s.get("pressed"), "3");
     assert_eq!(
         (s.get("execution"), s.get("account")),
@@ -293,6 +339,35 @@ fn a_dialog_that_isnt_word_for_word_the_saved_one_is_never_answered() {
         assert_eq!(s.get("pressed"), "", "{case}");
         s.assert_went_back(out, "Claude Code asked something Yoke doesn't answer");
     }
+}
+
+#[test]
+fn a_session_or_dialog_that_takes_the_others_place_at_the_press_gets_no_key() {
+    for (case, change) in [
+        (
+            "another session, held by the same dialog",
+            "echo e9 > execution; mkdir -p \"$(marks)\"; printf m1 > \"$(marks)/dialog\"",
+        ),
+        (
+            "another dialog with the same words",
+            "printf m2 > \"$(marks)/dialog\"",
+        ),
+    ] {
+        let s = Stand::new();
+        s.set("before-press", change);
+        s.run(s.known()).unwrap_err();
+        assert_eq!(s.did()[..2], ["move", "press"], "{case}: pressed once");
+        assert_eq!(s.get("pressed"), "", "{case}");
+    }
+}
+
+#[test]
+fn a_kitchen_that_cant_name_the_session_presses_nothing() {
+    let s = Stand::new();
+    s.set("older", "");
+    let out = s.run(s.known());
+    assert_eq!(s.get("pressed"), "");
+    s.assert_went_back(out, "didn't start taking tickets on Other");
 }
 
 #[test]
@@ -650,7 +725,7 @@ fn stop_before_the_move_leaves_the_lead_and_after_it_presses_and_starts_nothing(
         let said = s.run(known).unwrap_err();
         assert!(said.starts_with(LEAD_PROBLEM), "{case}: {said}");
         assert!(said.contains("Resume"), "{case}: {said}");
-        assert!(!s.did().contains(&"resume-only".to_string()), "{case}");
+        assert!(!s.did().contains(&"recover-change".to_string()), "{case}");
         assert_eq!(s.get("pressed").is_empty(), allowed == 1, "{case}");
     }
 }
@@ -662,7 +737,10 @@ fn a_copy_kitchen_refuses_brings_the_lead_back_on_its_old_login() {
     let s = Stand::new();
     s.set("on-press", "fails");
     let out = s.run(s.known());
-    assert_eq!(s.did(), ["move", "press", "resume-only", "start-delivery"]);
+    assert_eq!(
+        s.did(),
+        ["move", "press", "recover-change", "start-delivery"]
+    );
     s.assert_went_back(out, "didn't start taking tickets on Other");
 }
 
@@ -710,7 +788,7 @@ fn a_new_session_that_wont_exit_keeps_the_old_lead_from_starting() {
         .unwrap_err();
     assert!(said.contains("didn't start a second lead"), "{said}");
     assert!(said.contains("no working lead"), "{said}");
-    assert!(!s.did().contains(&"resume-only".to_string()));
+    assert!(!s.did().contains(&"recover-change".to_string()));
 }
 
 #[test]
@@ -795,7 +873,7 @@ fn stop_while_the_old_lead_starts_again_says_resume_starts_it() {
     s.set("on-press", "fails");
     s.set("no-resume", "");
     let mut known = s.known();
-    known.stopped = Box::new(|| s.did().contains(&"resume-only".to_string()));
+    known.stopped = Box::new(|| s.did().contains(&"recover-change".to_string()));
     let said = s.run(known).unwrap_err();
     assert!(said.ends_with("Resume starts it again."), "{said}");
     assert!(!said.contains("no working lead"), "{said}");
@@ -873,7 +951,7 @@ fn the_move_and_how_it_ended_are_in_the_log() {
             project: &s.project,
             under_way: RefCell::default(),
         };
-        let out = attempt(&t, m.clone(), how);
+        let out = attempt(&t, m.clone(), how, now_secs());
         let pending = if worked {
             LEAD_PENDING
         } else {
@@ -1003,7 +1081,7 @@ fn a_login_is_registered_with_kitchen_and_known_by_the_name_a_person_gave_it() {
         ..crate::accounts::find(store, "lead-reg-a").unwrap()
     };
     let launcher = launch::launcher_of(store, &named);
-    launch::set_kitchen_account(&launch::kitchen_root(), &named, &launcher).unwrap();
+    launch::set_kitchen_account(store, &launch::kitchen_root(), &named, &launcher).unwrap();
     assert_eq!((known.saved_name)("lead-reg-mine".into()), "lead-reg-a");
 
     // A lead Kitchen has on `mine`, a name for the login Yoke calls `work`.

@@ -114,12 +114,13 @@ async function check(engine, where, up) {
     }
     assert.deepEqual(errors, []);
   } catch (e) {
-    failures.push(e.message.split('\n')[0]);
+    failures.push(e);
+    console.log(`${name} FAILED: ${e.message.split('\n')[0]}`);
   } finally {
     await browser.close();
   }
 }
 
 for (const engine of [chromium, webkit]) for (const where of ['channel', 'thread']) for (const up of [0, 400]) await check(engine, where, up);
-assert.deepEqual(failures, []);
+if (failures.length) throw failures[0];
 console.log('a reply box that grows keeps the chat in place');

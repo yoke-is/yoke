@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { dragCaptureOn } from "./drag/capturePreference";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [{ id: "p1", name: "Search", kitchen: { host: "local" } }, { id: "p2", name: "Mail", kitchen: { host: "imac" } }], status: new Map() } }));
@@ -393,6 +394,25 @@ describe("Settings: Integrations", () => {
     }
   });
 
+  it("turns drag to capture off and on, and shows the choice when opened again", async () => {
+    const box = (el: HTMLElement) => el.querySelector<HTMLInputElement>('input[name="drag_capture"]')!;
+    const el = await open(settings(false));
+    let again: HTMLElement | undefined;
+    try {
+      expect(box(el).checked).toBe(true);
+      box(el).click();
+      expect(dragCaptureOn()).toBe(false);
+      again = await open(settings(false));
+      expect(box(again).checked).toBe(false);
+      box(again).click();
+      expect(dragCaptureOn()).toBe(true);
+    } finally {
+      el.remove();
+      again?.remove();
+      store.delete("yoke.drag-capture");
+    }
+  });
+
   it("can't be switched when the settings don't include the saved choice, or can't be read", async () => {
     for (const saved of [undefined, new Error("Settings couldn't be read.")]) {
       const el = await open(settings(saved));
@@ -657,6 +677,38 @@ describe("Settings > Agents: an accepted update", () => {
   });
 });
 
+describe("Settings > Agents: agents Yoke took as the person's", () => {
+  it("keeps the list and its open part when a save redraws Settings", async () => {
+    const agents = ["a1", "a2", "a3", "a4", "a5", "a6", "a7"].map((n) => ["p1", n]);
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" };
+      if (cmd === "accounts_list") return [];
+      if (cmd === "agent_owner_assumed") return [{ me: "me", was: "this-mac:5-6", yours: true, agents }];
+      return null;
+    });
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call as never);
+    document.body.append(el);
+    try {
+      await flush();
+      const list = el.querySelector<HTMLElement>(".assumed-owners")!;
+      expect(list.querySelector(".row")!.textContent).toBe("Yours: a1 (Search), a2 (Search), a3 (Search), a4 (Search), a5 (Search), a6 (Search) and 1 moreUndo");
+      list.querySelector("details")!.open = true;
+      const section = list.closest("section")!;
+      [...section.querySelectorAll("button")].find((b) => b.textContent === "Save")!.click();
+      await flush();
+      expect(section.isConnected, "Settings was drawn again").toBe(false);
+      expect(el.querySelector(".assumed-owners")).toBe(list);
+      expect(list.querySelector("details")!.open).toBe(true);
+      expect(call.mock.calls.filter(([cmd]) => cmd === "agent_owner_assumed").length).toBe(1);
+    } finally {
+      el.remove();
+      closeSettings();
+    }
+  });
+});
+
 describe("Settings switch threshold", () => {
   it("shows the saved threshold, and saves a new one or Off", async () => {
     let saved = 90;
@@ -878,8 +930,8 @@ describe("Settings backlog sweep", () => {
       expect(box().disabled).toBe(true);
       await flush();
       expect(box().closest("section")?.querySelector("h2")?.textContent).toBe("Idle agents");
-      // Keep lives in the agent's ⋯ menu; hovering shows only the countdown and Retire now.
-      expect(box().closest("section")?.textContent).toContain("Open its ⋯ menu and choose Keep to pin it.");
+      // The time left and Keep live in the agent's ⋯ menu; hovering the row shows no countdown.
+      expect(box().closest("section")?.textContent).toContain("Its ⋯ menu says how long is left. Choose Keep there to pin it.");
       expect(box().closest("section")?.textContent).not.toContain("Hover an agent");
       expect(box().checked).toBe(false);
       box().click();

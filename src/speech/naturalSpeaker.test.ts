@@ -34,41 +34,6 @@ function setup(result: string = "audio", authorize = async (): Promise<MeterRepl
   return { clips, mac, call, body, player };
 }
 
-it("starts Natural audio muted when Speak replies is muted", async () => {
-  const x = setup();
-  await x.player.play("reply", x.body, { muted: true });
-  await vi.waitFor(() => expect(x.clips).toHaveLength(1));
-  expect(x.clips[0].muted).toBe(true);
-});
-
-it("mutes the same Natural audio without restarting or requesting synthesis again", async () => {
-  const x = setup();
-  await x.player.play("reply", x.body);
-  await vi.waitFor(() => expect(x.clips).toHaveLength(1));
-  const audio = x.clips[0];
-  audio.currentTime = 1.25;
-  x.player.setMuted(true);
-  expect(audio.muted).toBe(true);
-  x.player.setMuted(false);
-  expect(audio.muted).toBe(false);
-  expect(audio.currentTime).toBe(1.25);
-  expect(audio.pause).not.toHaveBeenCalled();
-  expect(x.call.mock.calls.filter(([cmd]) => cmd === "tts_natural")).toHaveLength(1);
-});
-
-it("uses the latest mute while awaiting fallback authorization", async () => {
-  let release!: (r: MeterReply) => void;
-  const authorize = vi.fn(() => new Promise<MeterReply>((resolve) => { release = resolve; }));
-  const x = setup("fallback", authorize);
-  await x.player.play("reply", x.body);
-  await vi.waitFor(() => expect(authorize).toHaveBeenCalledOnce());
-  x.player.setMuted(true);
-  release({ ok: true });
-  await vi.waitFor(() => expect(x.mac.speak).toHaveBeenCalledOnce());
-  expect(x.mac.speak).toHaveBeenCalledWith(expect.objectContaining({ muted: true }), expect.anything());
-  expect(x.call.mock.calls.filter(([cmd]) => cmd === "tts_natural")).toHaveLength(1);
-});
-
 it("keeps Natural pending until synthesis authorizes and audio starts", async () => {
   const x = setup();
   let release!: (r: unknown) => void;
@@ -102,31 +67,13 @@ it("keeps automatic redaction when Natural falls back to Mac", async () => {
   expect(utterance.text).toHaveLength(x.body.textContent!.length);
 });
 
-it("keeps the latest mute while the next Natural paragraph is authorizing", async () => {
-  const x = setup();
-  x.body.innerHTML = "<p>First paragraph.</p><p>Second paragraph.</p>";
-  let release!: (r: unknown) => void, count = 0;
-  const original = x.call.getMockImplementation()!;
-  x.call.mockImplementation(cmd => cmd === "tts_natural" && ++count > 1 ? new Promise(resolve => { release = resolve; }) : original(cmd));
-  await x.player.play("reply", x.body);
-  await vi.waitFor(() => expect(x.clips).toHaveLength(1));
-  (x.clips[0] as { onended: (() => void) | null }).onended?.();
-  await vi.waitFor(() => expect(release).toBeTypeOf("function"));
-  expect(x.player.state.status).toBe("playing");
-  x.player.setMuted(true);
-  release({ status: "audio", clips: [{ mp3_b64: "AA==", words: [] }] });
-  await vi.waitFor(() => expect(x.clips).toHaveLength(2));
-  expect(x.clips[1].muted).toBe(true);
-  expect(x.player.state.status).toBe("playing");
-});
-
 function frames() {
   let pending: FrameRequestCallback[] = [];
   vi.stubGlobal("requestAnimationFrame", vi.fn((fn: FrameRequestCallback) => { pending.push(fn); return pending.length; }));
   return () => { const run = pending; pending = []; for (const fn of run) fn(0); };
 }
 
-it("feeds the waveform with levels measured from the delivered clip, also while muted", async () => {
+it("feeds the waveform with levels measured from the delivered clip", async () => {
   const decoded = new Float32Array(40);
   decoded.fill(0.5, 0, 20);
   decoded.fill(0.2, 20, 40);
@@ -134,7 +81,7 @@ it("feeds the waveform with levels measured from the delivered clip, also while 
   const x = setup();
   vi.stubGlobal("OfflineAudioContext", class { decodeAudioData = decode; });
   const frame = frames();
-  await x.player.play("reply", x.body, { muted: true });
+  await x.player.play("reply", x.body);
   await vi.waitFor(() => expect(x.clips).toHaveLength(1));
   const audio = x.clips[0];
   audio.currentTime = 0.005;
@@ -142,7 +89,6 @@ it("feeds the waveform with levels measured from the delivered clip, also while 
   audio.currentTime = 0.025;
   frame();
   expect(x.player.state.level?.value).toBeCloseTo(0.2);
-  expect(audio.muted).toBe(true);
   expect(decode).toHaveBeenCalledOnce();
   expect(x.call.mock.calls.filter(([cmd]) => cmd === "tts_natural")).toHaveLength(1);
 });

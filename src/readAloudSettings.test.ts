@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readAloudSection } from "./readAloudSettings";
+import { setSpokenReplies, spokenReplies } from "./speech/playback";
 import { readAloudVoice, setVoicePreview, voices } from "./voices";
 
 vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), showNotice: vi.fn(), state: {} }));
@@ -109,10 +110,36 @@ describe("Settings > Read aloud", () => {
     const s = readAloudSection(call);
     await settle();
     expect(s.element.hidden).toBe(false);
-    const toggle = s.element.querySelector<HTMLInputElement>('[role="switch"]')!;
+    const toggle = s.element.querySelector<HTMLInputElement>('[role="switch"][aria-describedby="read-aloud-natural-help"]')!;
     expect(toggle.closest("label")?.textContent).toBe("Use Google natural voice");
     expect(toggle.hasAttribute("aria-label")).toBe(false);
     s.dispose();
+  });
+
+  it("turns Speak's spoken replies off and on, and says what each does", async () => {
+    setSpokenReplies(true);
+    const s = readAloudSection(fakeCall(true));
+    document.body.append(s.element);
+    await settle();
+    const toggle = s.element.querySelector<HTMLInputElement>('[role="switch"]')!;
+    expect(toggle.closest("label")?.textContent).toBe("Read replies aloud in Speak");
+    expect(toggle.checked).toBe(true);
+    expect(s.element.querySelector(`#${toggle.getAttribute("aria-describedby")}`)?.textContent)
+      .toBe("Each reply read aloud uses credits. When this is off, replies arrive as text, and Listen still reads one when you press it.");
+    toggle.click();
+    expect(spokenReplies()).toBe(false);
+    s.dispose();
+    const again = readAloudSection(fakeCall(true));
+    document.body.replaceChildren(again.element);
+    await settle();
+    const off = again.element.querySelector<HTMLInputElement>('[role="switch"]')!;
+    expect(off.checked).toBe(false);
+    // The voices still serve Listen, so their settings stay.
+    expect(again.element.querySelector('[aria-label="Default voice"]')).not.toBeNull();
+    off.click();
+    expect(spokenReplies()).toBe(true);
+    again.dispose();
+    again.element.remove();
   });
 
   it("saves the default voice and the default speed, and offers no Siri natural voices", async () => {

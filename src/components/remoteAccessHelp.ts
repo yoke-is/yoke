@@ -1,3 +1,4 @@
+import { appModals } from "./modal";
 import { call } from "../app";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
@@ -9,7 +10,7 @@ import { withSettingsLinks } from "../settingsLink";
 const guides = new Map<string, HTMLDetailsElement>();
 /** Another dialog that is actually showing owns Escape and Tab; a hidden or closed one doesn't. */
 function otherModalShown(): boolean {
-  return [...document.querySelectorAll<HTMLElement>('[aria-modal="true"]')].some((el) =>
+  return appModals().some((el) =>
     !el.classList.contains("remote-access-guide") && !el.closest('[hidden], [inert], [aria-hidden="true"]')
     && !(el instanceof HTMLDialogElement && !el.open));
 }

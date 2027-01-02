@@ -5,6 +5,9 @@
 #   scripts/cargo-slot.sh test --features dev-tools,update-e2e
 #   scripts/cargo-slot.sh clippy --all-targets --features dev-tools,update-e2e -- -D warnings
 #   scripts/cargo-slot.sh --status     the cargo cap and the builds holding its slots
+#   scripts/cargo-slot.sh --hold       take a cargo slot, print "held", keep it until stdin closes. Builds
+#                                      run meanwhile with YOKE_CARGO_SLOT_HELD set to its PID share it
+#                                      (scripts/mutate-list.py)
 #
 # It holds one cargo slot (scripts/slot.sh, in a pool of its own) for the whole run. Each build
 # gets 4 jobs and 4 test threads unless the caller set CARGO_BUILD_JOBS or RUST_TEST_THREADS.
@@ -22,8 +25,8 @@
 #   YOKE_CARGO_SLOTS     cargo builds at once machine-wide (default 2)
 #   YOKE_CARGO_SLOT_DIR  where the cargo slots live (default ~/.cache/yoke/cargo-slots)
 #   YOKE_SLOT_TIMEOUT    seconds to wait before building anyway (slot.sh's, default 3600)
-#   YOKE_SLOT_MAX_LOAD   the load past which only one build may start at a time (slot.sh's, default
-#                        3 x cores; 0 turns it off)
+#   YOKE_SLOT_MIN_IDLE   the percent of processor time that must be idle before more than one build may
+#                        start at a time (slot.sh's, default 15; 0 turns it off)
 #   YOKE_CARGO_WARM_DIR  where those compiled crates are kept (default ~/.cache/yoke/cargo-warm;
 #                        empty turns it off)
 #   CI                   when set, and YOKE_CARGO_SLOT_DIR isn't, cargo runs unchanged: a CI
@@ -53,6 +56,8 @@ cargo="${YOKE_CARGO:-cargo}"
 # runs that asks slot.sh for a slot skips the wait anyway, since YOKE_SLOT_HELD is set.)
 pool() { YOKE_SLOT_DIR="${YOKE_CARGO_SLOT_DIR:-$HOME/.cache/yoke/cargo-slots}" YOKE_SLOTS="${YOKE_CARGO_SLOTS:-2}" "$@"; }
 if [ "${1:-}" = --status ]; then pool bash "$here/slot.sh" --status; exit; fi
+# As for a build below, a general slot the caller holds doesn't stand in for a cargo one.
+if [ "${1:-}" = --hold ]; then YOKE_SLOT_HELD="" pool exec bash "$here/slot.sh" "$@"; fi
 
 # A non-login shell may not have rustup's ~/.cargo/bin on PATH. With no cargo anywhere, say so
 # now rather than after the slot wait.
@@ -178,6 +183,10 @@ check_floor "$@" || exit 28
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"
 
+if [ -n "${YOKE_CARGO_SLOT_HELD:-}" ] && kill -0 "$YOKE_CARGO_SLOT_HELD" 2>/dev/null; then
+  YOKE_SLOT_HELD="$YOKE_CARGO_SLOT_HELD" pool exec bash "$here/cargo-slot.sh" --holding-slot "$@"
+fi
+
 # The 1-minute load average, as a whole number.
 load() {
   local l="${YOKE_CARGO_LOAD:-}"
@@ -189,9 +198,9 @@ load() {
 }
 cores=$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
 
-# Work that holds a general slot has already been let past the load limit. Held back here again, it
-# would keep that slot, the only one given out while the load is high, from everyone else.
-if [ -n "${YOKE_SLOT_HELD:-}" ] && kill -0 "$YOKE_SLOT_HELD" 2>/dev/null; then export YOKE_SLOT_MAX_LOAD=0; fi
+# Work that holds a general slot has already been let past the idle limit. Held back here again, it
+# would keep that slot, the only one given out while the machine is busy, from everyone else.
+if [ -n "${YOKE_SLOT_HELD:-}" ] && kill -0 "$YOKE_SLOT_HELD" 2>/dev/null; then export YOKE_SLOT_MIN_IDLE=0; fi
 
 before=$(load)
 # The cargo pool is separate from slot.sh's general one, so a build run under `slot.sh --` still
