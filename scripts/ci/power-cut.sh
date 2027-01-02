@@ -33,7 +33,7 @@ detach_all() {
   local dev i
   hdiutil info -plist | python3 -I -c '
 import plistlib, sys
-for image in plistlib.load(sys.stdin.buffer)["images"]:
+for image in plistlib.loads(sys.stdin.buffer.read())["images"]:
     if image["image-path"].startswith(sys.argv[1] + "/"):
         print(min((e["dev-entry"] for e in image["system-entities"]), key=len))' "$at" > "$dir/inner"
   while read -r dev; do hdiutil detach -force "$dev" > /dev/null || true; done < "$dir/inner"
