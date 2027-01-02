@@ -435,7 +435,8 @@ fn phone_event(e: &Event) -> Event {
         | Event::Reply { text, .. }
         | Event::Posted { text, .. }
         | Event::Bot { text, .. }
-        | Event::Steered { text, .. } => *text = phone_text(text),
+        | Event::Steered { text, .. }
+        | Event::Edited { text, .. } => *text = phone_text(text),
         Event::Interrupted { .. }
         | Event::Cancelled { .. }
         | Event::Reaction { .. }

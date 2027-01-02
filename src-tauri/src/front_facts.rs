@@ -1023,7 +1023,12 @@ impl Facts {
         let at = now_ms();
         let last = kept.chat.map(|c| c.what);
         let since = last.as_ref().and_then(|c| c.cursor);
-        let (events, cursor, full) = self.threads.read_since(&project.id, since)?;
+        let (mut events, mut cursor, mut full) = self.threads.read_since(&project.id, since)?;
+        if !full && events.iter().any(|e| matches!(e, Event::Edited { .. })) {
+            // The message it changes was read before, and kept here cut short: read it again.
+            (events, cursor, full) = self.threads.read_since(&project.id, None)?;
+        }
+        crate::chat::fold_edits(&mut events);
         let open: HashSet<String> = (self.threads.open_messages(&project.id)?.into_iter())
             .map(|(id, _)| id)
             .collect();
@@ -2165,6 +2170,26 @@ mod tests {
                 .and_then(|k| k.agents)
                 .is_some_and(|a| a.what.names().contains("current-agent"))
         });
+    }
+
+    #[test]
+    fn an_edited_message_says_its_new_words() {
+        let d = tempfile::tempdir().unwrap();
+        let facts = facts_in(d.path());
+        record(d.path(), "P", &[recent("s1", "ship on monday")]);
+        facts.look_at_chat(&project(&facts)).unwrap();
+        let edited = Event::Edited {
+            id: "s1".into(),
+            at: now_ms(),
+            text: "ship on tuesday".into(),
+        };
+        record(d.path(), "P", &[edited]);
+        facts.look_at_chat(&project(&facts)).unwrap();
+        let text = whole(&facts.snapshot(&asked(GENERAL, &host(), "hi")).unwrap());
+        assert!(
+            text.contains("tuesday") && !text.contains("monday"),
+            "{text}"
+        );
     }
 
     #[test]

@@ -1423,6 +1423,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("canvas_send", "send a canvas to agents"),
     ("capacity_estimate", "estimate available room"),
     ("chat_ask_again", "ask an agent again"),
+    ("chat_edit", "edit a message"),
+    ("chat_edit_pause", "edit a message"),
     ("chat_interrupt", "interrupt an agent"),
     ("chat_send", "send to an agent"),
     ("deploy_note_save", "write the deployment note"),
@@ -1736,6 +1738,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "team_offer",
     // Writes one line into the project's folder and starts nothing; its Undo works while stopped too.
     "chat_cancel",
+    // While everything is stopped it only notes that the agents held for an edit go on after Resume.
+    "chat_edit_resume",
     "chat_history",
     "chat_image",
     "chat_outbox",

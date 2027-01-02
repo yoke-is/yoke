@@ -8633,6 +8633,7 @@ pub(crate) fn fit_event(mut e: Event) -> Option<Event> {
     if let Event::Sent { text, .. }
     | Event::Reply { text, .. }
     | Event::Posted { text, .. }
+    | Event::Edited { text, .. }
     | Event::Bot { text, .. } = &mut e
     {
         *text = crate::chat::text_with_image_notice(text, "[Image not shown: too large to share]");
@@ -8653,6 +8654,7 @@ pub(crate) fn fit_event(mut e: Event) -> Option<Event> {
     | Event::Reply { text, .. }
     | Event::Posted { text, .. }
     | Event::AgentChat { text, .. }
+    | Event::Edited { text, .. }
     | Event::Bot { text, .. }) = &mut e
     else {
         // A cancel has no text and always fits.

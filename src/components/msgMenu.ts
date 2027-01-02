@@ -1,5 +1,5 @@
-// A message's "More" menu contains Library, Delete and desktop draft actions.
-import { Ellipsis, Library, Trash2 } from "lucide";
+// A message's "More" menu contains Library, Edit, Delete and desktop draft actions.
+import { Ellipsis, Library, Pencil, Trash2 } from "lucide";
 import { call } from "../app";
 import { button, h, pressKeepsFocus } from "../dom";
 import { openInApp, type DesktopApp } from "../openInApp";
@@ -21,17 +21,18 @@ export interface MessageMenuReference {
   show: (key: string) => void;
 }
 
-/** Delete in the menu: offered each time it opens while `allowed` says so. */
-export interface MessageMenuDelete {
+/** Edit or Delete in the menu: offered each time it opens while `allowed` says so. */
+export interface MessageMenuAct {
   allowed: () => boolean;
-  run: () => void;
+  /** `from`: where focus goes back to once the dialog it opens is closed. */
+  run: (from: HTMLElement) => void;
   /** Set when no agent has the message to answer. */
   noAgent?: boolean;
   /** What it says when it takes the message back rather than deleting it, and what that does. */
   cancels?: { label: string; title: string };
 }
 
-export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference, addToLibrary?: (() => void) | null, remove?: MessageMenuDelete | null): HTMLElement {
+export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference, addToLibrary?: (() => void) | null, remove?: MessageMenuAct | null, edit?: MessageMenuAct | null): HTMLElement {
   const item = (app: DesktopApp) => {
     const b = button(MENU_NAME[app], () => (close(), void openIn(app, text())), "item");
     b.dataset.app = app;
@@ -59,10 +60,16 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
       items.prepend(h("p", { class: "draft-label", role: "none" }, "Draft in…"));
       for (const b of items.querySelectorAll<HTMLButtonElement>("button[data-app]")) b.prepend(agentTypeIcon(b.dataset.app as DesktopApp));
       if (remove) {
-        const del = button([icon(Trash2, 14), remove.cancels?.label ?? "Delete"], () => { close(); if (remove.allowed()) remove.run(); }, "item delete-message");
+        const del = button([icon(Trash2, 14), remove.cancels?.label ?? "Delete"], () => { close(); if (remove.allowed()) remove.run(summary); }, "item delete-message");
         del.setAttribute("role", "menuitem");
         del.title = remove.cancels?.title ?? `Deletes this message for everyone in the project${remove.noAgent ? "" : ", and stops the agent answering it"}.`;
         items.prepend(del);
+      }
+      if (edit) {
+        const change = button([icon(Pencil, 14), "Edit"], () => { close(); if (edit.allowed()) edit.run(summary); }, "item edit-message-item");
+        change.setAttribute("role", "menuitem");
+        change.title = "Changes what this message says, for everyone in the project and the agent it went to.";
+        items.prepend(change);
       }
       if (addToLibrary) {
         const library = button([icon(Library, 14), "Add to Library"], () => { close(); addToLibrary(); }, "item");
@@ -73,6 +80,8 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     // Once an agent has replied, deleting is no longer offered.
     const del = items.querySelector<HTMLButtonElement>("button.delete-message");
     if (del && remove) del.hidden = !remove.allowed();
+    const change = items.querySelector<HTMLButtonElement>("button.edit-message-item");
+    if (change && edit) change.hidden = !edit.allowed();
     if (reference && !items.querySelector(".message-menu-id")) items.prepend(idRow(reference));
     // From its button, focus goes in with the menu.
     if (document.activeElement === summary) items.querySelector<HTMLElement>('[role="menuitem"]:not([hidden])')?.focus();

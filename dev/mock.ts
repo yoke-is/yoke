@@ -64,6 +64,7 @@
 //                       With mode=guest, the host wrote Sam one instead
 //   donestages          three more done tasks whose pull requests are open, merged and in production
 //   dup                 a second sign-in to the work account's login, flagged as a duplicate
+//   edit=refused|idle   each edit of a sent message fails; or no agent is at work on it to pause
 //   epics               more epics to rank, short and long titles
 //   filed               a task filed from a chat message names that message
 //   firstsignin         the person is Marlow in a 'Yoke project' organization
@@ -353,6 +354,7 @@ import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memory
 import type { Moment, SavedMemory } from "../src/memoryLogic";
 import { putStreamsElsewhere } from "./mockStreams";
 import type { KitchenStatus, Project } from "../src/logic";
+import { foldEdits } from "../src/editLogic";
 import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
 import type { HandoffLine } from "../src/handoffLogic";
 import { REACTIONS } from "../src/reactionLogic";
@@ -1379,7 +1381,7 @@ if (params.has("bigthread")) {
   }
   heldThreads.set(seed[0].id, events);
 }
-const thread = (id: string): ChatEvent[] => heldThreads.get(id)?.slice() ?? JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
+const thread = (id: string): ChatEvent[] => foldEdits(heldThreads.get(id)?.slice() ?? JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]"));
 /** As help_tickets.rs: the link of a ticket filed from Help's card, kept over a reload. */
 function keepHelpTicket(message: string | undefined) {
   if (!message) return;
@@ -2790,6 +2792,17 @@ mockIPC(async (cmd, args) => {
       for (const id of ids) record(a.id, { type: "cancelled", id, at: Date.now(), ...(remove ? { deleted: true } : {}) });
       return referImages(a.id, thread(a.id));
     }
+    case "chat_edit": {
+      // As Threads::edit: every send of it says the new words, and its files stay.
+      const { message, text } = args as { message: string; text: string };
+      const sent = thread(a.id).find((e) => e.type === "sent" && e.id === message);
+      if (sent?.type !== "sent") throw { kind: "invalid", message: "that message can't be edited" };
+      if (params.get("edit") === "refused") throw { kind: "unreachable", message: "can't reach mac-mini" };
+      for (const e of thread(a.id).filter((e) => e.type === "sent" && (e.id === message || (!!sent.group_id && e.group_id === sent.group_id)))) record(a.id, { type: "edited", id: (e as { id: string }).id, at: Date.now(), text });
+      return referImages(a.id, thread(a.id));
+    }
+    case "chat_edit_pause": return params.get("edit") === "idle" ? [] : ["Concierge"];
+    case "chat_edit_resume": return null;
     case "chat_record":
       record(a.id, (args as { event: ChatEvent }).event);
       return null;

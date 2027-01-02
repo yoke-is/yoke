@@ -902,6 +902,58 @@ export async function deleteMessage(p: Project, group: readonly Turn[]) {
   render();
 }
 
+/** Change the words of the human's message `id`: its agents are told, and it shows as edited. Null
+ *  once it is done, or why it wasn't. */
+export async function editMessage(p: Project, id: string, words: string): Promise<string | null> {
+  try {
+    replaceThread(p.id, await call<ChatEvent[]>("chat_edit", { id: p.id, message: id, text: words }));
+  } catch (e) {
+    return `Couldn't save it: ${(e as UiError).message}`;
+  }
+  render();
+  return null;
+}
+
+/** How often the window says the edit box is still open; the host's app lets go 3 minutes after the last. */
+export const EDIT_HOLD_MS = 20_000;
+
+/** The agents held still while the human edits a message (`edit_pause.rs`). */
+export interface EditPause {
+  /** Hold them, saying who is held each time that is known. */
+  start: (held: (names: string[]) => void) => void;
+  /** Tell them to go on. */
+  end: () => Promise<void>;
+}
+
+/** The agents at work on the human's message `id`, to hold while they edit it. */
+export function pauseForEdit(p: Project, id: string): EditPause {
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let asked: Promise<void> = Promise.resolve();
+  let ended = false;
+  return {
+    start(held) {
+      // One at a time, so the last one is known to be over before they are told to go on.
+      const ask = () => void (asked = asked.then(async () => {
+        if (ended) return;
+        try {
+          const names = await call<string[]>("chat_edit_pause", { id: p.id, message: id });
+          if (!ended) held(names ?? []);
+        } catch { /* Nobody is held, or still is from before: the edit goes on without it. */ }
+      }));
+      ask();
+      timer = setInterval(ask, EDIT_HOLD_MS);
+    },
+    async end() {
+      if (ended) return;
+      ended = true;
+      clearInterval(timer);
+      await asked;
+      // One that fails is made good by the host's app once the hold runs out.
+      await call("chat_edit_resume", { id: p.id, message: id }).catch(() => {});
+    },
+  };
+}
+
 interface AgentSnapshot extends Polled { agent_requests?: AgentRequestState[]; still_asking?: string[]; at_prompt?: string[]; at_work?: string[] }
 const agentActions = new Set<string>();
 export const agentRequestBusy = (project: string, id: string) => agentActions.has(`${project}/${id}`);

@@ -426,6 +426,9 @@ const HOST_ONLY: &[&str] = &[
     "change_memory_provider",
     "change_task_tracker",
     "chat_ask_again",
+    "chat_edit",
+    "chat_edit_pause",
+    "chat_edit_resume",
     "chat_interrupt",
     "claude_pointer_offer",
     "codex_accounts",
@@ -4420,6 +4423,84 @@ async fn chat_cancel(
         } else {
             t.cancel(b, &id, &message)?
         })
+    })
+    .await
+}
+
+/// Change what the host's `message` in project `id` says to `text`, and tell the agents that have
+/// it; returns the whole thread.
+#[tauri::command]
+async fn chat_edit(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+    id: String,
+    message: String,
+    text: String,
+) -> R<Vec<Event>> {
+    may_edit(&g, &id)?;
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        t.edit(b, &id, &message, &text)?;
+        Ok(t.history(&id)?)
+    })
+    .await
+}
+
+fn may_edit(g: &GuestState<'_>, id: &str) -> R<()> {
+    match g.hosts(id) {
+        true => Ok(()),
+        false => Err(UiError {
+            kind: "invalid".into(),
+            message: "Only the project owner can edit a message.".into(),
+        }),
+    }
+}
+
+/// The host is editing their `message` in project `id`: hold the agents at work on it, and go on
+/// holding them while this is asked again. Returns what the chat calls each.
+#[tauri::command]
+async fn chat_edit_pause(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    message: String,
+) -> R<Vec<String>> {
+    may_edit(&g, &id)?;
+    let (t, s, shared) = (
+        Arc::clone(t.inner()),
+        Arc::clone(s.inner()),
+        Arc::clone(b.inner()),
+    );
+    blocking(&b, move |b| {
+        let held = t.pause_for_edit(b, &id, &message);
+        chat::watch_edit_pauses(&shared, &t, &s);
+        Ok(held?)
+    })
+    .await
+}
+
+/// The host closed the edit box for `message`: tell the agents held for it to go on, once nothing
+/// is stopped.
+#[tauri::command]
+async fn chat_edit_resume(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    message: String,
+) -> R<()> {
+    may_edit(&g, &id)?;
+    let (t, s) = (Arc::clone(t.inner()), Arc::clone(s.inner()));
+    blocking(&b, move |b| {
+        match s.is_stopped() {
+            true => t.resume_later(b, &id, &message)?,
+            false => t.resume_after_edit(b, &id, &message)?,
+        }
+        Ok(())
     })
     .await
 }
@@ -12151,6 +12232,17 @@ pub fn run() {
             let told = app.clone();
             app.state::<Arc<Threads>>()
                 .on_change(move |thread| drop(told.emit("thread-changed", thread)));
+            {
+                let b = Arc::clone(app.state::<Bridge>().inner());
+                let t = Arc::clone(app.state::<Arc<Threads>>().inner());
+                let held_by = Arc::downgrade(&stop);
+                chat::watch_edit_pauses(&b, &t, &stop);
+                stop.subscribe(move |stopped| {
+                    if let (false, Some(stop)) = (stopped, held_by.upgrade()) {
+                        chat::watch_edit_pauses(&b, &t, &stop);
+                    }
+                });
+            }
             let told = app.clone();
             readings::start(
                 Arc::clone(app.state::<Bridge>().inner()),
@@ -12334,6 +12426,9 @@ pub fn run() {
             chat_outbox,
             chat_record,
             chat_cancel,
+            chat_edit,
+            chat_edit_pause,
+            chat_edit_resume,
             chat_ask_again,
             chat_react,
             chat_agent_action,
