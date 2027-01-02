@@ -358,6 +358,47 @@ pub(super) fn turn(
     }))
 }
 
+/// `kitchen status --metadata`: who got what, and when.
+#[derive(Deserialize)]
+struct Given {
+    tickets: Vec<GivenTicket>,
+    #[serde(default)]
+    reports: Vec<GivenReport>,
+}
+#[derive(Deserialize)]
+struct GivenTicket {
+    id: String,
+    to: String,
+    state: String,
+    first_seen: u64,
+}
+#[derive(Deserialize)]
+struct GivenReport {
+    to: String,
+    first_seen: u64,
+}
+
+/// Whether the project's lead took up nothing after `ticket`: no other ticket, and no report. False
+/// when its swarm doesn't list `ticket`.
+pub(super) fn lead_took_last(
+    bridge: &KitchenBridge,
+    project: &Project,
+    ticket: &str,
+) -> Result<bool> {
+    let k = bridge.kitchen_of(project)?;
+    let text = bridge.kitchen_call(&k.host, &k.name, &["status", "--metadata"])?;
+    let given: Given = serde_json::from_str(&text)
+        .map_err(|e| BridgeError::Parse(format!("kitchen status --metadata: {e}")))?;
+    let lead = crate::bridge::CHIEF_OF_STAFF;
+    let Some(ours) = given.tickets.iter().find(|t| t.id == ticket) else {
+        return Ok(false);
+    };
+    let took = |t: &GivenTicket| matches!(t.state.as_str(), "delivered" | "completed");
+    let later = |t: &GivenTicket| t.id != ticket && t.to == lead && t.first_seen >= ours.first_seen;
+    Ok(!given.tickets.iter().any(|t| later(t) && took(t))
+        && !(given.reports.iter()).any(|r| r.to == lead && r.first_seen >= ours.first_seen))
+}
+
 fn held(pickup: &Pickup) -> bool {
     match pickup {
         Pickup::Taken | Pickup::Behind => true,

@@ -3290,8 +3290,7 @@ impl KitchenBridge {
     }
 
     /// Tell the project's chief of staff that a message was edited: a notice, so no reply is asked
-    /// for. What is kept of the message, to be read from the waiting folder or sent again, says
-    /// its new words too.
+    /// for.
     pub(crate) fn edit_to_sous(&self, project: &Project, e: &Edit) -> Result<()> {
         check_id(e.id)?;
         if let Some(c) = e.cook {
@@ -3299,32 +3298,44 @@ impl KitchenBridge {
         }
         let k = self.kitchen_of(project)?;
         let (_, agent) = chief_of_staff(project);
-        let dir = self.store.dir();
-        let notice = edit_notice(e);
-        let body = format!("{notice}\n\n{}", crate::waiting::ahead(&project.id, agent));
+        let body = format!(
+            "{}\n\n{}",
+            edit_notice(e),
+            crate::waiting::ahead(&project.id, agent)
+        );
         self.kitchen_call(
             &k.host,
             &k.name,
             &["ticket", "--notice", "--", agent, &body],
         )?;
-        // The agent has the new words by now, so a copy that can't be brought up to date fails nothing.
+        Ok(())
+    }
+
+    /// Have what is kept of an edited message, to be read from the waiting folder or sent again, say
+    /// its new words too. Its agent has them by now, so a copy that can't be changed fails nothing.
+    pub(crate) fn edit_kept(&self, project: &Project, e: &Edit) {
+        let (_, agent) = chief_of_staff(project);
+        let dir = self.store.dir();
         if let Some(mut kept) = crate::waiting::kept(dir, e.id) {
             // A cook reads its own copy, so there it is told itself, not through the Concierge.
             let own = match kept.agent == agent {
-                true => notice,
+                true => edit_notice(e),
                 false => edit_notice(&Edit { cook: None, ..*e }),
             };
             kept.body = format!("{}\n\n{own}", kept.body);
             let mut done = crate::waiting::keep(dir, kept.clone()).map_err(BridgeError::from);
             if !kept.own_ticket() || kept.copy != crate::waiting::Copied::No {
-                done = done.and(self.write_waiting(
-                    &k,
-                    &kept.project,
-                    &kept.agent,
-                    kept.at,
-                    &kept.id,
-                    &kept.body,
-                ));
+                done = done.and_then(|()| {
+                    let k = self.kitchen_of(project)?;
+                    self.write_waiting(
+                        &k,
+                        &kept.project,
+                        &kept.agent,
+                        kept.at,
+                        &kept.id,
+                        &kept.body,
+                    )
+                });
             }
             if let Err(err) = done {
                 crate::report::record(&format!(
@@ -3333,7 +3344,6 @@ impl KitchenBridge {
                 ));
             }
         }
-        Ok(())
     }
 
     /// Earlier versions told each project's sous its share of the agents, and at 0% to pause. Tell

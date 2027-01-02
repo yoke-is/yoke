@@ -4,7 +4,8 @@
 //! words (`told_new_words`), and closing the box tells it to go on. Once a lease lapses (the window
 //! closed, Yoke quit), or an agent couldn't be told, [`watch`] tells it to go on instead.
 //!
-//! Only an agent at work on that very message is held: its other work is never stopped.
+//! Only an agent at work on that very message is held: its other work is never stopped. Each of these
+//! steps takes the message's turn (`Threads::take_turn`), so none runs in the middle of another.
 use super::*;
 use crate::stop::Stop;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +19,8 @@ const LEASE_MS: u64 = 3 * 60_000;
 const GIVE_UP_MS: u64 = 60 * 60_000;
 /// How long a screen can still show a turn that Escape just ended.
 const SETTLE_MS: u64 = 3_000;
+/// How long a save or a closing box waits for a pause that is still on its way to the agent.
+pub(super) const TURN_WAIT: Duration = Duration::from_secs(30);
 const GO_ON: &str = "Go on with what you were doing.";
 const CHANGED: &str = "I changed the message you're working on. Go by its new words instead, and answer where the message said to.";
 
@@ -86,6 +89,10 @@ impl Threads {
         let events = self.load(thread)?;
         let mut names = Vec::new();
         for id in edit::own_sends(&events, message)? {
+            // Being saved or let go on: asked again before the lease is over.
+            let Some(_turn) = self.take_turn(thread, id)? else {
+                continue;
+            };
             let now = now_ms();
             let kept = change(dir, |holds| {
                 let h = (holds.iter_mut()).find(|h| h.thread == thread && h.message == id)?;
@@ -123,6 +130,9 @@ impl Threads {
         id: &str,
         now: u64,
     ) -> Result<Option<Hold>> {
+        if front_desk::ended(events, id) {
+            return Ok(None);
+        }
         let Some(Event::Sent { to, cook, at, .. }) = sent_with_id(events, id) else {
             return Ok(None);
         };
@@ -147,7 +157,12 @@ impl Threads {
         if self.at_work(bridge, thread, &project, events, id, &tickets, now) != Some(true) {
             return Ok(None);
         }
-        let label = match agent == crate::bridge::CHIEF_OF_STAFF {
+        let lead = agent == crate::bridge::CHIEF_OF_STAFF;
+        // The lead's turns name no ticket: one begun by anything later may not be on this message.
+        if lead && !pickup::lead_took_last(bridge, &project, &ticket)? {
+            return Ok(None);
+        }
+        let label = match lead {
             true => desk_label(&project),
             false => crate::agents::cook_label(bridge, &project, &agent)?,
         };
@@ -179,20 +194,41 @@ impl Threads {
         bridge: &KitchenBridge,
         thread: &str,
         message: &str,
+        stop: &Stop,
     ) -> Result<()> {
         let dir = bridge.store().dir();
         let events = self.load(thread)?;
         for id in edit::own_sends(&events, message)? {
-            let hold = change(dir, |holds| {
-                let h = (holds.iter_mut()).find(|h| h.thread == thread && h.message == id)?;
-                h.until = 0;
-                Some(h.clone())
+            let turn = self.turn_within(thread, id, TURN_WAIT)?;
+            change(dir, |holds| {
+                for h in holds {
+                    if h.thread == thread && h.message == id {
+                        h.until = 0;
+                    }
+                }
             })?;
-            if let Some(hold) = hold {
-                self.go_on_or_wait(bridge, &hold)?;
+            if turn.is_some() {
+                self.go_on_or_wait(bridge, thread, id, stop)?;
             }
         }
         Ok(())
+    }
+
+    /// The turn for `message`, waiting up to `wait` for whatever has it.
+    pub(super) fn turn_within(
+        &self,
+        thread: &str,
+        message: &str,
+        wait: Duration,
+    ) -> Result<Option<deliver::Turn<'_>>> {
+        let until = std::time::Instant::now() + wait;
+        loop {
+            let turn = self.take_turn(thread, message)?;
+            if turn.is_some() || std::time::Instant::now() >= until {
+                return Ok(turn);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     /// Leave what is held for `message` to [`watch`], which waits while everything is stopped.
@@ -208,10 +244,25 @@ impl Threads {
         })?)
     }
 
-    /// Tell `hold`'s agent to go on and end the hold; kept while that fails, for [`GIVE_UP_MS`].
-    fn go_on_or_wait(&self, bridge: &KitchenBridge, hold: &Hold) -> Result<()> {
+    /// Tell the agent held for `message`, whose turn the caller has, to go on, and end the hold once
+    /// it lapsed; kept while that fails, for [`GIVE_UP_MS`], and while everything is stopped.
+    fn go_on_or_wait(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        message: &str,
+        stop: &Stop,
+    ) -> Result<()> {
         let dir = bridge.store().dir();
-        if let Err(e) = self.tell_held(bridge, hold, GO_ON, GO_ON) {
+        // Read in its turn: a save or another go-on may have ended it, and an open box renewed it.
+        let Some(hold) = held(dir, thread, message)?.filter(|h| h.until <= now_ms()) else {
+            return Ok(());
+        };
+        let hold = &hold;
+        if let Err(e) = self.tell_held(bridge, hold, GO_ON, GO_ON, Some(stop)) {
+            if stop.is_stopped() {
+                return Ok(());
+            }
             let over = now_ms().saturating_sub(hold.at) > GIVE_UP_MS;
             crate::report::record(&format!(
                 "{} paused for an edit couldn't be told to go on{}: {e}",
@@ -253,7 +304,7 @@ impl Threads {
                     .map(|path| format!("{CHANGED} They are in the file {path}: read it first."))
             }
         };
-        match typed.and_then(|line| self.tell_held(bridge, &hold, &line, CHANGED)) {
+        match typed.and_then(|line| self.tell_held(bridge, &hold, &line, CHANGED, None)) {
             Ok(Told::Yes) => {
                 forget(dir, &hold)?;
                 Ok(true)
@@ -280,6 +331,7 @@ impl Threads {
         hold: &Hold,
         line: &str,
         noted: &str,
+        stop: Option<&Stop>,
     ) -> Result<Told> {
         let to = match bridge.store().get_project(&hold.project) {
             Ok(to) => to,
@@ -296,10 +348,11 @@ impl Threads {
         if blocked(agent) || agent.paused.is_some() {
             return Err(BridgeError::Refused(format!("{} can't go on", hold.label)));
         }
+        let asked = now_ms();
         // By its screen: the swarm can go on calling an agent busy after Escape ended its turn.
         while crate::agents::mid_turn(&crate::agents::peek(bridge, &to, &hold.agent, false)?.lines)
         {
-            if now_ms().saturating_sub(hold.at) > SETTLE_MS {
+            if now_ms().saturating_sub(asked) > SETTLE_MS {
                 return Ok(Told::MovedOn);
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -307,13 +360,17 @@ impl Threads {
         let id = self.line_beside(bridge, &hold.thread, &hold.message)?;
         let author = bridge.host_author();
         let line = steer_line(bridge, &hold.thread, &to, &author, line);
-        let typed = crate::agents::type_line(
-            bridge,
-            &to,
-            &hold.agent,
-            &line,
-            crate::agents::Typing::Unseen,
-        )?;
+        let step = || {
+            let unseen = crate::agents::Typing::Unseen;
+            crate::agents::type_line(bridge, &to, &hold.agent, &line, unseen)
+        };
+        // What Yoke types by itself waits out a Stop pressed meanwhile; a save is checked as a send is.
+        let typed = match stop {
+            Some(stop) => stop
+                .unless_stopped_in_turn(&to.kitchen, step)
+                .unwrap_or_else(|| Err(BridgeError::Refused("Everything is stopped.".into()))),
+            None => crate::remote_recovery::running(bridge).and_then(|()| step()),
+        }?;
         let e = Event::Steered {
             id,
             at: now_ms(),
@@ -338,18 +395,27 @@ impl Threads {
         Ok(Told::Yes)
     }
 
-    /// Tell each agent whose hold lapsed by `now` to go on, until `stopped`. Whether any is held
+    /// Tell each agent whose hold lapsed by `now` to go on, until a Stop. Whether any is held
     /// still.
-    fn resume_lapsed(&self, bridge: &KitchenBridge, now: u64, stopped: &dyn Fn() -> bool) -> bool {
+    fn resume_lapsed(&self, bridge: &KitchenBridge, now: u64, stop: &Stop) -> bool {
         let dir = bridge.store().dir();
         for hold in load(dir).unwrap_or_default() {
-            if stopped() {
+            if stop.is_stopped() {
                 return true;
             }
-            if hold.until <= now {
-                if let Err(e) = self.go_on_or_wait(bridge, &hold) {
-                    crate::applog::write(&format!("paused for an edit: {e}"));
-                }
+            if hold.until > now {
+                continue;
+            }
+            let told = self
+                .take_turn(&hold.thread, &hold.message)
+                .and_then(|turn| {
+                    let Some(_turn) = turn else {
+                        return Ok(());
+                    };
+                    self.go_on_or_wait(bridge, &hold.thread, &hold.message, stop)
+                });
+            if let Err(e) = told {
+                crate::applog::write(&format!("paused for an edit: {e}"));
             }
         }
         load(dir).is_ok_and(|holds| !holds.is_empty())
@@ -367,8 +433,7 @@ pub(crate) fn watch(bridge: &Arc<KitchenBridge>, threads: &Arc<Threads>, stop: &
     crate::stop::spawn("edit-pauses", move || {
         stop.wait_for_reopens();
         bridge.resolve_tools();
-        while !stop.is_stopped() && threads.resume_lapsed(&bridge, now_ms(), &|| stop.is_stopped())
-        {
+        while !stop.is_stopped() && threads.resume_lapsed(&bridge, now_ms(), &stop) {
             for _ in 0..15 {
                 if stop.is_stopped() {
                     break;

@@ -4603,7 +4603,7 @@ async fn chat_edit_resume(
     blocking(&b, move |b| {
         match s.is_stopped() {
             true => t.resume_later(b, &id, &message)?,
-            false => t.resume_after_edit(b, &id, &message)?,
+            false => t.resume_after_edit(b, &id, &message, &s)?,
         }
         Ok(())
     })

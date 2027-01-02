@@ -129,3 +129,10 @@ describe("the line a message link opens", () => {
     expect(lineOf([], "m1")).toBeNull();
   });
 });
+
+it("shows an edited message by its new words, wherever the edit comes after it", () => {
+  const edit = { type: "edited", id: "m1", at: 9, text: "Ship Tuesday" };
+  expect(shown([sent("m1", "Ship Monday", 1), reply("m1", "OK.", 2), edit])).toEqual([["You", "Ship Tuesday"], ["Concierge", "OK."]]);
+  // The message itself is older than what the Mac sent.
+  expect(shown([reply("m1", "OK.", 2), edit])).toEqual([["Agent", "OK."]]);
+});

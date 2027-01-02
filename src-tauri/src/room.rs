@@ -8754,6 +8754,7 @@ pub(crate) fn fit_event(mut e: Event) -> Option<Event> {
         | Event::Reply { text, .. }
         | Event::Posted { text, .. }
         | Event::AgentChat { text, .. }
+        | Event::Edited { text, .. }
         | Event::Bot { text, .. } = e
         {
             *text = format!("{body}{notes}");
@@ -15625,6 +15626,16 @@ pub(crate) mod tests {
             Some(Event::Posted { text, .. })
                 if text == "Yoke couldn't confirm that Concierge got this message. It may have arrived: check before sending it again."
         ));
+    }
+
+    #[test]
+    fn an_edit_too_long_to_share_arrives_cut_short_not_empty() {
+        let text = "a".repeat(MAX_PLAIN + 1);
+        let (id, at) = ("m1".to_string(), 1);
+        let Some(Event::Edited { text, .. }) = fit_event(Event::Edited { id, at, text }) else {
+            panic!("not shared");
+        };
+        assert!(text.starts_with("aaaa") && text.ends_with("[Cut here: too long to share.]"));
     }
 
     #[test]

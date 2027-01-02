@@ -10,6 +10,8 @@ const ON_SERVER: &str =
     "messages can't be edited in this project, since its chat is on Yoke's server";
 const STILL_GOING: &str = "that message hasn't reached its agent yet; try again in a moment";
 const NO_WORDS: &str = "write something first, or delete the message";
+const YOURS_ALONE: &str =
+    "that names one of your iMessages, which stays with you; take it out, or send a new message";
 const NO_NEW_FILES: &str = "an edit can't add files or pictures; send them in a new message";
 /// How Yoke's own marks in a text start; one that has them isn't only what the person wrote.
 const MARK: &str = "<!-- yoke:";
@@ -150,6 +152,10 @@ impl Threads {
         if words.contains(MARK) {
             return invalid(NOT_EDITABLE);
         }
+        // Everyone in the project, and the agent's own session, would get it.
+        if quotes_private(&events, words, None) {
+            return invalid(YOURS_ALONE);
+        }
         let mut changed = Vec::new();
         for id in sends {
             let text = editable(&events, id)?;
@@ -171,7 +177,7 @@ impl Threads {
         message: &str,
         words: &str,
     ) -> Result<()> {
-        let _turn = (self.take_turn(thread, message)?)
+        let _turn = (self.turn_within(thread, message, edit_pause::TURN_WAIT)?)
             .ok_or_else(|| BridgeError::Invalid(BEING_UPDATED.into()))?;
         let _route = front_desk::lock_route(bridge, message)?;
         // Read again now nothing else can change it: it may have been deleted or answered since.
@@ -180,23 +186,26 @@ impl Threads {
         let Some(Event::Sent { to, cook, .. }) = sent_with_id(&events, message) else {
             return Err(BridgeError::Invalid(NOT_EDITABLE.into()));
         };
-        if !self.told_new_words(bridge, thread, message, words)? {
+        let told = self.told_new_words(bridge, thread, message, words)?;
+        {
             let route = ticket_of(&events, message)
                 .and_then(|t| crate::limit_move::ticket_route(bridge.store(), to, t));
             let helper = front_desk::helper_now(bridge, to, message)?;
             let has_it = (helper.as_deref())
                 .or_else(|| route.as_ref().map(|r| r.cook.as_str()))
                 .or(cook.as_deref());
-            bridge.edit_to_sous(
-                &bridge.store().get_project(to)?,
-                &crate::bridge::Edit {
-                    id: message,
-                    was: &text[..words_end(text)],
-                    words,
-                    cook: has_it,
-                    answered: front_desk::ended(&events, message),
-                },
-            )?;
+            let e = crate::bridge::Edit {
+                id: message,
+                was: &text[..words_end(text)],
+                words,
+                cook: has_it,
+                answered: front_desk::ended(&events, message),
+            };
+            let project = bridge.store().get_project(to)?;
+            if !told {
+                bridge.edit_to_sous(&project, &e)?;
+            }
+            bridge.edit_kept(&project, &e);
         }
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
         self.append(
@@ -328,6 +337,24 @@ mod tests {
         }
         assert_eq!(sent(&threads, &p.id), [now]);
         assert_eq!(told(&rig).len(), 1);
+    }
+
+    #[test]
+    fn new_words_that_name_one_of_the_hosts_imessages_are_refused() {
+        let rig = Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let threads = Threads::new(rig.bridge.store().dir());
+        let private = format!("{IMESSAGE_MARK}c1 m1 {IMESSAGE_PRIVATE} -->\nCall the bank");
+        let send = |text: &str| match threads.send(&rig.bridge, &p.id, &p, text).unwrap() {
+            Event::Sent { id, .. } => id,
+            other => panic!("{other:?}"),
+        };
+        let (theirs, id) = (send(&private), send("Ship on Monday"));
+        let edit = |words: &str| threads.edit(&rig.bridge, &p.id, &id, words);
+        let refused = edit(&format!("See msg-{theirs}")).unwrap_err().to_string();
+        assert!(refused.contains("one of your iMessages"), "{refused}");
+        assert!(told(&rig).is_empty());
+        edit(&format!("See msg-{id}")).unwrap();
     }
 
     #[test]

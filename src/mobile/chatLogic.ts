@@ -2,6 +2,7 @@
 // until the Mac's thread has them.
 
 import { authorName, eventKey, isRoomConversation, stripMarkers, turns, type ChatEvent, type Turn } from "../thread";
+import { foldEdits } from "../editLogic";
 import { isReceived } from "../handoffLogic";
 import type { CommandState, Phase } from "./stopLogic";
 
@@ -45,7 +46,7 @@ const agentName = (t: Turn) => (t.cook ? t.label || t.cook : t.bot ? t.label : "
 export function chatLines(events: unknown[], now = Date.now()): Line[] {
   const out: Line[] = [];
   const groups = new Set<string>();
-  const all = turns(withParents(once(events)));
+  const all = turns(withParents(foldEdits(once(events))));
   const waiting = new Set(all.filter((t) => isReceived(t, now)).map((t) => t.group_id ?? t.id));
   for (const t of all) {
     // A message to several agents is one turn for each: its words show once.
