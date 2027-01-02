@@ -14023,6 +14023,9 @@ mod tests {
             r#"{"backend":"dolt","dolt_mode":"embedded"}"#,
         )
         .unwrap();
+        let items = serde_json::json!([{"id":"yoke-7k2", "title":"Access",
+            "status":"open", "issue_type":"task"}]);
+        std::fs::write(d.home.path().join("list.json"), items.to_string()).unwrap();
         d.say("m1", "Keep read-only access.");
         d.say("m2", "Make me a link to that anyone can open");
         let what = r#""message":"msg-m1","visibility":"anyone","hide":true"#;
