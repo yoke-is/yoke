@@ -534,6 +534,16 @@ jobs:
           key: ${{ matrix.name }}
           # Queue refs disappear after merging; their caches cannot warm the next group.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Started by hand only, and first, so its answer doesn't wait for the tests.
+      - name: Private image through stand-in power cuts
+        if: matrix.rest && github.event_name == 'workflow_dispatch'
+        working-directory: src-tauri
+        timeout-minutes: 40
+        env:
+          YOKE_REAL_HDIUTIL: '1'
+        run: |
+          cargo build --locked ${{ matrix.features }} --example power-loss
+          ../scripts/ci/power-cut.sh target/debug/examples/power-loss "$RUNNER_TEMP/power-cut"
       - run: npm ci
         if: matrix.ui
       - name: Save the npm cache on main
