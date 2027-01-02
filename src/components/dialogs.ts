@@ -375,7 +375,7 @@ function ownAgentForm(p: Project, running: Promise<string[]>): HTMLElement {
   choose.setAttribute("aria-label", "Choose a folder on this Mac");
   sync();
   const out = h("div", { class: "hire-status", role: "status" });
-  const say = (text: string, ...more: HTMLElement[]) => out.replaceChildren(h("p", { class: "notice" }, text, ...more));
+  const say = (text: string, ...more: HTMLElement[]) => out.replaceChildren(h("p", { class: "notice" }, h("span", { class: "said" }, text), ...more));
   const form = h("form", { class: "hire own-agent", "aria-label": "Your own agent" }, h("p", { class: "help" }, ...withSettingsLinks(ownAgentHelp(p.name), closeDialog)), kinds, account.el, h("label", {}, h("span", {}, "Name"), name), h("label", {}, h("span", {}, "Works in"), h("span", { class: "row" }, place, choose)), h("div", { class: "hire-go" }, h("div", { class: "actions" }, start), out));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();

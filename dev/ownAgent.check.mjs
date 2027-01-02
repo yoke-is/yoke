@@ -40,6 +40,11 @@ try {
   await dialog.screenshot({ path: join(output, `own-agent-${tag}.png`), animations: 'disabled' });
   // The sheet opens with its button in view, in the window Yoke opens at and in the smallest it can be.
   const startButton = mine.getByRole('button', { name: 'Start on this Mac' });
+  // Nothing covers or cuts off its top or bottom edge.
+  const wholeInView = (b) => b.evaluate((b) => {
+    const r = b.getBoundingClientRect();
+    return [r.top + 2, r.bottom - 2].every((y) => b.contains(document.elementFromPoint(r.left + r.width / 2, y)));
+  });
   // A field reached with the keyboard isn't left under the sheet's foot.
   const fieldsClear = async (when) => {
     for (const name of ['own-agent', 'own-project']) {
@@ -65,11 +70,7 @@ try {
     await page.setViewportSize(size);
     await dialog.evaluate((d) => { d.scrollTop = 0; });
     await dialog.screenshot({ path: join(output, `own-agent-${size.width}-${tag}.png`), animations: 'disabled' });
-    const pressable = await startButton.evaluate((b) => {
-      const r = b.getBoundingClientRect();
-      return [r.top + 2, r.bottom - 2].every((y) => b.contains(document.elementFromPoint(r.left + r.width / 2, y)));
-    });
-    assert.ok(pressable, `Start on this Mac is out of view at ${size.width} x ${size.height}`);
+    assert.ok(await wholeInView(startButton), `Start on this Mac is out of view at ${size.width} x ${size.height}`);
     await fieldsClear(`at ${size.width} x ${size.height}`);
     if (size.width > 760) continue;
     // Nor once the foot says why it can't start.
@@ -102,9 +103,14 @@ try {
   await mine.getByRole('button', { name: 'Start on this Mac' }).click();
   await mine.getByText('Started builder-sam on this Mac').waitFor();
   if (tag === 'after') {
-    await page.setViewportSize({ width: 760, height: 520 });
-    await saysInView('Started builder-sam', 'at 760 x 520');
-    await fieldsClear('once one has started at 760 x 520');
+    for (const size of [{ width: 1280, height: 820 }, { width: 760, height: 520 }]) {
+      const at = `at ${size.width} x ${size.height}`;
+      await page.setViewportSize(size);
+      await saysInView('Started builder-sam', at);
+      assert.ok(await wholeInView(mine.getByRole('button', { name: 'Stop it' })), `Stop it is cut off ${at}`);
+      await fieldsClear(`once one has started ${at}`);
+      await dialog.screenshot({ path: join(output, `own-agent-started-${size.width}-${tag}.png`), animations: 'disabled' });
+    }
     await page.setViewportSize({ width: 1280, height: 900 });
   }
   assert.equal(await dialog.locator('.held-agents li').count(), 0, 'nothing waits for the host');

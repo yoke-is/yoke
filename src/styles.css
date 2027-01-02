@@ -412,11 +412,13 @@ input, select { font: inherit; color: inherit; }
 .dialog .hire input { flex: 1; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .dialog .hire .actions { justify-content: flex-end; }
 /* In a window too short for the whole sheet, the button and what it says stay in view at its foot,
-   over the sheet's own padding, so nothing shows through below them. Long words scroll by
-   themselves: the sheet's scroll padding is the foot at its tallest, so a field reached with the
-   keyboard is never left under it. */
+   over the sheet's own padding, so nothing shows through below them. Long words scroll beside their
+   button, which always shows. The sheet's scroll padding is the foot at its tallest, so a field
+   reached with the keyboard is never left under it. */
 .dialog .hire .hire-go { position: sticky; bottom: -16px; z-index: 1; display: grid; gap: 10px; margin-bottom: -8px; padding-bottom: 8px; background: var(--white); }
-.dialog .hire .hire-go .hire-status { max-height: 72px; overflow-y: auto; }
+.dialog .hire .hire-go .notice { display: flex; align-items: center; gap: 10px; }
+.dialog .hire .hire-go .said { flex: 1; min-width: 0; max-height: 58px; overflow-y: auto; }
+.dialog .hire .hire-go .notice .btn { flex: none; }
 .dialog:has(.hire-go) { scroll-padding-bottom: 150px; }
 .dialog .hire .account-pick { display: grid; gap: 8px; }
 .dialog .hire select { width: 100%; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--white); }
