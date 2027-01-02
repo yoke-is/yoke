@@ -831,7 +831,8 @@ pub struct GuestRoom {
     /// Until then a message for one of their agents may be over already, with the word of that
     /// still to come.
     caught_up: Option<Instant>,
-    /// Until when a private message saved before this launch waits to start, for the same reason.
+    /// Until when a private message let through before this launch, or before the connection last
+    /// dropped, waits to start, for the same reason.
     saved_until: Instant,
 }
 
@@ -2330,6 +2331,8 @@ impl GuestRoom {
         access: Option<crate::room::RoomRole>,
     ) -> bool {
         self.connected = true;
+        // One can come on an open connection too, when this person's role changes.
+        self.falls_behind();
         // Until Admit the relay sends nothing it kept.
         self.caught_up = admitted.then(|| Instant::now() + REPLAY_MOST);
         self.other_account = false;
@@ -2385,6 +2388,19 @@ impl GuestRoom {
         }
     }
 
+    fn caught_up(&self) -> bool {
+        self.caught_up.is_some_and(|at| at <= Instant::now())
+    }
+
+    /// What the relay keeps from now on is still to come. The wait for it starts over only from
+    /// having caught up: with tries that fail in between, it still ends.
+    fn falls_behind(&mut self) {
+        if self.caught_up() {
+            self.saved_until = Instant::now() + REPLAY_MOST;
+        }
+        self.caught_up = None;
+    }
+
     pub fn disconnected(&mut self) {
         self.connected = false;
         if now_ms().abs_diff(self.j.reads_said) < READS_SURE_MS {
@@ -2392,7 +2408,7 @@ impl GuestRoom {
             self.persist();
         }
         self.dm_relay = false;
-        self.caught_up = None;
+        self.falls_behind();
         self.j.asks.iter_mut().for_each(|a| a.untell());
         // The next socket starts from `last_seq` anyway: no second reconnect for the key.
         self.rejoin = false;

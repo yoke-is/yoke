@@ -718,6 +718,178 @@ fn a_message_saved_waits_for_admit_the_room_key_and_what_the_relay_kept() {
     }
 }
 
+/// "just us" let through behind scout's other work, on a connection that had caught up; then that
+/// work is over.
+fn queued_while_connected(private: bool, over: bool) -> (Two, FakeNode, Vec<Frame>) {
+    let (mut t, asked, over) = asked_while_closed(private, over);
+    let node = FakeNode::new(true);
+    t.gets(&[], true);
+    t.kim_asks("first", None).unwrap();
+    t.step(&node);
+    t.gets(&asked, true);
+    t.step(&node);
+    {
+        let mut g = t.g.lock().unwrap();
+        let id = g.ask_views()[1].id.clone();
+        g.j.events.insert(0, said(&id, "just us"));
+        if private {
+            g.j.in_channel.insert(0, "plans".into());
+        }
+    }
+    assert_eq!(node.words(), ["first"]);
+    node.answers("done");
+    (t, node, over)
+}
+
+#[test]
+fn after_a_drop_a_private_message_waits_until_caught_up_again_or_the_limit() {
+    for (private, end) in [
+        (true, "over"),
+        (true, "on"),
+        (true, "offline"),
+        (false, "on"),
+    ] {
+        let (mut t, node, over) = queued_while_connected(private, end == "over");
+        let looks = |t: &Two| (0..3).for_each(|_| assert!(!t.step(&node).troubled));
+        // Each try to connect that fails ends here too, and doesn't put the limit off.
+        t.g.lock().unwrap().disconnected();
+        let until = t.g.lock().unwrap().saved_until;
+        assert!(until > Instant::now() && until <= Instant::now() + REPLAY_MOST);
+        t.g.lock().unwrap().disconnected();
+        looks(&t);
+        let now = usize::from(!private);
+        assert_eq!(node.words().len() - 1, now, "{private} {end}: offline");
+        if end == "offline" {
+            t.g.lock().unwrap().saved_until -= REPLAY_MOST;
+            t.g.lock().unwrap().disconnected();
+        } else {
+            t.g.lock().unwrap().hello(true, Some("host-1"), Some(Owner));
+            looks(&t);
+            assert_eq!(node.words().len() - 1, now, "{private} {end}: connected");
+            // Nor does a connection that ends before all has come.
+            t.g.lock().unwrap().disconnected();
+            assert_eq!(t.g.lock().unwrap().saved_until, until);
+            t.g.lock().unwrap().hello(true, Some("host-1"), Some(Owner));
+            t.gets(&over, true);
+        }
+        looks(&t);
+        let ran = usize::from(end != "over");
+        assert_eq!(node.words().len() - 1, ran, "{private} {end}: started once");
+    }
+}
+
+/// A node, and what happens while it is asked about a message.
+struct Meanwhile<'a>(&'a FakeNode, &'a dyn Fn());
+
+impl OwnNode for Meanwhile<'_> {
+    fn find(&self, pinned: &str) -> Option<Result<OwnRun, String>> {
+        self.0.find(pinned)
+    }
+    fn lets(&self, project: &str, name: &str, sender: &str) -> bool {
+        self.0.lets(project, name, sender)
+    }
+    fn level(&self, project: &str, name: &str) -> Result<Autonomy, String> {
+        self.1();
+        self.0.level(project, name)
+    }
+    fn message(
+        &self,
+        run: &str,
+        agent: &str,
+        text: &str,
+        level: Autonomy,
+        go_on: &dyn Fn() -> bool,
+    ) -> Taken {
+        self.0.message(run, agent, text, level, go_on)
+    }
+    fn said(&self, run: &str) -> Option<Said> {
+        self.0.said(run)
+    }
+    fn stop(&self, run: &str) -> bool {
+        self.0.stop(run)
+    }
+}
+
+#[test]
+fn a_drop_while_the_node_is_asked_holds_a_private_message_too() {
+    for (private, tried) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (t, node, _) = queued_while_connected(private, false);
+        t.step(&node);
+        if tried {
+            *node.taken.borrow_mut() = Taken::Later;
+            t.step(&node);
+        }
+        let before = node.words().len();
+        assert_eq!(before, 1 + usize::from(tried));
+        let drops = || t.g.lock().unwrap().disconnected();
+        step(&t.g, &Meanwhile(&node, &drops), &|| true);
+        let sent = node.words().len() - before;
+        assert_eq!(sent, usize::from(!private), "{private} {tried}");
+    }
+}
+
+#[test]
+fn a_message_over_while_the_node_is_asked_isnt_sent() {
+    for (how, tried) in [
+        ("over", false),
+        ("over", true),
+        ("left", false),
+        ("left", true),
+    ] {
+        let (t, node, over) = queued_while_connected(true, true);
+        t.step(&node);
+        if tried {
+            *node.taken.borrow_mut() = Taken::Later;
+            t.step(&node);
+            *node.taken.borrow_mut() = Taken::Yes;
+        }
+        let before = node.words().len();
+        assert_eq!(before, 1 + usize::from(tried));
+        let ends = || {
+            let mut g = t.g.lock().unwrap();
+            match how {
+                "over" => over
+                    .iter()
+                    .for_each(|f| g.on_frame(f.clone(), Instant::now())),
+                _ => g.j.offers.clear(),
+            }
+        };
+        step(&t.g, &Meanwhile(&node, &ends), &|| true);
+        for _ in 0..2 {
+            t.step(&node);
+        }
+        assert_eq!(node.words().len(), before, "{how} {tried}: not sent");
+        // The node may have had it from the first try.
+        assert_eq!(node.stopped.borrow().len(), usize::from(tried), "{how}");
+        assert!(t.waiting().is_empty(), "{how} {tried}: none is left");
+    }
+}
+
+#[test]
+fn a_greeting_on_an_open_connection_starts_the_wait_too() {
+    for private in [true, false] {
+        let (mut t, node, _) = queued_while_connected(private, false);
+        let now = usize::from(!private);
+        // The relay greets again when Sam's role changes.
+        t.g.lock().unwrap().hello(true, Some("host-1"), Some(Owner));
+        for _ in 0..3 {
+            t.step(&node);
+        }
+        assert_eq!(node.words().len() - 1, now, "{private}: greeted");
+        t.g.lock().unwrap().disconnected();
+        for _ in 0..3 {
+            t.step(&node);
+        }
+        assert_eq!(node.words().len() - 1, now, "{private}: dropped");
+        t.g.lock().unwrap().hello(true, Some("host-1"), Some(Owner));
+        t.gets(&[], true);
+        for _ in 0..3 {
+            t.step(&node);
+        }
+        assert_eq!(node.words().len() - 1, 1, "{private}: caught up");
+    }
+}
+
 #[test]
 fn an_answer_lost_on_the_way_goes_again_on_the_next_connection() {
     let mut t = Two::new();
