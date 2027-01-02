@@ -1453,7 +1453,10 @@ pub(super) fn stop_reading(
     } else {
         Outcome::AlreadyFinished
     };
-    let ended = tree::end(root, Some(a.tag()), grace);
+    // A later Stop looks in the session of the saved pid, and elsewhere only for the tag.
+    let own = root == pid;
+    let end = if own { tree::end_own } else { tree::end };
+    let ended = end(root, Some(a.tag()), grace);
     // Ending the rest may have found its own process by its tag, or it may have ended meanwhile.
     Ok((outcome, ended && !(unsure && a.leader_may_run_by(&info))))
 }

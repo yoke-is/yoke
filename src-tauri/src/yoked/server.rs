@@ -765,7 +765,7 @@ impl Server {
     fn answer_of(&self, agent: &str) -> io::Result<Value> {
         let starting =
             self.starting.contains_key(agent) || self.waking.values().any(|by| by == agent);
-        if starting || self.agents.may_still_run(agent) {
+        if starting || self.ending.contains(agent) || self.agents.may_still_run(agent) {
             return Ok(json!({"state": "working"}));
         }
         let log = self.log.since(0)?;
