@@ -249,9 +249,34 @@ def zero_explained(repo, command, base, timeout=120, startup_timeout=30, **_opti
     return bool(scripts)
 
 
+def never_ready(log_dir, name):
+    """Whether the error a failed check ended on was a wait for the page itself, not one of its asserts.
+
+    Playwright's error names the call that gave up (`page.goto: Timeout 30000ms exceeded.`), and a few
+    lines on, what it waited for. Node may print more about the same error after that."""
+    try:
+        said = (Path(log_dir) / f"{name}.log").read_text(errors="replace")
+    except (OSError, TypeError):
+        return False
+    errors = list(re.finditer(r"^\s*(?:\w*Error(?: \[\w+\])?: |(?:\w*Error: )?[\w.]+: Timeout \d+ms exceeded)", said, re.M))
+    if not errors:
+        return False
+    last = said[errors[-1].start():][:600]
+    gave_up = re.match(r"\s*(?:\w*Error: )?([\w.]+): Timeout \d+ms exceeded", last)
+    return bool(gave_up) and (gave_up[1] in ("page.goto", "page.reload")
+                              or bool(re.search(r"""waiting for locator\(['"]html\[data-mock-ready\]['"]\)""", last)))
+
+
+def load_now():
+    return f"The machine's load is {os.getloadavg()[0]:.0f} on {os.cpu_count()} cores."
+
+
 def check(repo, command, timeout=120, startup_timeout=30, port=None, server_command=None, site=None, env=None,
           log_dir=None, name="check"):
-    return run_check(repo, command, timeout, startup_timeout, port, server_command, site, env, log_dir, name)[0]
+    result = run_check(repo, command, timeout, startup_timeout, port, server_command, site, env, log_dir, name)[0]
+    if result not in (0, INVALID) and never_ready(log_dir, name):
+        print(f"The page never finished loading, so no assert failed. {load_now()} Run it again before reading this as a bug.", flush=True)
+    return result
 
 
 def run_check(repo, command, timeout=120, startup_timeout=30, port=None, server_command=None, site=None, env=None,
@@ -378,6 +403,12 @@ def compare_both(repo, command, base, **options):
         print(f"Vite didn't start on {' or '.join(missing)}, so nothing was compared", flush=True)
         return after or 1, True
     print(f"Check exited {after} on this checkout and {before} on {base}", flush=True)
+    log_dir = options.get("log_dir")
+    unready = [side for side, result, name in (("this checkout", after, "after"), (base, before, "before"))
+               if result != 0 and never_ready(log_dir, name)]
+    if unready:
+        print(f"The page never finished loading on {' or '.join(unready)}, so that exit isn't a failed assert and doesn't show the bug. "
+              f"{load_now()} Run it again.", flush=True)
     if before == 0 and not zero_explained(repo, command, base, **options):
         # One that skips its asserts under SHOT_TAG=before exits 0 whatever the base does.
         print("A check that skips its asserts when SHOT_TAG=before also exits 0 there, "
