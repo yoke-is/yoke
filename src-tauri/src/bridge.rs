@@ -8019,29 +8019,32 @@ esac
 
     #[test]
     fn remote_resume_timeout_reports_uncertainty_and_cleans_its_own_job() {
+        use std::os::unix::fs::PermissionsExt;
         let rig = gui_rig();
-        rig.start_scripts();
-        for script in ["uname", "launchctl"] {
-            let _ = std::process::Command::new(rig.dir.path().join(script))
-                .args(["print", "gui/0"])
-                .output()
-                .unwrap();
-        }
-        fs::write(rig.dir.path().join("no-result"), "").unwrap();
-        let err = rig
+        let d = rig.dir.path();
+        // That Mac's clock stands still until the job has begun, and then shows five seconds of the
+        // call left: how long the Mac running the test takes doesn't count.
+        let late = CALL_TIMEOUT.as_secs() - 5;
+        let clock = format!(
+            "#!/bin/sh\nif [ -f \"$(dirname \"$0\")/job-dir\" ]; then echo {late}; else echo 0; fi\n"
+        );
+        fs::write(d.join("date"), clock).unwrap();
+        fs::set_permissions(d.join("date"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(d.join("no-result"), "").unwrap();
+        let out = rig
             .bridge
             .run(
                 "box",
                 None,
                 &["kitchen".into(), "resume-only".into()],
-                Duration::from_secs(3),
+                CALL_TIMEOUT,
             )
             .unwrap();
-        assert!(!err.success());
-        assert!(err.stderr.contains("may still finish"), "{}", err.stderr);
-        let log = fs::read_to_string(rig.dir.path().join("launchctl.log")).unwrap();
+        assert!(!out.success());
+        assert!(out.stderr.contains("may still finish"), "{}", out.stderr);
+        let log = fs::read_to_string(d.join("launchctl.log")).unwrap();
         assert!(log.contains("bootout gui/"));
-        let dir = fs::read_to_string(rig.dir.path().join("job-dir")).unwrap();
+        let dir = fs::read_to_string(d.join("job-dir")).unwrap();
         assert!(!Path::new(&dir).exists());
     }
 
