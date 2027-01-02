@@ -95,6 +95,7 @@
 //   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
 //   agentasks           mode=guest&access=owner: two messages to this Mac's own agent probe wait for Approve or Deny; the second, which says MOCK-REFUSE, fails to answer
 //   shipped             a task you asked for is in a release: the Inbox asks whether it worked
+//   shippedpost         with mode=guest, what Sam asked for is out; =plans: in a channel with only the reviewer
 //   unclaimed           with myagents: the host's list has kestrel, which this Mac hasn't added; Add claims it
 //   guestagentless      mode=guest: the host's project has no agents, so messages are to its people (hides every agent)
 //   offersfail=WORDS    with myagents: Add, Withdraw and Offer again are refused with WORDS
@@ -1732,6 +1733,18 @@ if (params.has("asks") && !thread(asker).some((e) => e.id === "01ASKS")) {
 
 if (params.has("shipped") && !thread("01SEEDLOCAL").some((e) => e.id === SHIPPED_ASK))
   record("01SEEDLOCAL", { type: "sent", id: SHIPPED_ASK, at: Date.now() - 26 * 3_600_000, text: "When I'm recording, pressing Escape should stop it.", to: "01SEEDLOCAL", label: "Concierge" } as ChatEvent);
+
+// `?shippedpost`: with `mode=guest`, Yoke's post that what Sam asked for is out, in Sam's thread. In `=plans`, Sam asked in a channel that holds only the reviewer.
+if (params.has("shippedpost") && !thread(seed[0].id).some((e) => e.id === "01SHIPPEDPOST")) {
+  const at = Date.now() - 3_600_000, id = "01SHIPPEDASK";
+  record(seed[0].id, { type: "sent", id, at: at - 86_400_000, text: "Can the members table be exported as CSV?", to: seed[0].id, label: "AD", author: { id: "user_sam", name: "Sam", role: "guest" } });
+  record(seed[0].id, { type: "posted", id: "01SHIPPEDPOST", at, file: `shipped-${id}-yoke-7k2.9.md`, answers: id, text: "@Sam, what you asked for is out in v2: “Export as CSV”.\n\n[What's new in v2](https://github.com/team/app/releases/tag/v2)" });
+  if (params.get("shippedpost") === "plans") {
+    const saved = mockChannels(seed[0].id);
+    saved.channels.push({ id: "01PLANS", name: "Plans", at, agents: ["reviewer"], joined: ["user_sam"] });
+    for (const x of [id, "01SHIPPEDPOST"]) saved.placed[x] = "01PLANS";
+  }
+}
 
 // `?settled`: the Concierge asks a question, then a later post of its own marks it settled.
 if (params.has("settled") && !thread(seed[0].id).some((e) => e.id === "01MA7K4A30SQ542A3WYBX82W3A")) {

@@ -203,12 +203,7 @@ onLeaving((id) => {
   if (built && current?.id === id) built.vc.controller.holdSend();
 });
 
-onOpened((id) => {
-  // On a touch screen the caret would bring up the keyboard over the channel just opened.
-  if (!built || window.matchMedia?.("(pointer: coarse)")?.matches) return;
-  aim = { project: id, at: Infinity };
-  aimBox(built);
-});
+onOpened(focusBox);
 
 /** Keep the note of where the box's content was written true to what it holds: none once it is
  *  empty, and the channel on screen for anything that came without saying. A sketch whose channel
@@ -725,6 +720,14 @@ export function replyTo(p: Project, ref: ReplyReference, channel = currentChanne
   setView("chat");
   if (built) aimBox(built);
   else aim = null;
+}
+
+/** Puts the keyboard in the message box, after what it holds, if it writes to project `id`. Not on a
+ *  touch screen, where the caret would bring up the on-screen keyboard. */
+export function focusBox(id: string) {
+  if (!built || window.matchMedia?.("(pointer: coarse)")?.matches) return;
+  aim = { project: id, at: Infinity };
+  aimBox(built);
 }
 
 /** Where the caret goes once the composer is writing to that project. Used once: by
