@@ -48,7 +48,8 @@ jobs:
         run: cargo check --locked --all-targets --features dev-tools,update-e2e
       - name: Affected Hands native tests
         working-directory: src-tauri
-        run: cargo test --locked --lib --features dev-tools,update-e2e -- hands:: --nocapture --test-threads=4
+        run: |
+          cargo test --locked --lib --features dev-tools,update-e2e -- hands:: --nocapture --test-threads=4
       - name: Native all-target clippy
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets --features dev-tools,update-e2e -- -D warnings
