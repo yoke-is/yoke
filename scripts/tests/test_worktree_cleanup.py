@@ -1670,6 +1670,36 @@ class ProjectTest(unittest.TestCase):
         (other / "src-tauri" / "target").symlink_to(path / "src-tauri" / "target")
         self.assertEqual(self.reasons()["done"], "another worktree uses it")
 
+    def test_an_ended_node_agent_with_a_message_waiting_keeps_its_folder(self):
+        path = self.worktree("done", "app-a1b")
+        app, node = self.home / "Library" / "Application Support" / "is.yoke.app", self.home / ".yoke" / "yoked" / "agents"
+        (app / "guest-rooms").mkdir(parents=True)
+        node.mkdir(parents=True)
+        roster = json.dumps({"r2": {"id": "r2", "was": ["r0", "r1"], "folder": str(path), "life": "exited"},
+                             "x1": {"id": "x1", "folder": str(self.home), "life": "exited"}})
+        (node / "agents.json").write_text(roster)
+        works = "an agent or scheduled command works in it"
+        for room in (app / "guest.json", app / "guest-rooms" / "01J.json"):
+            for asks, reason in (([("r2", "waiting")], works), ([("r1", "waiting")], works), ([("r2", "ended"), ("r2", "queued")], works),
+                                 ([("r2", "ended"), ("x1", "waiting"), ("gone", "waiting"), (None, "waiting")], "would-remove"), ([], "would-remove")):
+                with self.subTest(room=room.name, asks=asks):
+                    room.write_text(json.dumps({"room": "01J", **({"asks": [{"step": {"step": step}, **({"node": to} if to else {})} for to, step in asks]} if asks else {})}))
+                    self.assertEqual(self.reasons()["done"], reason)
+        # What can't be read may name it.
+        waiting = json.dumps({"asks": [{"node": "r2", "step": {"step": "waiting"}}]})
+        for file, words, other in ((room, "zqxv\udcff", roster), (room, "{half", roster), (room, "[]", roster), (room, '{"asks": [{"node": "r2"}]}', roster),
+                                   (node / "agents.json", "{half", waiting), (node / "agents.json", '{"r2": {}}', waiting)):
+            with self.subTest(file=file.name, words=words):
+                (room if file != room else node / "agents.json").write_text(other)
+                file.write_text(words, errors="surrogateescape")
+                report = self.look()
+                self.assertEqual(report["items"], [])
+                self.assertIn("a message may wait for an agent, but Yoke's files can't be read", report["failed"][0])
+                self.assertNotIn("zqxv", report["failed"][0])  # a room's file holds its key
+        # No node here: nothing to wake.
+        (node / "agents.json").unlink()
+        self.assertEqual(self.reasons()["done"], "would-remove")
+
     def test_a_swarm_of_another_project_on_this_mac_counts_too(self):
         path = self.worktree("done", "app-a1b")
         self.assertEqual(self.reasons()["done"], "would-remove")

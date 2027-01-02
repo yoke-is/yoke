@@ -314,10 +314,25 @@ reads no body; the error itself goes only to the Worker's log.
 
 A leave can reach the relay late, after the same person has joined again in another browser, on a Mac
 or by an emailed invite. So each join gets an id, `membership`: `/redeem` and a project's `/join` answer
-with it, also for someone already in, and a project's `GET /members` tells the caller their own. A leave
+with it, also for someone already in. A project's `GET /members` and the caller's project listing
+tell them their own id, so a waiting project can keep it after a reload without access to `/members`. A leave
 may name the one it is for, `{"membership":"<id>"}`. When they have joined again since, it changes nothing
-and answers 409 `joined_again`. A leave that names none ends whichever join there is. 400
-`bad_membership` for one that isn't text. The id lets no one in, and nobody else is told it.
+and answers 409 `joined_again`, with the caller's current `membership` (text, or `null` for a join
+from an older relay). An explicit empty string names only that older, id-less join. A leave that
+omits the field ends whichever join there is. 400 `bad_membership` for one that isn't text.
+The id lets no one in, and nobody else is told it. Older saved app records whose id was never
+captured omit the selector and keep the previous leave behavior; they cannot guard that older join
+until they have learned an id. An explicit empty string is reserved for a join the relay said has none.
+
+Apps save the join's id and capture it before waiting for sign-in to send a leave. A server project
+reads its own id from `/members`, rather than trusting a browser's saved copy. On `joined_again`
+they keep the project, explain why, and remember the returned id so another press can leave it.
+A browser still gives up waiting for an unavailable sign-in token after two seconds and forgets its
+local copy. Once the request is sent, it waits for the answer (up to a 15-second network timeout),
+so a slow refusal can keep the project. An offline network failure keeps the previous local-forget behavior.
+The refusal carries the id because someone still waiting for admission cannot read `/members`.
+Deploy this relay response before releasing the clients that use it; the original membership-aware
+relay can refresh an admitted person's id through `/members`, but cannot refresh a waiting person's.
 After a rollback to a relay from before these ids, a join made there has none, and a leave that names an
 earlier one still gets the 409. One case that relay leaves no trace of: someone already in who joins again
 through the project's domain keeps the id they had.
@@ -1426,7 +1441,9 @@ everyone in it, so the app warns first. `GET /api/account/projects` answers `{pr
 people}]}`: each project that would go and how many other people are let in. The deletion's body names
 the ones the person was shown, `{"erases": ["<project>", …]}`. If any is missing the answer is 409
 `projects_not_confirmed` and nothing is deleted, so an older app, or a project begun since, can't skip the
-warning. When a room can't answer, both routes give 503 `projects_unavailable` and nothing is deleted. A
+warning. While a deletion runs, and for up to an hour after one that failed part way, no project can be
+handed to the account (`beginDelete` and `claimOwned` in `src/mail.ts`; nothing hands one over yet).
+When a room can't answer, both routes give 503 `projects_unavailable` and nothing is deleted. A
 room made before rooms were listed in its creator's directory is listed there at the first write to its log.
 The domains such a project was [open to](#sharing-by-domain) stay stored with its room but let no one in, and every project route,
 theirs included, answers 404 `project_erased`.

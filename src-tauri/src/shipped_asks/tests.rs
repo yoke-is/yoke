@@ -524,6 +524,46 @@ fn the_post_is_for_who_could_read_the_message_whoever_the_channel_is_for_by_then
 }
 
 #[test]
+fn the_post_goes_with_its_moved_thread_and_one_written_in_private_keeps_the_thread_there() {
+    let room = Room::new();
+    let (dir, id) = (room.dir(), &room.project.id);
+    let (launch, _) = crate::channels::add(dir, id, "Launch", None, None, "DROdio").unwrap();
+    let go = |to: &str| room.threads.move_thread(id, ANA, to, "DROdio", &[]);
+    let told = |task_id: &str, number: u64| {
+        let cites = format!("msg-{ANA}");
+        let tasks = [task(task_id, "Export", &cites, &format!("#{number}"))];
+        let github = GitHub::new(release("v1"), &[number]);
+        room.look_at(&tasks, &github, &mut began(), at(CLOSED));
+    };
+    // Where the message and each post about it is.
+    let places = || {
+        let placed = crate::channels::view(dir, id).unwrap().placed;
+        (room.threads.load(id).unwrap().iter())
+            .filter_map(|e| match e {
+                Event::Sent { id, .. } if id == ANA => Some(id),
+                Event::Posted { id, .. } => Some(id),
+                _ => None,
+            })
+            .map(|m| placed.get(m).cloned())
+            .collect::<Vec<_>>()
+    };
+    let there = Some(launch.id.clone());
+    go(&launch.id).unwrap();
+    told("p-1", 12);
+    assert_eq!(places(), [there.clone(), there.clone()]);
+    go(crate::channels::GENERAL).unwrap();
+    assert_eq!(places(), [None, None]);
+    go(&launch.id).unwrap();
+    let turn = |people| crate::channels::set_people(dir, id, &launch.id, people, "DROdio").unwrap();
+    turn(Some(vec!["m1".to_string()]));
+    told("p-2", 13);
+    turn(None);
+    let refused = go(crate::channels::GENERAL).unwrap_err().to_string();
+    assert!(refused.contains("written while either channel was private"));
+    assert_eq!(places(), [there.clone(), there.clone(), there]);
+}
+
+#[test]
 fn the_post_about_the_hosts_imessage_stays_with_the_host() {
     let room = Room::new();
     let from = crate::chat::FromImessage {
