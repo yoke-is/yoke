@@ -932,3 +932,29 @@ it("each button of a selection sends the descriptions that can go, or else the w
   app.state.status.clear();
   chat.threads.delete("p");
 });
+
+it("a press on the line around a recorded area closes an open Ask window and starts no box", async () => {
+  await installed();
+  const { askAbout } = await import("./askAbout");
+  const { recordingOutline } = await import("../components/recordingOutline");
+  vi.useFakeTimers();
+  const close = vi.fn(async () => {});
+  ask.mockReturnValueOnce({ el: document.createElement("div"), close });
+  const control = document.createElement("div");
+  document.body.append(control);
+  vi.spyOn(control, "getBoundingClientRect").mockReturnValue({ left: 200, top: 200, right: 300, bottom: 260 } as DOMRect);
+  const line = recordingOutline({ left: 100, top: 100, width: 400, height: 300 });
+  vi.spyOn(document.querySelector(".recording-outline")!, "getBoundingClientRect").mockReturnValue({ left: 97, top: 97, right: 503, bottom: 403 } as DOMRect);
+  try {
+    expect(askAbout(control, "A control")).toBe(true);
+    vi.runAllTimers();
+    expect(ask).toHaveBeenCalledTimes(1);
+    document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 98, clientY: 250 }));
+    expect(close).toHaveBeenCalledTimes(1);
+    document.body.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, buttons: 1, clientX: 40, clientY: 200 }));
+    expect(document.querySelector(".yk-box:not(.yk-box-help)")).toBeNull();
+    document.body.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 40, clientY: 200 }));
+  } finally {
+    line.close();
+  }
+});
