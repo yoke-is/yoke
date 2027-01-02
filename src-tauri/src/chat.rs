@@ -7242,6 +7242,40 @@ exit 5
     }
 
     #[test]
+    fn at_yolo_an_ask_whose_refusal_may_have_arrived_waits_and_is_then_refused_once() {
+        let (rig, p, outbox, t) = channel_rig();
+        let yolo = crate::risk::Definitions {
+            autonomy: Some(crate::risk::Autonomy::Yolo),
+            ask_before_merging_at: crate::risk::Level::VeryHigh,
+            ..Default::default()
+        };
+        crate::risk::save(rig.bridge.store().dir(), &yolo).unwrap();
+        crate::session_members::connect(&rig.bridge, &p, "Dragon", "Ana").unwrap();
+        // The connection is lost once, just after the refusal is written.
+        let (ssh, real) = (rig.dir.path().join("ssh"), rig.dir.path().join("ssh.real"));
+        fs::rename(&ssh, &real).unwrap();
+        fs::copy(&real, &ssh).unwrap();
+        fs::write(
+            &ssh,
+            "#!/bin/sh\nd=$(dirname \"$0\")\n\"$d/ssh.real\" \"$@\"\nrc=$?\n[ ! -e \"$d/lost\" ] || exit $rc\nls \"$d\"/.yoke/sessions/*/Dragon/inbox/*.json >/dev/null 2>&1 || exit $rc\ntouch \"$d/lost\"\nexit 255\n",
+        )
+        .unwrap();
+        let ask = serde_json::json!({"from": "Dragon", "channel": "Product",
+            "text": "<!-- yoke:needs-answer -->\nBlue or green?"});
+        fs::write(outbox.join("ask.md"), format!("{}\n{ask}", agent::MARKER)).unwrap();
+        let poll = || t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true);
+        let told = || crate::session_inbox::tests::inbox(&rig, &p, "Dragon").len();
+        assert!(poll().is_err());
+        assert!(rig.dir.path().join("lost").exists());
+        assert_eq!((told(), posted(&rig, &p, &t).len()), (1, 0));
+        assert!(outbox.join("claimed/ask.md.held").exists());
+        assert!(!outbox.join("sent/ask.md").exists());
+        poll().unwrap();
+        assert_eq!((told(), posted(&rig, &p, &t).len()), (1, 0));
+        assert!(outbox.join("sent/ask.md.why").exists());
+    }
+
+    #[test]
     fn a_post_that_answers_no_message_its_sender_can_answer_is_shown_nowhere_and_says_why() {
         let (rig, p, outbox, t) = channel_rig();
         let dir = rig.bridge.store().dir();
