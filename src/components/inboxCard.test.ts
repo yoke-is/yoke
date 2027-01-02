@@ -924,6 +924,69 @@ const openWithPrs = async (note: string, pr: (a: { repo: string | null; number: 
 };
 const linksIn = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>(".inbox-card-part button.link")].map((b) => b.textContent);
 
+const inState = (state: string) => () => ({ repo: "yoke-is/yoke", state, url: "" });
+
+it("a request for more than a merge is checked first, then can be approved, and the card says only what was checked", async () => {
+  for (const note of [
+    "\nThe blocker: PR #901 had to merge before the site could go live.\nProposed fix: Deploy the site from main.\nWhat you can do: Approve the deploy.",
+    "\nThe blocker: The plan is full, so PR #901 can't merge.\nProposed fix: Buy 5 more seats for $40 a month.\nWhat you can do: Approve buying the seats.",
+    "\nThe blocker: The site waits.\nProposed fix: Merge PR #901, then deploy.\nWhat you can do: Approve merging PR #901.",
+    "Approve the post-merge deploy of PR #901.",
+    "Approve merging PR #901. Then deploy it.",
+    "Approve merging PR #901 and deploying it.",
+    "Approve the deploy now that tests pass and merge PR #901.",
+    "Approve the release without waiting and merge PR #901.",
+    "Approve the deploy before Friday and merge PR #901.",
+    "Approve reverting the menu by merging PR #901.",
+    "Approve the release. The merge of PR #901 is included.",
+    "Approve the release so PR #901 merges.",
+    "Approve the deploy since CI is green merge PR #901.",
+    "Approve desplegar la web sin hacer merge de PR #901.",
+  ]) for (const [state, says] of [["merged", "yoke-is/yoke #901 is already merged"], ["closed", "yoke-is/yoke #901 is already closed"], ["open", "yoke-is/yoke #901 · open"]]) {
+    let answer!: (x: unknown) => void;
+    await openWithPrs(note, () => new Promise((r) => (answer = r)));
+    await vi.waitFor(async () => expect((await shown()).textContent).toContain("checking on GitHub"));
+    expect(actions(await shown()).filter(([label]) => label.startsWith("Approve")), note).toEqual([]);
+    answer(inState(state)());
+    await vi.waitFor(async () => expect((await shown()).textContent, note).toContain(`${says}. Yoke checked only that.`));
+    expect(actions(await shown())[0], `${note} ${state}`).toEqual(["Approve", "approve"]);
+    expect((await shown()).textContent).not.toMatch(/nothing to merge|Approve is/);
+  }
+  buttonNamed(await shown(), "Approve")!.click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("bead_write", { id: "p", bead: "yoke-9", write: { kind: "comment", text: "Approved. Go ahead." } }));
+});
+
+it("a request for nothing but a merge gets no Approve of any kind until GitHub has answered", async () => {
+  for (const note of ["approve merging PR #901.", "Approve PR #901. It merges the new menu.", "Approve merging PR #901 once CI is green."]) {
+    let answer!: (x: unknown) => void;
+    await openWithPrs(note, () => new Promise((r) => (answer = r)));
+    await vi.waitFor(async () => expect((await shown()).textContent).toContain("checking on GitHub"));
+    expect(actions(await shown()).filter(([label]) => label.startsWith("Approve")), note).toEqual([]);
+    answer(inState("open")());
+    await vi.waitFor(async () => expect(actions(await shown())[0]).toEqual(["Approve merge #901", "approve"]));
+  }
+});
+
+it("a request for nothing but a merge can't be approved once none is open", async () => {
+  for (const note of [
+    "approve merging PR #901.",
+    "Approve PR #901. It merges the new menu.",
+    "\nThe blocker: The release waits.\nProposed fix: Merge PR #901.\nWhat you can do: Approve.",
+    "approve merging PR #901 and PR #902.",
+  ]) for (const state of ["merged", "closed"]) {
+    await openWithPrs(note, inState(state));
+    await vi.waitFor(async () => expect((await shown()).textContent).toContain(`${state}, so there's nothing to merge`));
+    expect(buttonNamed(await shown(), "Approve")).toBeUndefined();
+  }
+});
+
+it("of two pull requests to merge, says which has nothing left to merge", async () => {
+  await openWithPrs("approve merging PR #901 and PR #902.", (a) => inState(a.number === 901 ? "merged" : "open")());
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("yoke-is/yoke #901 · merged, so there's nothing to merge"));
+  expect((await shown()).textContent).toContain("yoke-is/yoke #902 · open");
+  expect(actions(await shown())[0]).toEqual(["Approve", "approve"]);
+});
+
 it("checks the pull request a step names, though nothing speaks of merging: a merged or closed one doesn't lead", async () => {
   for (const state of ["merged", "closed"]) {
     const answers: ((x: unknown) => void)[] = [];
@@ -1108,6 +1171,19 @@ it("says on the one message of a card that may not have reached the lead, as a d
   chat.chat.threads.clear();
 });
 
+it("closing a card gives focus back to its Inbox item, also after a redraw replaced it", async () => {
+  const { openInboxCard, closeInboxCard } = await import("./inboxCard");
+  document.body.innerHTML = '<div id="list"><button data-focus-key="other"></button><button data-focus-key="item"></button></div>';
+  const list = document.getElementById("list")!;
+  list.querySelector<HTMLButtonElement>('[data-focus-key="item"]')!.focus();
+  openInboxCard({ kind: "ask", item: { project: "p", projectName: "Yoke", key: "q1", at: 1, who: "vale", asker: "vale", text: "Shall I merge now?" }, discuss: vi.fn() });
+  list.innerHTML = list.innerHTML;
+  closeInboxCard();
+  await Promise.resolve();
+  expect((document.activeElement as HTMLElement).dataset.focusKey).toBe("item");
+  document.body.replaceChildren();
+});
+
 it("a task held for one reading names a Concierge only where there is one", async () => {
   const { openInboxCard, closeInboxCard, inboxCardOverlay } = await import("./inboxCard");
   const held = { bead: { ...detail.bead, status: "blocked", labels: ["one-reading"] }, comments: [] };
@@ -1127,4 +1203,18 @@ it("a task held for one reading names a Concierge only where there is one", asyn
   } finally {
     delete kitchen.name;
   }
+});
+
+it("draws a question's pictures on its card, but not on one whose conversation draws them", async () => {
+  const { openInboxCard, closeInboxCard } = await import("./inboxCard");
+  const item = { project: "p", projectName: "Yoke", key: "q8", at: 1, who: "vale", text: "<!-- yoke:needs-answer -->\n<!-- yoke:resolved msg-01MA7K4A30SQ542A3WYBX82W3A -->\n![Main chat](data:image/png;base64,iVBORw0KGgo=)\nWhich one?" };
+  openInboxCard({ kind: "ask", item, discuss: vi.fn() });
+  const body = (await shown()).querySelector(".inbox-card-body")!;
+  expect(body.textContent).toContain("Which one? It has a picture, shown below.");
+  expect(body.textContent).not.toMatch(/yoke:|data:image/);
+  expect(body.querySelector("img")!.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+  closeInboxCard();
+  openInboxCard({ kind: "ask", item, card: { card: "ask:p:q7", about: "x" }, discuss: vi.fn() });
+  expect((await shown()).querySelector(".inbox-card-body img")).toBeNull();
+  closeInboxCard();
 });

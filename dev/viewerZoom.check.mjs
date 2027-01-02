@@ -1,4 +1,4 @@
-// The image viewer zooms with a pinch, ⌘-scroll, a double-click and + and −, pans by dragging and by
+// The image viewer zooms with a pinch, ⌘-scroll, a click and + and −, pans by dragging and by
 // scrolling, and starts again at the full picture for the next one. In Chromium and in WebKit, wide and narrow.
 //   python3 scripts/check-ui.py --base origin/main -- node dev/viewerZoom.check.mjs OUT_DIR
 // A trackpad's pinch can't be made headless: the events each browser sends for one are.
@@ -71,6 +71,26 @@ async function check(name, engine, [width, height]) {
     near((await box()).width, fit.width * 2, 'a double-click doubles it');
     await kept(fit, p, 'double-click');
 
+    await reset();
+
+    // One click grows it there, and another shows all of it again; the pointer says which. Each click
+    // here is its own, as Playwright sends them; the double-clicks above count as one.
+    const pointer = () => img.evaluate((el) => getComputedStyle(el).cursor);
+    assert.equal(await pointer(), 'zoom-in', `${at}: the pointer over the full picture`);
+    await page.mouse.click(...p);
+    near((await box()).width, fit.width * 2, 'a click doubles it');
+    await kept(fit, p, 'click');
+    assert.equal(await pointer(), 'zoom-out', `${at}: the pointer over a zoomed picture`);
+    await page.mouse.click(...p);
+    same(await box(), fit, 'another click shows all of it');
+    // With Share open, a click on the picture only closes it.
+    await page.getByRole('button', { name: 'Share', exact: true }).click();
+    await page.locator('.viewer-share-options').waitFor();
+    await img.click();
+    await page.locator('.viewer-share-options').waitFor({ state: 'hidden' });
+    same(await box(), fit, 'a click that closes Share');
+    await page.mouse.click(...p);
+
     // Dragging pans, and stops at the picture's edges.
     const before = await box();
     await page.mouse.move(...p);
@@ -79,6 +99,7 @@ async function check(name, engine, [width, height]) {
     const during = await box();
     near(during.x, before.x + 30, 'the picture follows the drag across');
     near(during.y, before.y + 20, 'and down');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.image-scrim')).cursor), 'grabbing', at);
     assert.equal(await page.evaluate(([x, y]) => document.elementFromPoint(x, y).tagName, p), 'DIV', `${at}: the pointer is kept off the picture while it is dragged`);
     await page.mouse.move(p[0] + 3000, p[1] + 3000, { steps: 4 });
     await page.mouse.up();
@@ -86,6 +107,7 @@ async function check(name, engine, [width, height]) {
     const head = await page.locator('.viewer-head').boundingBox();
     near(end.x, head.x, 'the drag stops at the left edge');
     near(end.y, head.y + head.height, 'and at the top one');
+    near(end.width, fit.width * 2, 'letting go of a drag is not a click');
     await page.mouse.move(...p);
     same(await box(), end, 'the pointer let go of it');
     // The controls stay on top of the picture.

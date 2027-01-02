@@ -173,6 +173,8 @@ pub struct Target {
     pub revoking_too: Vec<PathBuf>,
     /// The config's own lists of revoked keys (`RevokedHostKeys`), for each name asked about.
     pub revoked_lists: Vec<PathBuf>,
+    /// The host names and aliases the config gives the Mac's other names asked about.
+    pub given: Vec<String>,
 }
 
 impl Target {
@@ -195,6 +197,8 @@ impl Target {
     /// Counts what the config revokes for `other`, another of the Mac's names, as well.
     fn revoke_too(&mut self, other: Target) {
         self.known_hosts_command |= other.known_hosts_command;
+        self.given.push(other.host.clone());
+        self.given.extend(other.alias.clone());
         for file in other.revoking_files() {
             if !self.revoking_files().contains(&file) {
                 self.revoking_too.push(file);
@@ -368,7 +372,8 @@ fn offers(link: &dyn Link, host: &str, reach: &WorkerReach) -> Result<Offers> {
 
 /// Adds to `target` what the ssh config revokes for the Mac's other names: those ssh connects by,
 /// each name a known_hosts line gives one of its keys (`keys`, or one saved for it, since the login
-/// can show another key than the scan), and the short form of each.
+/// can show another key than the scan), the host name and alias the config gives any of these, and
+/// the short form of each.
 fn follow_names(
     link: &dyn Link,
     host: &str,
@@ -380,26 +385,39 @@ fn follow_names(
     keys.extend(persons_keys(link, reach, target)?);
     let bare = |name: &str| crate::bridge::ssh_hostname(name).to_string();
     // `Link::target` asked about these, but not about their short forms.
-    let mut asked: Vec<String> = [Some(host), Some(&reach.address), reach.alias.as_deref()]
+    // With each name, whether what the config gives it is asked about in turn. Not for a name that
+    // came that way itself: `HostName %h.lan` under `Host *` gives a longer one every time.
+    let mut asked: Vec<(String, bool)> = [Some(host), Some(&reach.address), reach.alias.as_deref()]
         .into_iter()
         .flatten()
-        .map(bare)
+        .map(|n| (bare(n), true))
         .collect();
+    let is_new = |asked: &[(String, bool)], (name, follow): &(String, bool)| {
+        can_ask(name) && !asked.iter().any(|(n, f)| n == name && f >= follow)
+    };
     let mut names = asked.clone();
-    names.push(bare(&target.host));
-    names.extend(target.alias.as_deref().map(bare));
+    names.push((bare(&target.host), true));
+    names.extend(target.alias.as_deref().map(|n| (bare(n), true)));
     loop {
-        names.extend(names_of(&target.revoking_files(), &keys));
-        let short: Vec<String> = names.iter().filter_map(|n| short_name(n)).collect();
+        let on_lines = names_of(&target.revoking_files(), &keys);
+        names.extend(on_lines.into_iter().map(|n| (n, true)));
+        let given = std::mem::take(&mut target.given);
+        names.extend(given.iter().map(|n| (bare(n), false)));
+        let short = |(n, follow): &(String, bool)| Some((short_name(n)?, *follow));
+        let short: Vec<_> = names.iter().filter_map(short).collect();
         names.extend(short);
-        names.retain(|n| can_ask(n) && !asked.contains(n));
+        names.retain(|n| is_new(&asked, n));
         if names.is_empty() {
             return Ok(());
         }
         // What one name's settings add can hold more names for the same key.
         for name in std::mem::take(&mut names) {
-            if !asked.contains(&name) {
-                target.revoke_too(link.config_for(&crate::bridge::with_user(host, &name))?);
+            if is_new(&asked, &name) {
+                let mut other = link.config_for(&crate::bridge::with_user(host, &name.0))?;
+                if !name.1 {
+                    (other.host, other.alias) = (String::new(), None);
+                }
+                target.revoke_too(other);
                 asked.push(name);
             }
         }
@@ -409,12 +427,11 @@ fn follow_names(
 /// The host names on the lines of `files` that hold one of `keys`. A hashed name can't be read back,
 /// and a pattern names no one host.
 fn names_of(files: &[PathBuf], keys: &[HostKey]) -> Vec<String> {
-    let held: Vec<String> = keys.iter().map(|k| same_key(&k.key)).collect();
     let mut found = vec![];
     for file in files {
         let bytes = std::fs::read(file).unwrap_or_default();
         for entry in lines(&String::from_utf8_lossy(&bytes)) {
-            let Some(line) = known_line(entry).filter(|l| held.contains(&same_key(&l.key))) else {
+            let Some(line) = known_line(entry).filter(|l| keys.iter().any(|k| l.holds(k))) else {
                 continue;
             };
             for name in line.names.split(',') {
@@ -615,6 +632,14 @@ struct KnownLine<'a> {
     key: String,
 }
 
+impl KnownLine<'_> {
+    /// Whether the line is about `key`. ssh counts a revoked certificate for the key inside it.
+    fn holds(&self, key: &HostKey) -> bool {
+        same_key(&self.key) == same_key(&key.key)
+            || (self.marker == Some("@revoked") && certifies(&self.key, &key.key))
+    }
+}
+
 /// What `entry` says; None for a comment or a line with no key.
 fn known_line(entry: &str) -> Option<KnownLine<'_>> {
     let fields = fields(entry);
@@ -655,23 +680,45 @@ fn letters(key: &str) -> String {
 /// `key` (base64) in the one form every spelling of the same key shares: ssh reads an RSA key's
 /// numbers whatever zero bytes lead them. A key that can't be read is its own form.
 fn same_key(key: &str) -> String {
-    use base64::Engine;
-    if kind_in(key).as_deref() != Some("ssh-rsa") {
-        return key.to_string();
-    }
-    let read = || {
-        let bytes = base64::engine::general_purpose::STANDARD.decode(key).ok()?;
-        let (mut rest, mut parts) = (&bytes[..], vec![]);
-        while !rest.is_empty() {
-            let length = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?) as usize;
-            let part = rest.get(4..)?.get(..length)?;
-            rest = &rest[4 + length..];
-            let zeros = part.iter().take_while(|b| **b == 0).count();
-            parts.push(format!("{:02x?}", &part[zeros..]));
+    match parts(key) {
+        Some((parts, true)) if kind_in(key).as_deref() == Some("ssh-rsa") => {
+            format!("{parts:02x?}")
         }
-        Some(parts.join(" "))
+        _ => key.to_string(),
+    }
+}
+
+/// Whether `certificate` is one for `key` (both base64). A certificate names the key's type with
+/// `-cert-v01@openssh.com` on it, then holds a random part, the key's own parts, and the rest.
+fn certifies(certificate: &str, key: &str) -> bool {
+    let kind = kind_in(certificate).unwrap_or_default();
+    let (Some((kind, _)), Some(of)) = (kind.split_once("-cert-v"), kind_in(key)) else {
+        return false;
     };
-    read().unwrap_or_else(|| key.to_string())
+    let (Some((certificate, _)), Some((key, true))) = (parts(certificate), parts(key)) else {
+        return false;
+    };
+    of.strip_suffix("@openssh.com").unwrap_or(&of) == kind
+        && key.len() > 1
+        && certificate.get(2..key.len() + 1) == Some(&key[1..])
+}
+
+/// The parts of a key's data (base64), without the zero bytes that lead them, and whether they are
+/// all of it: a certificate goes on with something else.
+fn parts(key: &str) -> Option<(Vec<Vec<u8>>, bool)> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(key).ok()?;
+    let (mut rest, mut parts) = (&bytes[..], vec![]);
+    while let Some((length, after)) = rest.split_first_chunk::<4>() {
+        let Some((part, after)) = after.split_at_checked(u32::from_be_bytes(*length) as usize)
+        else {
+            break;
+        };
+        let zeros = part.iter().take_while(|b| **b == 0).count();
+        parts.push(part[zeros..].to_vec());
+        rest = after;
+    }
+    Some((parts, rest.is_empty()))
 }
 
 /// The type a key's own data names, which ssh goes by; None when it can't be read.
@@ -718,7 +765,6 @@ fn revocations(files: &[PathBuf]) -> std::result::Result<Vec<(String, String)>, 
 /// list that leaves this Mac out (`*.local,!mini.local`) doesn't either; a `@cert-authority` line
 /// trusts keys signed by it, not the key itself.
 fn saved(files: &[PathBuf], mac: &str, key: &HostKey) -> Saved {
-    let held = same_key(&key.key);
     // The best name so far, ranked host name (2), pattern (1), hashed (0).
     let mut best: Option<(u8, Option<String>)> = None;
     // A file that can't be read leaves the answer open, but a revocation in a later one still
@@ -734,7 +780,7 @@ fn saved(files: &[PathBuf], mac: &str, key: &HostKey) -> Saved {
             }
         };
         for entry in lines(&String::from_utf8_lossy(&bytes)) {
-            let Some(line) = known_line(entry).filter(|l| same_key(&l.key) == held) else {
+            let Some(line) = known_line(entry).filter(|l| l.holds(key)) else {
                 continue;
             };
             match line.marker {

@@ -50,6 +50,11 @@ pub(super) struct Asked {
 }
 
 impl HostRoom {
+    /// The messages an Owner's own agent hasn't answered yet.
+    pub fn asked_ids(&self) -> Vec<String> {
+        self.room.asked.iter().map(|a| a.ask.id.clone()).collect()
+    }
+
     /// Send `text` to the Owner's own agent `to`, from `sender` (a member's id; none is the host)
     /// under `author`, in `channel`: its message id in the thread, and the frame that takes it to
     /// that Owner's Mac. `context` goes to the agent alone. An error can reach everyone let in, so

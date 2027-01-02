@@ -5,14 +5,14 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 
-leg='build-and-test (default features)'
+leg='build-and-test (scripts)'
 steps=('App bar fits with the relay down and up'
   "Chat keeps the reader's scroll through a slow redraw"
   'The message being read stays put through long glides while everything arrives')
 runs=('python3 scripts/check-ui.py --timeout 420 -- node scripts/check-app-bar-fit.mjs'
   'python3 scripts/check-ui.py --timeout 240 -- node dev/chatFrozenScroll.check.mjs'
   'python3 scripts/check-ui.py --timeout 240 -- node dev/chatLongStill.check.mjs')
-jobs_json() { # the conclusion of the checks' steps in the leg (the default one unless a second
+jobs_json() { # the conclusion of the checks' steps in the leg (the scripts one unless a second
   # argument names another), or none to leave them out. A third argument is the one check it is the
   # conclusion of, by its place in `steps`; the others passed. The voice leg lists a step as skipped,
   # as GitHub does for a step whose `if` is false, unless the step is left out.
@@ -26,9 +26,9 @@ jobs_json() { # the conclusion of the checks' steps in the leg (the default one 
   done
   printf '{"jobs":[{"name":"%s","steps":[%s]},{"name":"build-and-test (voice)","steps":[%s]}]}' "$in" "$list" "$voice"
 }
-scripts_leg='build-and-test (scripts)'
-twice() { # the checks passed in both the default and the scripts leg
-  jq -cn --argjson a "$(jobs_json success)" --argjson b "$(jobs_json success "$scripts_leg")" '{jobs: ($a.jobs + $b.jobs)}'
+rust_leg='build-and-test (default features)'
+twice() { # the checks passed in both the scripts and a Rust leg
+  jq -cn --argjson a "$(jobs_json success)" --argjson b "$(jobs_json success "$rust_leg")" '{jobs: ($a.jobs + $b.jobs)}'
 }
 
 fail=0
@@ -51,12 +51,10 @@ expect fail "the step was skipped in a macOS build that should run it" true true
 expect fail "the macOS build has no such step" true true skipped <<<"$(jobs_json none)"
 expect fail "the step was cancelled" true true skipped <<<"$(jobs_json cancelled)"
 expect fail "the jobs can't be read" true true skipped <<<'not json'
-expect fail "the default leg isn't in the run" true true skipped <<<'{"jobs":[]}'
-expect pass "the step passed in the scripts leg" true true skipped <<<"$(jobs_json success "$scripts_leg")"
-expect fail "the step failed in the scripts leg" true true skipped <<<"$(jobs_json failure "$scripts_leg")"
+expect fail "no leg is in the run" true true skipped <<<'{"jobs":[]}'
 for i in "${!steps[@]}"; do
   for got in failure skipped cancelled none; do
-    expect fail "only '${steps[$i]}' ended $got" true true skipped <<<"$(jobs_json "$got" "$scripts_leg" "$i")"
+    expect fail "only '${steps[$i]}' ended $got" true true skipped <<<"$(jobs_json "$got" "$leg" "$i")"
   done
 done
 expect fail "the step is in two legs" true true skipped <<<"$(twice)"
@@ -87,7 +85,7 @@ in_job() { # job, then the lines that must follow each other in it, ignoring ind
   ' "$wf"
 }
 if in_job build-and-test 'name: build-and-test (${{ matrix.name }})' &&
-    grep -qF '{"name":"default features","ui":true,' "$wf" &&
+    grep -qF '{"name":"default features","rust":true,"rest":true,' "$wf" &&
     grep -qF '{"name":"scripts","ui":true}' "$wf" &&
     grep -qF '{"name":"voice","rust":true,' "$wf" &&
     in_job app-bar-fit "if: needs.changes.outputs.app_bar_fit == 'true' && needs.changes.outputs.macos != 'true'"; then
