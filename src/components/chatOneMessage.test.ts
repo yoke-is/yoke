@@ -168,6 +168,13 @@ it("says a question is settled once a later message settles it", () => {
   expect(c.draw().el.textContent).toContain("Settled in");
 });
 
+it("stops offering Mark answered on a question once the person writes", () => {
+  const c = chatOf("t", asked("t", 1, "Ship it"), answer("t", 2, "<!-- yoke:needs-answer -->\nTo which channel?"));
+  expect(c.draw().el.querySelectorAll(".mark-answered")).toHaveLength(1);
+  c.add(asked("u", 3, "The beta one"));
+  expect(c.draw().el.querySelectorAll(".mark-answered")).toHaveLength(0);
+});
+
 it("shows a reviewer's edit, which is another event, in the message it rewords", () => {
   const c = chatOf(null, posted("a", 1, "_Shown before review._\n\nThe old words."), posted("b", 2, "Something else"));
   const other = c.msg("b#0");

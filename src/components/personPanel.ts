@@ -32,6 +32,7 @@ import { libraryItemsIn, libraryTile } from "./libraryView";
 import { needsYouTasks } from "./needsYouTasks";
 import { messageTarget } from "./personPill";
 import { sidePanel } from "./sidePanel";
+import { answeredIn } from "../answeredAsks";
 import { hostOnlyMark } from "../imessageLogic";
 
 /** Past this many, the newest are listed: neither list holds anything that waits on a person. */
@@ -93,7 +94,7 @@ function needs(p: Project, who: Author, you: boolean, name: string): HTMLElement
   const handles = knownMentions(p).filter(isPersonMention).filter((m) => m.person.name.trim().toLowerCase() === name.trim().toLowerCase()).map((m) => m.handle);
   const events = chat.threads.get(p.id) ?? [];
   const still = new Set(openAsksIn(p.id, events, who, writableAgents(p)));
-  const asks = asksFor(events, who, writableAgents(p), handles, you && who.role === "host").filter((e) => still.has(e));
+  const asks = asksFor(events, who, writableAgents(p), handles, you && who.role === "host", answeredIn(who, p.id)).filter((e) => still.has(e));
   const rows = asks.map((e) => {
     const by = asker(p, e);
     const item = { project: p.id, projectName: p.name, key: e.id, at: e.at, who: by, text: e.text } as InboxItem;

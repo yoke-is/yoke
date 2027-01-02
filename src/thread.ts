@@ -146,7 +146,14 @@ export interface ReplyPart {
   key: string;
   /** A reviewer's edit replaced the words: why, and what the agent first said. */
   review?: Review;
+  /** The `eventKey` of the later edit whose words replaced the ones first shown, if one did. */
+  revisedBy?: string;
 }
+
+/** The key a reply's "marked answered" is kept under: its own `eventKey` while its words are the
+ *  ones first shown, else one that names the edit as well, so a mark on the first words doesn't
+ *  hide the question an edit asks instead. */
+export const markKey = (r: Pick<ReplyPart, "key" | "revisedBy">): string => (r.revisedBy === undefined ? r.key : `${r.key}>${r.revisedBy}`);
 
 export interface Review {
   note: string;
@@ -321,7 +328,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       if (onlyExpired(e, e.text)) continue;
       const edit = postedEdit(e, e.text);
       const target = edit && posts.get(edit.of);
-      if (edit && target && applyEdit(target.replies[0], e, edit.words)) continue;
+      if (edit && target && applyEdit(target.replies[0], e, edit.words, eventKey(e))) continue;
       const t: Turn = { id: e.id, at: e.at, text: "", to: "", label: "", replies: [part(e, { key: eventKey(e), at: e.at, text: e.text, isFinal: true })], answered: true, posted: true, author: HOST };
       if (e.answers) t.answers = e.answers;
       if (!posts.has(e.id)) posts.set(e.id, t);
@@ -971,7 +978,7 @@ const editedFirst = (e: object, text: string) => readOnce(e, text, "editedFirst"
 
 /** Puts the words of `e`, a follow-up edit, in place of `reply`, which was shown before review. Its
  *  markers (quiet, urgent, needs an answer) are the reviewer's verdict, so they come along. */
-function applyEdit(reply: ReplyPart | undefined, e: ChatEvent | ReplyPart, followUp: string): boolean {
+function applyEdit(reply: ReplyPart | undefined, e: ChatEvent | ReplyPart, followUp: string, by: string): boolean {
   const edit = readOnce(e, followUp, "edit", (s) => {
     const { markers, rest } = leadingMarkers(s);
     const m = EDIT.exec(rest);
@@ -980,6 +987,7 @@ function applyEdit(reply: ReplyPart | undefined, e: ChatEvent | ReplyPart, follo
   if (!reply || reply.review || !edit || readPart(reply, "reviewNotice", reviewNotice) !== "Shown before review.") return false;
   reply.review = { note: edit.note, original: readPart(reply, "stripped", stripMarkers) };
   reply.text = edit.text;
+  reply.revisedBy = by;
   return true;
 }
 
@@ -999,7 +1007,7 @@ function withEdits(turn: string, replies: ReplyPart[]): ReplyPart[] {
     }
     const named = reviewed(e, r.text);
     const target = named ? replies.find((k) => k.key === `reply|${turn}|${named.file}`) : undefined;
-    if (!named || !target || !applyEdit(target, e, named.words)) kept.push(r);
+    if (!named || !target || !applyEdit(target, e, named.words, r.key)) kept.push(r);
   }
   return kept;
 }
@@ -1026,8 +1034,8 @@ export function withoutStatusLine(text: string): string {
 /** Agents' messages marked as needing an answer that came after anything `viewer` last wrote in
  *  the thread: a final answer, a message posted unasked, or a bot's reply. Thread order decides,
  *  not timestamps, which come from more than one clock. */
-export function waitingOnYou(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): number {
-  return waitingAsks(events, viewer, reachable).length;
+export function waitingOnYou(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>, answered: ReadonlySet<string> = NO_KEYS): number {
+  return waitingAsks(events, viewer, reachable, answered).length;
 }
 
 /** The message a line of Yoke's own is about. An agent's lines on a message come from a file. */
@@ -1094,9 +1102,25 @@ export function pickupDoubted(events: ChatEvent[], id: string): boolean {
  * the viewer hasn't written since the reply or since the edit. Lines Yoke sends under the host's name
  * ([`yokeSentAsHost`]) are not the host writing, so they answer nothing. Yoke's note that the agents'
  * thread is paused waits, for every viewer, until the host's own word, which is what lets them go on.
+ * One the viewer marked answered without writing (its `markKey`, as the chat draws it, in `answered`)
+ * isn't waiting either, that note included: a mark on a reply's first words doesn't cover the words a
+ * later edit shows.
  */
-export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] {
-  return waitingAsksAt(events, viewer, reachable).map((w) => w.ask);
+export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>, answered: ReadonlySet<string> = NO_KEYS): ChatEvent[] {
+  return waitingAsksAt(events, viewer, reachable, answered).map((w) => w.ask);
+}
+
+const NO_KEYS: ReadonlySet<string> = new Set();
+
+/** The keys (`markKey`, as the chat draws each one) of the questions `waitingAsks` finds, for the
+ *  chat to offer marking each answered. Kept per thread while the viewer, roster and marks stay. */
+export function waitingKeys(...args: Parameters<typeof findWaitingAsks>): ReadonlySet<string> {
+  const [events, ...asked] = args;
+  const { talk } = talkIn(events);
+  return kept(talk, askedKey("waitingKeys", asked), () => {
+    const drawn = drawnReplies(talk);
+    return new Set(waitingAsksAt(talk, ...asked).map(({ at }) => drawn[at]?.mark ?? eventKey(talk[at])));
+  });
 }
 
 const deletedIds = (events: readonly ChatEvent[]) => new Set(events.flatMap((e) => (e.type === "cancelled" && e.deleted ? [e.id] : [])));
@@ -1138,7 +1162,7 @@ export function waitingAsksAt(...args: Parameters<typeof findWaitingAsks>): { as
 const askedKey = (what: string, asked: unknown[]) =>
   JSON.stringify([what, ...asked], (_, v: unknown) => (v instanceof Set ? [...(v as Set<string>)].sort() : v));
 
-function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): { ask: ChatEvent; at: number }[] {
+function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>, answered: ReadonlySet<string> = NO_KEYS): { ask: ChatEvent; at: number }[] {
   const asks: { ask: ChatEvent; at: number }[] = [];
   const answeredAgents = new Set<string>();
   const movedOn = new Set<string>();
@@ -1154,6 +1178,7 @@ function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: Readonl
   });
   const gone = goneFrom(events);
   const cleared = clearedNotes(events, places);
+  const settled = withNotesStoodFor(events, answered);
   const openEdits = new Set<string>();
   let wrote = false;
   let wroteToNoAgent = false;
@@ -1188,7 +1213,7 @@ function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: Readonl
     // Asks as the chat draws it, after any reviewer's edit; settled as settledAsks reads it.
     const asked = place === i && !gone(e) && asksPerson(e, shown?.text);
     const ids = [shown?.id ?? e.id, ...(foldedIds.get(key) ?? [])];
-    if ((open || openEdits.has(key)) && asked && !moot() && !(asker !== undefined && ids.some((id) => resolved.has(`${asker}\0${id}`)))) {
+    if ((open || openEdits.has(key)) && asked && !settled.has(shown?.mark ?? key) && !moot() && !(asker !== undefined && ids.some((id) => resolved.has(`${asker}\0${id}`)))) {
       asks.push({ ask: shown && "text" in e && shown.text !== e.text ? { ...e, text: shown.text } : e, at: i });
     }
     if (asker !== undefined && "text" in e) {
@@ -1305,16 +1330,39 @@ function clearedNotes(events: ChatEvent[], places: { place: number }[]): Set<num
   return cleared;
 }
 
-/** `asks` (newest first) with Yoke's notes on one message's deliveries to several agents as one: the
- *  newest, as a copy that first names every agent, since each still needs the person and the Inbox
- *  shows a note's start. */
-function oncePerMessage(events: ChatEvent[], asks: { ask: ChatEvent; at: number }[]): { ask: ChatEvent; at: number }[] {
+/** The message each of its deliveries to several agents is of, and the agent it went to. */
+function sendsIn(events: readonly ChatEvent[]): Map<string, { message: string; agent: string }> {
   const sends = new Map<string, { message: string; agent: string }>();
   for (const e of events) {
     if (sends.has(e.id)) continue;
     if (e.type === "sent" && e.group_id) sends.set(e.id, { message: e.group_id, agent: e.label });
     else if (e.type === "agent_chat" && e.thread) sends.set(e.id, { message: e.thread, agent: e.to.name });
   }
+  return sends;
+}
+
+/** `answered`, with every note a marked one stood for (`oncePerMessage`): the earlier ones on the same
+ *  message's other deliveries. One that comes later asks on its own. */
+export function withNotesStoodFor(events: readonly ChatEvent[], answered: ReadonlySet<string>): ReadonlySet<string> {
+  if (!answered.size) return answered;
+  const sends = sendsIn(events);
+  if (!sends.size) return answered;
+  const all = new Set(answered);
+  const marked = new Set<string>();
+  for (let i = events.length - 1; i >= 0; i--) {
+    const message = sends.get(yokeLineOn(events[i]) ?? "")?.message;
+    if (message === undefined) continue;
+    if (answered.has(eventKey(events[i]))) marked.add(message);
+    else if (marked.has(message)) all.add(eventKey(events[i]));
+  }
+  return all;
+}
+
+/** `asks` (newest first) with Yoke's notes on one message's deliveries to several agents as one: the
+ *  newest, as a copy that first names every agent, since each still needs the person and the Inbox
+ *  shows a note's start. */
+function oncePerMessage(events: ChatEvent[], asks: { ask: ChatEvent; at: number }[]): { ask: ChatEvent; at: number }[] {
+  const sends = sendsIn(events);
   const others = new Map<string, string[]>();
   const kept = asks.filter(({ ask }) => {
     const send = sends.get(yokeLineOn(ask) ?? "");
@@ -1366,7 +1414,7 @@ export function settledAsks(events: ChatEvent[]): ReadonlyMap<string, string> {
     const e = events[i];
     const asker = finalWordBy(recipients, e);
     if (asker === undefined || !("text" in e)) continue;
-    const at = drawn[i] ?? { key: eventKey(e), id: e.id, show: e.id, text: e.text };
+    const at = drawn[i] ?? { key: eventKey(e), id: e.id, show: e.id, text: e.text, mark: eventKey(e) };
     const resolver = by.get(`${asker}\0${at.id}`);
     // Keyed by the reply as drawn: the replies of one turn share its id, and a later question there
     // isn't settled by a marker that named an earlier one. A later reply to the same message can't
@@ -1383,7 +1431,7 @@ export function settledAsks(events: ChatEvent[]): ReadonlyMap<string, string> {
 /** A reply as the chat draws it: its key in its turn (`eventKey`, numbered `#n` like a second bot
  *  line of the same moment), its message id, the key that shows it (a posted message's id, else
  *  `id#n`) and its text after any reviewer's edit. */
-type Drawn = { key: string; id: string; show: string; text: string };
+type Drawn = { key: string; id: string; show: string; text: string; mark: string };
 
 const drawnCache = new WeakMap<ChatEvent[], (Drawn | undefined)[]>();
 
@@ -1395,7 +1443,7 @@ function drawnReplies(events: ChatEvent[]): (Drawn | undefined)[] {
   const byKey = new Map<string, Drawn>();
   for (const t of turns(events)) {
     t.replies.forEach((r, n) => {
-      if (!byKey.has(r.key)) byKey.set(r.key, { key: r.key, id: t.id, show: t.posted ? t.id : `${t.id}#${n}`, text: r.text });
+      if (!byKey.has(r.key)) byKey.set(r.key, { key: r.key, id: t.id, show: t.posted ? t.id : `${t.id}#${n}`, text: r.text, mark: markKey(r) });
     });
   }
   const seen = new Map<string, number>();
@@ -1518,25 +1566,25 @@ export type AgentAsk = Extract<ChatEvent, { type: "posted" | "reply" }>;
  * agents' thread is paused (`agentsPaused`). A bot's reply isn't an agent's in the panel, and an
  * answer whose message isn't in the thread can't be placed, so neither names anyone.
  */
-export function asksByAsker(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ReadonlyMap<string, readonly AgentAsk[]> {
+export function asksByAsker(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>, answered: ReadonlySet<string> = NO_KEYS): ReadonlyMap<string, readonly AgentAsk[]> {
   // Asked once per agent pill on every redraw. A thread is never changed in place (each poll
-  // sets a new array), so its last answer stands while the viewer and roster are the same.
+  // sets a new array), so its last answer stands while the viewer, roster and marks are the same.
   const asked = JSON.stringify([viewer.id, viewer.name, viewer.role, [...reachable].sort()]);
   const last = askedOf.get(events);
-  if (last?.asked === asked && last.length === events.length) return last.by;
-  const by = scanAskers(events, viewer, reachable);
-  askedOf.set(events, { asked, length: events.length, by });
+  if (last?.asked === asked && last.answered === answered && last.length === events.length) return last.by;
+  const by = scanAskers(events, viewer, reachable, answered);
+  askedOf.set(events, { asked, answered, length: events.length, by });
   return by;
 }
 
-const askedOf = new WeakMap<ChatEvent[], { asked: string; length: number; by: ReadonlyMap<string, readonly AgentAsk[]> }>();
+const askedOf = new WeakMap<ChatEvent[], { asked: string; answered: ReadonlySet<string>; length: number; by: ReadonlyMap<string, readonly AgentAsk[]> }>();
 
-function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): Map<string, AgentAsk[]> {
+function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>, answered: ReadonlySet<string>): Map<string, AgentAsk[]> {
   const to = new Map(talkIn(events).talk.flatMap((e) => (e.type === "sent" ? [[e.id, e.cook ?? CONCIERGE] as const] : [])));
   const by = new Map<string, AgentAsk[]>();
   const add = (who: string, e: AgentAsk) => by.set(who, [e, ...(by.get(who) ?? [])]);
   // waitingAsks lists newest first; adding each to the front leaves each list oldest first.
-  for (const e of waitingAsks(events, viewer, reachable)) {
+  for (const e of waitingAsks(events, viewer, reachable, answered)) {
     if (e.type === "posted") {
       if (!isPauseNote(e)) add(CONCIERGE, e);
     }

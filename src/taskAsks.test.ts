@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { dropTaskAsks, forgetTaskAsks, noteNeeds, stillAsked, taskAsksVersion } from "./taskAsks";
-import type { ChatEvent } from "./thread";
+import { setAnswered } from "./answeredAsks";
+import { dropTaskAsks, forgetTaskAsks, noteNeeds, openAsksIn, stillAsked, taskAsksVersion } from "./taskAsks";
+import { HOST, type ChatEvent } from "./thread";
 
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
@@ -235,4 +236,17 @@ it("is still over after a night of short bursts of reads, whose stretches go bef
   }
   off(1000);
   expect(over(100, "task-1 needs you")).toBe(true);
+});
+
+it("leaves out a question the viewer marked answered, which holds no earlier one open either", () => {
+  label(100, "y-1");
+  const events = [ask(100, "task-1 needs you", { id: "a" }), ask(101, "task-1: A or B?", { id: "b", file: "b.md" })];
+  const open = () => openAsksIn("p", events, HOST, new Set()).map((e) => e.id).sort();
+  expect(open()).toEqual(["a", "b"]);
+  setAnswered(HOST, "p", "posted|b", true);
+  expect(open()).toEqual(["a"]);
+  off(200);
+  expect(open()).toEqual([]);
+  setAnswered(HOST, "p", "posted|b", false);
+  expect(openAsksIn("other", events, HOST, new Set())).toHaveLength(2);
 });

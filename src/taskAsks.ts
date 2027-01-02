@@ -3,6 +3,7 @@
 // off while it words the same ask again. A question is only taken as over when it names one task and no
 // other, in its opening paragraph, came while Yoke itself saw that task labelled needs-you, the label
 // then stayed off, and no question about the task that came in the meantime still waits.
+import { answeredIn } from "./answeredAsks";
 import { beadIdsIn } from "./boardLogic";
 import { browserStore } from "./mentionMarksLogic";
 import { namesBead, stripMarkers, waitingAsks, type Author, type ChatEvent } from "./thread";
@@ -141,9 +142,10 @@ export function stillAsked(project: string, asks: readonly ChatEvent[]): ChatEve
   });
 }
 
-/** `waitingAsks` in `project`, less those whose task no longer needs the person. */
+/** `waitingAsks` in `project`, less those the viewer marked answered and those whose task no longer needs
+ *  the person. */
 export const openAsksIn = (project: string, events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] =>
-  stillAsked(project, waitingAsks(events, viewer, reachable));
+  stillAsked(project, waitingAsks(events, viewer, reachable, answeredIn(viewer, project)));
 
 /** For tests: as if Yoke just opened. */
 export function forgetTaskAsks() {

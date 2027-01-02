@@ -49,6 +49,7 @@ import { priorityLabel } from "../boardLogic";
 import { beadReferences } from "../beadReferenceLogic";
 import { NO_FILTER, PRIORITY_CHOICES, byPriority, chatPriority, inView, isFiltered, keeps, readFilter, toggle, type InboxFilter, type Priority, type PriorityChoice } from "../inboxPriority";
 import { NEEDS_YOU_TITLE, endNeedsSearch, needsDisclosure, revealNeedsDisclosure } from "./needsDisclosure";
+import { answeredIn } from "../answeredAsks";
 
 const FILTER_KEY = "yoke.inbox.filter";
 
@@ -183,7 +184,7 @@ export function currentInbox(now = Date.now()): Inbox {
   const handles = listing.map(ownHandles);
   const selves = listing.map(selfHandles);
   const opened = listing.map((p) => openedIn(browserStore(), p.id));
-  const projects = listing.map((p, i) => ({ id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p), stillAsked: (asks: ChatEvent[]) => stillAsked(p.id, asks), joined: isGuestIn(p.id) ? { viewer: viewerIn(p.id), handles: handles[i] } : undefined }));
+  const projects = listing.map((p, i) => ({ id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p), answered: answeredIn(viewerIn(p.id), p.id), stillAsked: (asks: ChatEvent[]) => stillAsked(p.id, asks), joined: isGuestIn(p.id) ? { viewer: viewerIn(p.id), handles: handles[i] } : undefined }));
   // Where they stopped reading, kept apart for who they are in a project they joined.
   const readAs = (some: typeof projects, viewer: Author) => {
     const was = readCursors(viewer);
@@ -205,7 +206,7 @@ export function currentInbox(now = Date.now()): Inbox {
     read,
     projects.map((p, i) => {
       const events = threads.get(p.id) ?? [];
-      return [p.id, p.name, p.joined?.viewer.id, p.concierge, [...p.reachable].sort(), events.length, lastKey(events), handles[i], selves[i], [...opened[i]], taskAsksVersion(p.id)];
+      return [p.id, p.name, p.joined?.viewer.id, p.concierge, [...p.reachable].sort(), [...p.answered], events.length, lastKey(events), handles[i], selves[i], [...opened[i]], taskAsksVersion(p.id)];
     }),
     // A mention stops being marked once it is older than the marks reach.
     Math.floor(now / 3_600_000),

@@ -1,5 +1,6 @@
 import "./catchUp.css";
 import { ArrowLeft } from "lucide";
+import { answeredIn } from "../answeredAsks";
 import { render, setView, state } from "../app";
 import { NEEDS_ANSWER } from "../attention";
 import { landOn } from "../board";
@@ -123,7 +124,7 @@ function lists(p: Project, at: Place, events: ChatEvent[]): Child[] {
   const channel = (id: string) => `#${channelName(p.id, channelOf({ id }, view))}`;
   const unread = (id: string) => { const t = threadOf.get(id); return !!t && listedUnread(p, t); };
 
-  const project = { id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p), stillAsked: (asks: ChatEvent[]) => stillAsked(p.id, asks) };
+  const project = { id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p), answered: answeredIn(viewer, p.id), stillAsked: (asks: ChatEvent[]) => stillAsked(p.id, asks) };
   const asks = readableTurns(p.id, inboxOf([project], new Map([[p.id, events]]), viewer, [], {}).answer.map((i) => ({ ...i, id: i.key })));
   const asked = new Set(asks.map((i) => answerKey(i, byId.get(i.key))));
   const go = (key: string) => () => showInChat(p.id, key);

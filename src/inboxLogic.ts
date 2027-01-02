@@ -41,6 +41,8 @@ export interface InboxProject {
   concierge: string;
   /** The agents the viewer can write to there (see `waitingAsks`). */
   reachable: ReadonlySet<string>;
+  /** The questions the viewer marked answered there (see `waitingAsks`). */
+  answered?: ReadonlySet<string>;
   /** Someone else's project, which the viewer joined: who they are there, and the handles that
    *  @-mention them there. */
   joined?: { viewer: Author; handles: readonly string[] };
@@ -206,7 +208,7 @@ export function inboxOf(
     // keeps the question's words, while a second copy of a file doesn't.
     const drawn = drawnPlaces(talk);
     const unseen = new Set(drawn.flatMap((d, i) => (places[i] >= from && (d.place === i || d.edit) ? [d.key] : [])));
-    const asks = p.joined ? [] : waitingAsksAt(talk, viewer, p.reachable);
+    const asks = p.joined ? [] : waitingAsksAt(talk, viewer, p.reachable, p.answered);
     const still = p.stillAsked && new Set(p.stillAsked(asks.map((a) => a.ask)));
     for (const { ask: e, at } of asks) {
       if (!("text" in e) || (still && !still.has(e))) continue;

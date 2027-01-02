@@ -775,6 +775,47 @@ describe("the thread panel", () => {
     expect(document.querySelector(".thread-panel [data-msg='a#0']")).toBe(picture);
   });
 
+  it("marks a question in a thread answered under the answer that asks it, without sending anything", async () => {
+    const none = globalThis.localStorage;
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => void saved.set(k, v), removeItem: (k: string) => void saved.delete(k) });
+    try {
+      const { chat, to } = await start();
+      chat.threads.set("p", [...events.slice(0, 3), events[4], answer("b", 6, "<!-- yoke:needs-answer -->\nWhich blue?")] as never);
+      await to("a");
+      const under = () => document.querySelector(".thread-panel [data-msg='b#0']")!.nextElementSibling;
+      expect(under()?.textContent).toBe("Mark answered");
+      expect(document.querySelector(".thread .mark-answered"), "the channel shows the thread's line instead").toBeNull();
+      under()!.querySelector<HTMLButtonElement>(".mark-answered")!.click();
+      expect(under()?.textContent).toBe("Marked answered, nothing sent · Undo");
+      expect(JSON.parse(saved.get("yoke.answered")!)).toEqual({ host: { p: ["reply|b|b.md"] } });
+      under()!.querySelector<HTMLButtonElement>(".mark-answered-undo")!.click();
+      expect(under()?.textContent).toBe("Mark answered");
+      expect(sends()).toEqual([]);
+    } finally {
+      vi.stubGlobal("localStorage", none);
+    }
+  });
+
+  it("goes back to the agent the thread is with once the question posted there is marked answered", async () => {
+    const none = globalThis.localStorage;
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => void saved.set(k, v), removeItem: (k: string) => void saved.delete(k) });
+    try {
+      const { chat, to } = await start();
+      const { threadReply } = await import("./chatView");
+      chat.threads.set("p", [sent("a", 1, "Which logo?", { cook: "birch", label: "birch" }), answer("a", 2, "This one."), { type: "posted", id: "f", at: 6, file: "f.md", text: "<!-- yoke:needs-answer -->\nShip it?", answers: "a" }] as never);
+      await to("a");
+      expect(threadReply(p as never, "a")!.source).toBe("posted|f");
+      document.querySelector<HTMLButtonElement>(".thread-panel .mark-answered")!.click();
+      expect(threadReply(p as never, "a")!.source).toBe("reply|a|a.md");
+      document.querySelector<HTMLButtonElement>(".thread-panel .mark-answered-undo")!.click();
+      expect(threadReply(p as never, "a")!.source).toBe("posted|f");
+    } finally {
+      vi.stubGlobal("localStorage", none);
+    }
+  });
+
   it("keeps the keyboard on a pasted text's button in the copy it was pressed in, the thread's or the channel's", async () => {
     const { chat, to } = await start();
     const { keepingFocus } = await import("../dom");

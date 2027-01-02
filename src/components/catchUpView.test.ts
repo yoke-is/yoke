@@ -112,6 +112,17 @@ it("drops the question once it is answered", async () => {
   expect(document.querySelector('section[aria-label="Your turn"]')!.textContent).toContain("No question or task waits on you.");
 });
 
+it("drops the question once it is marked answered, and brings it back on Undo", async () => {
+  await start();
+  const { setAnswered } = await import("../answeredAsks");
+  const { HOST } = await import("../thread");
+  for (const [on, turn] of [[true, []], [false, ["AD: Ship on Monday?"]]] as const) {
+    setAnswered(HOST, "p", "reply|a|a-5.md", on);
+    app.render();
+    expect(words("Your turn")).toEqual(turn);
+  }
+});
+
 it("lists the tasks that need the Owner, and doesn't say nothing waits before they are read", async () => {
   const { chat } = await start([sent("x", 1, "Hi"), answer("x", 2, "Hello.")]);
   chat.beadNeedsYou.delete("p");
