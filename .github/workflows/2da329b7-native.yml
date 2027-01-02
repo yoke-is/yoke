@@ -1,0 +1,48 @@
+name: First-result native proof
+on:
+  push:
+    branches: [researcher-1/2da329b7-native-proof]
+permissions:
+  contents: read
+jobs:
+  build-and-test:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: never
+      RUST_TEST_THREADS: 4
+      BD_DISABLE_METRICS: 1
+      GIT_CONFIG_GLOBAL: /dev/null
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 4
+      - uses: ./.github/actions/rust
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: default features
+          save-if: false
+      - id: tmux
+        uses: actions/cache/restore@v4
+        with:
+          path: src-tauri/binaries/tmux-*
+          key: tmux-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-tmux.sh') }}
+      - if: steps.tmux.outputs.cache-hit != 'true'
+        run: scripts/build-tmux.sh
+      - run: git fetch --no-tags origin main:refs/remotes/origin/main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: git diff --exit-code 6fe599d0da4d5fb89ab45cc4574eafb63215eaef -- . ':(exclude).github/workflows/2da329b7-native.yml' ':(exclude).proof-native.py'
+      - run: python3 .proof-native.py 4840fe96eb29982e5781e46f08bb392e8d516be5
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: first-result-native-logs
+          path: .proof-results/*.log
+          include-hidden-files: true
