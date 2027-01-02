@@ -71,7 +71,7 @@ impl Desk {
 
     fn links(&self) -> ProjectLinks<'_> {
         let bridge = &self.rig.bridge;
-        ProjectLinks { bridge, on: true }
+        ProjectLinks::switched(bridge, true)
     }
 
     /// Link Notes to Plans, so that Notes reads it, as the Owner or Ana (`by`).
@@ -657,7 +657,7 @@ impl Sous for App<'_> {
 /// `by` asks through `room` as their app does, sealed, with the relay listing Ana there in `role`.
 fn asks(
     room: &mut HostRoom,
-    app: &App,
+    app: &dyn Sous,
     role: RoomRole,
     by: &str,
     ask: OwnerAsk,
@@ -705,12 +705,8 @@ fn asks(
 
 /// What Ana's ask in Notes comes to, with the relay listing her in Plans as `there`.
 fn ana_asks(desk: &mut Desk, there: RoomRole, ask: OwnerAsk) -> Result<Value, String> {
-    let links = ProjectLinks {
-        bridge: &desk.rig.bridge,
-        on: true,
-    };
     let app = App {
-        links,
+        links: ProjectLinks::switched(&desk.rig.bridge, true),
         of: &desk.notes,
         roster: Ok(ana_as(there).0),
     };
@@ -846,4 +842,49 @@ fn whoever_isnt_an_admin_here_now_is_refused_before_any_project_is_looked_up() {
         }
     }
     assert_eq!(desk.makers(), [""]);
+}
+
+#[test]
+fn an_admins_unlink_does_not_wait_for_the_mac_that_runs_the_projects_agents() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let mut desk = Desk::new();
+    desk.link("").unwrap();
+    // The agents are on another Mac, and Notes' have an answer from Plans.
+    let (list, home) = (desk.dir().join("projects.json"), desk.rig.dir.path());
+    let there = fs::read_to_string(&list).unwrap();
+    fs::write(&list, there.replace("\"local\"", "\"box\"")).unwrap();
+    let answer = home.join(format!(".yoke/outbox/{}/sent/a.md.linked", desk.notes));
+    fs::create_dir_all(answer.parent().unwrap()).unwrap();
+    let words = format!("<!-- yoke:linked-read {} -->\n", desk.plans);
+    fs::write(&answer, words).unwrap();
+    // That Mac takes the connection, and answers only once told to or after 5 seconds.
+    let (ssh, go, answered) = (home.join("ssh"), home.join("go"), home.join("answered"));
+    let script = "#!/bin/sh\ncd \"${0%/*}\"; n=0\nwhile [ ! -e go ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n+1)); done\nHOME=$PWD sh; touch answered\n";
+    fs::write(&ssh, script).unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let id = desk.saved()["links"][0]["id"].as_str().unwrap().to_string();
+    let threads = crate::chat::Threads::new(desk.dir());
+    let Rig {
+        bridge, dir: _dir, ..
+    } = desk.rig;
+    let bridge = Arc::new(bridge);
+    let app = room::AppSous {
+        bridge: &bridge,
+        threads: &threads,
+        project: desk.notes.clone(),
+        tickets: Default::default(),
+        read: Default::default(),
+        shared: Some(Arc::clone(&bridge)),
+    };
+    let unlink = OwnerAsk::UnlinkProject { id };
+    let view = asks(&mut desk.notes_room, &app, RoomRole::Owner, "ana", unlink).unwrap();
+    assert!(!answered.exists(), "the room waited for that Mac");
+    assert_eq!(view["links"], json!([]));
+    assert!(answer.exists());
+    fs::write(&go, "").unwrap();
+    for _ in (0..400).take_while(|_| !answered.exists()) {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(!answer.exists(), "the answer was left with the agents");
 }
