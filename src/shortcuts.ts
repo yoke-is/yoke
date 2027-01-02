@@ -34,7 +34,7 @@ function sidebarIds(): string[] {
 
 function show(view: View): boolean {
   const p = selectedProject();
-  if (!p || (view === "memory" && !featuresIn(p.id).memory) || (guestHere() && view === "deploy" && !admittedOwner(p.id))) return false;
+  if (!p || (view === "memory" && !featuresIn(p.id).memory) || (view === "deploy" && !featuresIn(p.id).deploy)) return false;
   if (state.mode.kind !== "view") state.mode = { kind: "view" };
   setView(view);
   return true;
@@ -109,12 +109,6 @@ const ACTIONS: Record<string, () => boolean> = {
   },
   "add-agent": () => dialog("bots"),
   invite: () => dialog("invite"),
-  // The visible Speak mute control owns this shortcut.
-  "read-aloud": () => {
-    const toggle = document.querySelector<HTMLButtonElement>(".vc-mute:not([hidden])");
-    toggle?.click();
-    return !!toggle;
-  },
   screenshot: captureAnywhere,
   "emergency-stop": () => {
     if (!stop.state || stop.state.stopped) return false;

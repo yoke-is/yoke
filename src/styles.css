@@ -648,6 +648,7 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .channel-agents-choice legend, .channel-people-choice legend { padding: 0; color: var(--faint); }
 .channel-note { margin: 2px 0 0; color: var(--faint); font-size: 11px; }
 .channels > .channel-note { padding-inline: 8px; }
+.thread-moved { overflow-wrap: anywhere; }
 .channel-old { color: var(--danger); font-size: 11px; }
 .channel-gone, .channel-pick-gone { color: var(--faint); font-size: 11px; }
 .channel-row-line ~ .channel-gone { flex: 1 1 100%; padding: 0 4px 2px 22px; }
@@ -916,6 +917,8 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
 .chat-fold-line > .kind { flex: none; align-self: center; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: var(--radius-chip); background: var(--side); color: var(--ink); }
 .chat-fold-line > .kind > svg { width: 12px; height: 12px; }
 .chat-fold-body { padding-top: 8px; }
+/* Posts answer nobody, so their line starts where they do. */
+.thread .chat-fold.of-posts { margin-left: 0; }
 /* A line of the agent chat log: one short row in the log's own type (see .agent-chat-log). */
 .agent-chat > summary { position: relative; display: flex; align-items: center; gap: 5px; height: 22px; padding: 0 12px 0 18px; list-style: none; white-space: nowrap; cursor: pointer; }
 .agent-chat > summary:hover { background: rgb(var(--tint) / 0.03); }
@@ -977,6 +980,8 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
 .msg.one-reading:focus { outline: none; }
 .msg.agent-needs-you { color: var(--ink); margin-top: 20px; padding: 8px 12px; border-radius: 6px; background: var(--side); }
 .agent-needs-label { color: var(--danger); }
+.agent-waits-label { color: var(--ink); }
+.agent-note-over { color: var(--muted); }
 .agent-needs-card { border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--paper); padding: 1px 8px; font-size: 12.5px; cursor: pointer; }
 .agent-needs-you .agent-chat-direction span { color: var(--ink); }
 .agent-needs-you .agent-chat-direction { max-width: 65%; }
@@ -1013,7 +1018,8 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
 .msg .msg-menu .items { position: absolute; z-index: 6; top: calc(100% + 4px); left: 0; width: max-content; min-width: 150px; display: grid; padding: 4px; background: var(--white); border-radius: 8px; box-shadow: 0 0 0 1px var(--rule), 0 6px 18px rgb(var(--shade) / 0.14); }
 .msg .msg-menu .item { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 0; border-radius: 5px; background: none; font: 13px/1.3 var(--text); color: var(--ink); text-align: left; cursor: pointer; white-space: nowrap; }
 .msg .msg-menu .item:hover, .msg .msg-menu .item:focus-visible { background: var(--side); }
-.msg .msg-menu .item[hidden] { display: none; }
+.msg .msg-menu .item[hidden], .msg .msg-menu .choosing > :not(.move-channels) { display: none; }
+.msg .msg-menu .move-channels { display: grid; max-height: min(280px, 40vh); overflow-y: auto; }
 .msg .msg-menu .item .product-icon { display: inline-grid; place-items: center; width: 14px; height: 14px; }
 .msg .msg-menu .item .product-icon > svg { width: 14px; height: 14px; }
 /* A touch screen can't point at a message, so its actions always show, large enough to tap. */
@@ -1411,6 +1417,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .msg.pending .note { margin-top: 4px; }
 
 .no-agents .actions { flex-wrap: wrap; }
+:is(.project-storage-fold, .first-run-problem) > summary { width: fit-content; color: var(--muted); cursor: pointer; }
 .report .field { display: grid; gap: 4px; margin: 0 0 10px; font-weight: 500; }
 .report input:not([type=checkbox]), .report textarea { font: inherit; font-weight: 400; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .copy-logs .copy-logs-text { max-height: 320px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 6px; background: rgb(var(--tint) / 0.05); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -1700,7 +1707,6 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .viewer-share-sites { display: grid; grid-template-columns: repeat(4, 1fr); padding: 8px 0; border: solid var(--rule); border-width: 1px 0; }
 .viewer-share-sites button { display: grid; justify-items: center; gap: 6px; padding: 8px 0; font-size: 12px; }
 .viewer-share-sites button[aria-expanded="true"] { background: var(--side-hover); }
-.viewer-share-help { grid-column: 1 / -1; margin: 4px 0 0; color: var(--muted); font-size: 12px; text-align: center; }
 /* The sites' own colours, the same in both themes (DESIGN.md, Colour means what needs attention). */
 .viewer-share-logo { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 6px; color: var(--on-colour); }
 .viewer-share-x { background: #0f0f0e; box-shadow: inset 0 0 0 1px var(--rule-strong); }
@@ -2111,6 +2117,13 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .hands-todo { margin: 8px 0 0; font-weight: 600; }
 .hands-list .handled h3 { text-decoration: line-through; }
 .hands-list > li > button { border-radius: 4px; padding: 5px 10px; background: var(--ink); color: var(--white); }
+.hands-list > li.opens { cursor: pointer; }
+.hands-ask { margin: 8px 0 12px; }
+.hands-ask-part { margin-top: 8px; overflow-wrap: anywhere; }
+.hands-ask-part p { margin: 0; }
+.hands-ask-said { margin: 8px 0 0; }
+.hands-ask-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 10px; cursor: default; }
+.hands-ask-actions .approve { padding: 5px 12px; border-radius: 4px; background: var(--amber); color: var(--on-light); }
 .inbox-card h2 { margin: 0 32px 2px 0; font-size: 16px; }
 /* A message's pictures under its line in the Inbox, and in its card. */
 .inbox-pictures { display: flex; flex-wrap: wrap; gap: 8px; }

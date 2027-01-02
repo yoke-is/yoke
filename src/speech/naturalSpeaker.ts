@@ -14,12 +14,11 @@ type NaturalPlayback = { id: string; request: Parameters<SpeechMeter["authorize"
 const idForPlayback = () => crypto.getRandomValues(new Uint32Array(4)).join("-");
 
 
-function playClip(clip: Clip, rate: number, signal: AbortSignal, handlers: SpeakHandlers, attach: (audio: HTMLAudioElement) => () => void): Promise<void> {
+function playClip(clip: Clip, rate: number, signal: AbortSignal, handlers: SpeakHandlers): Promise<void> {
   const bytes = Uint8Array.from(atob(clip.mp3_b64), (c) => c.charCodeAt(0));
   const url = URL.createObjectURL(new Blob([bytes], { type: "audio/mpeg" }));
   const audio = new Audio(url);
   audio.playbackRate = rate;
-  const detach = attach(audio);
   let levels: Float32Array | null = null;
   // Measured alongside playback: the waveform starts once decoding finishes, and a clip that
   // can't be decoded still plays.
@@ -53,7 +52,6 @@ function playClip(clip: Clip, rate: number, signal: AbortSignal, handlers: Speak
       signal.removeEventListener("abort", finish);
       audio.onended = null;
       audio.onerror = null;
-      detach();
       audio.pause();
       audio.removeAttribute("src");
       URL.revokeObjectURL(url);
@@ -88,8 +86,6 @@ export function readAloudSpeakers(
   let generation = 0;
   let playback: NaturalPlayback | null = null;
   let announced = false;
-  let muted = false;
-  let activeAudio: HTMLAudioElement | null = null;
   const meter: SpeechMeter = {
     async authorize(req) {
       const current = ++generation;
@@ -111,7 +107,6 @@ export function readAloudSpeakers(
         handlers.started?.();
         return mac.speak(utterance, handlers);
       }
-      muted = !!utterance.muted;
       active?.abort();
       const controller = new AbortController();
       active = controller;
@@ -143,7 +138,7 @@ export function readAloudSpeakers(
             showFallback();
           }
           handlers.started?.();
-          mac.speak({ ...utterance, muted }, handlers);
+          mac.speak(utterance, handlers);
           return;
         }
         if (result.status !== "audio" && result.status !== "partial") {
@@ -151,11 +146,7 @@ export function readAloudSpeakers(
         }
         for (const clip of result.clips) {
           if (signal.aborted) return;
-          await playClip(clip, utterance.rate, signal, handlers, (audio) => {
-            activeAudio = audio;
-            audio.muted = muted;
-            return () => { if (activeAudio === audio) activeAudio = null; };
-          });
+          await playClip(clip, utterance.rate, signal, handlers);
         }
         if (signal.aborted) return;
         if (result.status === "partial") handlers.error("The natural voice stopped before the paragraph finished.");
@@ -168,12 +159,6 @@ export function readAloudSpeakers(
         if (kind === "ai_off") return refused({ ok: false, reason: "ai_off" });
         handlers.error("Natural voices are unavailable.");
       });
-    },
-    setMuted(value) {
-      if (!playback || playback.fallback) return false;
-      muted = value;
-      if (activeAudio) activeAudio.muted = value;
-      return true;
     },
     stop() {
       generation++;
