@@ -12,7 +12,7 @@ This design does the same for pushes, pull requests, comments and messages to ou
 |---|---|
 | Push, pull request, comment, by an agent at **YOLO** or one Kitchen runs | The agent runs `git` and `gh` itself, on the person's sign-in. Nothing checks |
 | The same, at **Teammate or Senior** in Yoke's node | **Blocked.** Their sandbox has no network and writes only in the agent's folder. The step is handed to an agent that can do it |
-| Saving work in progress | The node pushes committed work to a branch per task (`yoked/wip.rs`, put to use in #3159, which is still open). It takes only the commit from the agent. It doesn't look for keys |
+| Saving work in progress | The node pushes committed work to a branch per task (`yoked/wip.rs`, put to use in #3159, which is still open). It takes only the commit from the agent, and checks what would go for keys (slice 2, `yoked/outgoing.rs`) |
 | Message to an outside agent over Plow | Goes through Yoke's outbox, recorded first. Its words aren't checked |
 | Post in the project's chat | Shown as written |
 | Preview deploy | Only a person starts one. Files named as keys are left out |
@@ -75,7 +75,7 @@ It runs in the node, in code, on exactly what would be sent. If the content chan
 
 **Refused.** The agent is told the file and line, or "in the description", and never shown the value:
 
-1. **A recognised key**: the prefixes `secrets.rs` knows, its stricter list, and private key blocks.
+1. **A recognised key**: the prefixes `secrets.rs` knows, its stricter list, and private key blocks. At least 16 characters with a digit or a capital follow the prefix, as in every key of these kinds, so a style sheet's `sk-folding-cube` isn't one.
 2. **A value from the project's own `.env` files**, matched exactly, when it is at least 12 characters and isn't already in a committed file, as an example address would be. The node reads the files for the comparison and keeps nothing.
 3. **Hidden characters** in a title, description, comment or message: zero-width, direction-changing and tag characters, which can hide instructions from a person and not from the next agent.
 
