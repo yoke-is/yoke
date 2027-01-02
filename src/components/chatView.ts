@@ -1403,10 +1403,12 @@ export function openMenuIn(col: HTMLElement): () => void {
   const message = menu?.closest<HTMLElement>("[data-msg]");
   if (!menu || !message) return () => {};
   const id = anchorId(message);
+  // Read now: once the redraw takes the list out of the page it reads 0.
+  const scrolled = menu.querySelector(".move-channels")?.scrollTop ?? null;
   return () => {
     if (col.contains(menu)) return;
     const now = [...col.querySelectorAll<HTMLElement>("[data-msg]")].find((m) => anchorId(m) === id)?.querySelector<HTMLDetailsElement>("details.msg-menu");
-    if (now) openAgain(now, menu.querySelector(".move-channels") !== null);
+    if (now) openAgain(now, scrolled);
   };
 }
 

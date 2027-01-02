@@ -97,8 +97,12 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     if (del && remove) del.hidden = !remove.allowed();
     if (move) items.querySelector<HTMLButtonElement>("button.move-message")!.hidden = !move.to().length;
     if (reference && !items.querySelector(".message-menu-id")) items.prepend(idRow(reference));
-    if (focusKey) for (const b of items.querySelectorAll<HTMLButtonElement>("button")) focusKeyed(b, `${focusKey} ${b.getAttribute("aria-label") ?? b.textContent}`, focusKey);
-    if (again.get(menu) && move?.to().length && !items.querySelector(".move-channels")) chooseChannel(false);
+    if (focusKey) for (const b of items.querySelectorAll<HTMLButtonElement>("button:not(.move-channel)")) focusKeyed(b, `${focusKey} ${b.getAttribute("aria-label") ?? b.textContent}`, focusKey);
+    const scrolled = again.get(menu) ?? null;
+    if (scrolled !== null && move?.to().length && !items.querySelector(".move-channels")) {
+      chooseChannel(false);
+      items.querySelector(".move-channels")!.scrollTop = scrolled;
+    }
     // From its button, focus goes in with the menu, unless a redraw opened it again.
     if (!again.has(menu) && document.activeElement === summary) items.querySelector<HTMLElement>('[role="menuitem"]:not([hidden])')?.focus();
   });
@@ -129,13 +133,13 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
   return menu;
 }
 
-/** The menus a redraw opened again, until they close, and whether the channels to move to were showing. */
-const again = new WeakMap<HTMLDetailsElement, boolean>();
+/** The menus a redraw opened again, until they close, and how far the channels to move to were scrolled: null when they weren't showing. */
+const again = new WeakMap<HTMLDetailsElement, number | null>();
 
 /** Open the menu that a redraw put in an open one's place, filled in at once: the browser's own
  *  toggle event comes after the redraw has given focus back, when the item that had it isn't there yet. */
-export function openAgain(menu: HTMLDetailsElement, choosing: boolean) {
-  again.set(menu, choosing);
+export function openAgain(menu: HTMLDetailsElement, scrolled: number | null) {
+  again.set(menu, scrolled);
   menu.open = true;
   menu.dispatchEvent(new Event("toggle"));
 }
