@@ -82,6 +82,20 @@ it('does not restore a forgotten room when a stale socket receives a host event'
   guest.stop();
 });
 
+it('saves the membership returned by redeem and keeps it in the saved browser copy', async () => {
+  const store = await BrowserStore.open(new IDBFactory());
+  await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  const { record: pending } = await store.stageJoin('A', { room, relay, key: encode(key), name: 'A', secret: 'invite' });
+  const membership = '1'.repeat(32);
+  const g = new GuestRoom(store, 'A', pending, { fetch: (async () => Response.json({ member: 'm', name: 'A', membership })) as typeof fetch,
+    token: async () => 'test', socket: () => { throw Error('unused'); }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 });
+  try {
+    await g.redeem();
+    expect(g.record.membership).toBe(membership);
+    expect((await store.rooms('A'))[0].membership).toBe(membership);
+  } finally { g.stop(); store.db.close(); }
+});
+
 it('finishes pending rooms on hello without redeeming and retains network failures', async () => {
   const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
   let calls = 0;

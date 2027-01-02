@@ -1004,17 +1004,21 @@ const preparing = new Set<string>();
 const settingUp = (p: Project) => preparing.has(p.id) || creating.has(p.id) || awaitsSignIn(sharing(p));
 /** What Share draws until the room is known: its cards, with nobody in it yet. */
 const NOT_YET: RoomView = { online: true, members: [], held: [] };
-/** The projects whose Share a button opened on a role of its own choosing (`shareAs`). */
-const sharedAs = new Set<string>();
-/** Open project `id`'s Share on `role`. With none, a role an earlier button chose is forgotten, so it
- *  is never what the next person is invited as unasked. */
+/** The projects whose Share a button opened on a role of its own choosing (`shareAs`), each with the
+ *  role the person had picked before, if any. */
+const sharedAs = new Map<string, RoomRole | undefined>();
+/** Open project `id`'s Share on `role`. With none, a role an earlier button chose gives way to the one
+ *  the person picked before it, so it is never what the next person is invited as unasked. */
 export function shareAs(id: string, role: RoomRole | null) {
   if (role) {
+    if (!sharedAs.has(id)) sharedAs.set(id, inviteRoles.get(id));
     inviteRoles.set(id, role);
-    sharedAs.add(id);
-  } else if (sharedAs.delete(id)) {
-    inviteRoles.delete(id);
+    return;
   }
+  const before = sharedAs.get(id);
+  if (!sharedAs.delete(id)) return;
+  if (before) inviteRoles.set(id, before);
+  else inviteRoles.delete(id);
 }
 
 /** The Invite people action resumes the same project after sign-in. */
@@ -1506,6 +1510,12 @@ export function needsYokeUpdate(p: Project, id: string): boolean {
 /** Whether project `id` has a room this Mac has read: it is shared with someone. */
 export function isShared(id: string): boolean {
   return !!rooms.get(id);
+}
+
+/** `isShared`, or not known yet: this Mac hasn't read project `id`'s room, and the relay answers. */
+export function mayBeShared(id: string): boolean {
+  const room = rooms.get(id);
+  return room === undefined ? !!state.relayUp : !!room;
 }
 
 /** A member's circle as a button that opens their panel; its face moves in from `memberAvatar`, photo and all. */

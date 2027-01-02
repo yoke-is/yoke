@@ -25,6 +25,7 @@ export const NOT_AN_ASK = /^not a library ask/i;
 export const OTHER_REPLY = "The owner's Yoke answered with something else; try again.";
 
 export type LibraryAsk = { op: 'list' } | { op: 'get'; item: string } | { op: 'channel'; channel: string; join: boolean }
+  | { op: 'queue' } | { op: 'queue_jump' | 'queue_undo'; number: number }
   | { op: 'pictures'; have: Record<string, string> };
 export interface LibraryReply { header: Record<string, unknown>; bytes: Uint8Array }
 interface Part { req: string; recipient?: string; part: number; parts: number; data: string }
@@ -132,6 +133,16 @@ export function listedItems({ header }: LibraryReply) {
   if (header.op !== 'items' || !Array.isArray(header.items)) throw new Error(OTHER_REPLY);
   return header.items.map(item => ({ ...item, opens: false }));
 }
+
+/** The project's merge queue, as src-tauri/src/merge_queue.rs shares it. */
+export function mergeQueue({ header }: LibraryReply) {
+  if (header.op !== 'queue' || !header.view || typeof header.view !== 'object') throw new Error(OTHER_REPLY);
+  return header.view;
+}
+
+/** Why a merge queue ask failed: a Yoke from before it was shared can't read the ask. */
+export const queueRefusal = (error: unknown) => error instanceof Error && NOT_AN_ASK.test(error.message)
+  ? new Error("This project's Yoke needs an update before it can show the merge queue.") : error;
 
 /** The content of a `get` answer, as base64. */
 export function itemContent({ header, bytes }: LibraryReply) {
