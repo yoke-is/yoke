@@ -762,7 +762,9 @@ mod tests {
             .save_projects(&[s.project.clone(), named(&other)])
             .unwrap();
         assert_eq!(given(&s.project), ["Pat", "Lee-Smith"]);
-        store.save_projects(&[s.project.clone()]).unwrap();
+        store
+            .save_projects(std::slice::from_ref(&s.project))
+            .unwrap();
         assert_eq!(given(&s.project), ["Pat", "Lee-Wong", "Lee-Smith"]);
         assert_eq!(given(&named(&s.project)), ["Pat", "Lee-Smith"]);
     }
