@@ -1541,6 +1541,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("guest_withdraw_agent", "withdraw an agent"),
     ("hand_out_work", "hand out work"),
     ("item_share_create", "share an item"),
+    ("item_share_update", "bring a thread's link up to date"),
     ("item_share_visibility", "change link visibility"),
     ("library_make_memories", "make memories from a Library item"),
     ("library_preview", "draw Library previews"),
@@ -2014,6 +2015,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "item_share_get",
     "item_share_members_apart",
     "item_share_revoke",
+    "item_shares_followed",
     "item_shares_made_before",
     "room_delete",
     // Removing a domain only ends access; listing them reads only.

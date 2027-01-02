@@ -132,8 +132,7 @@ describe("heldLine", () => {
   });
 });
 
-it("shows responding or muted from actual output playback", () => {
+it("shows responding from actual output playback", () => {
   const speaking = { ...base, outputPlaying: true, listening: false };
   expect(barState(speaking)).toMatchObject({ caption: "Responding", tone: "responding", levels: false });
-  expect(barState(speaking, true)).toMatchObject({ caption: "Muted", tone: "responding", levels: false });
 });

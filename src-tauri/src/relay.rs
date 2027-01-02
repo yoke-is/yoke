@@ -640,7 +640,7 @@ fn item_share_error(error: ureq::Error) -> String {
             "This shared item is unavailable. Make a new link if the sharing service supports it."
                 .into()
         }
-        ureq::Error::Status(413, _) => "This item is too large to share as a link.".into(),
+        ureq::Error::Status(413, _) => crate::item_shares::TOO_LARGE.into(),
         error => identity(error),
     }
 }

@@ -41,18 +41,10 @@ try {
   assert.equal(await page.locator('.read-aloud').count(), 0);
   assert.equal(await page.locator('[data-mode="speak"]').getAttribute('data-mic'), '');
   await page.screenshot({ path: join(out, 'responding-after.png') });
-  await page.getByRole('button', { name: 'Mute reply audio', exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('.vc-state')?.textContent === 'Muted');
-  const progress = await page.evaluate(() => window.responseFixture.player.state.word?.start ?? -1);
-  await page.waitForFunction(n => (window.responseFixture.player.state.word?.start ?? -1) > n, progress);
-  await page.screenshot({ path: join(out, 'responding-muted.png') });
-  assert(await page.evaluate(() => window.__tts.filter(x => x[0] === 'tts_speak').at(-1)[1].muted));
-  assert.equal(await page.evaluate(() => window.__tts.filter(x => x[0] === 'tts_charge').length), 1);
-  await page.getByRole('button', { name: 'Mute reply audio', exact: true, pressed: true }).click();
-  await page.waitForFunction(() => document.querySelector('.vc-state')?.textContent === 'Responding');
+  assert.equal(await page.locator('.vc-listen button').count(), 0, 'The listening bar has no reply-audio control');
   assert.equal(await page.evaluate(() => window.__tts.filter(x => x[0] === 'tts_charge').length), 1);
   await page.evaluate(() => window.responseFixture.player.stop());
   await page.waitForFunction(() => window.responseFixture.calls.filter(x => x === 'start').length === 2);
  }
- console.log({ tag, defaultSpeakReply: tag !== 'before', mutedProgress: tag !== 'before' });
+ console.log({ tag, defaultSpeakReply: tag !== 'before' });
 } finally { await browser.close(); }

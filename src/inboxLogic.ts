@@ -3,7 +3,7 @@
  *  project, kept for each person on this Mac: the key of the last event seen. What comes after it in
  *  the thread is new. Thread order decides, not timestamps, which come from more than one clock; the
  *  threads given are the backend's saved copies, which only grow. */
-import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, type Author, type ChatEvent, goneFrom, unconfirmedSend } from "./thread";
+import { drawnPlaces, eventKey, isQuiet, isRoomConversation, noteRecipient, talkIn, waitingAsksAt, type Author, type ChatEvent, goneFrom, unconfirmedSend } from "./thread";
 import { isSelectionBlock } from "./drag/selection";
 import { mentionsAny } from "./peopleMentionLogic";
 import { decodeReply } from "./replyLogic";
@@ -211,7 +211,7 @@ export function inboxOf(
     for (const { ask: e, at } of asks) {
       if (!("text" in e) || (still && !still.has(e))) continue;
       const by = asker(e);
-      add(out.answer, { ...item(e, who(e) ?? ""), ...(by ? { asker: by } : {}), ...(unseen.has(drawn[at].key) ? { fresh: true as const } : {}) });
+      add(out.answer, { ...item(e, noteRecipient(talk, e)?.label ?? who(e) ?? ""), ...(by ? { asker: by } : {}), ...(unseen.has(drawn[at].key) ? { fresh: true as const } : {}) });
     }
     if (!(p.id in read)) continue;
     const skip = p.joined ? notShownOnce(events) : null;

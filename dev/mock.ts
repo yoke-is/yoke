@@ -156,6 +156,8 @@
 //   slowmemories        saved memories take 20 s to read, with a copy from the last launch (all but one)
 //   memory=off          as an Owner guest: the host hasn't turned on Memory for the project
 //   merge=N             one more needs-you task asking to merge PR #N (default 49)
+//   setup-unchecked     with mode=fresh: whether Claude is signed in can't be checked
+//   setup-fail          with mode=fresh: installing Claude Code fails the first time
 //   mode=fresh          a first run, on a Mac with none of the agents' tools: no projects until Host
 //                       setup opens one or Add project makes one, which has no agents until setup installs them
 //   mode=guest          this Mac is a guest in every project
@@ -187,6 +189,7 @@
 //   meet                the Concierge suggests a time two people settled on for their calendars, and one it wrote wrong
 //   onereading          two people's asks for task-7k2.6 wait for one reading (red), and a card whose
 //                       second ask isn't in the chat
+//   nologin             nobody is signed in to Claude or Codex on this Mac, and no account is saved
 //   op=missing|off|one|two|slow|odd  Settings > 1Password (default two accounts)
 //   norelay             with mode=guest: the project can't be reached, so what the guest sends waits
 //   orchard=needs|working  the Orchard project's tasks: one working, plus one needs-you with needs
@@ -351,7 +354,7 @@ import { AGENT_SESSIONS_KEY, MOCK_TICKETS, mockAgentAliases, registerMockAgent, 
 import { terminalMock } from "./mockTerminal";
 import { SOON_BATCH } from "../src/renderSoon";
 import { libraryMock } from "./mockLibrary";
-import { IDS_SHOWN_MESSAGE, itemShareMock, madeBeforeMock } from "./mockItemShare";
+import { followedMock, IDS_SHOWN_MESSAGE, itemShareMock, madeBeforeMock } from "./mockItemShare";
 import { streamMock } from "./mockStreams";
 import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
@@ -644,9 +647,10 @@ function autonomyInstructions() {
   return AUTONOMY_LEVELS.map((p) => {
     const at = order[Math.min(order.indexOf(p.merge), order.indexOf(p.act))];
     const deploys = p.deploy ? "" : " a deployment (automatic deploys are off),";
+    const first = p.code === "yolo" ? " ship the smallest version that works and is safe now and improve it after, give an open question a sensible default instead of waiting for an answer, and" : "";
     const fallback = at === "low"
       ? `- Autonomy is ${p.name}. Ask the owner before you change anything: read, research and propose freely, recommend one option, then wait for a go-ahead before acting or merging.\n`
-      : `- Autonomy is ${p.name}. Act on everything below ${names[at]} risk without asking the owner: pick the option you'd recommend, do it, and say what you chose in your reply. Ask only for work at ${names[at]} risk or higher,${deploys} spending money, acting as the owner with people outside the project, or a step only a person can do (a sign-in, a password, a device in their hands). Below that, never end with "Approve?" or "Shall I…?".\n`;
+      : `- Autonomy is ${p.name}. Act on everything below ${names[at]} risk without asking the owner: pick the option you'd recommend, do it, and say what you chose in your reply. Ask only for work at ${names[at]} risk or higher,${deploys} spending money, acting as the owner with people outside the project, or a step only a person can do (a sign-in, a password, a device in their hands). Below that,${first} never end with "Approve?" or "Shall I…?".\n`;
     return { level: p.code, text: own[p.code] ?? fallback, default: fallback, custom: p.code in own };
   });
 }
@@ -750,7 +754,9 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
           ]
         : []),
     ]
-  : [];
+  : params.has("nologin")
+    ? [mockAccount("claude-default", "claude", "This Mac's Claude login", { logged_in: false }), mockAccount("codex-default", "codex", "This Mac's Codex login", { logged_in: false })]
+    : [];
 // Updates: `?update=none` (default), `?update=ready` or `?update=error`; `?noauto=1` starts
 // with the launch check off. Checks take a second; "Restart to update" reloads at v0.2.0.
 const AUTO_KEY = "yoke-mock-auto-update";
@@ -1237,7 +1243,7 @@ let rejoined = false;
 /** An Owner guest's new agents the mock host keeps for its Approve (`mode=guest&access=owner&held`). */
 const guestHires: { id: string; name: string; state: "waiting" | "starting" | "room" }[] = [];
 /** This Mac's own agents an Owner guest's Yoke offered to the project (`mode=guest&access=owner&myagents`). */
-const guestOffers: { name: string; runtime: string; state: string; error?: string; chosen?: boolean }[] = params.has("myagents")
+const guestOffers: { name: string; runtime: string; state: string; error?: string; withdraw?: boolean; chosen?: boolean }[] = params.has("myagents")
   ? [{ name: "scout", runtime: "claude", state: "waiting" }, { name: "probe", runtime: "codex", state: "approved" }, { name: "ranger", runtime: "gemini", state: "removed" }, ...(params.has("unclaimed") ? [{ name: "kestrel", runtime: "claude", state: "approved", chosen: false }] : [])]
   : [];
 /** Messages from the project that wait for this person's Approve before their own agent starts (`agentasks`). */
@@ -1936,6 +1942,7 @@ const load = (): Project[] => firstRun ?? JSON.parse(localStorage.getItem(KEY) ?
 const added = (id: unknown) => typeof id === "string" && id.startsWith("01MOCK");
 /** Host setup steps installed so far; on a first run, none. */
 const setupDone = new Set(params.get("mode") === "fresh" ? [] : ["kitchen", "bd", "claude", "tmux", "sign_in"]);
+let setupFails = params.has("setup-fail");
 /** A Mac without what agents run in, as `cant_run_agents` in bridge.rs: a project made there has none. */
 const agentless = (host: string) => host === "local" && ["kitchen", "claude", "tmux"].some((t) => !setupDone.has(t));
 const save = (p: Project[]) => (firstRun ? (firstRun = p) : localStorage.setItem(KEY, JSON.stringify(p)));
@@ -2012,8 +2019,10 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
 mockIPC(async (cmd, args) => {
   if (cmd.startsWith("project_link")) return projectLinksMock(cmd, args as Record<string, string>, params.has("projectlinks") && guestIn((args as { project: string }).project) ? "admin" : params.get("projectlinks"), load());
   if (cmd === "item_share_members_apart") return params.has("itemsapart");
+  if (cmd === "item_share_update") return "current";
   if (cmd.startsWith("item_share_")) return itemShareMock(cmd, args);
   if (cmd.startsWith("stream_")) return streamMock(cmd, args, params.get("streamstops") === "hang", params.get("streamwho") === "lost", params.has("streamheld"));
+  if (cmd === "item_shares_followed") return followedMock();
   if (cmd === "item_shares_made_before") return madeBeforeMock(params.has("madebefore") ? load()[0].id : null, params.has("idsshown") ? load()[0].id : null);
   if (cmd === "worker_setup") {
     cmd = `worker_${(args as {action:string}).action}`;
@@ -3660,7 +3669,7 @@ mockIPC(async (cmd, args) => {
       return { state: "added", name: a.name };
     }
     // As GuestRoom::withdraw_offer and offer_again: Withdraw waits for the host's Yoke to take the
-    // agent out (never with myagents=away). Offer again puts it back at once, except one the host
+    // agent out (never with myagents=away; it refuses with myagents=refuses). Offer again puts it back at once, except one the host
     // removed, which the mock host holds for its Approve.
     case "guest_withdraw_agent":
     case "guest_offer_agent": {
@@ -3684,7 +3693,8 @@ mockIPC(async (cmd, args) => {
         if (params.get("myagents") !== "away") {
           setTimeout(() => {
             if (o.state !== "withdrawing") return;
-            o.state = "withdrawn";
+            if (params.get("myagents") === "refuses") Object.assign(o, { state: "refused", withdraw: true, error: "Withdraw didn't go through: relay error" });
+            else o.state = "withdrawn";
             void emit("guest-changed", null);
           }, 1500);
         }
@@ -4333,6 +4343,11 @@ mockIPC(async (cmd, args) => {
       throw { kind: "failed", message: "bd init: mock has no remote folder" };
     case "setup_install":
       await new Promise((r) => setTimeout(r, 800));
+      if (a.step === "claude" && setupFails) {
+        setupFails = false;
+        throw { kind: "failed", message: "Claude Code's installer failed: curl: (6) Could not resolve host: claude.ai" };
+      }
+      if (a.step === "sign_in" && !setupDone.has("claude")) throw { kind: "refused", message: "Install Claude Code first." };
       setupDone.add(a.step);
       return null;
     case "choose_host":
@@ -4342,7 +4357,8 @@ mockIPC(async (cmd, args) => {
       return ["kitchen", "bd", "claude", "tmux", "sign_in"].map((id) => {
         const done = setupDone.has(id);
         const detail = id === "sign_in" ? (done ? "signed in" : "sign in to Claude, then come back") : done ? (id === "kitchen" ? "/Users/me/.yoke/kitchen/0.1.0-39/kitchen" : `/Users/me/.local/bin/${id}`) : "not installed";
-        return { id, done, detail };
+        if (id === "sign_in" && setupDone.has("claude") && params.has("setup-unchecked")) return { id, done: false, unchecked: true, detail: "couldn't check: claude auth status: timed out" };
+        return { id, done, unchecked: false, detail };
       });
     case "setup_open": {
       const name = folderName(a.folder);
