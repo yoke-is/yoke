@@ -752,22 +752,84 @@ pub(crate) fn free_kib(b: &KitchenBridge, host: &str) -> Option<u64> {
     fields.get(used.checked_sub(1)?)?.parse().ok()
 }
 
+/// How long the person waits for the facts of a failed start. Longer in tests: a busy Mac can take
+/// over 5 s to start a stand-in it has just written.
+const FACTS_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 15 } else { 5 });
+
+/// The version in the first line `program` printed, where `shape` says that program writes it. The
+/// rest of the line, or a line of another shape, could be anyone's words or address.
+fn version(printed: crate::bridge::Result<String>, shape: &str) -> Observation {
+    let printed = printed.unwrap_or_default();
+    let line = printed.lines().next().unwrap_or_default();
+    if line.trim().is_empty() {
+        return Observation::Unknown;
+    }
+    let shape = regex::Regex::new(&format!("^{shape}(?: |$)")).unwrap();
+    // Without one, this reads "unexpected value".
+    Observation::Text(shape.captures(line).map_or(String::new(), |c| c[1].into()))
+}
+
 /// What `repair_context` may say of project `id`'s agents: how the last attempt here ended, and what
-/// their Mac answers now. Starts nothing. What can't be read stays unknown, and a Mac that doesn't
-/// answer is asked once.
-pub fn facts(b: &KitchenBridge, id: &str, yoke: &str) -> Facts {
-    const VERSIONS: &str = r#"echo "$(sw_vers -productVersion </dev/null 2>/dev/null | head -1)"
-echo "$(claude --version </dev/null 2>/dev/null | head -1)"
-echo "$(codex --version </dev/null 2>/dev/null | head -1)""#;
-    let number = |n: Option<u64>| n.map_or(Observation::Unknown, Observation::Number);
-    // The last number of a line: "2.1.358 (Claude Code)", "codex-cli 0.77.0", "kitchen 0.1.0 (39)".
-    let version = |line: Option<&str>| {
-        let words = line.unwrap_or_default().split([' ', '(', ')', '\n']);
-        words
-            .map(|w| Observation::Text(w.into()))
-            .rfind(|w| crate::repair_context::version(w) != crate::repair_context::UNEXPECTED)
-            .unwrap_or_default()
-    };
+/// their Mac answers now. Starts nothing. What can't be read, or not in time, stays unknown.
+pub fn facts(b: &Arc<KitchenBridge>, id: &str, yoke: &str) -> Facts {
+    fn number(n: Option<u64>) -> Observation {
+        n.map_or(Observation::Unknown, Observation::Number)
+    }
+    fn asked(b: &KitchenBridge, p: &Project, command: &str, shape: &str) -> Observation {
+        let script = format!("{command} </dev/null 2>/dev/null");
+        let out = b.run_script(&p.kitchen.host, &script);
+        version(out.map(|out| out.stdout), shape)
+    }
+    // Each is asked on its own, so one that hangs costs only its own facts. It has its answer
+    // before it locks them.
+    let reads: [fn(&KitchenBridge, &Project, &Mutex<Facts>); 7] = [
+        |b, p, facts| {
+            let v = asked(b, p, "sw_vers -productVersion", r"(\d\d?\.\d+(?:\.\d+)?)");
+            facts.lock().unwrap().versions.macos = v;
+        },
+        |b, p, facts| {
+            let v = asked(b, p, "claude --version", r"(\d\d?\.\d+\.\d+)");
+            facts.lock().unwrap().versions.claude = v;
+        },
+        |b, p, facts| {
+            let v = asked(b, p, "codex --version", r"codex-cli (\d\d?\.\d+\.\d+)");
+            facts.lock().unwrap().versions.codex = v;
+        },
+        |b, p, facts| {
+            let said = b.kitchen_call(&p.kitchen.host, "", &["--version"]);
+            facts.lock().unwrap().versions.kitchen = version(said, r"kitchen \S+ \((\d+)\)");
+        },
+        |b, p, facts| {
+            let free = number(free_kib(b, &p.kitchen.host).map(|kib| kib * 1024));
+            facts.lock().unwrap().free_disk_bytes = free;
+        },
+        |b, p, facts| {
+            if let Ok(ls) = b.kitchen_call(&p.kitchen.host, "", &["ls"]) {
+                let ls: serde_json::Value = serde_json::from_str(&ls).unwrap_or_default();
+                let id = recorded(b, &p.kitchen);
+                let mut kitchens = ls["kitchens"].as_array().into_iter().flatten();
+                let kitchen = kitchens.find(|x| x["id"] == *id);
+                let mut facts = facts.lock().unwrap();
+                facts.formats.reads_max = number(ls["formats"]["state"].as_u64());
+                facts.formats.state = number(kitchen.and_then(|x| x["state_format"].as_u64()));
+                if kitchen.is_some_and(|x| x["running"] == true) {
+                    facts.lifecycle = Observation::Text("running".into());
+                }
+            }
+        },
+        |b, p, facts| {
+            if let Ok(status) = b.status(p) {
+                let mut facts = facts.lock().unwrap();
+                facts.agents = Observation::Number(status.agents.len() as u64);
+                facts.waiting_tickets = number(status.agents.iter().map(|a| a.queued).sum());
+                if let Some(lead) = status.sous() {
+                    facts.readiness.ready = Observation::Flag(lead.ready);
+                    facts.readiness.blocked = Observation::Flag(lead.blocked.is_some());
+                    facts.readiness.paused = Observation::Flag(lead.paused.is_some());
+                }
+            }
+        },
+    ];
     let mut facts = Facts::default();
     facts.versions.yoke = Observation::Text(yoke.into());
     let Ok(project) = b.store().get_project(id) else {
@@ -781,35 +843,20 @@ echo "$(codex --version </dev/null 2>/dev/null | head -1)""#;
         .collect();
     facts.kitchen_id = Observation::Text(recorded(b, k));
     facts.project_folder = Observation::Text(project.folder.clone());
-    let Ok(out) = b.run_script(&k.host, VERSIONS) else {
-        return facts;
-    };
-    let mut lines = out.stdout.lines();
-    facts.versions.macos = version(lines.next());
-    facts.versions.claude = version(lines.next());
-    facts.versions.codex = version(lines.next());
-    facts.versions.kitchen = version(b.kitchen_call(&k.host, "", &["--version"]).ok().as_deref());
-    facts.free_disk_bytes = number(free_kib(b, &k.host).map(|kib| kib * 1024));
-    if let Ok(ls) = b.kitchen_call(&k.host, "", &["ls"]) {
-        let ls: serde_json::Value = serde_json::from_str(&ls).unwrap_or_default();
-        let id = recorded(b, k);
-        let mut kitchens = ls["kitchens"].as_array().into_iter().flatten();
-        let kitchen = kitchens.find(|x| x["id"] == *id);
-        facts.formats.reads_max = number(ls["formats"]["state"].as_u64());
-        facts.formats.state = number(kitchen.and_then(|x| x["state_format"].as_u64()));
-        if kitchen.is_some_and(|x| x["running"] == true) {
-            facts.lifecycle = Observation::Text("running".into());
-        }
+    let all = Arc::new((project, Mutex::new(facts)));
+    let (reading, ended) = std::sync::mpsc::channel::<()>();
+    for read in reads {
+        let (b, all, reading) = (Arc::clone(b), Arc::clone(&all), reading.clone());
+        // one-shot: one read for the report; the bridge's own limit ends one that hangs
+        std::thread::spawn(move || {
+            let _reading = reading;
+            read(&b, &all.0, &all.1);
+        });
     }
-    if let Ok(status) = b.status(&project) {
-        facts.agents = Observation::Number(status.agents.len() as u64);
-        facts.waiting_tickets = number(status.agents.iter().map(|a| a.queued).sum());
-        if let Some(lead) = status.sous() {
-            facts.readiness.ready = Observation::Flag(lead.ready);
-            facts.readiness.blocked = Observation::Flag(lead.blocked.is_some());
-            facts.readiness.paused = Observation::Flag(lead.paused.is_some());
-        }
-    }
+    drop(reading);
+    // Nothing is sent: the channel closes once every read has ended.
+    let _ = ended.recv_timeout(FACTS_WITHIN);
+    let facts = all.1.lock().unwrap().clone();
     facts
 }
 
@@ -1841,12 +1888,10 @@ echo "Connection to box closed by remote host." >&2; exit 255
             for (tool, version) in [
                 ("sw_vers", "27.3.0"),
                 ("claude", "2.1.358"),
-                ("codex", "0.77"),
+                ("codex", "codex-cli 0.77.0"),
             ] {
-                let script = format!("#!/bin/sh\necho '{version} ({private})'\necho 1.2.3\n");
-                let path = f.dir.path().join(tool);
-                fs::write(&path, script).unwrap();
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+                let body = format!("echo '{version} ({private})'\necho 1.2.3");
+                stand_in(&f, tool, &body);
             }
             fs::write(f.dir.path().join("words"), &private).unwrap();
             let told = |code: &str| {
@@ -1855,8 +1900,9 @@ echo "Connection to box closed by remote host." >&2; exit 255
                 let calls = f.calls().len();
                 let facts = facts(&f.b, &f.id, "0.1.56");
                 // Reading them starts nothing.
-                let asked = f.calls()[calls..].join("|");
-                assert_eq!(asked, "--version|ls|status --kitchen chef", "{host}");
+                let mut asked = f.calls()[calls..].to_vec();
+                asked.sort();
+                assert_eq!(asked.join("|"), "--version|ls|status --kitchen chef");
                 let report = crate::repair_context::report(&facts);
                 let problem = crate::repair_context::problem(&facts);
                 assert!(problem.contains("- Project folder: /work/chef\n"));
@@ -1866,7 +1912,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
                 report
             };
             let report = told("not_signed_in");
-            let expected = "- Yoke: 0.1.56|- Kitchen: 39|- Claude: 2.1.358|- Codex: 0.77|- macOS: 27.3.0|- State: 16|- Reads maximum: 17|- start: not_signed_in; duration_ms: |- Free disk bytes: 42949672960|- Agents: unknown";
+            let expected = "- Yoke: 0.1.56|- Kitchen: 39|- Claude: 2.1.358|- Codex: 0.77.0|- macOS: 27.3.0|- State: 16|- Reads maximum: 17|- start: not_signed_in; duration_ms: |- Free disk bytes: 42949672960|- Agents: unknown";
             for line in expected.split('|') {
                 assert!(report.contains(line), "{line} on {host}: {report}");
             }
@@ -1876,6 +1922,59 @@ echo "Connection to box closed by remote host." >&2; exit 255
             let full = told("not_signed_in");
             assert!(full.contains("- disk: disk_full; duration_ms: 0\n"));
             assert!(!full.contains("- start: "), "only the last attempt");
+        }
+    }
+
+    /// Puts a stand-in for `tool` first on both Macs' paths.
+    fn stand_in(f: &Fake, tool: &str, body: &str) {
+        let path = f.dir.path().join(tool);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn a_version_is_shown_only_where_its_program_writes_it() {
+        let f = Fake::on("local");
+        let tools = ["sw_vers", "claude", "codex", "kitchen"];
+        for tool in tools {
+            stand_in(&f, tool, "cat \"$0.says\"");
+        }
+        let (odd, none) = (["unexpected value"; 4], ["unknown"; 4]);
+        #[rustfmt::skip]
+        let cases = [
+            (["27.3.1", "2.1.358 (Claude Code)", "codex-cli 0.180.0", "kitchen 0.1.0 (39)"], ["27.3.1", "2.1.358", "0.180.0", "39"]),
+            (["27.4-beta", "2.2.0-beta.1 (Claude Code)", "codex-cli 0.181.0-alpha.3", "kitchen 0.1.0 (40-dev)"], odd),
+            (["10.20.30.40", "Update from 10.20.30.40", "codex-cli 10.20.30.40", "kitchen at 10.20.30.40"], odd),
+            (["Ana Lee, 12 Elm Street 94110", "12 Elm Street 94110", "ana@example.invalid 415.555.0123", "kitchen 0.1.0 (sk-ant-1) 94110"], odd),
+            ([""; 4], none),
+        ];
+        let shown = cases.map(|(says, _)| {
+            for (tool, line) in tools.iter().zip(says) {
+                fs::write(f.dir.path().join(format!("{tool}.says")), line).unwrap();
+            }
+            let v = facts(&f.b, &f.id, "0.1.56").versions;
+            [&v.macos, &v.claude, &v.codex, &v.kitchen]
+                .map(|v| crate::repair_context::version(v).to_string())
+        });
+        assert_eq!(shown, cases.map(|(_, want)| want.map(String::from)));
+    }
+
+    #[test]
+    fn programs_that_hang_hold_a_report_up_for_seconds_and_cost_only_their_own_facts() {
+        let f = Fake::on("local");
+        free(&f, 41_943_040);
+        stand_in(&f, "claude", "echo '2.1.358 (Claude Code)'");
+        // They end with the test's folder.
+        for tool in ["codex", "kitchen"] {
+            stand_in(&f, tool, "while [ -e \"$0\" ]; do sleep 0.1; done");
+        }
+        let began = Instant::now();
+        let report = crate::repair_context::report(&facts(&f.b, &f.id, "0.1.56"));
+        let took = began.elapsed();
+        assert!(took < Duration::from_secs(25), "{took:?}: {report}");
+        let lines = "Claude: 2.1.358|Free disk bytes: 42949672960|Codex: unknown|Kitchen: unknown|State: unknown";
+        for line in lines.split('|') {
+            assert!(report.contains(line), "no {line} in {report}");
         }
     }
 

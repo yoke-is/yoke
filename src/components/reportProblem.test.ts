@@ -158,12 +158,40 @@ describe("report a problem", () => {
     await vi.waitFor(() => expect(el.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(false));
   });
 
+  it.each(["ordinary", "repair"])("unticked, an %s report goes at once with only the version, however collecting ends", async (kind) => {
+    let fail!: (e: unknown) => void;
+    call.mockImplementationOnce(() => new Promise((_, r) => (fail = r)));
+    let refuse!: (e: unknown) => void;
+    sendResult = () => new Promise((_, r) => (refuse = r));
+    const mod = await import("./reportProblem");
+    if (kind === "repair") mod.openRepairReport("p");
+    else mod.openReport();
+    const el = mod.reportModal()!;
+    document.body.replaceChildren(el);
+    const [include, send] = [el.querySelector<HTMLInputElement>("[name=include]")!, el.querySelector<HTMLButtonElement>("button[type=submit]")!];
+    submit(el); // Still ticked: nothing goes.
+    include.click();
+    expect([send.disabled, el.querySelector("pre")!.textContent]).toEqual([false, "Yoke's version (no diagnostics)"]);
+    include.click();
+    expect(send.disabled).toBe(true);
+    include.click();
+    submit(el);
+    expect(call.mock.calls.map(([cmd]) => cmd)).toEqual(["report_preview", "report_send"]);
+    expect(sent().diagnostics).toBeNull();
+    const status = el.querySelector(".status")!;
+    fail(new Error("no"));
+    await vi.waitFor(() => expect(include.disabled).toBe(true));
+    expect(status.textContent).toBe("Sending…");
+    refuse({ kind: "network" });
+    await vi.waitFor(() => expect(status.textContent).toBe("Couldn't reach yoke.is. Check your connection and try again."));
+  });
+
   it("when diagnostics can't be collected, unticks the box and says none will be sent", async () => {
     call.mockImplementationOnce(async () => Promise.reject(new Error("no")));
     const mod = await import("./reportProblem");
     mod.openReport();
     const el = mod.reportModal()!;
-    await vi.waitFor(() => expect(el.querySelector("pre")!.textContent).toBe("(no diagnostics)"));
+    await vi.waitFor(() => expect(el.querySelector("pre")!.textContent).toBe("Yoke's version (no diagnostics)"));
     const box = el.querySelector<HTMLInputElement>("input[name=include]")!;
     expect(box.checked).toBe(false);
     expect(box.disabled).toBe(true);

@@ -57,7 +57,7 @@ export function openReport() {
   // Results from a dialog that was closed (and maybe reopened) since are dropped.
   void call<Preview>("report_preview", repair ? { repair } : {}).then(
     (p) => state === s && ((s.preview = p), fill(s.el, p.diagnostics), draw()),
-    () => state === s && ((s.preview = "failed"), (s.error = "Couldn't collect diagnostics; you can still send the report without them."), draw()),
+    () => state === s && ((s.preview = "failed"), (s.error ||= s.sending ? "" : "Couldn't collect diagnostics; you can still send the report without them."), draw()),
   );
 }
 
@@ -135,15 +135,16 @@ function draw() {
     include.checked = false;
     include.disabled = true;
   }
-  pre.textContent = !preview ? "Collecting…" : preview === "failed" ? "(no diagnostics)" : include.checked ? preview.diagnostics : `Yoke ${preview.version} (no diagnostics)`;
+  const ready = preview === "failed" ? null : preview;
+  pre.textContent = include.checked ? (ready?.diagnostics ?? "Collecting…") : `${ready ? `Yoke ${ready.version}` : "Yoke's version"} (no diagnostics)`;
   const box = editable(el);
   if (box) {
     box.hidden = !include.checked;
     box.readOnly = !preview || sending;
     pre.hidden = !box.hidden;
   }
-  // Sending waits for the preview, so what goes is what the box showed.
-  el.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled = !preview || sending;
+  // Ticked, sending waits for the preview, so what goes is what the box showed.
+  el.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled = (include.checked && !preview) || sending;
   const status = el.querySelector(".status")!;
   status.className = `status${error ? " error" : ""}`;
   status.replaceChildren(error || (sending ? "Sending…" : ""));
@@ -165,7 +166,7 @@ function drawSent(el: HTMLElement, sent: Sent) {
 
 async function send(email: string, subject: string, message: string, include: boolean) {
   const s = state;
-  if (!s || s.sending || !s.preview) return;
+  if (!s || s.sending || (include && !s.preview)) return;
   s.sending = true;
   s.error = "";
   draw();

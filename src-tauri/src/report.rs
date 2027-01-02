@@ -8,7 +8,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::ops::Range;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 const RING_LINES: usize = 400;
 /// The yoke.is API takes at most 64 KiB of diagnostics; stay under it.
@@ -258,7 +258,7 @@ fn preview(version: String, os: String, lines: &[String]) -> Preview {
 }
 
 /// The same after Yoke couldn't start project `id`'s agents: a fixed list of facts, and no log.
-fn repair_preview(b: &crate::bridge::KitchenBridge, id: &str, version: String) -> Preview {
+fn repair_preview(b: &Arc<crate::bridge::KitchenBridge>, id: &str, version: String) -> Preview {
     let facts = crate::agents_start::facts(b, id, &version);
     Preview {
         diagnostics: crate::repair_context::report(&facts),
