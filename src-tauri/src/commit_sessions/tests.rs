@@ -60,6 +60,8 @@ fn bridge(link: &str) -> String {
     .to_string()
 }
 
+type Meanwhile = Box<dyn Fn(&Mac)>;
+
 /// A Mac with made-up conversations, one project, and GitHub's answer for it.
 struct Mac {
     dir: tempfile::TempDir,
@@ -71,6 +73,15 @@ struct Mac {
     on: AtomicBool,
     now: Cell<u64>,
     before: RefCell<Before>,
+    /// The other Macs with agents of the project, each with its conversations in a folder of its
+    /// name, and whether they are ticked.
+    macs: RefCell<Vec<&'static str>>,
+    ticked: AtomicBool,
+    /// What happens while another Mac looks, before its answer.
+    meanwhile: RefCell<Meanwhile>,
+    /// Those that don't answer, and those whose connection is lost before the end.
+    asleep: RefCell<Vec<&'static str>>,
+    lost: Cell<bool>,
 }
 
 impl Mac {
@@ -91,7 +102,40 @@ impl Mac {
             on: AtomicBool::new(true),
             now: Cell::new(NOON + 600),
             before: RefCell::default(),
+            macs: RefCell::default(),
+            ticked: AtomicBool::new(true),
+            meanwhile: RefCell::new(Box::new(|_| {})),
+            asleep: RefCell::default(),
+            lost: Cell::new(false),
         }
+    }
+
+    /// Looks on another Mac as the app does: the commits go there and one answer comes back, each
+    /// as text.
+    fn there(
+        &self,
+        mac: &str,
+        asks: &[Ask],
+        go: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Option<Found>, String> {
+        let sent = serde_json::to_string(asks).unwrap();
+        let asked: Vec<Ask> = serde_json::from_str(&sent).unwrap();
+        let homes = [
+            (Kind::Claude, format!("{mac}/claude")),
+            (Kind::Claude, format!("{mac}/other")),
+            (Kind::Codex, format!("{mac}/codex")),
+        ];
+        let homes = homes.map(|(k, d)| (k, self.dir.path().join(d)));
+        let found = find(&homes, &asked, &Agents::new(), &|| true).unwrap();
+        (self.meanwhile.borrow())(self);
+        if !go() {
+            return Ok(None);
+        }
+        let mut said = format!("\n\n{}\n", serde_json::to_string(&found).unwrap());
+        if self.lost.get() {
+            said.truncate(said.len() - 9);
+        }
+        (elsewhere::answer(&said, asks).map(Some)).ok_or_else(|| "cut off".to_string())
     }
 
     fn claude(&self, home: &str, session: &str) -> PathBuf {
@@ -113,7 +157,7 @@ impl Mac {
     }
 
     fn look(&self) -> Did {
-        let on = &self.on;
+        let (on, ticked) = (&self.on, &self.ticked);
         let homes = [
             (Kind::Claude, "claude"),
             (Kind::Claude, "other"),
@@ -126,7 +170,10 @@ impl Mac {
                 self.asked.borrow_mut().push((merged, updated));
                 Ok((self.pulls.borrow().clone(), self.all.get()))
             },
-            agents: &|_| match &*self.agents.borrow() {
+            agents: &|_, mac| match &*self.agents.borrow() {
+                _ if mac.is_some_and(|m| self.asleep.borrow().contains(&m)) => {
+                    Err(NoAgents::Unread(format!("{} is asleep", mac.unwrap())))
+                }
                 Ok(all) => Ok(all
                     .iter()
                     .map(|(s, n)| (s.to_string(), n.to_string()))
@@ -134,6 +181,9 @@ impl Mac {
                 Err(why) => Err(NoAgents::Unread(why.clone())),
             },
             go: &|| on.load(Ordering::Relaxed),
+            macs: &|_| self.macs.borrow().iter().map(|m| m.to_string()).collect(),
+            others: &|| ticked.load(Ordering::Relaxed),
+            there: &|mac, asks, go| self.there(mac, asks, go),
             has: &|_| true,
             now: self.now.get(),
         };
@@ -698,8 +748,11 @@ fn a_look_that_is_stopped_or_turned_off_writes_nothing() {
             data: &data,
             homes,
             pulls: &|_, _, _| Ok((mac.pulls.borrow().clone(), true)),
-            agents: &|_| Ok(Agents::new()),
+            agents: &|_, _| Ok(Agents::new()),
             go: &|| asked.fetch_add(1, Ordering::Relaxed) < turns,
+            macs: &|_| vec![],
+            others: &|| true,
+            there: &|_, _, _| unreachable!(),
             has: &|_| true,
             now: NOON,
         };
@@ -730,7 +783,14 @@ fn nothing_is_looked_for_while_the_accounts_cant_be_read() {
     let homes = crate::every_agent_sessions_home(&store);
     assert!(homes.is_err());
     let bridge = KitchenBridge::open(store);
-    let did = look_now(&bridge, homes, &|| true, NOON, &mut Before::default());
+    let did = look_now(
+        &bridge,
+        homes,
+        &|| true,
+        &|| true,
+        NOON,
+        &mut Before::default(),
+    );
     assert_eq!(did.problems.len(), 1);
     assert!(did.problems[0].starts_with("the accounts couldn't be read"));
 }
@@ -765,8 +825,11 @@ fn a_look_told_to_stop_once_stays_stopped() {
             data: &data,
             homes: homes.clone(),
             pulls: &|_, _, _| Ok((mac.pulls.borrow().clone(), true)),
-            agents: &|_| Ok(Agents::new()),
+            agents: &|_, _| Ok(Agents::new()),
             go: &|| asked.fetch_add(1, Ordering::Relaxed) != refused,
+            macs: &|_| vec![],
+            others: &|| true,
+            there: &|_, _, _| unreachable!(),
             has: &|_| true,
             now: NOON,
         };
@@ -804,8 +867,11 @@ fn a_stop_resumed_while_github_answers_still_ends_the_look() {
                 }
                 Ok((mac.pulls.borrow().clone(), true))
             },
-            agents: &|_| Ok(Agents::new()),
+            agents: &|_, _| Ok(Agents::new()),
             go: &go,
+            macs: &|_| vec![],
+            others: &|| true,
+            there: &|_, _, _| unreachable!(),
             has: &|_| true,
             now: NOON,
         };
@@ -834,8 +900,11 @@ fn a_project_removed_during_the_look_leaves_no_file() {
         data: &data,
         homes: vec![],
         pulls: &|_, _, _| Ok((mac.pulls.borrow().clone(), true)),
-        agents: &|_| Ok(Agents::new()),
+        agents: &|_, _| Ok(Agents::new()),
         go: &|| true,
+        macs: &|_| vec![],
+        others: &|| true,
+        there: &|_, _, _| unreachable!(),
         has: &|_| false,
         now: NOON,
     };
@@ -988,4 +1057,395 @@ fn the_trial_counts_what_time_and_subject_find_of_known_commits() {
     };
     assert_eq!(count(&homes, &commits, &answers), expected);
     assert!(!mac.data().exists());
+}
+
+/// The lines of one Mac, as if they were this one's.
+fn of(mac: &Mac, name: Option<&str>) -> Vec<Line> {
+    let mut lines = mac.lines();
+    lines.retain(|l| l.mac.as_deref() == name);
+    lines.iter_mut().for_each(|l| l.mac = None);
+    lines
+}
+
+/// How much is known of commit `n`, and its sessions' agents, from every Mac's lines.
+fn known(mac: &Mac, n: u64) -> (Vec<String>, Known) {
+    let lines = mac.lines();
+    let macs: Vec<String> = mac.macs.borrow().iter().map(|m| m.to_string()).collect();
+    let of: Vec<&Line> = lines.iter().filter(|l| l.commit == sha(n)).collect();
+    let (sessions, known) = shown(&of, &expected(&lines, &macs, &sha(n)));
+    let names = sessions.into_iter().map(|s| s.agent.unwrap_or(s.session));
+    (names.collect(), known)
+}
+
+/// Puts one unlinked commit's conversation on the Mac `mini` and none here.
+fn on_mini(said: &[String]) -> Mac {
+    let mac = Mac::new(vec![pr(5, vec![commit(1, NOON + 1, "Keep the tab", &[])])]);
+    write(&mac.claude("mini/claude", FINCH), said);
+    mac.macs.borrow_mut().push("mini");
+    mac
+}
+
+#[test]
+fn the_same_conversations_give_the_same_lines_on_either_mac() {
+    let commits = vec![
+        commit(1, NOON, "Linked", &["session_01A", "session_01Gone"]),
+        commit(2, NOON + 1, "Keep the tab", &[]),
+        commit(3, NOON + 1, "Said \"hi\"", &[]),
+        commit(4, NOON + 61, "From a file", &[]),
+        commit(5, NOON + 121, "Both", &[]),
+        commit(6, NOON + 181, "Codex did it", &[]),
+        commit(7, NOON + 1, "Nobody's", &[]),
+        commit(8, NOON, "Quoted", &["session_01Quoted"]),
+    ];
+    let mac = Mac::new(vec![pr(5, commits)]);
+    mac.macs.borrow_mut().push("mini");
+    let finch = [
+        vec![bridge("session_01A")],
+        ran("git commit -m 'Keep the tab' && git commit -m \"Said \\\"hi\\\"\""),
+        vec![
+            used(50_000, "f", json!({ "content": "From a file\n\nWhy" })),
+            used(60_000, "g", json!({ "command": "git commit -F msg" })),
+            result(62_000, "g", "done"),
+            used(120_000, "h", json!({ "command": "git commit -m Both" })),
+            result(122_000, "h", &bridge("session_01Quoted")),
+        ],
+    ]
+    .concat();
+    let otter = [
+        used(120_000, "h", json!({ "command": "git commit -m Both" })),
+        result(122_000, "h", "done"),
+    ];
+    let call = json!({ "type": "function_call", "call_id": "c",
+        "arguments": json!({ "cmd": "git commit -m 'Codex did it'" }).to_string() });
+    let codex = [
+        codex_line(180_000, "response_item", call),
+        codex_line(
+            182_000,
+            "response_item",
+            json!({ "type": "function_call_output", "call_id": "c", "output": "done" }),
+        ),
+    ];
+    for at in ["", "mini/"] {
+        write(&mac.claude(&format!("{at}claude"), FINCH), &finch);
+        write(&mac.claude(&format!("{at}other"), OTTER), &otter);
+    }
+    write(&mac.codex(), &codex);
+    let there = mac.codex();
+    let there = there.strip_prefix(mac.dir.path()).unwrap();
+    write(&mac.dir.path().join("mini").join(there), &codex);
+    assert_eq!(mac.look().lines, 16);
+    let here = of(&mac, None);
+    let found: Vec<Vec<Option<&str>>> = (here.iter())
+        .map(|l| l.sessions.iter().map(|s| s.agent.as_deref()).collect())
+        .collect();
+    let (finch, wren) = (vec![Some("finch")], vec![Some("wren")]);
+    let none = vec![];
+    assert_eq!(
+        found,
+        [&finch, &finch, &finch, &finch, &none, &wren, &none, &none].map(Clone::clone)
+    );
+    assert_eq!(of(&mac, Some("mini")), here);
+}
+
+#[test]
+fn nothing_is_asked_of_another_mac_until_it_is_ticked_and_then_older_commits_are() {
+    let mac = on_mini(&ran("git commit -m 'Keep the tab'"));
+    mac.ticked.store(false, Ordering::Relaxed);
+    assert_eq!(mac.look().lines, 1);
+    assert_eq!(known(&mac, 1), (vec![], Known::NotChecked));
+    mac.ticked.store(true, Ordering::Relaxed);
+    assert_eq!(mac.look().lines, 1);
+    assert_eq!(known(&mac, 1), (vec!["finch".into()], Known::Yes));
+    // GitHub was asked for every pull request again, for the Mac that had no line.
+    assert_eq!(mac.asked.borrow().last().unwrap().1, None);
+    // Each Mac is looked on once for each commit.
+    assert_eq!(mac.look().lines, 0);
+}
+
+#[test]
+fn a_connection_lost_partway_writes_no_line_and_the_next_look_tries_again() {
+    let mac = on_mini(&ran("git commit -m 'Keep the tab'"));
+    mac.lost.set(true);
+    let did = mac.look();
+    assert_eq!((did.lines, did.problems), (1, vec!["cut off".to_string()]));
+    assert!(of(&mac, Some("mini")).is_empty());
+    mac.lost.set(false);
+    assert_eq!(mac.look().lines, 1);
+    assert_eq!(known(&mac, 1).1, Known::Yes);
+}
+
+#[test]
+fn a_mac_asleep_for_two_days_is_searched_once_it_is_back() {
+    let mac = on_mini(&ran("git commit -m 'Keep the tab'"));
+    mac.look();
+    mac.asleep.borrow_mut().push("mini");
+    let two = commit(2, NOON + 7200, "While it slept", &[]);
+    mac.pulls.borrow_mut()[0].commits.push(two);
+    let asked = mac.asked.borrow().len();
+    for _ in 0..48 {
+        assert_eq!(mac.look().problems, ["mini is asleep"]);
+    }
+    // GitHub is asked for this Mac alone meanwhile.
+    assert_eq!(mac.asked.borrow().len(), asked + 48);
+    assert_eq!(known(&mac, 1).1, Known::Yes);
+    assert_eq!(known(&mac, 2).1, Known::NotChecked);
+    mac.asleep.borrow_mut().clear();
+    assert_eq!(mac.look().lines, 1);
+    assert_eq!(known(&mac, 2).1, Known::No);
+    // It asks from when that Mac was last looked on whole, not from when this one was.
+    let since = mac.asked.borrow().last().unwrap().1;
+    assert_eq!(since, Some(NOON + 600 - CLOCKS_APART));
+}
+
+#[test]
+fn the_same_subject_committed_at_once_on_two_macs_is_not_known() {
+    let said = ran("git commit -m 'Keep the tab'");
+    let mac = on_mini(&said);
+    mac.says(OTTER, &said);
+    assert_eq!(mac.look().lines, 2);
+    assert_eq!(of(&mac, None)[0].sessions.len(), 1);
+    assert_eq!(of(&mac, Some("mini"))[0].sessions.len(), 1);
+    assert_eq!(known(&mac, 1), (vec![], Known::No));
+}
+
+#[test]
+fn a_mac_added_later_leaves_commits_too_old_for_it_as_they_were() {
+    let mac = unlinked(&ran("git commit -m 'Keep the tab'"));
+    mac.look();
+    assert_eq!(known(&mac, 1).1, Known::Yes);
+    // The first pull request is no longer looked for when the Mac comes.
+    *mac.pulls.borrow_mut() = vec![pr(6, vec![commit(2, NOON + 1, "Later", &[])])];
+    mac.macs.borrow_mut().push("mini");
+    mac.look();
+    assert_eq!(known(&mac, 1).1, Known::Yes);
+    assert_eq!(known(&mac, 2).1, Known::No);
+    // One written since that it wasn't looked on for is not checked.
+    mac.asleep.borrow_mut().push("mini");
+    let three = commit(3, NOON + 1, "Newest", &[]);
+    mac.pulls.borrow_mut()[0].commits.push(three);
+    mac.look();
+    assert_eq!(known(&mac, 3).1, Known::NotChecked);
+}
+
+#[test]
+fn unticking_during_a_read_ends_it_and_deletes_only_the_other_macs_lines() {
+    let mac = on_mini(&ran("git commit -m 'Keep the tab'"));
+    mac.look();
+    let two = commit(2, NOON + 1, "Another", &[]);
+    mac.pulls.borrow_mut()[0].commits.push(two);
+    // It doesn't wait for the read: that would hang here.
+    *mac.meanwhile.borrow_mut() = Box::new(|mac| {
+        mac.ticked.store(false, Ordering::Relaxed);
+        forget_others(&mac.data()).unwrap();
+        // Ticked again at once, the read under way still ends.
+        assert!(of(mac, Some("mini")).is_empty());
+    });
+    assert_eq!(mac.look().lines, 1);
+    assert!(of(&mac, Some("mini")).is_empty());
+    assert_eq!(of(&mac, None).len(), 2);
+    assert_eq!(known(&mac, 1).1, Known::NotChecked);
+    // Ticked again, both are looked for again.
+    *mac.meanwhile.borrow_mut() = Box::new(|_| {});
+    mac.ticked.store(true, Ordering::Relaxed);
+    assert_eq!(mac.look().lines, 2);
+}
+
+#[test]
+fn a_stop_during_a_read_on_another_mac_writes_no_line_for_it() {
+    let mac = on_mini(&ran("git commit -m 'Keep the tab'"));
+    *mac.meanwhile.borrow_mut() = Box::new(|mac| mac.on.store(false, Ordering::Relaxed));
+    assert_eq!(mac.look().lines, 1);
+    assert!(of(&mac, Some("mini")).is_empty());
+}
+
+#[test]
+fn a_rebased_commit_takes_from_its_own_macs_line_alone() {
+    let mac = on_mini(&ran("git commit -m 'Keep the tab'"));
+    mac.look();
+    std::fs::remove_dir_all(mac.dir.path().join("mini")).unwrap();
+    mac.pulls.borrow_mut()[0].commits[0].sha = sha(2);
+    mac.look();
+    let (here, there) = (of(&mac, None), of(&mac, Some("mini")));
+    assert_eq!(here[1].sessions, []);
+    assert_eq!(there[1].from, Some(sha(1)));
+    assert_eq!(there[1].sessions, there[0].sessions);
+}
+
+#[test]
+fn an_answer_that_isnt_about_the_commits_asked_for_is_none() {
+    let asks = vec![
+        (5, commit(1, NOON, "", &["session_01A"])),
+        (5, commit(2, NOON, "Two", &[])),
+    ];
+    let session = |id: &str, how| Session {
+        cli: Cli::Claude,
+        session: id.into(),
+        agent: None,
+        how,
+    };
+    let line = |n, found: &[&str], sessions| Line {
+        v: 1,
+        commit: sha(n),
+        pr: 5,
+        at: NOON,
+        mac: None,
+        missing: vec![],
+        found: found.iter().map(|f| f.to_string()).collect(),
+        from: None,
+        sessions,
+    };
+    let good = || {
+        vec![
+            line(1, &["session_01A"], vec![session("a", How::Link)]),
+            line(2, &[], vec![session("b", How::Time)]),
+        ]
+    };
+    let answers = |lines: Vec<Line>| {
+        let found = Found {
+            lines,
+            ..Found::default()
+        };
+        elsewhere::answer(&serde_json::to_string(&found).unwrap(), &asks).is_some()
+    };
+    assert!(answers(good()));
+    type Change = fn(&mut Vec<Line>);
+    let bad: [(&str, Change); 11] = [
+        ("one is left out", |l| drop(l.pop())),
+        ("another order", |l| l.swap(0, 1)),
+        ("another commit", |l| l[0].commit = sha(3)),
+        ("another pull request", |l| l[0].pr = 6),
+        ("another time", |l| l[0].at += 1),
+        ("a Mac of its own choice", |l| l[0].mac = Some("x".into())),
+        ("a link nobody asked for", |l| {
+            l[0].missing.push("session_01B".into())
+        }),
+        ("a session by the wrong way", |l| {
+            l[0].sessions[0].how = How::Time
+        }),
+        ("two by time", |l| {
+            let mut other = l[1].sessions[0].clone();
+            other.session = "c".into();
+            l[1].sessions.push(other);
+        }),
+        ("a found link with no session", |l| l[0].sessions.clear()),
+        ("words for a name", |l| {
+            l[0].sessions[0].agent = Some("a\nb".into())
+        }),
+    ];
+    for (what, change) in bad {
+        let mut lines = good();
+        change(&mut lines);
+        assert!(!answers(lines), "{what}");
+    }
+    for said in ["", "\n\n", "{\"lines\":["] {
+        assert_eq!(elsewhere::answer(said, &asks), None);
+    }
+}
+
+/// A rig with a project here and two Macs kept as agents, one a Plow agent's home.
+fn three_macs() -> (Rig, Vec<Project>) {
+    let rig = Rig::new();
+    let here = rig.project(LOCAL, "k", "/w/notes");
+    let mini = rig.project("mini", "k", "/Users/ada/Plow/agents/echo/");
+    let mut imac = rig.project("imac", "k", "/w/notes");
+    imac.remote_agent = Some(true);
+    let mut apart = rig.project("studio", "k", "/w/other");
+    apart.remote_agent = Some(false);
+    let all = [here, mini, imac, apart];
+    let named = all
+        .into_iter()
+        .zip(["a", "b", "c", "d"])
+        .map(|(mut p, id)| {
+            p.id = id.into();
+            p
+        });
+    (rig, named.collect())
+}
+
+#[test]
+fn a_projects_other_macs_are_the_ones_its_agents_panel_lists() {
+    let (_rig, all) = three_macs();
+    assert_eq!(other_macs(&all, &all[0]), ["imac", "mini"]);
+    // A project on another Mac has that one too.
+    assert_eq!(other_macs(&all, &all[3]), ["imac", "mini", "studio"]);
+    assert_eq!(other_macs(&all[..1], &all[0]), [""; 0]);
+}
+
+#[test]
+fn agents_on_another_mac_come_from_the_swarm_kept_there() {
+    let status = json!({ "agents": [{ "agent": { "name": "finch", "session": FINCH } }] });
+    let (rig, _) = swarm(RUNS, &status.to_string());
+    let (_, all) = three_macs();
+    let finch: Agents = [(FINCH.to_string(), "finch".to_string())].into();
+    assert_eq!(agents_there(&rig.bridge, &all, &all[0], "mini"), Ok(finch));
+    // A swarm of another project there isn't this one's.
+    let none = agents_there(&rig.bridge, &all, &all[0], "studio");
+    assert_eq!(none, Ok(Agents::new()));
+}
+
+/// Runs a look on `mini` with a stand-in for `yoked`, and gives the answer and what it was asked.
+fn sent(stand_in: &str) -> (Result<Option<Found>, String>, Option<String>, usize) {
+    let rig = Rig::new();
+    let dir = rig.dir.path();
+    let (yoked, asked) = (dir.join("stand-in"), dir.join("asked"));
+    let text = stand_in.replace("ASKED", &asked.to_string_lossy());
+    std::fs::write(&yoked, format!("#!/bin/sh\n{text}\n")).unwrap();
+    let asks = [(5, commit(1, NOON, "It's $HOME `here`", &[]))];
+    let found = elsewhere::look(&rig.bridge, &yoked, "mini", &asks, &|| true);
+    let was = std::fs::read_to_string(&asked).ok();
+    let left = was.iter().flat_map(|w| w.lines().next());
+    let left = left.filter(|dir| Path::new(dir).exists()).count();
+    (found, was, left)
+}
+
+#[test]
+fn the_program_and_the_commits_go_to_the_other_mac_and_nothing_stays_there() {
+    let line = format!(
+        r#"{{"lines":[{{"v":1,"commit":"{}","pr":5,"at":{NOON},"mac":null,"missing":[],"sessions":[]}}],"read":3,"unread":[]}}"#,
+        sha(1)
+    );
+    let says = format!(
+        r#"{{ dirname "$0"; ls -ld "$(dirname "$0")" | cut -c1-10; echo "$*"; cat; }} > 'ASKED'; echo; echo '{line}'"#
+    );
+    let (found, asked, left) = sent(&says);
+    assert_eq!(found.unwrap().unwrap().read, 3);
+    let asked = asked.unwrap();
+    let asked: Vec<&str> = asked.lines().skip(1).collect();
+    let commit = format!(
+        r#"[[5,{{"sha":"{}","at":{NOON},"subject":"It's $HOME `here`","links":[]}}]]"#,
+        sha(1)
+    );
+    assert_eq!(asked, ["drwx------", "commit-sessions", &commit]);
+    assert_eq!(left, 0, "its folder is gone");
+}
+
+#[test]
+fn a_look_that_fails_on_the_other_mac_says_so_and_leaves_nothing() {
+    let (found, _, left) = sent(r#"dirname "$0" > 'ASKED'; exit 3"#);
+    assert_eq!(found, Err("the look on mini failed (Some(3))".into()));
+    assert_eq!(left, 0);
+    let (found, ..) = sent("echo '{\"lines\":['");
+    assert_eq!(found, Err("what mini answered makes no sense".into()));
+}
+
+#[test]
+fn only_a_new_tick_of_the_other_macs_starts_a_look_also_right_after_unticking_them() {
+    let mut before = None;
+    let mut new = |now| newly_ticked(&mut before, now);
+    assert!(!new(None));
+    assert!(new(Some(0)));
+    assert!(!new(Some(0)), "left ticked, it waits its hour");
+    // Unticked and ticked again between two times it was asked, as during a long look.
+    assert!(new(Some(1)));
+    assert!(!new(Some(1)));
+    assert!(!new(None));
+    assert!(new(Some(2)));
+}
+
+#[test]
+fn unticking_the_other_macs_is_counted() {
+    let data = tempfile::tempdir().unwrap();
+    let before = others_forgotten();
+    forget_others(data.path()).unwrap();
+    assert!(others_forgotten() > before);
 }

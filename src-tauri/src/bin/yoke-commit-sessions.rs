@@ -29,11 +29,13 @@ fn main() {
         ["--project", name] => {
             let bridge = KitchenBridge::open(store);
             let projects = bridge.store().load_projects().unwrap_or_else(|e| fail(&e));
-            let project = (projects.unwrap_or_default().into_iter())
+            let projects = projects.unwrap_or_default();
+            let project = (projects.iter())
                 .find(|p| p.name.eq_ignore_ascii_case(name))
                 .unwrap_or_else(|| fail(&format!("no project is called {name}")));
+            let others = commit_sessions::other_macs(&projects, project);
             let [known, not_checked, not_known] =
-                commit_sessions::kept(bridge.store().dir(), &project.id)
+                commit_sessions::kept(bridge.store().dir(), &project.id, &others)
                     .unwrap_or_else(|e| fail(&e));
             println!("kept now: {known} known, {not_checked} not checked, {not_known} not known");
             commit_sessions::commits_now(&bridge, &project.id).unwrap_or_else(|e| fail(&e))

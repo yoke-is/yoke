@@ -1629,6 +1629,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_agent_sessions",
     // Only saves the choice and deletes what was kept; the look itself waits for Resume.
     "set_commit_sessions",
+    "set_commit_sessions_others",
     // The Builder Index switch and account only read or save the person's choice, the key in the
     // Keychain; they send nothing.
     "forget_builder_index",

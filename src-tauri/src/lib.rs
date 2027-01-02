@@ -310,6 +310,7 @@ const HOST_ONLY: &[&str] = &[
     "set_autonomy_instructions",
     "set_backlog_sweep",
     "set_commit_sessions",
+    "set_commit_sessions_others",
     "set_knightwatch_mode",
     "set_lead_audit",
     "set_risk_levels",
@@ -5913,6 +5914,8 @@ struct SettingsView {
     /// Whether Yoke looks for the session of each pull request's commits, and whether a swarm's
     /// Kitchen is too old for that.
     commit_sessions: bool,
+    /// Whether it looks on the person's other Macs too.
+    commit_sessions_others: bool,
     commit_sessions_old_kitchen: bool,
     /// Whether this Mac's token use goes to the Builder Index (Settings → Integrations).
     builder_index: bool,
@@ -6066,6 +6069,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             lead_audit: c.lead_audit,
             agent_sessions: !c.no_agent_sessions,
             commit_sessions: c.commit_sessions,
+            commit_sessions_others: c.commit_sessions_others,
             commit_sessions_old_kitchen: commit_sessions::old_kitchen(),
             builder_index: c.builder_index,
             builder_index_username,
@@ -6318,6 +6322,20 @@ async fn set_commit_sessions(b: State<'_, Bridge>, on: bool) -> R<bool> {
             "Matching commits to agent sessions turned on in Settings"
         } else {
             "Matching commits to agent sessions turned off in Settings"
+        });
+        Ok(on)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_commit_sessions_others(b: State<'_, Bridge>, on: bool) -> R<bool> {
+    blocking(&b, move |b| {
+        let on = b.set_commit_sessions_others(on)?;
+        applog::write(if on {
+            "Matching commits to agent sessions on other Macs turned on in Settings"
+        } else {
+            "Matching commits to agent sessions on other Macs turned off in Settings"
         });
         Ok(on)
     })
@@ -12748,6 +12766,7 @@ pub fn run() {
             agent_sessions,
             set_agent_sessions,
             set_commit_sessions,
+            set_commit_sessions_others,
             updater::app_version,
             report::help_tickets,
             report::report_preview,

@@ -731,7 +731,7 @@ impl Pull {
 }
 
 /// One commit of a pull request, without its words but for its subject.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Commit {
     pub sha: String,
     /// Its author time in Unix seconds; none for one no clock would write.

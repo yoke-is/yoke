@@ -1,9 +1,11 @@
-//! Which agent session made each commit of a project's pull requests, on this Mac
+//! Which agent session made each commit of a project's pull requests
 //! (docs/superpowers/specs/2026-12-25-commit-sessions-design.md). Once an hour, while the host has
 //! it on in Settings (`Config::commit_sessions`), Yoke reads the pull requests from GitHub, looks
 //! through this Mac's Claude Code and Codex conversations for their commits, and keeps one line per
 //! commit in `commits/<project>.jsonl`: ids, times and agents' names, never what was said. Turning
-//! the switch off deletes them. An agent can write to its own conversation, so this is for people to
+//! the switch off deletes them. With "Also on my other Macs" ticked under it
+//! (`Config::commit_sessions_others`), the same look runs on each of the person's other Macs with
+//! agents, over SSH ([`elsewhere`]), and each gets a line of its own. An agent can write to its own conversation, so this is for people to
 //! read: nothing may use it to allow or refuse anything.
 
 use crate::bridge::KitchenBridge;
@@ -12,12 +14,15 @@ use crate::store::{Project, LOCAL};
 use search::{Conversation, Want};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+pub mod elsewhere;
 pub mod search;
 
 pub use crate::agent_sessions::Kind;
@@ -86,7 +91,8 @@ pub enum Known {
     No,
 }
 
-/// What a commit is shown as, from its `lines`. `others` are the project's other Macs with agents.
+/// What a commit is shown as, from its `lines`. `others` are the project's other Macs with agents
+/// that could have a line for it ([`expected`]).
 pub fn shown(lines: &[&Line], others: &[String]) -> (Vec<Session>, Known) {
     let mut linked: Vec<Session> = vec![];
     let mut timed: Vec<Session> = vec![];
@@ -143,6 +149,38 @@ pub fn lines(data: &Path, project: &str) -> io::Result<Vec<Line>> {
     }
 }
 
+/// Those of `others`, the project's other Macs with agents, that could have a line for `commit`,
+/// from all the project's lines in the order they were written. A Mac's first look takes every
+/// commit still looked for, so one it left out that had a line by then was too old for it: a Mac
+/// added later doesn't turn that one back to "not checked".
+pub fn expected(all: &[Line], others: &[String], commit: &str) -> Vec<String> {
+    let had = all.iter().position(|l| l.commit == commit);
+    let could = |mac: &&String| {
+        let mut of = all
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.mac.as_ref() == Some(*mac));
+        let Some((first, _)) = of.next() else {
+            return true;
+        };
+        had.is_none_or(|had| first <= had)
+            || all
+                .iter()
+                .any(|l| l.commit == commit && l.mac.as_ref() == Some(*mac))
+    };
+    others.iter().filter(could).cloned().collect()
+}
+
+/// The other Macs whose agents are `project`'s, as its agents panel lists them (`otherMacs` in
+/// `src/components/remoteAgents.ts`): its own when it is on one, and each kept as an agent.
+pub fn other_macs(projects: &[Project], project: &Project) -> Vec<String> {
+    let macs: BTreeSet<&String> = (projects.iter())
+        .filter(|p| p.is_remote_agent() || (p.id == project.id && !p.is_local()))
+        .map(|p| &p.kitchen.host)
+        .collect();
+    macs.into_iter().cloned().collect()
+}
+
 /// Held only while lines are written or deleted, never during a look.
 static WRITE: Mutex<()> = Mutex::new(());
 
@@ -189,6 +227,42 @@ pub fn forget(data: &Path) -> io::Result<()> {
     gone(std::fs::remove_dir_all(data.join(DIR)))
 }
 
+/// [`FORGOTTEN`], for the other Macs alone.
+static OTHERS_FORGOTTEN: AtomicU64 = AtomicU64::new(0);
+
+pub fn others_forgotten() -> u64 {
+    OTHERS_FORGOTTEN.load(Ordering::Relaxed)
+}
+
+/// Deletes the lines of the other Macs, as unticking them does.
+pub fn forget_others(data: &Path) -> io::Result<()> {
+    let _one = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+    OTHERS_FORGOTTEN.fetch_add(1, Ordering::Relaxed);
+    let files = match std::fs::read_dir(data.join(DIR)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        files => files?,
+    };
+    for entry in files {
+        let path = entry?.path();
+        if path.extension().is_none_or(|e| e != "jsonl") {
+            continue;
+        }
+        let all = std::fs::read(&path)?;
+        let here = |l: &&[u8]| serde_json::from_slice::<Value>(l).is_ok_and(|l| l["mac"].is_null());
+        let mut left: Vec<u8> = vec![];
+        for l in all.split(|b| *b == b'\n').filter(here) {
+            left.extend(l);
+            left.push(b'\n');
+        }
+        if left != all {
+            let new = path.with_extension("new");
+            std::fs::write(&new, left)?;
+            std::fs::rename(&new, &path)?;
+        }
+    }
+    Ok(())
+}
+
 /// Deletes what was kept of one project.
 pub fn forget_project(data: &Path, project: &str) -> io::Result<()> {
     let _one = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -196,14 +270,14 @@ pub fn forget_project(data: &Path, project: &str) -> io::Result<()> {
 }
 
 /// Why a project's agents couldn't be listed.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum NoAgents {
     /// Its swarm runs a Kitchen that doesn't say each agent's session.
     OldKitchen,
     Unread(String),
 }
 
-/// The agents of a project on this Mac by their session.
+/// The agents of a project on one Mac by their session.
 pub type Agents = HashMap<String, String>;
 
 /// What a look asks of the app.
@@ -214,21 +288,36 @@ pub struct World<'a> {
     /// given, updated since then, in Unix seconds; and whether all of them were read.
     #[allow(clippy::type_complexity)]
     pub pulls: &'a dyn Fn(&str, u64, Option<u64>) -> Result<(Vec<PullCommits>, bool), String>,
-    pub agents: &'a dyn Fn(&Project) -> Result<Agents, NoAgents>,
+    /// The agents of a project on a Mac: none for this one.
+    pub agents: AgentsOn<'a>,
     /// Whether the switch is on and nothing is stopped.
     pub go: &'a (dyn Fn() -> bool + Sync),
+    /// The other Macs with agents of a project.
+    pub macs: &'a dyn Fn(&Project) -> Vec<String>,
+    /// Whether they are ticked too.
+    pub others: &'a (dyn Fn() -> bool + Sync),
+    /// Looks on another Mac, until the last says to stop: none then.
+    pub there: There<'a>,
     /// Whether Yoke still has a project.
     pub has: &'a dyn Fn(&str) -> bool,
     pub now: u64,
 }
 
+type AgentsOn<'a> = &'a dyn Fn(&Project, Option<&str>) -> Result<Agents, NoAgents>;
+
+type There<'a> =
+    &'a dyn Fn(&str, &[Ask], &(dyn Fn() -> bool + Sync)) -> Result<Option<Found>, String>;
+
+/// A Mac: none for this one.
+type Mac = Option<String>;
+
 /// What one look leaves for the next.
 #[derive(Debug, Default)]
 pub struct Before {
-    /// When each project's last whole look began.
-    whole: HashMap<String, u64>,
-    /// What couldn't be read last time.
-    unread: HashSet<PathBuf>,
+    /// When each project's last whole look on each Mac began.
+    whole: HashMap<(String, Mac), u64>,
+    /// What couldn't be read on each Mac last time.
+    unread: HashMap<Mac, BTreeSet<u64>>,
 }
 
 /// What a look did.
@@ -241,9 +330,54 @@ pub struct Did {
     pub problems: Vec<String>,
 }
 
+/// A commit to look for, with its pull request's number.
+pub type Ask = (u64, Commit);
+
+/// What the conversations of one Mac say of the commits asked for.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Found {
+    /// One for each commit, in their order, as if for this Mac.
+    pub lines: Vec<Line>,
+    /// How many conversations were read.
+    pub read: usize,
+    /// Those that couldn't be, each as a number that is the same the next time.
+    pub unread: BTreeSet<u64>,
+}
+
+/// Looks through the conversations in `homes` for `asks`. None when `go` said to stop.
+pub fn find(
+    homes: &[(Kind, PathBuf)],
+    asks: &[Ask],
+    agents: &Agents,
+    go: &(dyn Fn() -> bool + Sync),
+) -> Option<Found> {
+    let wants: Vec<Want> = (asks.iter())
+        .map(|(_, c)| Want {
+            at: c.at.unwrap_or(0),
+            subject: c.subject.clone(),
+        })
+        .collect();
+    let since = wants.iter().map(|w| w.at).min().unwrap_or(0);
+    let found = search::search(homes, since, &wants, go)?;
+    let by_link = by_link(&found.conversations);
+    let number = |path: &PathBuf| {
+        let mut h = std::hash::DefaultHasher::new();
+        path.hash(&mut h);
+        h.finish()
+    };
+    Some(Found {
+        lines: (asks.iter().enumerate())
+            .map(|(n, (pr, c))| line(c, *pr, n, &found.conversations, &by_link, agents))
+            .collect(),
+        read: found.read,
+        unread: found.unread.iter().map(number).collect(),
+    })
+}
+
 /// A project's commits to look for.
 struct Due<'a> {
     project: &'a Project,
+    /// The Mac's own lines.
     kept: Vec<Line>,
     agents: Agents,
     /// Each pull request with its commits, and which of them are due.
@@ -251,8 +385,9 @@ struct Due<'a> {
     all: bool,
 }
 
-/// One look for every project's commits that have no line. A project whose pull requests, agents
-/// or conversations weren't all read gets none, and the next look tries again.
+/// One look for every project's commits that have no line, on this Mac and then on each other one
+/// in turn. A project whose pull requests, agents or conversations weren't all read gets none for
+/// that Mac, and the next look tries again.
 pub fn look(projects: &[Project], w: &World, before: &mut Before) -> Did {
     let mut did = Did::default();
     // Once told to stop it stays stopped: a Resume meanwhile doesn't make half a read whole.
@@ -263,67 +398,93 @@ pub fn look(projects: &[Project], w: &World, before: &mut Before) -> Did {
         }
         !ended.load(Ordering::Relaxed)
     };
+    let here: Vec<&Project> = projects.iter().collect();
+    look_on(None, &here, w, before, &go, &mut did);
+    let mut macs: BTreeMap<String, Vec<&Project>> = BTreeMap::new();
+    for project in projects {
+        for mac in (w.macs)(project) {
+            macs.entry(mac).or_default().push(project);
+        }
+    }
+    let unticked = AtomicBool::new(false);
+    let go = || {
+        if !unticked.load(Ordering::Relaxed) && !(w.others)() {
+            unticked.store(true, Ordering::Relaxed);
+        }
+        !unticked.load(Ordering::Relaxed) && go()
+    };
+    for (mac, projects) in &macs {
+        if !go() {
+            break;
+        }
+        look_on(Some(mac), projects, w, before, &go, &mut did);
+    }
+    did
+}
+
+/// [`look`], on one Mac.
+fn look_on(
+    mac: Option<&str>,
+    projects: &[&Project],
+    w: &World,
+    before: &mut Before,
+    go: &(dyn Fn() -> bool + Sync),
+    did: &mut Did,
+) {
     let mut due: Vec<Due> = vec![];
     for project in projects {
         if !go() {
-            return did;
+            return;
         }
-        match self::due(project, w, before) {
+        match self::due(project, mac, w, before) {
             Ok(d) => due.push(d),
             Err(NoAgents::OldKitchen) => did.old_kitchen = true,
+            // One Mac that doesn't answer says so for each project.
+            Err(NoAgents::Unread(why)) if did.problems.contains(&why) => {}
             Err(NoAgents::Unread(why)) => did.problems.push(why),
         }
     }
-    let mut wants: Vec<Want> = vec![];
-    for c in due.iter().flat_map(Due::due) {
-        wants.push(Want {
-            at: c.at.unwrap_or(0),
-            // A commit with a link is looked for by that alone.
-            subject: if c.links.is_empty() {
-                c.subject.clone()
-            } else {
-                String::new()
-            },
-        });
-    }
-    if wants.is_empty() {
+    let asks: Vec<Ask> = due.iter().flat_map(Due::asks).collect();
+    if asks.is_empty() {
         for d in &due {
-            before.done(d, w.now);
+            before.done(d, mac, w.now);
         }
-        return did;
+        return;
     }
-    let since = wants.iter().map(|w| w.at).min().unwrap_or(0);
-    let Some(found) = search::search(&w.homes, since, &wants, &go) else {
-        return did;
+    let found = match mac {
+        None => Ok(find(&w.homes, &asks, &Agents::new(), go)),
+        Some(mac) => (w.there)(mac, &asks, go),
     };
-    did.conversations = found.read;
+    let found = match found {
+        Ok(Some(found)) => found,
+        Ok(None) => return,
+        Err(why) => return did.problems.push(why),
+    };
+    did.conversations += found.read;
     // One that fails twice running isn't waited for any longer.
-    let unread: HashSet<PathBuf> = found.unread.into_iter().collect();
-    let new = unread.difference(&before.unread).count();
-    before.unread = unread;
+    let last = before
+        .unread
+        .insert(mac.map(String::from), found.unread.clone());
+    let new = found.unread.difference(&last.unwrap_or_default()).count();
     if new > 0 {
-        did.problems.push(format!(
-            "{new} of this Mac's conversations couldn't be read"
-        ));
-        return did;
+        let whose = mac.unwrap_or("this Mac");
+        did.problems
+            .push(format!("{new} of {whose}'s conversations couldn't be read"));
+        return;
     }
-    let by_link = by_link(&found.conversations);
-    let mut first = 0;
+    let mut lines = found.lines.into_iter();
     for d in &due {
         let mut new: Vec<Line> = vec![];
         for (pr, due) in &d.commits {
             let of_pr: Vec<&Line> = d.kept.iter().filter(|l| l.pr == pr.number).collect();
             for i in due {
                 let c = &pr.commits[*i];
-                let mut line = line(
-                    c,
-                    pr.number,
-                    first,
-                    &found.conversations,
-                    &by_link,
-                    &d.agents,
-                );
-                first += 1;
+                let mut line = lines.next().expect("one for each commit");
+                line.mac = mac.map(String::from);
+                for s in &mut line.sessions {
+                    let known = d.agents.get(&s.session).cloned();
+                    s.agent = known.or(s.agent.take());
+                }
                 // Two new ones of the same second can't both be what replaced one.
                 let alone = due.iter().filter(|j| pr.commits[**j].at == c.at).count() == 1;
                 if let Some(old) = alone.then(|| replaced(&of_pr, pr, line.at)).flatten() {
@@ -335,7 +496,7 @@ pub fn look(projects: &[Project], w: &World, before: &mut Before) -> Did {
         let _one = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
         // Asked under the lock `forget` takes, so nothing deleted comes back.
         if !go() {
-            return did;
+            return;
         }
         if !(w.has)(&d.project.id) {
             continue;
@@ -343,43 +504,61 @@ pub fn look(projects: &[Project], w: &World, before: &mut Before) -> Did {
         match append(w.data, &d.project.id, &new) {
             Ok(()) => {
                 did.lines += new.len();
-                before.done(d, w.now);
+                before.done(d, mac, w.now);
             }
             Err(e) => did.problems.push(format!("the lines weren't saved: {e}")),
         }
     }
-    did
 }
 
 impl Before {
-    fn done(&mut self, d: &Due, now: u64) {
+    fn done(&mut self, d: &Due, mac: Option<&str>, now: u64) {
         if d.all {
-            self.whole.insert(d.project.id.clone(), now);
+            let on = (d.project.id.clone(), mac.map(String::from));
+            self.whole.insert(on, now);
         }
     }
 }
 
 impl Due<'_> {
-    fn due(&self) -> impl Iterator<Item = &Commit> {
-        (self.commits.iter()).flat_map(|(pr, due)| due.iter().map(|i| &pr.commits[*i]))
+    fn asks(&self) -> impl Iterator<Item = Ask> + '_ {
+        let ask = |pr: &PullCommits, i: usize| {
+            let mut c = pr.commits[i].clone();
+            // A commit with a link is looked for by that alone.
+            if !c.links.is_empty() {
+                c.subject.clear();
+            }
+            (pr.number, c)
+        };
+        (self.commits.iter()).flat_map(move |(pr, due)| due.iter().map(move |i| ask(pr, *i)))
     }
 }
 
-/// What to look for of one project.
-fn due<'a>(project: &'a Project, w: &World, before: &Before) -> Result<Due<'a>, NoAgents> {
+/// What to look for of one project on one Mac.
+fn due<'a>(
+    project: &'a Project,
+    mac: Option<&str>,
+    w: &World,
+    before: &Before,
+) -> Result<Due<'a>, NoAgents> {
     let unread = |e: String| NoAgents::Unread(e);
-    let kept = lines(w.data, &project.id)
+    let mut kept = lines(w.data, &project.id)
         .map_err(|e| unread(format!("a project's lines couldn't be read: {e}")))?;
+    kept.retain(|l| l.mac.as_deref() == mac);
+    // Another Mac is asked first: GitHub isn't, for one that is asleep.
+    let mut agents = match mac {
+        Some(_) => (w.agents)(project, mac)?,
+        None => Agents::new(),
+    };
     // With no line, everything is due whatever an earlier look saw.
-    let updated = (before.whole.get(&project.id))
-        .filter(|_| !kept.is_empty())
-        .map(|at| at.saturating_sub(CLOCKS_APART));
+    let updated = (before
+        .whole
+        .get(&(project.id.clone(), mac.map(String::from))))
+    .filter(|_| !kept.is_empty())
+    .map(|at| at.saturating_sub(CLOCKS_APART));
     let (pulls, all) =
         (w.pulls)(&project.id, w.now.saturating_sub(MERGED_WITHIN), updated).map_err(unread)?;
-    let mut had: HashSet<String> = (kept.iter())
-        .filter(|l| l.mac.is_none())
-        .map(|l| l.commit.clone())
-        .collect();
+    let mut had: HashSet<String> = kept.iter().map(|l| l.commit.clone()).collect();
     let mut commits = vec![];
     for pr in pulls {
         let due: Vec<usize> = (pr.commits.iter().enumerate())
@@ -390,11 +569,9 @@ fn due<'a>(project: &'a Project, w: &World, before: &Before) -> Result<Due<'a>, 
             commits.push((pr, due));
         }
     }
-    let agents = if commits.is_empty() {
-        Agents::new()
-    } else {
-        (w.agents)(project)?
-    };
+    if mac.is_none() && !commits.is_empty() {
+        agents = (w.agents)(project, None)?;
+    }
     Ok(Due {
         project,
         kept,
@@ -464,13 +641,12 @@ fn line(
     line
 }
 
-/// This Mac's line of the commit a rebase replaced with one written at `at`: the only one of that
+/// The Mac's line of the commit a rebase replaced with one written at `at`: the only one of that
 /// second the pull request no longer has, once those a later line took from are set aside.
 fn replaced<'a>(of_pr: &[&'a Line], pr: &PullCommits, at: u64) -> Option<&'a Line> {
     let taken: BTreeSet<&str> = of_pr.iter().filter_map(|l| l.from.as_deref()).collect();
     let mut old = of_pr.iter().filter(|l| {
         l.at == at
-            && l.mac.is_none()
             && !taken.contains(l.commit.as_str())
             && !pr.commits.iter().any(|c| c.sha == l.commit)
     });
@@ -500,22 +676,51 @@ fn take(line: &mut Line, old: &Line) {
 pub fn agents(b: &KitchenBridge, node: &Path, project: &Project) -> Result<Agents, NoAgents> {
     let unread = |e: String| NoAgents::Unread(format!("a project's agents couldn't be read: {e}"));
     let mut out = node_agents(node).map_err(|e| unread(e.to_string()))?;
-    let k = &project.kitchen;
-    if k.host != LOCAL {
-        return Ok(out);
-    }
-    let runs = (b
-        .list_kitchens(LOCAL)
-        .map_err(|e| unread(e.to_string()))?
-        .iter())
-    .any(|i| i.running && (i.id == k.name || i.name == k.name));
-    if runs {
-        let status = b
-            .kitchen_call(LOCAL, &k.name, &["status", "--full"])
-            .map_err(|e| unread(e.to_string()))?;
-        out.extend(swarm_agents(&status)?);
+    if project.is_local() {
+        out.extend(swarm_on(b, LOCAL, &project.kitchen.name, &unread)?);
     }
     Ok(out)
+}
+
+/// The agents of `project` on the other Mac `mac` by their session: those of its own swarm there
+/// and of each kept as an agent. That Mac's node's come with what is found there.
+pub fn agents_there(
+    b: &KitchenBridge,
+    projects: &[Project],
+    project: &Project,
+    mac: &str,
+) -> Result<Agents, NoAgents> {
+    let unread = |e: String| NoAgents::Unread(format!("{mac}'s agents couldn't be read: {e}"));
+    let swarms: BTreeSet<&String> = (projects.iter())
+        .filter(|p| p.kitchen.host == mac && (p.is_remote_agent() || p.id == project.id))
+        .map(|p| &p.kitchen.name)
+        .collect();
+    let mut out = Agents::new();
+    for name in swarms {
+        out.extend(swarm_on(b, mac, name, &unread)?);
+    }
+    Ok(out)
+}
+
+/// The agents of the swarm `name` on `host`, none when it isn't running.
+fn swarm_on(
+    b: &KitchenBridge,
+    host: &str,
+    name: &str,
+    unread: &dyn Fn(String) -> NoAgents,
+) -> Result<Agents, NoAgents> {
+    let runs = (b
+        .list_kitchens(host)
+        .map_err(|e| unread(e.to_string()))?
+        .iter())
+    .any(|i| i.running && (i.id == name || i.name == name));
+    if !runs {
+        return Ok(Agents::new());
+    }
+    let status = b
+        .kitchen_call(host, name, &["status", "--full"])
+        .map_err(|e| unread(e.to_string()))?;
+    swarm_agents(&status)
 }
 
 /// The sessions in `kitchen status --full`.
@@ -552,10 +757,10 @@ pub fn old_kitchen() -> bool {
 }
 
 /// Each folder a CLI keeps its conversations in.
-type Homes = Vec<(Kind, PathBuf)>;
+pub type Homes = Vec<(Kind, PathBuf)>;
 
 /// Looks once an hour while the switch is on and nothing is stopped, the first time as soon as it
-/// is on.
+/// is on, and again as soon as the other Macs are ticked.
 pub fn start(
     bridge: std::sync::Arc<KitchenBridge>,
     stop: std::sync::Arc<crate::stop::Stop>,
@@ -565,6 +770,7 @@ pub fn start(
         let mut before = Before::default();
         let mut last: Option<u64> = None;
         let mut off = forgotten();
+        let mut others = None;
         loop {
             std::thread::sleep(std::time::Duration::from_secs(5));
             if off != forgotten() {
@@ -573,6 +779,10 @@ pub fn start(
             if !bridge.config().commit_sessions {
                 OLD_KITCHEN.store(false, Ordering::Relaxed);
                 continue;
+            }
+            let ticked = bridge.config().commit_sessions_others;
+            if newly_ticked(&mut others, ticked.then(others_forgotten)) {
+                last = None;
             }
             let now = now();
             // A clock set back doesn't put the next look off.
@@ -584,13 +794,24 @@ pub fn start(
             let go = going(&stop, || {
                 bridge.config().commit_sessions && off == forgotten()
             });
-            let did = look_now(&bridge, homes(bridge.store()), &go, now, &mut before);
+            let unticked = others_forgotten();
+            let others =
+                || bridge.config().commit_sessions_others && unticked == others_forgotten();
+            let homes = homes(bridge.store());
+            let did = look_now(&bridge, homes, &go, &others, now, &mut before);
             OLD_KITCHEN.store(did.old_kitchen, Ordering::Relaxed);
             for why in &did.problems {
                 eprintln!("yoke: matching commits to agent sessions: {why}");
             }
         }
     });
+}
+
+/// Whether the other Macs were ticked since this was last asked, also when they were unticked and
+/// ticked again since. Each is how often they had been unticked by then, and none while they
+/// aren't ticked.
+fn newly_ticked(before: &mut Option<u64>, now: Option<u64>) -> bool {
+    std::mem::replace(before, now) != now && now.is_some()
 }
 
 /// Whether a look that begins now goes on: not once anything was stopped, even if it was resumed
@@ -626,6 +847,7 @@ fn look_now(
     b: &KitchenBridge,
     homes: io::Result<Homes>,
     go: &(dyn Fn() -> bool + Sync),
+    others: &(dyn Fn() -> bool + Sync),
     now: u64,
     before: &mut Before,
 ) -> Did {
@@ -643,12 +865,36 @@ fn look_now(
         Err(e) => return failed(format!("the accounts couldn't be read: {e}")),
     };
     let node = crate::yoked::contract::dir(&crate::store::home());
+    // One answer for a look: a Mac that is asleep takes a while to say so.
+    let there: RefCell<HashMap<(String, String), Result<Agents, NoAgents>>> = RefCell::default();
     let w = World {
         data: b.store().dir(),
         homes,
         pulls: &|id, merged, updated| pulls(b, go, id, merged, updated),
-        agents: &|p| agents(b, &node, p),
+        agents: &|p, mac| match mac {
+            None => agents(b, &node, p),
+            Some(mac) => {
+                let own = if p.kitchen.host == mac {
+                    p.id.as_str()
+                } else {
+                    ""
+                };
+                let of = (mac.to_string(), own.to_string());
+                let had = there.borrow().get(&of).cloned();
+                had.unwrap_or_else(|| {
+                    let read = agents_there(b, &projects, p, mac);
+                    there.borrow_mut().insert(of, read.clone());
+                    read
+                })
+            }
+        },
         go,
+        macs: &|p| other_macs(&projects, p),
+        others,
+        there: &|mac, asks, go| {
+            let yoked = crate::node_local::bundled()?;
+            elsewhere::look(b, &yoked, mac, asks, go)
+        },
         has: &|id| b.store().get_project(id).is_ok(),
         now,
     };
@@ -727,16 +973,17 @@ pub fn count(
     out
 }
 
-/// How much is known of a project's kept commits: all, not checked, and not known.
-pub fn kept(data: &Path, project: &str) -> io::Result<[usize; 3]> {
+/// How much is known of a project's kept commits: all, not checked, and not known. `others` are
+/// its other Macs with agents.
+pub fn kept(data: &Path, project: &str, others: &[String]) -> io::Result<[usize; 3]> {
     let lines = lines(data, project)?;
     let mut of: BTreeMap<&str, Vec<&Line>> = BTreeMap::new();
     for l in &lines {
         of.entry(&l.commit).or_default().push(l);
     }
     let mut out = [0; 3];
-    for lines in of.values() {
-        out[match shown(lines, &[]).1 {
+    for (commit, of) in &of {
+        out[match shown(of, &expected(&lines, others, commit)).1 {
             Known::Yes => 0,
             Known::NotChecked => 1,
             Known::No => 2,

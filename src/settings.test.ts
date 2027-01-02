@@ -848,6 +848,67 @@ describe("Settings commit matching", () => {
   });
 });
 
+describe("Settings commit matching on other Macs", () => {
+  it("shows its box only under the switch, with another Mac, and keeps the saved choice if a change is refused", async () => {
+    const saved = { on: true, others: false };
+    const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, commit_sessions: saved.on, commit_sessions_others: saved.others, guidelines: "", instructions: "" };
+      if (cmd === "set_commit_sessions_others") {
+        if (args?.on === false) throw { kind: "io", message: "The disk is full" };
+        saved.others = args?.on === true;
+      }
+      if (cmd === "accounts_list") return [];
+      return null;
+    });
+    const { closeSettings, settingsView } = await import("./settings");
+    const { state } = await import("./app");
+    const had = state.projects;
+    const on = (host: string) => ({ id: host, name: host, folder: "/w", kitchen: { host, name: "k" } }) as never;
+    let el: HTMLElement = document.createElement("div");
+    const open = async () => {
+      closeSettings();
+      el.remove();
+      el = settingsView(call as never);
+      document.body.append(el);
+      await flush();
+    };
+    const box = () => el.querySelector<HTMLInputElement>('input[name="commit_sessions_others"]');
+    try {
+      state.projects = [on("local")];
+      await open();
+      expect(box()).toBeNull();
+      state.projects = [on("local"), on("mini")];
+      saved.on = false;
+      await open();
+      expect(box()).toBeNull();
+      saved.on = true;
+      await open();
+      expect(box()!.checked).toBe(false);
+      expect(box()!.closest("label")?.textContent).toBe("Also on my other Macs");
+      expect(box()!.closest("section")?.textContent).toContain("Yoke looks the same way on each of your other Macs that run agents, over SSH. The commits' times, subjects and session links go there, and only which session and agent made each one comes back. Turning this off deletes what came from those Macs.");
+      box()!.click();
+      expect(box()!.disabled).toBe(true);
+      expect(el.querySelector<HTMLInputElement>('input[name="commit_sessions"]')!.disabled).toBe(true);
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_commit_sessions_others", { on: true });
+      expect(box()!.checked).toBe(true);
+      box()!.click();
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_commit_sessions_others", { on: false });
+      expect(box()!.checked).toBe(true);
+      expect(el.textContent).toContain("Yoke couldn't save that.");
+      // It can still be unticked once the last other Mac is gone.
+      state.projects = [on("local")];
+      await open();
+      expect(box()!.checked).toBe(true);
+    } finally {
+      state.projects = had;
+      closeSettings();
+      el.remove();
+    }
+  });
+});
+
 describe("Settings backlog sweep", () => {
   it("saves the opt-in and restores the saved choice if a change is refused", async () => {
     let saved = false;
