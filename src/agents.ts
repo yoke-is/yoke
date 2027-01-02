@@ -12,6 +12,8 @@ import { ownProjects } from "./role";
 export interface Brief {
   tickets: Record<string, string>;
   last_reports: Record<string, string>;
+  /** Agents that read idle while a turn they were released from still runs. */
+  released?: string[];
 }
 
 export const agents = {
@@ -92,6 +94,15 @@ export async function retireAgent(project: string, cook: string, warned: boolean
     return e as UiError;
   } finally {
     void refreshProject(project);
+  }
+}
+
+/** Whether a turn `cook` was released from still runs; false when Yoke can't tell. */
+export async function releasedRuns(project: string, cook: string): Promise<boolean> {
+  try {
+    return !!(await call<Brief>("agent_brief", { id: project })).released?.includes(cook);
+  } catch {
+    return false;
   }
 }
 

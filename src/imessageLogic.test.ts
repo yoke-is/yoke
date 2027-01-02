@@ -27,6 +27,11 @@ describe("what only the host sees", () => {
     expect([...hostOnlyIds([...events, ...posts])]).toEqual(["i1", "a1", "u1", "u4"]);
   });
 
+  it("counts Yoke's post that what one asked for shipped", () => {
+    const post = (id: string, file: string): ChatEvent => ({ type: "posted", id, at: 4, file, text: "What you asked for is live." });
+    expect([...hostOnlyIds([...events, post("s1", "shipped-i1-demo-1+demo-2.1.md"), post("s2", "shipped-m1-demo-1.md")])]).toEqual(["i1", "a1", "s1"]);
+  });
+
   it("knows its words wherever they are drawn, and leaves other words alone", () => {
     expect(repeatsHostOnly(events, "Tuesday 9:00 the clinic on Baker Street is booked")).toBe(true);
     expect(repeatsHostOnly(events, "AD asks: book the clinic on Baker…")).toBe(true);

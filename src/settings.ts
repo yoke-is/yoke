@@ -49,7 +49,7 @@ import { withHelpAsk } from "./components/helpAsk";
 import { oneKeyChoice } from "./oneKey";
 import { keepImprovingSection } from "./components/keepImproving";
 import { conciergeModelSection } from "./components/conciergeModel";
-import { sharingSection } from "./sharingSettings";
+import { sharingDrawn, sharingSection } from "./sharingSettings";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -143,6 +143,8 @@ let removeScrollListener: (() => void) | null = null;
 let disposeAi: (() => void) | null = null;
 let cancelTry: (() => void) | null = null;
 let stopMacs: (() => void) | null = null;
+/** Draws Your phone again, for whoever is signed in now. */
+let redrawPhone: (() => void) | null = null;
 /** Draws Paired Macs again, for whoever is signed in now. */
 let redrawYourMacs: (() => void) | null = null;
 let stopRoomList: (() => void) | null = null;
@@ -376,7 +378,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const knightwatch = knightwatchSection(call, ownProjects);
   const limits = requestLimits(call, ownProjects);
   const otherMacLogins = macLogins(call);
-  const phone = phoneSection(call);
+  const phone = phoneSection(call, signedInPerson);
+  redrawPhone = phone.redraw;
   stopRoomList?.();
   const roomList = roomListSection(call);
   stopRoomList = roomList.stop;
@@ -883,7 +886,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       ),
       accounts,
       otherMacLogins,
-      phone,
+      phone.element,
       roomList.el,
       h(
         "section",
@@ -1063,17 +1066,20 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   return el;
 }
 
-/** Drop the cached screen (e.g. when navigating away). */
 /** Settings is on screen again after the app drew: a sign-out or another account shows at once. */
 export function settingsDrawn() {
+  redrawPhone?.();
   redrawYourMacs?.();
+  sharingDrawn();
 }
 
+/** Drop the cached screen (e.g. when navigating away). */
 export function closeSettings() {
   cancelTry?.();
   cancelTry = null;
   stopMacs?.();
   stopMacs = null;
+  redrawPhone = null;
   redrawYourMacs = null;
   stopRoomList?.();
   stopRoomList = null;

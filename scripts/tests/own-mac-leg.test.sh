@@ -79,7 +79,7 @@ if grep -qF '{"name":"voice","rust":true,' "$ci"; then echo "ok   the voice leg 
 while read -r t; do
   if ! grep -rqF "fn ${t##*::}(" src-tauri/src && ! [ -f "src-tauri/tests/$t.rs" ]; then echo "FAIL no such test: $t"; fail=1; fi
 done < scripts/ci/own-mac-skip.txt
-if grep -qF '{"name":"default features","ui":true,"rust":true,' "$ci" && ! grep -q 'own-mac-skip.txt' "$ci"; then
+if grep -qF '{"name":"default features","rust":true,"rest":true,' "$ci" && ! grep -q 'own-mac-skip.txt' "$ci"; then
   echo "ok   the leg that stays on GitHub runs what ours skips"
 else
   echo "FAIL the default features leg changed, or skips tests"; fail=1
