@@ -84,6 +84,12 @@ export function listStreams(sql: SqlStorage, now: number): StreamAnswer {
   return { status: 200, body: { streams: rows.map((r) => ({ id: r.id, ...view(r) })) } };
 }
 
+/** Whether the project has a stream that hasn't ended, paused ones too. */
+export function anyStream(sql: SqlStorage, now: number): boolean {
+  ready(sql);
+  return sql.exec("SELECT 1 FROM streams WHERE ended = 0 AND ends_at > ? LIMIT 1", now).toArray().length > 0;
+}
+
 /** Records stream `id`, or answers a retry of the same create. Anyone with the link needs Hide,
  *  and a domain stream waits for its check, so neither can exist without what protects it. */
 export function createStream(sql: SqlStorage, id: string, body: Record<string, unknown>, now: number): StreamAnswer {

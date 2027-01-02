@@ -49,7 +49,7 @@ import { withHelpAsk } from "./components/helpAsk";
 import { oneKeyChoice } from "./oneKey";
 import { keepImprovingSection } from "./components/keepImproving";
 import { conciergeModelSection } from "./components/conciergeModel";
-import { sharingSection } from "./sharingSettings";
+import { sharingDrawn, sharingSection } from "./sharingSettings";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -1070,6 +1070,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
 export function settingsDrawn() {
   redrawPhone?.();
   redrawYourMacs?.();
+  sharingDrawn();
 }
 
 /** Drop the cached screen (e.g. when navigating away). */

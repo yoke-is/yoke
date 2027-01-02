@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 /// Folders a scan never enters: they hold dependencies, build output or git's own files.
-const SKIP_DIRS: &[&str] = &["node_modules", ".git", "target", "dist"];
+pub(crate) const SKIP_DIRS: &[&str] = &["node_modules", ".git", "target", "dist"];
 /// Examples meant to be committed, not secrets.
 const SKIP_NAMES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
 /// What a restore leaves beside a file it replaced.

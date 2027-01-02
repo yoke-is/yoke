@@ -32,7 +32,7 @@ export function itemShareMock(command: string, raw: unknown): SecretShareLink | 
       rooms.set(id, room);
       const linkKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
         .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-      const link = { url: `https://yoke.is/s/${room}/${randomHex()}#k=${linkKey}`, visibility: visibilityOf(args.visibility), hide, ...(address ? { sending: true } : {}) };
+      const link = { url: `https://yoke.is/s/${room}/${randomHex()}#k=${linkKey}`, visibility: visibilityOf(args.visibility), hide, ...(target.id.startsWith("thread-") ? { follows: true } : {}), ...(address ? { sending: true } : {}) };
       links.set(key, link);
       return link;
     }
@@ -55,6 +55,12 @@ export function itemShareMock(command: string, raw: unknown): SecretShareLink | 
       throw new Error(`mock: unknown item share command ${command}`);
   }
 }
+
+/** The threads whose links take in later messages, as the Mac lists them. */
+export const followedMock = () => [...links].filter(([, l]) => l.follows && !l.sending).map(([key]) => {
+  const [id, kind, target] = JSON.parse(key) as [string, string, string];
+  return [id, { kind, id: target }];
+});
 
 /** The host message (`?idsshown`) whose link was hidden before Hide hid ids. */
 export const IDS_SHOWN_MESSAGE = "01IDSSHOWN0000000000000000";

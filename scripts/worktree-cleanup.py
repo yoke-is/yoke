@@ -154,7 +154,7 @@ def activity(cwd):
 
 def merged_prs(snapshot, tree):
     """Every merged PR whose head is exactly this checkout's commit, whatever its branch: one into main and
-    one into another branch, say. None, when the checkout has a branch and no such PR is of it."""
+    one into another branch, say. An empty list when the checkout has a branch and no such PR is of it."""
     prs = [pr for pr in snapshot["prs"] if pr.get("mergedAt") and pr.get("headRefOid") == tree["head"]]
     return prs if tree["branch"] is None or any(pr.get("headRefName") == tree["branch"] for pr in prs) else []
 
@@ -298,6 +298,8 @@ def on_this_mac(folder):
 def claims_from(name):
     """The folder a swarm's agents claim their tasks in when it isn't their own, or None: the second
     line of a file, read as the claim command reads it (CLAIM_AS in src-tauri/src/preamble.rs)."""
+    if "/" in name:
+        raise ValueError(f"the tracker swarm {name} claims from can't be told from its name")
     place = Path.home() / ".yoke" / "claims" / name
     try:
         if not stat.S_ISREG(place.stat().st_mode):
@@ -384,6 +386,22 @@ def one_swarm(folder, which):
     return folders, waiting
 
 
+def messaged():
+    """The folders of this Mac's node agents that a message from a joined project isn't over for. One that
+    ended has no process and is in no swarm, but the message starts it there again."""
+    app, roster = Path.home() / "Library/Application Support/is.yoke.app", Path.home() / ".yoke/yoked/agents/agents.json"
+    more = app / "guest-rooms"
+    try:
+        rooms = [app / "guest.json", *(more / name for name in (os.listdir(more) if there(more) else ()) if name.endswith(".json"))]
+        asks = [ask for room in rooms if there(room) for ask in json.loads(room.read_text("utf-8")).get("asks", ())]
+        asked = {ask["node"] for ask in asks if ask["step"]["step"] != "ended" and ask.get("node")}
+        # Each message that wakes an agent gives it a new id.
+        agents = json.loads(roster.read_text("utf-8")) if asked and there(roster) else {}
+        return [os.fspath(row["folder"]) for key, row in agents.items() if asked & {key, *row.get("was", ())}]
+    except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+        raise ValueError(f"a message may wait for an agent, but Yoke's files can't be read: {error}") from error
+
+
 def listed(folder, cwd):
     """The worktrees of the checkout a folder is in, or was in if it's gone; none if it's in no
     checkout. One git can't list raises: what it holds isn't known."""
@@ -443,6 +461,7 @@ class ProjectReader(Reader):
         others, closed, homes, self.names = on_this_mac(self.root)
         self.swarms = [*self.own, *others]
         folders, waiting = swarm(self.root, self.swarms)
+        folders += messaged()
         seen = super().snapshot()
         for why, places in (("a swarm that isn't open", closed), ("a project Yoke can't tell enough about", self.unsure)):
             for place in places:
@@ -1133,7 +1152,8 @@ def project(folder, swarms=("",), apply=False, only=None, most=MOST, manifest=No
                     put_back(repo, manifest)
                     part = clean(ProjectReader(folder, repo, name, swarms, unsure, [*beside, *elsewhere]), apply, most=most, manifest=manifest, only=only, artifacts=artifacts, stop=stop, items=report["items"])
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                    report["failed"].append(f"{name}: {error}")
+                    # Yoke reads no report that holds half a character, as a name that isn't text gives.
+                    report["failed"].append(f"{name}: {error}".encode("utf-8", "replace").decode())
                     continue
                 mine = report["items"][before:]
                 most -= sum(row["action"] in ("would-remove", "removed") for row in mine)

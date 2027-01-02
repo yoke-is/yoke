@@ -26,6 +26,7 @@ export function webHeaders(config) {
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob:",
       "font-src 'self'",
+      "manifest-src 'self'",
       ["connect-src 'self'", ...connect].join(" "),
       "worker-src 'self' blob:",
       "frame-src 'none'",

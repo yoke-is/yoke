@@ -358,6 +358,8 @@ fn a_refusal_waits_out_a_stop_so_its_reason_is_left() {
     d.hand("no.md", framework(serde_json::json!({"epic": "epic-9"})));
     assert!(d.stopped.load(Relaxed), "the lookup ran");
     assert!(d.dir().join("claimed/no.md").exists());
+    let held = fs::read_to_string(d.dir().join("claimed/no.md.held")).unwrap();
+    assert_eq!(held.trim_end(), crate::chat::HOLD);
     d.stops_on_find.store(false, Relaxed);
     d.stopped.store(false, Relaxed);
     d.read();
@@ -508,6 +510,8 @@ fn a_request_waits_out_a_stop_and_one_read_twice_is_kept_once() {
     d.read();
     assert!(d.items().is_empty(), "everything is stopped");
     assert!(d.dir().join("claimed/once.md").exists());
+    let held = fs::read_to_string(d.dir().join("claimed/once.md.held")).unwrap();
+    assert_eq!(held.trim_end(), crate::chat::HOLD);
 
     // A Stop that comes while Yoke looks the task up holds it too.
     d.stopped.store(false, Relaxed);
