@@ -61,6 +61,10 @@ pub fn forget_records(b: &KitchenBridge, id: &str) {
             crate::concierge_model::forget_project(store, id),
         ),
         (
+            "names their agents' tasks are under",
+            crate::agent_tasks::forget_project(dir, id).map_err(Into::into),
+        ),
+        (
             "links to other projects",
             crate::project_links::project_removed(dir).map_err(Into::into),
         ),
@@ -182,6 +186,7 @@ pub(crate) mod tests {
         crate::agent_models::remember(store, id, "claude", &opus).unwrap();
         let project = store.get_project(id).unwrap();
         crate::concierge_model::choose(store, &project, "opus").unwrap();
+        crate::agent_tasks::keep_name(dir, id, "scout (Ana's)", "m1").unwrap();
         std::fs::create_dir_all(dir.join("commits")).unwrap();
         std::fs::write(dir.join(format!("commits/{id}.jsonl")), "{}\n").unwrap();
     }
@@ -216,6 +221,10 @@ pub(crate) mod tests {
             (
                 "commits' sessions",
                 dir.join(format!("commits/{id}.jsonl")).exists(),
+            ),
+            (
+                "names their agents' tasks are under",
+                dir.join(format!("agent-task-names/{id}.json")).exists(),
             ),
         ]
         .into_iter()
@@ -387,7 +396,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(items.len(), usize::from(held), "{id}'s Library");
         assert!(library(b, id).join("items.json").exists());
-        assert_eq!(records(b, id).len(), 12, "{id}: {:?}", records(b, id));
+        assert_eq!(records(b, id).len(), 13, "{id}: {:?}", records(b, id));
         assert_sketch_kept(b, id);
     }
 }

@@ -64,14 +64,49 @@ const START_AGENT: adapters::Tool = adapters::Tool {
     input: r#"{"type":"object","properties":{"name":{"type":"string","description":"The new agent's name."},"prompt":{"type":"string","description":"What it is to do first."}},"required":["name","prompt"]}"#,
 };
 
+/// What an agent kept for one person ([`crate::reserved`]) may ask besides. Whether it is kept for
+/// one is read at each ask, so an agent offered these may be refused them, and the other way round.
+const RESERVED: &[adapters::Tool] = &[
+    WHOAMI,
+    REPORT,
+    TAKE_TASK,
+    FINISH_TASK,
+    adapters::Tool {
+        name: "find_task",
+        description: "Look up tasks in the project your person shares, by words or an id. Do this before you file one: when it is there already, comment on it instead.",
+        input: r#"{"type":"object","properties":{"words":{"type":"string","description":"Words in the task, or its id."}},"required":["words"]}"#,
+    },
+    adapters::Tool {
+        name: "file_task",
+        description: "File a task in the project for your person, only when they asked for it. Put in only what they want the project to read: everyone there sees it, and nothing else of your conversation goes. Then show them exactly what was filed. It is left for the project's agents.",
+        input: r#"{"type":"object","properties":{"title":{"type":"string","description":"One line."},"description":{"type":"string","description":"What is wanted, and how to tell it is done."}},"required":["title"]}"#,
+    },
+    adapters::Tool {
+        name: "comment_task",
+        description: "Comment on a task in the project for your person, only when they asked for it. Everyone there reads it, under your name and theirs.",
+        input: r#"{"type":"object","properties":{"task":{"type":"string","description":"The task's id."},"text":{"type":"string","description":"The comment."}},"required":["task","text"]}"#,
+    },
+    adapters::Tool {
+        name: "claim_task",
+        description: "Claim one task in the project to do yourself: only one your person named, or one you just filed because they asked. Start only once this says you have it. One at a time, and never the next one by yourself. When someone else has it, say who and stop. When the answer says unsent, others may not see your claim yet: ask again before you start, and if it still does, tell your person.",
+        input: r#"{"type":"object","properties":{"task":{"type":"string","description":"The task's id."}},"required":["task"]}"#,
+    },
+    adapters::Tool {
+        name: "release_task",
+        description: "Let go of a task you claimed, so others can take it. When the answer says unsent, others may still see it as yours: ask again, and if it still does, tell your person.",
+        input: r#"{"type":"object","properties":{"task":{"type":"string","description":"The task's id."}},"required":["task"]}"#,
+    },
+];
+
 /// The tools an agent in `role` is offered over its own stdin and stdout: those its per-agent
 /// connection answers, [`AGENT_TOOLS`], and [`CONCIERGE_TOOLS`] for a Concierge or [`TASK_TOOLS`]
 /// for any other. They are fixed at launch, while a Concierge's level can change as it runs, so a
 /// Concierge is offered `start_agent` at any level and [`answer`] refuses it by the level at the
-/// time of each ask.
-pub fn tools_for(role: Role) -> &'static [adapters::Tool] {
+/// time of each ask. One `reserved` for a person as it starts has those tools too.
+pub fn tools_for(role: Role, reserved: bool) -> &'static [adapters::Tool] {
     match role {
         Role::Concierge => &[WHOAMI, REPORT, START_AGENT],
+        Role::Agent if reserved => RESERVED,
         Role::Agent => &[WHOAMI, REPORT, TAKE_TASK, FINISH_TASK],
     }
 }
@@ -354,7 +389,7 @@ impl Start {
             effort: self.effort.as_deref(),
             resume,
             access: access(self.autonomy),
-            tools: tools_for(self.role),
+            tools: tools_for(self.role, false),
             bare: false,
             system: None,
             partial: false,
@@ -1014,6 +1049,16 @@ pub trait Tools {
     fn take(&self, by: &Agent, task: &str) -> Result<(), String>;
     /// Say `by` has finished `task`, which it took.
     fn finish(&self, by: &Agent, task: &str) -> Result<(), String>;
+    /// Do the call `tool` of `by`, an agent kept for one person, in that person's shared project.
+    fn for_person(
+        &self,
+        by: &Agent,
+        tool: &str,
+        params: &Map<String, Value>,
+    ) -> Result<Value, String> {
+        let _ = (by, params);
+        Err(format!("{tool:?} isn't one of this agent's tools."))
+    }
     /// Whether the agent `by` started as request `id` is live, or `None` when it never used `id`.
     fn used(&self, by: &Agent, id: &str) -> Option<bool>;
 }
@@ -1031,7 +1076,8 @@ pub fn answer(
         Role::Concierge => CONCIERGE_TOOLS,
         Role::Agent => TASK_TOOLS,
     };
-    if !AGENT_TOOLS.contains(&method) && !own.contains(&method) {
+    let for_person = agent.role == Role::Agent && crate::agent_tasks::TOOLS.contains(&method);
+    if !AGENT_TOOLS.contains(&method) && !own.contains(&method) && !for_person {
         return Message::error(id, &format!("{method:?} isn't one of this agent's tools."));
     }
     // Who it is and where it works come from the connection: a request that names anyone or
@@ -1052,6 +1098,12 @@ pub fn answer(
     if method == "report" && text("text").trim().is_empty() {
         let why = "Nothing was reported. Send what to tell them as words in \"text\".";
         return Message::error(id, why);
+    }
+    if for_person {
+        return match tools.for_person(agent, method, params) {
+            Ok(said) => Message::ok(id, said),
+            Err(e) => Message::error(id, &e),
+        };
     }
     match method {
         "whoami" => Message::ok(
@@ -1222,6 +1274,11 @@ impl Served {
                 &self.working,
                 "The project server is already being asked; ask again once it has answered.",
                 "Asking the project server failed partway. Ask again.",
+            )),
+            tool if crate::agent_tasks::TOOLS.contains(&tool) => Some((
+                &self.working,
+                "Your last calls about tasks are still under way; ask again once one has answered.",
+                crate::agent_tasks::UNSURE,
             )),
             _ => None,
         };

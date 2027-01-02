@@ -1053,6 +1053,28 @@ fn live_within(home: &Path, wait: Duration) -> Result<Vec<Value>, String> {
     Ok(agents.iter().filter(|a| !ended(a)).cloned().collect())
 }
 
+/// The calls of `agents` about their person's shared project that this Mac's node holds: they are
+/// the caller's to answer now. None while the node can't say, or is one from before these.
+pub fn task_asks(home: &Path, agents: &[String]) -> Vec<Value> {
+    let body = ask(
+        &contract::dir(home),
+        "task.asks",
+        json!({ "agents": agents }),
+    );
+    (body.ok().and_then(|b| b["asks"].as_array().cloned())).unwrap_or_default()
+}
+
+/// Tell the node what came of `call`.
+pub fn task_answer(home: &Path, call: &str, said: Result<Value, String>) {
+    let params = match said {
+        Ok(said) => json!({"ask": call, "said": said}),
+        Err(why) => json!({"ask": call, "error": why}),
+    };
+    if let Err(e) = ask(&contract::dir(home), "task.answer", params) {
+        eprintln!("yoke: answering an agent's call about a task: {e}");
+    }
+}
+
 /// Whether a node that isn't running died, rather than never ran here or was uninstalled. A node
 /// never removes its socket, so one that nothing answers on is from a node that died, or that was
 /// uninstalled, which also takes its launchd agent away.

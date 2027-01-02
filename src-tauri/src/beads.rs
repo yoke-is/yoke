@@ -1716,6 +1716,55 @@ fn add_labelled_with(
     Ok(id.to_string())
 }
 
+/// Whether the project's tasks are in a bd store, which Yoke changes with bd.
+pub(crate) fn in_bd(b: &KitchenBridge, project: &Project) -> bool {
+    matches!(TaskStore::for_project(b.store(), &project.id), Ok(None))
+}
+
+/// How long bringing in or sending on a shared tracker may take, as an agent's own claim allows.
+const SYNC_TIMEOUT: Duration = Duration::from_secs(150);
+
+/// Whether other Macs share the project's tracker.
+fn shared_tracker(b: &KitchenBridge, project: &Project) -> Result<bool> {
+    let remotes = bd(b, project, &["dolt", "remote", "list"])?;
+    Ok(remotes.lines().any(|l| l.starts_with("origin ")))
+}
+
+/// Bring in what other Macs changed in the project's tracker, if any share it.
+pub(crate) fn pull(b: &KitchenBridge, project: &Project) -> Result<()> {
+    if shared_tracker(b, project)? {
+        let args = ["dolt", "pull", "--remote", "origin"];
+        bd_within(b, project, &args, SYNC_TIMEOUT)?;
+    }
+    Ok(())
+}
+
+/// Send the project's tracker on to the other Macs, if any share it.
+pub(crate) fn push(b: &KitchenBridge, project: &Project) -> Result<()> {
+    if shared_tracker(b, project)? {
+        let args = ["dolt", "push", "--remote", "origin"];
+        bd_within(b, project, &args, SYNC_TIMEOUT)?;
+    }
+    Ok(())
+}
+
+/// Claim `id` as `who`, as every agent's own claim does: bd gives it to one alone.
+pub(crate) fn claim(b: &KitchenBridge, project: &Project, id: &str, who: &str) -> Result<()> {
+    check_bead_id(id)?;
+    bd(b, project, &["update", id, "--claim", "--actor", who]).map(drop)
+}
+
+/// Let go of `task`, which `who` claimed: nobody is on it, and it is open again if it was under
+/// way. One someone set to blocked meanwhile stays so.
+pub(crate) fn release(b: &KitchenBridge, project: &Project, task: &Bead, who: &str) -> Result<()> {
+    check_bead_id(&task.id)?;
+    let mut args = vec!["update", &task.id, "--assignee=", "--actor", who];
+    if task.status == "in_progress" {
+        args.extend(["--status", "open"]);
+    }
+    bd(b, project, &args).map(drop)
+}
+
 /// Set a bead's priority, 0 (urgent) to 4 (someday).
 pub fn set_priority(b: &KitchenBridge, project: &Project, id: &str, priority: u8) -> Result<()> {
     reaching(b, |moved| {

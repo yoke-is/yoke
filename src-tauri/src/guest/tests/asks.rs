@@ -88,17 +88,17 @@ impl OwnNode for FakeNode {
 
 /// The host's app, and Sam (`m1`), an Owner whose own agent scout is in the project, beside Kim
 /// (`m2`), a Collaborator.
-struct Two {
-    d: tempfile::TempDir,
-    h: HostRoom,
-    g: Mutex<GuestRoom>,
-    relay: crate::room::tests::FakeMembers,
-    sous: FakeSous,
-    seq: u64,
+pub(super) struct Two {
+    pub d: tempfile::TempDir,
+    pub h: HostRoom,
+    pub g: Mutex<GuestRoom>,
+    pub relay: crate::room::tests::FakeMembers,
+    pub sous: FakeSous,
+    pub seq: u64,
 }
 
 impl Two {
-    fn new() -> Two {
+    pub fn new() -> Two {
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g) = pair(d.path());
         let (relay, sous) = (people(Owner, Collaborator), FakeSous::default());
@@ -130,7 +130,7 @@ impl Two {
     }
 
     /// What Sam's Yoke has on its way, through the relay to the host, and the host's frames back.
-    fn trade(&mut self) {
+    pub fn trade(&mut self) {
         let out = self.g.lock().unwrap().outgoing(&HashSet::new());
         for f in relayed(
             out.into_iter().map(|(_, f)| f).collect(),
@@ -173,7 +173,7 @@ impl Two {
         said.into_iter().collect()
     }
 
-    fn deliver(&mut self, frames: Vec<Frame>) {
+    pub fn deliver(&mut self, frames: Vec<Frame>) {
         for f in relayed(frames, "host-1", &mut self.seq) {
             self.g.lock().unwrap().on_frame(f, Instant::now());
         }

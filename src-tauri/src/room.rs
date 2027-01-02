@@ -19,12 +19,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod agent_tasks;
 pub(crate) mod answer_names;
 mod check_ins;
 mod hires;
 mod key_change;
 mod owner_asks;
 
+pub use agent_tasks::{TaskDone, TaskPermit};
 pub use check_ins::Ages as CheckInAges;
 pub use hires::{AddedHire, HireStart, STARTS_ITSELF, WAITS_FOR_ROOM};
 pub use key_change::{HostKeys, KeyChange, KeyRelay, KeyState, Why, CHANGING};
@@ -1393,6 +1395,10 @@ pub trait Sous {
     fn hire(&self, _name: &str, _backend: &str) -> Result<(), String> {
         Err("The owner's Yoke can't add agents".into())
     }
+    /// Do `job` for an Owner's own agent while `permit` holds, and tell `done`.
+    fn agent_task_then(&self, _job: crate::agent_tasks::Job, _permit: TaskPermit, done: TaskDone) {
+        done(Err(crate::agent_tasks::STOPPED.into()));
+    }
     /// `hire`, then `done` with how it went: off the room's thread where this sous can, so a
     /// slow start doesn't hold up the room's other frames, and only while `permit` lasts. Here it
     /// runs in place.
@@ -1695,6 +1701,12 @@ pub enum OwnerAsk {
     WithdrawAgent {
         name: String,
     },
+    /// What the asker's own agent `agent`, kept for them alone, does to the project's tasks for
+    /// them ([`crate::agent_tasks`]).
+    AgentTask {
+        agent: String,
+        what: crate::agent_tasks::TaskAsk,
+    },
     /// Put the asker in public channel `channel`. Anyone's who is let in; the relay carries no
     /// ask of a Viewer's, whose window sends `library_room::Ask::Channel` instead. Everyone can
     /// read a public one either way.
@@ -1760,6 +1772,10 @@ impl OwnerLog {
         }
         if let Ok(Answer::AgentJoined(agent)) = done {
             line["undo"] = format!("remove the agent {agent}").into();
+        }
+        if let (OwnerAsk::AgentTask { what, .. }, Ok(Answer::AgentTask(said))) = (&self.ask, done) {
+            line["task"] = said.task.clone().into();
+            line["undo"] = what.undo(said).into();
         }
         self.append(line);
     }
@@ -1896,6 +1912,8 @@ pub enum Answer {
     AgentJoined(String),
     /// An Owner's own agent taken back, by name.
     AgentWithdrawn(String),
+    /// What the asker's own agent did to a task.
+    AgentTask(crate::agent_tasks::Done),
     /// Whether the asker is in `channel` after joining or leaving it.
     Channel {
         channel: String,
@@ -2138,6 +2156,11 @@ pub struct HostRoom {
     pictures: Vec<PicturesAsk>,
     /// Owners' new agents still starting. Never kept: one unanswered when Yoke quits stays so.
     hiring: Vec<Hiring>,
+    /// What Owners' own agents are having done to the project's tasks.
+    doing: Vec<agent_tasks::Doing>,
+    /// The tasks each member's own agents filed or changed since Yoke started, which the next
+    /// snapshot may not have sent yet.
+    filed: Vec<(String, String)>,
     /// How long one may go unanswered (`hires::PATIENCE`).
     hire_patience: std::time::Duration,
     /// The last look for room for those that wait for it, and how long until the next.
@@ -2395,6 +2418,8 @@ impl HostRoom {
             requests: Vec::new(),
             answers: 0,
             hiring: Vec::new(),
+            doing: Vec::new(),
+            filed: Vec::new(),
             hire_patience: hires::PATIENCE,
             look: None,
             look_every: hires::LOOK_EVERY,
@@ -3732,7 +3757,9 @@ impl HostRoom {
         let hire = matches!(a.ask, OwnerAsk::Hire { .. });
         let offer = matches!(
             a.ask,
-            OwnerAsk::OfferAgent { .. } | OwnerAsk::WithdrawAgent { .. }
+            OwnerAsk::OfferAgent { .. }
+                | OwnerAsk::WithdrawAgent { .. }
+                | OwnerAsk::AgentTask { .. }
         );
         let (mut frames, done) = if checked.is_err() {
             (Vec::new(), Err(ROLE_UNCHECKED.to_string()))
@@ -4138,6 +4165,12 @@ impl HostRoom {
                     Err(e) => (Vec::new(), Err(e)),
                 },
                 OwnerAsk::WithdrawAgent { name } => self.withdraw_agent(member, name),
+                OwnerAsk::AgentTask { agent, what } => {
+                    match self.agent_task((member, id), &reply, agent, what, sous) {
+                        Ok(()) => return self.tasks_done(),
+                        Err(e) => (Vec::new(), Err(e)),
+                    }
+                }
                 OwnerAsk::JoinChannel { channel } => {
                     (Vec::new(), self.set_joined(member, channel, true))
                 }
@@ -4541,6 +4574,7 @@ impl HostRoom {
         if waiting.is_none() && approved == self.room.owner_agents.len() {
             return (frames, Err(NO_OFFERED_AGENT.into()));
         }
+        self.withdraw_tasks();
         self.persist();
         (frames, Ok(Answer::AgentWithdrawn(name.into())))
     }
@@ -4553,6 +4587,7 @@ impl HostRoom {
             .retain(|a| !(a.member == member && a.name.eq_ignore_ascii_case(name)));
         let removed = before != self.room.owner_agents.len();
         if removed {
+            self.withdraw_tasks();
             self.room.removed_agents.push(RemovedAgent {
                 member: member.into(),
                 name: name.into(),
@@ -4572,6 +4607,7 @@ impl HostRoom {
                 .iter()
                 .any(|m| m.id == a.member && m.role == RoomRole::Owner)
         });
+        self.withdraw_tasks();
     }
 
     /// Whether everything is running: not while the host pressed Stop. A room with no folder
@@ -4647,7 +4683,13 @@ impl HostRoom {
             project: self.room.project.clone(),
             by: member.into(),
             name: self.member(member).map(|m| m.name.clone()),
-            ask: ask.clone(),
+            ask: match ask {
+                OwnerAsk::AgentTask { agent, what } => OwnerAsk::AgentTask {
+                    agent: agent.clone(),
+                    what: what.for_log(),
+                },
+                ask => ask.clone(),
+            },
         })
     }
 
@@ -8483,6 +8525,7 @@ impl HostRoom {
         let news = (g.events.as_ref()).filter(|e| !g.looked || e.len() >= self.room.shown);
         let mut out = news.map_or_else(Vec::new, |e| self.share_thread(e, Some(&g.again)));
         out.extend(self.hired());
+        out.extend(self.tasks_done());
         for (kind, v) in g.snapshots {
             if kind == "registry"
                 && (!self.registry_supported || v["project_id"] != self.room.project)
@@ -9226,6 +9269,21 @@ impl Sous for AppSous<'_> {
             done(hire_on(&bridge, &project, &name, &backend, permit))
         });
     }
+    fn agent_task_then(&self, job: crate::agent_tasks::Job, permit: TaskPermit, done: TaskDone) {
+        let project = self.project.clone();
+        let run = move |bridge: &crate::bridge::KitchenBridge| {
+            let p = bridge.store().get_project(&project).map_err(|e| {
+                eprintln!("yoke: reading the project for an Owner's own agent: {e}");
+                crate::agent_tasks::STOPPED.to_string()
+            })?;
+            let may = || permit.holds() && running_in(bridge.store().dir());
+            crate::agent_tasks::run(bridge, &p, &job, &may)
+        };
+        let Some(bridge) = self.shared.clone() else {
+            return done(run(self.bridge));
+        };
+        crate::stop::spawn("owner-agent-task", move || done(run(&bridge)));
+    }
     fn room_then(&self, done: RoomDone) {
         let (shared, project) = (self.shared.clone(), self.project.clone());
         let Some(bridge) = shared else {
@@ -9964,6 +10022,9 @@ pub(crate) mod tests {
         assert_eq!(fitted["beads"][0]["defer_until"], "2026-12-19T00:00:00Z");
     }
 
+    type DoesTask =
+        Box<dyn Fn(&crate::agent_tasks::Job) -> Result<crate::agent_tasks::Done, String>>;
+
     #[derive(Default)]
     pub(crate) struct FakeSous {
         pub sent: RefCell<Vec<(String, Author)>>,
@@ -10002,6 +10063,11 @@ pub(crate) mod tests {
         /// Set: why the Mac takes no other agent; and how often it was looked at.
         pub full: std::cell::Cell<Option<&'static str>>,
         pub looks: std::cell::Cell<usize>,
+        /// Each job an Owner's own agent had done to the tasks.
+        pub task_jobs: RefCell<Vec<crate::agent_tasks::Job>>,
+        /// Set: what does each of those; otherwise it is held in `tasks_later`, unfinished.
+        pub does_task: RefCell<Option<DoesTask>>,
+        pub tasks_later: RefCell<Vec<(TaskPermit, TaskDone)>>,
         /// Each read of the agents' pictures, unfinished, for the test to finish.
         pub pictures: RefCell<Vec<PicturesDone>>,
         /// Set: the folder Accountable picks and Informed lists are kept in, for the host named "Dan".
@@ -10263,6 +10329,18 @@ pub(crate) mod tests {
         fn room_then(&self, done: RoomDone) {
             self.looks.set(self.looks.get() + 1);
             done(self.full.get().map_or(Ok(()), |why| Err(why.into())));
+        }
+        fn agent_task_then(
+            &self,
+            job: crate::agent_tasks::Job,
+            permit: TaskPermit,
+            done: TaskDone,
+        ) {
+            match &*self.does_task.borrow() {
+                Some(does) => done(does(&job)),
+                None => self.tasks_later.borrow_mut().push((permit, done)),
+            }
+            self.task_jobs.borrow_mut().push(job);
         }
         fn hire_then(&self, name: &str, backend: &str, _permit: HirePermit, done: HireDone) {
             if let Some(why) = self.full.get() {

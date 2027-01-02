@@ -5,13 +5,43 @@
 //! swarm's id (a swarm can be renamed) and the agent, and holding the person's member id. The file
 //! being there is the reservation, whatever it holds, so one cut short still counts. All are in one
 //! folder, so one listing says who is reserved or fails: then nobody is given shared work or retired.
+//! An agent of the Mac's own node is `node.ID` there, by the id it was first started with.
 
 use std::collections::BTreeSet;
+use std::io;
+use std::path::Path;
 use std::time::Duration;
 
 use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Result, CALL_TIMEOUT};
 use crate::quote::sh_quote;
 use crate::store::Project;
+
+/// The swarm an agent of a Mac's own node is filed under; it has none, and a swarm's id is never
+/// this.
+const NODE: &str = "node";
+
+/// The person's member id an agent of this Mac's own node is kept for, in `yoke` (`~/.yoke`), by
+/// the id it was first started with, which it keeps however often it is woken. Empty when the file
+/// doesn't say who: it is reserved, for nobody that can be told.
+pub(crate) fn kept_for(yoke: &Path, first_id: &str) -> io::Result<Option<String>> {
+    let file = yoke.join("reserved").join(format!("{NODE}.{first_id}"));
+    match std::fs::read_to_string(file) {
+        Ok(member) => Ok(Some(member.trim().into())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether any agent of this Mac's own node may be reserved.
+pub(crate) fn any_on_node(yoke: &Path) -> bool {
+    match std::fs::read_dir(yoke.join("reserved")) {
+        Ok(files) => files.flatten().any(|f| {
+            let name = f.file_name();
+            name.to_string_lossy().starts_with("node.")
+        }),
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    }
+}
 
 /// Prints the `SWARM.AGENT` of each reserved agent on this Mac, nothing when there is no such
 /// folder, and fails when they can't be listed. The slash makes a file in the folder's place fail.

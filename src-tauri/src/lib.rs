@@ -13,6 +13,7 @@ pub mod agent_mac;
 pub mod agent_models;
 mod agent_restart;
 pub mod agent_sessions;
+pub mod agent_tasks;
 pub mod agent_transport;
 pub mod agents;
 pub mod agents_start;
