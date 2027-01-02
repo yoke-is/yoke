@@ -765,11 +765,7 @@ export class VoiceController {
     }
     // What was attached came off the message: nothing is left to count down to.
     if (this.s.countdown && !this.s.draft.trim() && !this.o.canSendEmpty?.()) {
-      this.timer = setArmed(this.timer, false);
-      this.armTimer();
-      this.updateCountdown();
-      this.changed();
-      return;
+      this.timer = noteSpeechResumed(this.timer);
     }
     const before = this.timer.phase;
     const d = evaluate(this.timer, now);
@@ -871,7 +867,8 @@ export class VoiceController {
         // unless speech has added to them since.
         else if (this.timer.phase !== "disarmed" && this.s.pauseWontSend) this.log("arm-skipped-handed-back");
         else if (this.timer.phase !== "disarmed" && this.s.draft.trim() && !readsAsRequest(this.s.draft)) this.log("arm-skipped-not-request");
-        else this.timer = noteSpeechEnd(this.timer, now);
+        // A cough with an empty box sends nothing, whatever is attached.
+        else if (this.s.draft.trim()) this.timer = noteSpeechEnd(this.timer, now);
         break;
       }
       case "final":

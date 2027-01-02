@@ -1200,6 +1200,14 @@ describe("Push to talk", () => {
     c.setPlayback(false);
     advance(20_000);
     expect(sent, "away too long while a reply played").toEqual([""]);
+
+    c.setMode("speak");
+    await flush();
+    fb.emit({ type: "speaking", speaking: true });
+    fb.emit({ type: "speaking", speaking: false });
+    fb.emit({ type: "speech-end" });
+    advance(20_000);
+    expect(sent, "a cough in Speak").toEqual([""]);
   });
 
   it.each([
