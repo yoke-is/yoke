@@ -38,7 +38,7 @@ import type { DraftAttachment } from "../attachLogic";
 import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { answersAgent, answersFindings } from "../chat";
-import { chatToEnd, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
+import { mentionWorld, openThreadOf, sentInChannel, showInChat, threadReply } from "./chatView";
 import { threadToEnd } from "./threadPanel";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
@@ -889,7 +889,7 @@ function build(): Built {
     // A drawing or screenshot alone is a message.
     canSendEmpty: () => canSendEmpty(current?.id),
     waits: () => !!current && !!waitingWords(current.id),
-    onSend: () => void (current && (placeOf(current.id) ? threadToEnd : chatToEnd)(current.id)),
+    onSend: () => void (current && (placeOf(current.id) ? threadToEnd : sentInChannel)(current.id)),
     onSendDropped: () => void (steerNext = false),
     place: () => (wordsOf ? currentChannel(wordsOf) : undefined),
     onWords: (channel) => {

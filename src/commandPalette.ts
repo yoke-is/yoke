@@ -397,6 +397,6 @@ export function chatSearchButton() {
 export function withChatSearch(main: HTMLElement): HTMLElement {
   if (browserGuest || !main.classList.contains("chat")) return main;
   const bar = main.querySelector<HTMLElement>(":scope > .build-bar");
-  if (bar && !bar.querySelector(".chat-search")) bar.querySelector(".discuss-views")?.after(chatSearchButton());
+  if (bar && !bar.querySelector(".chat-search")) (bar.querySelector(".chat-filtered") ?? bar.querySelector(".discuss-views"))?.after(chatSearchButton());
   return main;
 }
