@@ -262,7 +262,7 @@ def never_ready(log_dir, name):
     if not errors:
         return False
     last = said[errors[-1].start():][:600]
-    gave_up = re.match(r"\s*(?:\w*Error: )?([\w.]+): Timeout \d+ms exceeded", last)
+    gave_up = re.match(r"\s*(?:\w*Error: )?(?:Scene [\w-]+: )?([\w.]+): Timeout \d+ms exceeded", last)
     return bool(gave_up) and (gave_up[1] in ("page.goto", "page.reload")
                               or bool(re.search(r"""waiting for locator\(['"]html\[data-mock-ready\](?: \.window| :is\(\.window, main\.first-run\))?['"]\)""", last)))
 

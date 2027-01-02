@@ -718,12 +718,16 @@ server.serve_forever()
                "\x1b[2m  - waiting for locator('html[data-mock-ready]') to be visible\x1b[22m\n\n"
                "    at /x/a.check.mjs:5:77 {\n  log: [ \"  - waiting for locator('html[data-mock-ready]') to be visible\" ],\n  name: 'TimeoutError'\n}\n")
     NO_ANSWER = "\npage.goto: Timeout 30000ms exceeded.\nCall log:\n  - navigating to \"http://127.0.0.1:1/\", waiting until \"load\"\n"
+    # As release-features.mjs throws it again, with the scene's name.
+    NO_SCENE = ("\nError: Scene chat-voice: locator.waitFor: Timeout 30000ms exceeded.\nCall log:\n"
+                "  - waiting for locator('html[data-mock-ready] :is(.window, main.first-run)') to be visible\n\n"
+                "    at captureScene (file:///x/release-features.mjs:258:11) {\n  [cause]: locator.waitFor: Timeout 30000ms exceeded.\n}\n")
     ASSERT = "\nAssertionError [ERR_ASSERTION]: Escape closes the list\n\nfalse !== true\n\n    at move (file:///x/a.check.mjs:240:12)\n"
     NO_BUTTON = "\nlocator.click: Timeout 30000ms exceeded.\nCall log:\n  - waiting for getByRole('button', { name: 'Send' })\n"
 
     def test_a_page_that_never_loaded_is_told_from_a_failed_assert(self):
         with tempfile.TemporaryDirectory() as logs:
-            for said, unready in ((self.NO_PAGE, True), ("TimeoutError: " + self.NO_PAGE.lstrip(), True), (self.NO_ANSWER, True),
+            for said, unready in ((self.NO_PAGE, True), ("TimeoutError: " + self.NO_PAGE.lstrip(), True), (self.NO_ANSWER, True), (self.NO_SCENE, True), (self.NO_SCENE.replace(" :is(.window, main.first-run)", " .reply-list"), False),
                                   (self.NO_PAGE.replace("ready]'", "ready] .window'"), True), (self.NO_PAGE.replace("ready]'", "ready] .reply-list'"), False),
                                   (self.ASSERT, False), (self.NO_BUTTON, False), (self.NO_PAGE + self.ASSERT, False),
                                   (self.ASSERT + self.NO_PAGE, True), ("no error at all\n", False)):
