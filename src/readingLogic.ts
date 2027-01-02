@@ -2,8 +2,11 @@
  *  `<!-- yoke:one-reading bead=task-x a=msg-<id> b=msg-<id> -->`, and labels the bead `one-reading`
  *  so no agent claims it. The chat draws the two asks side by side from the thread (each person's
  *  own words, never the agent's paraphrase) under the Concierge's proposed reading. */
+import { withoutImessageMark } from "./imessageLogic";
+import { MESSAGE_ID } from "./messageIdLogic";
 import type { Column } from "./boardLogic";
 import { readOnce } from "./readOnce";
+import { spelled } from "./spelledName";
 import { HOST, markerLines, resolves, type Author, type ChatEvent } from "./thread";
 
 /** The label that holds a bead until one reading of two people's asks is agreed. */
@@ -18,7 +21,7 @@ export interface ReadingMarker {
 }
 
 const MARKER = /^<!--\s*yoke:one-reading(?:\s+([\s\S]*?))?\s*-->$/;
-const MESSAGE = /^msg-([0-7][0-9A-HJKMNP-TV-Z]{25})$/;
+const MESSAGE = new RegExp(`^msg-(${MESSAGE_ID})$`);
 
 /** The text's marker: undefined when it has none, null when it has one Yoke can't read (a field
  *  missing or misspelt, the same message twice, or two markers). */
@@ -75,6 +78,8 @@ export interface ReadingAnswer {
   undone: [string, number] | null;
   /** The first step still to be done: the bead's comment, telling the Concierge, or the label. */
   waits: "comment" | "notice" | "label" | null;
+  /** The project had no agents, so nobody was told of it. */
+  untold?: boolean;
 }
 
 /** The answers a card offers, with the key that gives each. 4 is Ask both's, which isn't built. */
@@ -107,12 +112,13 @@ export function answerLine(answer: ReadingAnswer, stopped: boolean): string {
   const choice = READING_CHOICES.find((c) => c.choice === answer.choice)!.label;
   const told = (done: string): string => {
     if (answer.waits === "comment") return "It isn't on the task yet.";
+    if (answer.untold) return answer.waits ? "It isn't finished yet." : "";
     if (answer.waits === "label") return answer.undone ? "Agents aren't held from the task yet." : "The Concierge was told, but agents are still held from the task.";
     if (answer.waits === "notice") return stopped ? "Agents are told after Resume." : "The Concierge hasn't been told yet.";
     return done;
   };
-  if (!answer.undone) return `${answer.by} chose ${choice}. ${told("The Concierge was told.")}`;
-  return [`${answer.undone[0]} took back ${choice}.`, told(""), "Work already done under it isn't undone."].filter(Boolean).join(" ");
+  if (!answer.undone) return `${spelled(answer.by)} chose ${choice}. ${told("The Concierge was told.")}`.trimEnd();
+  return [`${spelled(answer.undone[0])} took back ${choice}.`, told(""), "Work already done under it isn't undone."].filter(Boolean).join(" ");
 }
 
 /** Why `choice` can't be given on this card, if it can't. */
@@ -139,7 +145,7 @@ function agentsWord(e: ChatEvent): e is Extract<ChatEvent, { type: "reply" | "po
 /** The person's message `id` in the thread: what they sent, in their words. */
 export function askIn(events: readonly ChatEvent[], id: string): Ask {
   const sent = events.find((e) => e.type === "sent" && e.id === id);
-  return sent?.type === "sent" ? { id, found: true, author: sent.author ?? HOST, at: sent.at, text: sent.text } : { id, found: false };
+  return sent?.type === "sent" ? { id, found: true, author: sent.author ?? HOST, at: sent.at, text: withoutImessageMark(sent.text) } : { id, found: false };
 }
 
 /**

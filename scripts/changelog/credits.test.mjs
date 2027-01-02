@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGENTS, PEOPLE, SHARED, creditFor, lookup, main, ruleId, syncCredits } from "./credits.mjs";
+import { AGENTS, ASKED, PEOPLE, SHARED, creditFor, lookup, main, ruleId, syncCredits } from "./credits.mjs";
 
 const sha = (c) => c.repeat(40);
 const person = { login: "ada", databaseId: 11 }, other = { login: "bo", databaseId: 12 };
@@ -30,6 +30,23 @@ describe("creditFor", () => {
   it("credits each person once over all the commits, listed co-authors included", () => {
     expect(ids(commit(shared, [person]), commit(person), commit(agent, [other]))).toEqual(["gh-11", "gh-12"]);
   });
+  it("credits whoever a commit says asked for it, beside whoever wrote it", () => {
+    const asked = (line, author = shared) => ({ ...commit(author), message: `Change it\n\n${line}\nCo-authored-by: x <x@example.com>` });
+    expect(creditFor([asked("Asked-by: bo", person)], lists).contributors, "after the author").toEqual([{ id: "gh-11", login: "ada" }, { id: "gh-12", login: "bo" }]);
+    expect(ids(asked("asked-by: @Bo ", agent)), "agents wrote all of it").toEqual(["gh-12"]);
+    expect(ids(asked("Asked-by: ada", person)), "the author asked: once").toEqual(["gh-11"]);
+    expect(creditFor([asked("Asked-by: ada", { ...person, login: "ada-new" })], lists).contributors, "under GitHub's name").toEqual([{ id: "gh-11", login: "ada-new" }]);
+    expect(creditFor([asked("Asked-by: Claude")], lists), "never an agent, which is on a list").toEqual({ contributors: [], unlisted: [] });
+    for (const line of ["It was Asked-by: bo", "Asked-by: bo and others", "Accountable: bo", "Asked by bo"]) expect(ids(asked(line)), line).toEqual([]);
+    expect(creditFor([asked("Asked-by: newcomer")], lists)).toEqual({ contributors: [], unlisted: ["newcomer"] });
+  });
+  it("credits whoever asked for a PR on the list, and only for that PR", () => {
+    const listed = { ...lists, asked: new Map([[12, [7]]]) };
+    const of = (pr) => creditFor([commit(person)], listed, pr).contributors.map((p) => p.id);
+    expect(of(7)).toEqual(["gh-11", "gh-12"]);
+    expect(of(8)).toEqual(["gh-11"]);
+    expect(of(null)).toEqual(["gh-11"]);
+  });
   it("doesn't guess about an account on no list, and names it", () => {
     expect(creditFor([commit(stranger), commit(stranger)], lists)).toEqual({ contributors: [], unlisted: ["newcomer"] });
   });
@@ -47,7 +64,18 @@ describe("the lists", () => {
     const all = [...PEOPLE.keys(), ...SHARED.keys(), ...AGENTS.keys()];
     expect(new Set(all).size).toBe(all.length);
   });
-  it("change the rule id when a person is added, and not otherwise", () => {
+  it("credit Andi for what they asked for and an agent built from the drodio account", () => {
+    expect(creditFor([commit(drodio, [claude])], undefined, 2982).contributors).toEqual([{ id: "gh-838698", login: "drodio" }, { id: "gh-7364627", login: "andi23rosca" }]);
+  });
+  it("name only people in ASKED, each PR once", () => {
+    for (const [id, prs] of ASKED) {
+      expect(PEOPLE.has(id)).toBe(true);
+      expect(new Set(prs).size).toBe(prs.length);
+    }
+  });
+  it("change the rule id when a person or a PR they asked for is added or a name is corrected, and not otherwise", () => {
+    expect(ruleId({ ...lists, people: new Map([[11, "ada-new"], [12, "bo"]]) })).not.toBe(ruleId(lists));
+    expect(ruleId({ ...lists, asked: new Map([[11, [7]]]) })).not.toBe(ruleId(lists));
     expect(ruleId(lists)).toBe(ruleId({ ...lists }));
     expect(ruleId({ ...lists, people: new Map([...lists.people, [13, "cy"]]) })).not.toBe(ruleId(lists));
   });
@@ -63,10 +91,29 @@ describe("lookup", () => {
     return Response.json({ data: { repository: query.includes("c0:") ? { c0: main, p0: brief } : query.includes("p0:") ? { p0: pr } : Object.fromEntries([...query.matchAll(/(n(\d+)):/g)].map(([, k, n]) => [k, numbered[n] ?? null])) } });
   };
   const credited = async (entry, found, main = commit(person), numbered = {}) => ids(...(await lookup([entry], "t", entry.pr ? github(main, found, [], numbered) : answering({ c0: found }), lists))[0]);
-  it("never credits whoever opened, merged or committed a PR that others wrote, or its Accountable person", async () => {
+  it("never credits whoever opened, merged or committed a PR that others wrote, or a person its text calls Accountable", async () => {
     // As GitHub gives a squash merge: the opener is the author of the commit on main.
     const opener = { author: person, mergedBy: person, body: "Accountable: ada" };
-    expect(await credited(byPr, pull([commit(shared), commit(agent)], opener), { ...commit(person), committer: { user: person } })).toEqual([]);
+    expect(await credited(byPr, pull([commit(shared), commit(other)], opener), { ...commit(person), committer: { user: person } })).toEqual(["gh-12"]);
+    expect(await credited(byPr, pull([commit(shared), commit(null)], opener), commit(person)), "nor for commits tied to no account").toEqual([]);
+  });
+  it("credits an agent's own commits to the person whose account opened the PR", async () => {
+    const by = (author, commits, main = commit(author)) => credited(byPr, pull(commits, { author }), main);
+    expect(await by(person, [commit(agent), commit(agent)])).toEqual(["gh-11"]);
+    expect(await by(person, [commit(agent), commit(other)]), "beside another person's").toEqual(["gh-11", "gh-12"]);
+    expect(await by(person, [commit(agent, [other])]), "not when the agent names whose it is").toEqual(["gh-12"]);
+    expect(await by(person, [commit(agent, [agent])]), "but when it names only an agent").toEqual(["gh-11"]);
+    const unlinked = commit(agent, [other]);
+    unlinked.authors.nodes[1].user = null;
+    expect(await by(person, [unlinked]), "or somebody whose address GitHub ties to no account").toEqual(["gh-11"]);
+    expect(await by(person, [commit(other, [agent])]), "an agent that only helped somebody else").toEqual(["gh-12"]);
+    expect(await by(person, [commit(shared), commit(agent, [], 2)]), "a merge the agent made").toEqual([]);
+    expect(await by(shared, [commit(agent)]), "opened by a shared account").toEqual([]);
+    expect(await by(agent, [commit(agent)]), "by the agent").toEqual([]);
+    expect(await by(person, [commit(agent)], commit(agent)), "also when main's commit names only the agent").toEqual(["gh-11"]);
+    const [byBot] = await lookup([byPr], "t", github(commit(agent), pull([commit(agent)], { author: {} })), lists);
+    expect(creditFor(byBot, lists), "by a bot, which is no User on GitHub").toEqual({ contributors: [], unlisted: [] });
+    expect(await by(null, [commit(agent)]), "by an account since deleted").toEqual([]);
   });
   it("credits whoever wrote a PR's commits, also when the shared account opened it", async () => {
     expect(await credited(byPr, pull([commit(shared), commit(person)], { author: shared }))).toEqual(["gh-11"]);
@@ -128,6 +175,13 @@ describe("lookup", () => {
   it("says unknown for a PR that was never merged", async () => {
     expect(await credited(byPr, pull([commit(person)], { mergedAt: null }))).toEqual([]);
   });
+  it("credits whoever a PR's commit says asked for it, not whoever asked for the PR it is stacked on", async () => {
+    const asks = (who, o = {}) => ({ ...commit(person), message: `Change it\n\nAsked-by: ${who}`, ...o });
+    expect(await credited(byPr, pull([commit(person), asks("bo")]))).toEqual(["gh-11", "gh-12"]);
+    const base = asks("bo", { associatedPullRequests: { nodes: [{ number: 6, mergedAt: before, baseRefName: "main" }] } });
+    expect(await credited(byPr, pull([base, commit(person)]), asks("bo")), "one person wrote both").toEqual(["gh-11"]);
+    expect(await credited(direct, asks("bo")), "without a PR").toEqual(["gh-11", "gh-12"]);
+  });
   it("credits a PR whose merge commit was rewritten since", async () => {
     expect(await credited(byPr, pull([commit(person)], { mergeCommit: { oid: sha("b") } }))).toEqual(["gh-11"]);
   });
@@ -159,6 +213,7 @@ describe("lookup", () => {
     // Whom the Co-authored-by lines name, on main's commit and the PR's.
     expect(body).toMatch(/on Commit { message /);
     expect(body).toMatch(/commit { message /);
+    expect(body, "who opened the PR, for its agents' commits").toMatch(/mergedAt author { \.\.\. on User { login databaseId } }/);
   });
   it("one number that is no PR's doesn't stop the others", async () => {
     const found = await lookup([byPr, direct], "t", answering({ c0: commit(shared), p0: null, c1: commit(person) }, { errors: [{ type: "NOT_FOUND", message: "no such PR" }] }));
@@ -182,6 +237,11 @@ describe("syncCredits", () => {
     const { r, posts } = await run(two, async () => [[commit(person)], [commit(shared)]]);
     expect(posts.flat()).toEqual([{ sha: sha("a"), contributors: [{ id: "gh-11", login: "ada" }] }, { sha: sha("b"), contributors: [] }]);
     expect(r).toEqual({ stored: 2, unknown: 1 });
+  });
+  it("stores whoever asked for a listed PR beside whoever wrote it", async () => {
+    const posts = [];
+    await syncCredits({ stale: two, lookup: async () => [[commit(person)], [commit(person)]], post: async (c) => { posts.push(...c); return c.length; }, lists: { ...lists, asked: new Map([[12, [1]]]) }, log() {}, warn() {} });
+    expect(posts.map((c) => c.contributors.map((p) => p.id))).toEqual([["gh-11", "gh-12"], ["gh-11"]]);
   });
   it("splits a long history into requests of at most 40, losing none", async () => {
     const shas = Array.from({ length: 90 }, (_, i) => i.toString(16).padStart(40, "0"));

@@ -30,7 +30,9 @@ only joins never runs or looks for kitchen, `bd` or other tools (the top of
 its own goes on hosting them. An admitted Owner can add their own agents, which run in those
 projects of theirs, to the joined project, where they show under that person's name. Only the ones
 they add are named there. They join without the host's approval, since they
-use nothing of the host's; one the host removed needs it to come back. A new agent on the host's Mac
+use nothing of the host's; one the host removed needs it to come back. A message to one from anyone there but
+a Viewer starts it on its Owner's Mac, on that Owner's login, once the Owner approves it, or without that
+where their Autonomy says so (`lets_others_task` in `src-tauri/src/agent_autonomy.rs`). A new agent on the host's Mac
 still waits for the host (`OwnerAsk` in `src-tauri/src/room.rs`).
 
 ## D3. The server is the one writer
@@ -83,7 +85,8 @@ same (#1683).
 
 The log keeps a former member's name on purpose. Taking someone out of a project deletes the email and
 photo the server kept for them there, but any `member` event that recorded their name keeps it, with their
-id and role, and everyone let in can read those. The copy of a project that Delete account offers its
+id and role, and everyone let in can read those. So what they
+wrote still shows their name (`former` in `GET /members`). The copy of a project that Delete account offers its
 creator names former members from there (`src/projectExportLogic.ts`), and a stream that hides sensitive
 data is to learn the name there, to hide it wherever others wrote it (`named` in
 `relay/src/projectLog.ts`; nothing serves a stream yet).

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: [] as unknown[], projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 const openLive = vi.fn();
 vi.mock("./liveView", () => ({ openLive, liveCook: () => null, liveView: () => null }));
@@ -62,6 +62,27 @@ it("refreshes pill status colors from the same task and live state as the agents
  expect(color()).toContain("mark-gray");
 });
 
+it("colours an agent red while its prompt waits on the person, one not taking tickets included", async () => {
+  const { prompts } = await import("../agentPrompts");
+  const { markColor } = await import("./agentColor");
+  const stalled = { name: "app", role: "cook" as const, state: "idle" as const, active: null, blocked: { reason: "Claude stopped picking up tickets; restart the cook." } };
+  const mark = (prompt: object | null, a: object = stalled) => {
+    if (prompt) prompts.open.set("p", [{ id: "p1", project: "p", agent: "app", question: "Do you want to proceed?", ...prompt }]);
+    else prompts.open.delete("p");
+    return markColor(project as never, a as never);
+  };
+  try {
+    expect(mark(null)).toEqual({ color: "amber", why: "not taking tickets" });
+    expect(mark({ route: { at: "escalated", doing: "Buy it.", why: "Money.", recommendation: "Yes." } })).toEqual({ color: "red", why: "not taking tickets, waiting on your answer" });
+    expect(mark({})).toEqual({ color: "red", why: "not taking tickets, waiting on your answer" });
+    expect(mark({ route: { at: "lead" } })).toEqual({ color: "amber", why: "not taking tickets" });
+    expect(mark({ optional: true })).toEqual({ color: "amber", why: "not taking tickets" });
+    expect(mark({}, { ...stalled, state: "stopped" }).color).toBe("gray");
+  } finally {
+    prompts.open.delete("p");
+  }
+});
+
 it("colours a remote row's mark by the task it borrows from the panel's board", async () => {
   const { chat } = await import("../chat");
   const { markColor } = await import("./agentColor");
@@ -110,6 +131,23 @@ describe("an agent's @name", () => {
   expect(view.querySelector("button.agent-pill")).toBeNull();
  });
 
+ it("is the pill of an Owner's own agent that has the name of one that left", async () => {
+  const joined = app.state.joined;
+  app.state.joined = [{ room: "p", member: "m1", name: "Sam", outbox: [] }];
+  const left = [record("ticket", "AD", "finch"), ask("Did @finch finish?")];
+  const icons = (el: Element) => el.querySelectorAll('[data-msg="m"] .agent-pill .kind').length;
+  try {
+   expect(icons(await draw([agent("hazel")], left))).toBe(0);
+   app.state.status.set("p", { kitchen_id: "k", agents: [agent("hazel")], owner_agents: [{ member: "m-dana", owner: "Dana", name: "finch", runtime: "codex" }] });
+   const { chatView } = await import("./threadTestHelpers");
+   const view = chatView(project);
+   expect(pills(view)).toEqual(["@finch"]);
+   expect(icons(view)).toBe(1);
+  } finally {
+   app.state.joined = joined;
+  }
+ });
+
  it("stays a pill by the name the agent was given, once it has left", async () => {
   const { agents } = await import("../agents");
   agents.aliases.p = { "cx-9": "Hazel" };
@@ -144,4 +182,18 @@ describe("an agent's @name", () => {
   const view = await draw([agent("hazel")], [record("ticket", "outside", "researcher-1"), ask("Ask @nobody or @outside, not researcher-1, about @types/node and me@researcher-1.com"), answer("`@researcher-1` is code; @nobody isn't here.")]);
   expect(pills(view)).toEqual([]);
  });
+});
+
+it("keeps an agent that will restart by itself red while its prompt waits on the person", async () => {
+  const { markColor } = await import("./agentColor");
+  const { prompts } = await import("../agentPrompts");
+  const reason = "eng1's Claude is still in a turn it began before kitchen's update, so it can't take tickets yet. Kitchen restarts it on the delivery mod, with its conversation, when the turn ends.";
+  const agent = { name: "eng1", role: "cook" as const, backend: "claude", state: "blocked" as const, active: null, blocked: { kind: "startup", reason } };
+  expect(markColor(project as never, agent).color).toBe("amber");
+  prompts.open.set("p", [{ id: "q", project: "p", agent: "eng1", question: "Do you want to proceed?", options: ["Yes", "No"] }]);
+  try {
+    expect(markColor(project as never, agent)).toEqual({ color: "red", why: "waiting to restart, waiting on your answer" });
+  } finally {
+    prompts.open.delete("p");
+  }
 });

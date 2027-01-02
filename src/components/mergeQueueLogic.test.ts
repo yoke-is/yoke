@@ -18,6 +18,10 @@ describe("a row in the merge queue", () => {
     expect(meta([pull(1, "later" as Queued["state"])], 0)[1]).toBe("In the queue");
   });
 
+  it("spells an author's name as its owner does", () => {
+    expect(meta([pull(1, "checking", "drodio")], 0)[0]).toBe("@DROdio");
+  });
+
   it("counts", () => {
     expect(intro(0)).toBe("Nothing is waiting to merge.");
     expect(intro(1)).toBe("1 PR. It merges once its checks pass.");
@@ -44,6 +48,10 @@ describe("what is said of the latest move", () => {
     expect(line(jump("accepted"))?.text).toBe("GitHub accepted Andi's move to the front, 1 min ago.");
     expect(line(jump("back"))?.text).toBe("GitHub didn't take Andi's move to the front. It's back in the queue, at the place shown.");
     expect(line(jump("refused", { why: "It has new commits." }))?.text).toBe("#129 wasn't moved. It has new commits.");
+  });
+
+  it("spells the name of who moved it as its owner does", () => {
+    for (const step of ["front", "accepted", "back"] as const) expect(line(jump(step, { by: "drodio" }))?.text).toMatch(/\bDROdio\b/);
   });
 
   it("keeps saying a lost one is out until it is back in the queue", () => {

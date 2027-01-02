@@ -25,24 +25,37 @@
 .sketch-history-removed[hidden] { display: none; }
 .sketch-history-name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sketch-history-kind { font-size: 11px; line-height: 24px; color: var(--muted); }
-.inline-sketch-actions { display: flex; align-items: center; gap: 6px; }
+.sketch-title { display: flex; align-items: baseline; gap: 6px; min-width: 0; white-space: nowrap; }
+.sketch-place { font-size: 12px; color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Above the message box, the note there says it. */
+.sketch-problem { display: none; margin: 0 0 8px; font-size: 13px; color: var(--danger); }
+.inline-sketch.expanded > .sketch-problem:not(:empty) { display: block; }
+.inline-sketch-actions { flex: none; display: flex; align-items: center; gap: 6px; }
 @media (max-width: 700px) { .inline-sketch > footer { flex-wrap: wrap; } }
 .inline-sketch .sketch-expand { display: inline-flex; align-items: center; justify-content: center; padding: 5px 7px; }
-/* Over the whole window: the editor takes every row the header, note and footer leave. */
-.inline-sketch.expanded { position: fixed; inset: 0; z-index: 60; margin: 0; border: 0; border-radius: 0; padding: 14px 18px; display: flex; flex-direction: column; }
+/* Over the whole window: the editor takes every row the header, note and footer leave. The app shows
+   dimmed around it through a border of its own, so a click there lands on the sketch, not the app. */
+.inline-sketch.expanded { position: fixed; inset: 0; z-index: 60; margin: 0; border: min(30px, 4vw, max(6px, 25vh - 120px)) solid rgb(var(--shade) / 0.32); border-radius: 0; background-clip: padding-box; padding: 14px 18px; display: flex; flex-direction: column; }
+.sketch-dm { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule, #dedbd2); }
+.sketch-dm[hidden] { display: none; }
+.sketch-dm-people { display: flex; flex-wrap: wrap; gap: 6px; max-height: 132px; overflow-y: auto; }
+.sketch-dm-people > p { margin: 0; }
+.sketch-dm-groups { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 6px; }
+.sketch-dm-pick { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; box-sizing: border-box; padding: 5px 10px; border: 1px solid var(--rule-mid); border-radius: 6px; cursor: pointer; }
+.sketch-dm-pick > .muted { flex: none; font-size: 12px; }
+.sketch-dm-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sketch-dm-pick:has(input:checked) { border-color: var(--muted); background: var(--wash); }
+.sketch-dm-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; font-size: 12px; }
+.sketch-dm-foot > .muted { flex: 1 1 220px; }
+.sketch-by-dm { background: none; color: var(--ink); border: 1px solid var(--rule-mid); }
 /* A thread's panel layers what is in it, so the sketch takes the panel up with it. */
 .window > .side-panel.thread-panel:has(.inline-sketch.expanded) { z-index: 60; }
 .inline-sketch.expanded > .inline-sketch-editor { flex: 1; height: auto; min-height: 0; }
-/* At the top the toast would sit over the canvas's tool row; at the bottom of the canvas, between its
-   bottom-left and bottom-right controls, it covers only drawing space. The offset clears the note and
-   footer under the canvas, which take a second footer row below 700px (dev/sketchSnapshotExpanded.check.mjs). */
-body:has(.inline-sketch.expanded) > .toast { top: auto; bottom: 120px; }
-@media (max-width: 700px) { body:has(.inline-sketch.expanded) > .toast { bottom: 160px; } }
-/* Kept sketches take a row of their own under the footer, about 135px. */
-body:has(.inline-sketch.expanded > .sketch-history:not([hidden])) > .toast { bottom: 255px; }
-@media (max-width: 700px) { body:has(.inline-sketch.expanded > .sketch-history:not([hidden])) > .toast { bottom: 295px; } }
-/* The line about a removed sketch is one more under the drawing. */
-body:has(.inline-sketch.expanded > .sketch-history-removed:not([hidden])) > .toast { margin-bottom: 28px; }
+/* At the top the toast would sit over the canvas's tool row, so it goes near the bottom of the canvas,
+   over drawing space: above the canvas's bottom controls, whose row takes the last 63px and in a narrow
+   window has one in the middle. --sketch-floor is how far the canvas ends above the window's bottom
+   (placeToast in inlineSketch.ts; dev/sketchSnapshotExpanded.check.mjs). */
+body:has(.inline-sketch.expanded) > .toast { top: auto; bottom: calc(var(--sketch-floor, 99px) + 71px); }
 /* Excalidraw stacks its canvases and toolbars with z-indexes of its own; isolating the editor keeps
    them inside it, so the composer's @ menu, drawn later over the sketch, stays on top. */
 .inline-sketch-editor { isolation: isolate; }

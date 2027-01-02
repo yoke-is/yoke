@@ -24,7 +24,7 @@ const app = {
   call,
   render: vi.fn(),
   showNotice: vi.fn(),
-  state: { role: "host", joined: null as { room: string } | null },
+  state: { role: "host", joined: [] as { room: string }[] },
 };
 vi.mock("../app", () => app);
 
@@ -41,7 +41,7 @@ describe("connected sessions", () => {
     unreachable = false;
     stopped = false;
     app.state.role = "host";
-    app.state.joined = null;
+    app.state.joined = [];
     document.body.replaceChildren();
   });
   const load = () => import("./sessionMembers");
@@ -88,7 +88,7 @@ describe("connected sessions", () => {
   });
 
   it.each([
-    ["a Mac", { name: "Pool House iMac", remote_agent: true }, "Connected Dragon. Agents on Pool House iMac can address it as @Dragon. To find it again, choose Open its chat in the ⋯ menu beside Pool House iMac in the Agents panel. That chat’s Agents panel lists it under Sessions. Undo"],
+    ["a Mac", { name: "Sunroom iMac", remote_agent: true }, "Connected Dragon. Agents on Sunroom iMac can address it as @Dragon. To find it again, choose Open its chat in the ⋯ menu beside Sunroom iMac in the Agents panel. That chat’s Agents panel lists it under Sessions. Undo"],
     ["a project kept there", { name: "Shop", remote_agent: false }, "Connected Dragon. Agents in Shop can address it as @Dragon. To find it again, open Shop from the sidebar. Its Agents panel lists it under Sessions. Undo"],
   ])("says where a session on another Mac is listed: %s", async (_, project, said) => {
     const { connectSessionForm } = await load();
@@ -240,7 +240,7 @@ describe("connected sessions", () => {
 
   it("offers setup only in the owned project when the Mac also joined a project", async () => {
     const { sessionGroup } = await load();
-    app.state.joined = { room: "other" };
+    app.state.joined = [{ room: "other" }];
     const joined = { ...p, id: "other" };
     connected = [{ name: "Dragon", by: "Me", at: 1 }];
     expect(sessionGroup(joined, vi.fn())).toBeNull();

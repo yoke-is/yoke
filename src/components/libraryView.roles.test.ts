@@ -1,14 +1,14 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-const item = { id: "01ITEM", kind: "text", title: "Meeting notes", mime: "text/plain", size: 13, excerpt: "meeting notes", file: "01ITEM.txt", added_by: "DROdio", added_at: 1 };
+const item = { id: "01ITEM", kind: "text", title: "Meeting notes", mime: "text/plain", size: 13, excerpt: "meeting notes", file: "01ITEM.txt", added_by: "Marlow", added_at: 1 };
 /** The host's answers unless a test swaps in its own. */
 const answer = async (cmd: string) => (cmd === "library_list" ? [item] : null) as unknown;
 const call = vi.fn(answer);
 const app = {
   call,
   render: vi.fn(),
-  state: { role: "host", joined: null as { access: string } | null },
+  state: { role: "host", joined: [] as { room: string; access: string }[] },
 };
 vi.mock("../app", () => app);
 let browserGuest = false;
@@ -20,8 +20,10 @@ const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name:
 async function page(role: "host" | "guest", access?: string) {
   vi.resetModules();
   app.state.role = role;
-  app.state.joined = access ? { access } : null;
-  const { libraryView } = await import("./libraryView");
+  app.state.joined = access ? [{ room: "p", access }] : [];
+  const { libraryView, leaveLibrary } = await import("./libraryView");
+  // Its list is read again every 10 seconds until it is left, so in a later test too.
+  onTestFinished(leaveLibrary);
   libraryView(p as never);
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("library_list", { id: "p" }));
   await new Promise((r) => setTimeout(r));
@@ -171,7 +173,7 @@ describe("the Library's items for another view", () => {
   it("reads the host's own Library, and again when asked fresh", async () => {
     vi.resetModules();
     app.state.role = "host";
-    app.state.joined = null;
+    app.state.joined = [];
     const { libraryItemsIn } = await import("./libraryView");
     expect(libraryItemsIn(p as never)).toBe("loading");
     await vi.waitFor(() => expect(libraryItemsIn(p as never)).toEqual([item]));
@@ -183,7 +185,7 @@ describe("the Library's items for another view", () => {
   it("takes an answer that isn't a list as a failed read, which other views say", async () => {
     vi.resetModules();
     app.state.role = "host";
-    app.state.joined = null;
+    app.state.joined = [];
     call.mockImplementation(async () => null);
     const { libraryItemsIn } = await import("./libraryView");
     libraryItemsIn(p as never);
@@ -193,7 +195,7 @@ describe("the Library's items for another view", () => {
   it("never asks the host's app from an invited person's window, where the Library isn't open", async () => {
     vi.resetModules();
     app.state.role = "guest";
-    app.state.joined = { access: "collaborator" };
+    app.state.joined = [{ room: "p", access: "collaborator" }];
     const { libraryItemsIn } = await import("./libraryView");
     expect(libraryItemsIn(p as never, true)).toBe("unread");
     expect(call).not.toHaveBeenCalledWith("library_list", expect.anything());

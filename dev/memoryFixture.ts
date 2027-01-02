@@ -46,7 +46,7 @@ export const hooliMoments = (): Moment[] => [
   m("m11", 2.2, "decision", "Lena Ortiz", "Turn the freshness flag on for 5% of queries tonight (srch-42)"),
   m("m12", 2, "next_steps", "review", "Re-review srch-42 after the 5% rollout's first hour", "Lena Ortiz", "hooli-m11"),
   m("m13", 1, "memory", "Concierge", "At 5%, error rates stayed flat for the first hour", null, "hooli-m13"),
-  m("m14", 0.5, "request.do", "Dev Okafor", "I'll draft the spelling suggestions for srch-52 this week"),
+  m("m14", 0.5, "request.do", "Dev Okafor", "I'll draft the spelling suggestions this week"),
   m("m15", 0.3, "decision", "Dev Okafor", "Lunch order goes in at noon"),
   m("m16", 4.2, "gotcha", "Marcus Webb", "Crawler retries ignore the per-site rate limit"),
   m("m17", 1.5, "coding_rule", "Lena Ortiz", "Every ranking change ships behind a flag, off by default"),
@@ -79,7 +79,7 @@ export const SAVED_MEMORIES: SavedMemory[] = [
   { key: "prefer-plain-language", text: "Prefer plain language when explaining ranking changes.", priority: 1, said: { by: "Marcus Webb", at: Date.now(), message: null } },
   { key: "protect-query-privacy", text: "Keep raw search queries out of diagnostic logs.", priority: 1, said: { by: "Lena Ortiz", at: Date.now(), message: null } },
   { key: "test-before-rollout", text: "Run ranking checks before increasing traffic.", priority: 1, said: { by: "Marcus Webb", at: Date.now(), message: null } },
-  { key: "golden-rule-never-idle", text: "While anything is in the backlog or in progress, no agent is idle; idle agents pull the next ready task.", priority: 0, said: { by: "DROdio", at: Date.UTC(2026, 11, 12, 18, 5), message: null } },
+  { key: "golden-rule-never-idle", text: "While anything is in the backlog or in progress, no agent is idle; idle agents pull the next ready task.", priority: 0, said: { by: "Marlow", at: Date.UTC(2026, 11, 12, 18, 5), message: null } },
   { key: "crawl-rate-cap", text: "Infra caps the news crawl at 4x today's rate; srch-44 starts with 500 sites.", priority: 1, said: { by: "Marcus Webb", at: Math.round(Date.now() / 60_000) * 60_000 - 5 * H, message: "hooli-m06" } },
-  { key: "deploys-no-approval", text: "Don't wait for approval on any deploy; deploy, verify, report.", priority: null, said: { by: "DROdio", at: Date.UTC(2026, 11, 12, 21, 40), message: null } },
+  { key: "deploys-no-approval", text: "Don't wait for approval on any deploy; deploy, verify, report.", priority: null, said: { by: "Marlow", at: Date.UTC(2026, 11, 12, 21, 40), message: null } },
 ];

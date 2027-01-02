@@ -4,6 +4,8 @@ import { agentName, taskBead } from "../agentLogic";
 import { agents as agentsState } from "../agents";
 import { beadTitle, chat } from "../chat";
 import { isRemoteAgent } from "../logic";
+import { checkIns } from "../checkIns";
+import { checkedIn } from "../checkInsLogic";
 import { signedInPerson } from "../signin";
 import { availability } from "../availability";
 import { button, h } from "../dom";
@@ -18,7 +20,7 @@ import { inboxView } from "./inboxView";
 import { personDetails } from "./personPanel";
 import { authorOf } from "../personPanelLogic";
 import { shippingSection } from "./shippingStats";
-import { callOwner, featuresIn, isGuestIn } from "../role";
+import { callOwner, featuresIn, isGuestIn, joinedIn } from "../role";
 import type { Project, UiError } from "../logic";
 
 /** Each project's room members, read when the directory opens on it; a project without a room has none. */
@@ -38,7 +40,7 @@ async function readPeople() {
   try {
     if (shown && isGuestIn(shown.id)) {
       // An Owner's Yoke asks the host's app for the room's people, as Share does.
-      hostName = state.joined?.host?.name.trim() ?? "";
+      hostName = joinedIn(shown.id)?.host?.name.trim() ?? "";
       try {
         const list = await askMembers(shown.id, "list");
         members.set(shown.id, Array.isArray(list) ? list : []);
@@ -70,7 +72,7 @@ function shownProject(): Project | null {
 /** Who the directory lists now for the selected project, from its status and the room last read. */
 export function currentDirectory(): Person[] {
   const shown = shownProject();
-  const v = shown && isGuestIn(shown.id) ? state.joined : null;
+  const v = (shown && isGuestIn(shown.id) && joinedIn(shown.id)) || null;
   return directory(
     hostName ?? "",
     signedInPerson(),
@@ -107,6 +109,20 @@ function agentLine(a: PersonAgent): HTMLElement {
   return h("li", {}, row);
 }
 
+/** When someone else in the project last checked in to it, or that it isn't known; null for you, for
+ *  someone who isn't a member, and before the first answer. */
+function checkInLine(p: Person): HTMLElement | null {
+  const role = p.roles[0];
+  if (p.you || !role) return null;
+  const read = checkIns(role.project);
+  const who = role.role === "host" ? "host" : p.key.startsWith("id:") ? { member: p.key.slice(3) } : null;
+  if (read === undefined || !who) return null;
+  const said = checkedIn(read, who, Date.now());
+  const line = h("span", { class: `dir-checked-in${said.recent ? " recent" : ""}` }, said.words);
+  line.title = `When ${p.name} last used Yoke with this project open on a Mac or the web, if that was in the last hour. It doesn't mean they read a message or are free.`;
+  return line;
+}
+
 /** Their face, name and Here or Away; on People the name opens their page. */
 function personHeading(p: Person, project: string | null): HTMLElement {
   const here = p.you && availability.value ? (availability.value.mode === "here" ? "Here" : "Away") : null;
@@ -115,7 +131,15 @@ function personHeading(p: Person, project: string | null): HTMLElement {
     name = button(p.name, () => openPerson(project, p.key), "dir-person-name");
     name.setAttribute("title", `About ${p.name}`);
   }
-  return h("h2", {}, memberAvatar(initials(p.name), p.name, p.you ? ownPhoto() : photoAt(p.photo), null), name, p.you ? h("span", { class: "muted" }, " (you)") : p.mac ? h("span", { class: "muted" }, ` (account on ${p.mac})`) : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null);
+  return h("h2", {}, memberAvatar(initials(p.name), p.name, p.you ? ownPhoto() : photoAt(p.photo), null), name, p.you ? h("span", { class: "muted" }, " (you)") : p.mac ? h("span", { class: "muted" }, ` (account on ${callOwner(p.mac)})`) : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null);
+}
+
+/** `personHeading`, and when they checked in. */
+function headingWithCheckIn(p: Person, project: string | null): HTMLElement {
+  const el = personHeading(p, project);
+  const line = checkInLine(p);
+  if (line) el.append(line);
+  return el;
 }
 
 /** What People says of a person: their roles, then their agents and what each is on. */
@@ -123,7 +147,7 @@ function personFacts(p: Person): HTMLElement[] {
   return [
     p.roles.length
       ? h("ul", { class: "dir-roles" }, ...p.roles.map((r) => h("li", {}, h("strong", {}, roleName(r.role)), ` in ${r.projectName}: `, r.can)))
-      : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : "Not a member of this project; their agents are in it."),
+      : h("p", { class: "muted" }, p.mac ? `Agents added on ${callOwner(p.mac)} before anyone signed in to Yoke on it.` : "Not a member of this project; their agents are in it."),
     p.agents.length
       ? h("ul", { class: "dir-agents", "aria-label": `${p.name}'s agents` }, ...p.agents.map(agentLine))
       : h("p", { class: "muted" }, "No agents."),
@@ -152,7 +176,7 @@ function personCard(p: Person, project: string): HTMLElement {
   return h(
     "section",
     { class: "dir-person", "aria-label": p.name },
-    personHeading(p, project),
+    headingWithCheckIn(p, project),
     personFacts(p)[0],
     needing.length ? h("ul", { class: "dir-agents", "aria-label": `${p.name}'s agents that need a person` }, ...needing.map(agentLine)) : null,
     h("p", { class: "dir-links" }, inboxLink(p, project), count),
@@ -164,32 +188,32 @@ function personCard(p: Person, project: string): HTMLElement {
 function inboxPage(project: Project, p: Person, people: readonly Person[]): HTMLElement {
   if (p.key === "you" && inboxShown()) return inboxView();
   const guest = isGuestIn(project.id);
-  const who = authorOf(p, p === people[0], guest && state.joined ? { member: state.joined.member } : null);
+  const who = authorOf(p, p === people[0], (guest && joinedIn(project.id)) || null);
   return h(
     "main",
     { class: "form-view directory person-inbox", "aria-label": `${p.you ? "Your" : `${p.name}'s`} inbox in ${project.name}` },
-    h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, null)),
+    h("section", { class: "dir-person", "aria-label": p.name }, headingWithCheckIn(p, null)),
     who
       ? h("section", { class: "person-details", "aria-label": `${p.name}'s inbox` }, ...personDetails(project, who))
       : h("p", { class: "muted" }, "A Mac's account has no inbox: nothing in the chat is its own."),
   );
 }
 
-/** One person's page: what People shows of them, then what they shipped in this project. Shipped
+/** One person's page: what they shipped in this project, then what People shows of them. Shipped
  *  work is counted by name, so a name two people share gets no graph rather than both of theirs. */
 function personPage(project: Project, p: Person, people: readonly Person[]): HTMLElement {
   const shared = people.filter((x) => x.mac === null && x.name.toLowerCase() === p.name.toLowerCase()).length > 1;
-  const who = authorOf(p, p === people[0], isGuestIn(project.id) && state.joined ? { member: state.joined.member } : null);
+  const who = authorOf(p, p === people[0], (isGuestIn(project.id) && joinedIn(project.id)) || null);
+  // A Mac's account isn't a person anyone makes Accountable.
+  const graph = p.mac ? null : shared
+    ? h("p", { class: "muted dir-shared-name" }, `More than one person here is named ${p.name}, and shipped work is counted by name, so it isn't shown for either.`)
+    : shippingSection(project, p.name);
   return h(
     "main",
     { class: "form-view directory person-page", "aria-label": `${p.name} in ${project.name}` },
-    h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, null), ...personFacts(p), p.mac ? null : h("p", { class: "dir-links" }, inboxLink(p, project.id))),
+    h("section", { class: "dir-person", "aria-label": p.name }, headingWithCheckIn(p, null), graph, ...personFacts(p), p.mac ? null : h("p", { class: "dir-links" }, inboxLink(p, project.id))),
     // What needs them, what only they can do, their messages and Library items, as their side panel shows.
     who ? h("section", { class: "person-details", "aria-label": `About ${p.name}` }, ...personDetails(project, who)) : null,
-    // A Mac's account isn't a person anyone makes Accountable.
-    p.mac ? null : shared
-      ? h("p", { class: "muted dir-shared-name" }, `More than one person here is named ${p.name}, and shipped work is counted by name, so it isn't shown for either.`)
-      : shippingSection(project, p.name),
   );
 }
 

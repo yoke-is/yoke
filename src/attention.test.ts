@@ -6,12 +6,14 @@ vi.mock("./app", () => ({ call, select: vi.fn(), setMode: vi.fn(), setView: vi.f
 vi.mock("./components/toast", () => ({ toast }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 const { Attention, QUIET_MS, bannerAboutTask, firstLine, itemsIn, tellAboutTask } = await import("./attention");
+import { personMentions } from "./peopleMentionLogic";
 import { authoredMentions, HOST, ROOM_MARKER, turns, type Author, type ChatEvent } from "./thread";
 
 const sam: Author = { id: "m-sam", name: "Sam", role: "guest" };
 const sent = (id: string, author: Author = HOST): ChatEvent => ({ type: "sent", id, at: 1, text: `ask ${id}`, to: "Y", label: "AD", author });
 const reply = (id: string, text: string, is_final = true, file = `${id}.md`): ChatEvent => ({ type: "reply", id, at: 2, file, seq: is_final ? null : 1, is_final, text });
 const posted = (id: string, text: string): ChatEvent => ({ type: "posted", id, at: 3, file: `${id}.md`, text });
+const deleted = (id: string): ChatEvent => ({ type: "cancelled", id, at: 4, deleted: true });
 const away = { looking: false, inFront: false, now: 100_000 };
 
 describe("itemsIn", () => {
@@ -19,6 +21,11 @@ describe("itemsIn", () => {
     const events = [sent("a"), reply("a", "note", false, "a.1.md"), reply("a", "Done."), sent("b", sam), reply("b", "Hi Sam."), sent("c"), reply("c", `${ROOM_MARKER}\nnot for me`)];
     expect(itemsIn(events, HOST).map((i) => i.key)).toEqual(["sent|b", "reply|a|a.md"]);
     expect(itemsIn(events, sam).map((i) => i.key)).toEqual(["sent|a", "sent|c", "reply|b|b.md"]);
+  });
+  it("leaves out a deleted answer and a reviewer's edit of it, and keeps the other answers", () => {
+    const edit = reply("a", "_Reviewer edit: shorter_\n\nthe secret\n\n<!-- yoke:reviews r1.md -->", true, "r2.md");
+    const events = [sent("a"), reply("a", "a secret", true, "r1.md"), edit, reply("a", "Done.", true, "r3.md")];
+    expect(itemsIn([...events, deleted("a/r1.md")], HOST).map((i) => i.text)).toEqual(["Done."]);
   });
   it("folds a thread with nothing quiet in it once, for the chat too, and leaves quiet posts out", () => {
     let folds = 0;
@@ -44,12 +51,60 @@ describe("itemsIn", () => {
     "a post nobody asked for: $name", ({ text, notifies }) => {
       expect(itemsIn([posted("p1", text)], HOST, "AD")).toEqual(notifies ? [{ key: "posted|p1", who: "AD", text, message: "p1#0" }] : []);
     });
+  it("an undelivered note marked as needing an answer notifies only the person who sent the request", () => {
+    const text = "<!-- yoke:needs-answer -->\nAgent message was not delivered.";
+    const note = (person?: true): ChatEvent => ({ type: "agent_chat", id: "not-delivered-r1", at: 4, from: { name: "Yoke", project: "Y" }, to: { name: "AD", project: "Y", person }, reply_to: "r1", is_final: true, text });
+    expect(itemsIn([note()], HOST, "AD")).toEqual([]);
+    expect(itemsIn([note(true)], HOST, "AD")).toEqual([{ key: "agent_chat|not-delivered-r1", who: "Yoke", text, message: "not-delivered-r1" }]);
+  });
+  it.each(["not-picked-up", "cut-short"])("a %s note notifies the person about their own message, never about an agent's request", (kind) => {
+    const text = "<!-- yoke:needs-answer -->\nNot picked up: Dragon is busy and hasn't started on it.";
+    const note = (to: { name: string; person?: true }): ChatEvent => ({ type: "agent_chat", id: `${kind}-r1`, at: 4, from: { name: "Yoke", project: "Y" }, to: { ...to, project: "Y" }, reply_to: "r1", is_final: false, text });
+    expect(itemsIn([note({ name: "AD" })], HOST, "AD")).toEqual([]);
+    for (const to of [{ name: "you" }, { name: "DROdio", person: true as const }]) expect(itemsIn([note(to)], HOST, "AD").map((i) => i.key)).toEqual([`agent_chat|${kind}-r1`]);
+  });
+});
+
+describe("what one agent asks another", () => {
+  // presence.rs reads the same cases, so Away and this Mac's banners leave out the same questions.
+  const f = JSON.parse(readFileSync(new URL("../test-fixtures/agent-addressed-posts.json", import.meta.url), "utf8")) as { host: string; leads: string[]; agents: string[]; cases: { name: string; text: string; notifies: boolean; host?: string }[] };
+  // The handles the app itself gives the person.
+  const knownTo = (host: string) => ({ leads: f.leads, agents: f.agents, viewer: [...personMentions("p", [{ name: host, self: true }], []).map((m) => m.handle), "all", "all-people"] });
+  const known = knownTo(f.host);
+  const news = (before: ChatEvent[], after: ChatEvent[], known = knownTo(f.host)) => {
+    const a = new Attention();
+    a.observe("p", before, HOST, { ...away, known });
+    return { a, banner: a.observe("p", after, HOST, { ...away, known }) };
+  };
+  it.each(f.cases)("$name", ({ text, notifies, host = f.host }) => {
+    for (const { a, banner } of [news([], [posted("p1", text)], knownTo(host)), news([sent("a")], [sent("a"), reply("a", text)], knownTo(host))]) {
+      expect(a.count()).toBe(notifies ? 1 : 0);
+      expect(!!banner).toBe(notifies);
+    }
+  });
+  it.each([
+    ["a zero-width joiner in the name", ["می\u200Cنا"], "For Dragon, می\u200Cنا: should we ship?"],
+    ["a joined emoji after the name", ["Ana"], "For Dragon, Ana 👩\u200D💻: should we ship?"],
+    ["a full stop in the name", ["John", "John-Q-Public"], "@Dragon, John Q. Public: should we ship?"],
+  ])("knows the viewer beside an agent: %s", (_, viewer, text) => {
+    const a = new Attention();
+    const known = { leads: ["Dragon"], agents: [], viewer };
+    a.observe("p", [], HOST, { ...away, known });
+    expect(a.observe("p", [posted("p1", text)], HOST, { ...away, known })).not.toBeNull();
+  });
+  it("stays no news once the agent it was for is gone", () => {
+    const events = [posted("p1", "@dune can you rebase #12?")];
+    const { a } = news([], events);
+    expect(a.observe("p", [...events], HOST, { ...away, known: { ...known, agents: [] } })).toBeNull();
+    expect(a.count()).toBe(0);
+  });
 });
 
 describe("firstLine", () => {
   it("takes the first line or heading as plain text, cut to fit", () => {
     expect(firstLine("\n## **Done**: the board pages now\n\nMore.")).toBe("Done: the board pages now");
     expect(firstLine(`${ROOM_MARKER}\n- one\n- two`)).toBe("one");
+    expect(firstLine("> ## **A. The agent** asks\nmore")).toBe("A. The agent asks");
     expect(firstLine("x".repeat(200), 10)).toBe(`${"x".repeat(9)}…`);
   });
   it("shows the words that start on the line after the task a message is about", () => {
@@ -66,29 +121,17 @@ describe("firstLine", () => {
   });
 });
 
-it("a task's news is in sight on whatever page is open while Yoke is in front, and in a banner otherwise", () => {
+it("a task's news is said in the window while Yoke is in front, and in a banner otherwise", () => {
   let front = true;
-  const main = { inert: false };
-  vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front, querySelector: () => main });
+  vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front });
   const news = { title: "Done: task-ab1 Ship it · Proj", body: "You're on its Informed list." };
-  const said = ["Done: task-ab1 Ship it · Proj: You're on its Informed list."];
-  const toasted = [...said, { lines: true, plain: true }];
   const tell = () => {
     for (const f of [call, showNotice, toast]) f.mockClear();
     tellAboutTask("p", news.title, news.body);
     return { line: showNotice.mock.calls, note: toast.mock.calls, banner: call.mock.calls };
   };
-  expect(tell()).toEqual({ line: [said], note: [toasted], banner: [] });
-  // The Board keeps the notice line in sight, so it is said once there, but not while Settings is
-  // open in its place.
-  state.view = "board";
-  expect(tell()).toEqual({ line: [said], note: [], banner: [] });
-  // A narrow window puts another pane over the Board, and the line is out of sight behind it.
-  main.inert = true;
-  expect(tell()).toEqual({ line: [said], note: [toasted], banner: [] });
-  main.inert = false;
-  state.mode.kind = "settings";
-  expect(tell()).toEqual({ line: [said], note: [toasted], banner: [] });
+  // As task news, which showNotice keeps in sight on every page.
+  expect(tell()).toEqual({ line: [["Done: task-ab1 Ship it · Proj: You're on its Informed list.", true]], note: [], banner: [] });
   front = false;
   expect(tell()).toEqual({ line: [], note: [], banner: [["notify", { thread: "p", ...news }]] });
   vi.unstubAllGlobals();
@@ -141,7 +184,7 @@ it("news told only by banner while Yoke was in the background is said in the win
   listeners.get("w:focus")!();
   // One under another, never one run-on paragraph.
   const both = "Done: task-ab1 Ship it · Proj\nBlocked: task-cd2 Test it · Proj: You're on its Informed list.\n2 tasks changed · Proj:\nBlocked: task-ef3 Fix it\nDone: task-gh4 Tag it";
-  expect([showNotice.mock.calls, toast.mock.calls]).toEqual([[[both]], [[both, { lines: true, plain: true }]]]);
+  expect([showNotice.mock.calls, toast.mock.calls]).toEqual([[[both, true]], []]);
   // Said once.
   listeners.get("visibilitychange")!();
   expect(showNotice).toHaveBeenCalledTimes(1);
@@ -179,6 +222,7 @@ describe("a mention in a channel that isn't on screen", () => {
     of: (_: string, id: string) => placed[id],
     shown: vi.fn((): string | null => "general"),
     listed: vi.fn((): ((id: string) => boolean) | null => null),
+    folded: vi.fn((_project: string): ((id: string, answer: string | null) => boolean) => () => false),
     name: (_: string, c: string) => ({ general: "General", design: "Design review" })[c] ?? c,
     refresh: vi.fn(async () => {}),
   };
@@ -192,7 +236,7 @@ describe("a mention in a channel that isn't on screen", () => {
     attention.mentionHandlesFrom(() => ["Mark"]);
     attention.channelsFrom(channels);
     const id = `c${++thread}`;
-    Object.assign(state, { role, projects: [{ id, name: "Site" }], selected: role === "host" ? id : null, joined: { room: id }, view: "chat" });
+    Object.assign(state, { role, projects: [{ id, name: "Site" }], selected: id, joined: role === "host" ? [] : [{ room: id }], view: "chat" });
     state.mode.kind = "view";
     const viewer: Author = role === "host" ? HOST : { id: "m-mark", name: "Mark", role: "guest" };
     attention.noteThread(id, [], viewer);
@@ -205,6 +249,7 @@ describe("a mention in a channel that isn't on screen", () => {
     for (const k of Object.keys(placed)) delete placed[k];
     channels.shown.mockReturnValue("general");
     channels.listed.mockReturnValue(null);
+    channels.folded.mockReturnValue(() => false);
     channels.refresh.mockImplementation(async () => {});
     vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front, querySelector: () => ({ inert: false }) });
   });
@@ -227,6 +272,19 @@ describe("a mention in a channel that isn't on screen", () => {
     expect(badge()).toEqual({ count: null });
   });
 
+  it("is said, and stays unread, while a project the web app can only name is on screen", async () => {
+    const { id, note, see } = await open("guest");
+    Object.assign(state, { projects: [{ id, name: "Site" }, { id: "mac", name: "Flower shop", on_mac: true }], selected: "mac" });
+    placed.a = "general";
+    note([said("a", "@Mark can you look?")]);
+    see();
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(badge()).toEqual({ count: 1 });
+    state.selected = id;
+    see();
+    expect(badge()).toEqual({ count: null });
+  });
+
   it("waits while the list of threads is shown, but for one in the thread open beside it", async () => {
     const { note, see } = await open("host");
     Object.assign(placed, { a: "general", b: "general" });
@@ -238,6 +296,42 @@ describe("a mention in a channel that isn't on screen", () => {
     channels.listed.mockReturnValue(null);
     see();
     expect(badge()).toEqual({ count: null });
+  });
+
+  it.each([["General", "general", "#General"], ["a project with no channels", null, "Site"]] as const)("is told of inside a closed thread of the open channel, in %s, until the thread is opened", async (_, shown, where) => {
+    channels.shown.mockReturnValue(shown);
+    const { note, see } = await open("host");
+    Object.assign(placed, { a: "general", b: "general", c: "general" });
+    const closed = new Set(["a"]);
+    channels.folded.mockReturnValue((id, answer) => answer !== null && closed.has(id));
+    const answered = (id: string, text: string): ChatEvent[] => [sent(id, sam), { type: "reply", id, at: 2, file: `${id}.md`, seq: null, is_final: true, from: "Dragon", text } as ChatEvent];
+    // One in a closed thread, one in the open thread, and one in a message of the channel itself.
+    const all = [...answered("a", "@Mark folded"), ...answered("b", "@Mark in the open thread"), said("c", "@Mark in the channel")];
+    note(all);
+    expect(toast.mock.calls).toEqual([[`Dragon mentioned you in ${where}: @Mark folded`, { plain: true }]]);
+    expect(banners()).toEqual([]);
+    see();
+    expect(badge()).toEqual({ count: 1 });
+    closed.clear();
+    see();
+    expect(badge()).toEqual({ count: null });
+    note(all);
+    expect(toast).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts an answer's edit as in the answer's thread, and sorts the channel into threads once a look", async () => {
+    const { note } = await open("host");
+    Object.assign(placed, { a: "general", b: "general" });
+    channels.folded.mockReturnValue((_id, answer) => answer !== null);
+    const reply = (id: string, file: string, text: string) => ({ type: "reply", id, at: 2, file, seq: null, is_final: true, from: "Dragon", text }) as ChatEvent;
+    const first = [sent("a", sam), reply("a", "a.md", "_Shown before review._\n\nReady."), sent("b", sam)];
+    note(first);
+    channels.folded.mockClear();
+    const edit = reply("a", "a-2.md", "_Reviewer edit: asks you_\n\n@Mark is it ready?\n\n<!-- yoke:reviews a.md -->");
+    note([...first, edit, reply("b", "b.md", "@Mark and this")]);
+    expect(turns([...first, edit])[0].replies).toHaveLength(1);
+    expect(toast.mock.calls).toEqual([["Dragon mentioned you (+1 more) in #General: @Mark and this", { plain: true }]]);
+    expect(channels.folded).toHaveBeenCalledTimes(1);
   });
 
   it.each(["host", "guest"] as const)("is a banner while Yoke isn't in front, for the %s", async (role) => {
@@ -275,6 +369,21 @@ describe("a mention in a channel that isn't on screen", () => {
     note([said("a", "@Mark here"), said("b", "@Mark there")]);
     expect(toast).not.toHaveBeenCalled();
     expect(badge()).toBeUndefined();
+  });
+
+  it.each(["general", "design"])("keeps an agent's posts in their recorded channels while %s is open", async (shown) => {
+    const { note, see } = await open("host");
+    channels.shown.mockReturnValue(shown);
+    placed.g = "general";
+    placed.d = "design";
+    note([posted("g", "@Mark general"), posted("d", "@Mark design")]);
+    const elsewhere = shown === "general" ? "Design review: @Mark design" : "General: @Mark general";
+    expect(toast.mock.calls).toEqual([[`Concierge mentioned you in #${elsewhere}`, { plain: true }]]);
+    see();
+    expect(badge()).toEqual({ count: 1 });
+    channels.shown.mockReturnValue(shown === "general" ? "design" : "general");
+    see();
+    expect(badge()).toEqual({ count: null });
   });
 
   it("reads the channels again for a message with none recorded, and tells it once", async () => {
@@ -349,7 +458,7 @@ describe("a mention in a channel that isn't on screen", () => {
     expect(toast).not.toHaveBeenCalled();
     channels.shown.mockReturnValue("design");
     note([said("a", "@Mark one"), said("b", "@Mark two"), posted("p", "@Mark three")]);
-    expect(toast.mock.calls).toEqual([["Concierge mentioned you in #General: @Mark three", { plain: true }]]);
+    await vi.waitFor(() => expect(toast.mock.calls).toEqual([["Concierge mentioned you in #General: @Mark three", { plain: true }]]));
   });
 });
 
@@ -364,6 +473,26 @@ describe("Attention", () => {
     // The same events again change nothing.
     expect(a.observe("Y", [sent("a"), reply("a", "Old answer."), sent("b"), reply("b", "# Shipped it")], HOST, away)).toBeNull();
     a.read("Y");
+    expect(a.count()).toBe(0);
+  });
+
+  it("stops counting a message once it is deleted, and keeps counting the others", () => {
+    const a = new Attention();
+    const elsewhere = { ...away, looking: true, me: ["Mark"], onScreen: () => false };
+    const said = (id: string): ChatEvent => ({ ...sent(id, sam), text: "@Mark look" }) as ChatEvent;
+    a.observe("Y", [], HOST, elsewhere);
+    a.observe("Y", [said("a"), said("b")], HOST, elsewhere);
+    expect(a.count()).toBe(2);
+    expect(a.observe("Y", [said("a"), said("b"), deleted("a")], HOST, elsewhere)).toBeNull();
+    expect(a.count()).toBe(1);
+    a.observe("Y", [said("a"), said("b"), deleted("a"), deleted("b")], HOST, elsewhere);
+    expect(a.count()).toBe(0);
+  });
+
+  it("raises no banner for an answer that came with its own delete", () => {
+    const a = new Attention();
+    a.observe("Y", [sent("a")], HOST, away);
+    expect(a.observe("Y", [sent("a"), reply("a", "a secret"), deleted("a/a.md")], HOST, away)).toBeNull();
     expect(a.count()).toBe(0);
   });
 

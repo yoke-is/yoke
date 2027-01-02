@@ -1,5 +1,6 @@
 import { ago } from "../agoLogic";
 import { call, render } from "../app";
+import { spelled } from "../spelledName";
 import { focusKeyed, h } from "../dom";
 
 export interface OpenPull {
@@ -50,14 +51,14 @@ function select(
 
 function pullRow(repo: string, pull: OpenPull, now: number) {
   const url = `https://github.com/${repo}/pull/${pull.number}`;
-  const link = h("a", { href: url }, `#${pull.number} ${pull.title}`);
+  const link = focusKeyed(h("a", { href: url }, `#${pull.number} ${pull.title}`), `deploy-pull:${pull.number}`);
   link.addEventListener("click", e => {
     e.preventDefault();
     void call("open_url", { url }).catch(() => {});
   });
   const created = Date.parse(pull.created_at);
   return h("li", { "data-pull": String(pull.number) }, link,
-    h("span", { class: "deploy-pull-meta" }, pull.author ? `@${pull.author}` : "Unknown author",
+    h("span", { class: "deploy-pull-meta" }, pull.author ? `@${spelled(pull.author)}` : "Unknown author",
       Number.isFinite(created) ? h("time", { datetime: pull.created_at }, ago(now - created)) : null));
 }
 
@@ -89,7 +90,7 @@ export function pullRequestSection(id: string, repo: string, open: OpenPull[] | 
         current.sort = value as Sort;
         render();
       }) : null,
-      pulls?.length ? select("author", "Author", [["", "All authors"], ...authors.map((author): [string, string] => [author, `@${author}`])], current.author, value => {
+      pulls?.length ? select("author", "Author", [["", "All authors"], ...authors.map((author): [string, string] => [author, `@${spelled(author)}`])], current.author, value => {
         current.author = value;
         render();
       }) : null,
@@ -103,5 +104,5 @@ export function pullRequestSection(id: string, repo: string, open: OpenPull[] | 
         : `${current.count.toLocaleString()} ${current.count === 1 ? "PR" : "PRs"} merged`)),
     pulls === null ? h("p", {}, "Couldn't read open pull requests. Refresh to try again.")
       : visible.length ? h("ul", {}, ...visible.map(pull => pullRow(repo, pull, now)))
-        : h("p", {}, current.author ? `No open pull requests from @${current.author}.` : queued.size ? "No other open pull requests." : "No open pull requests."));
+        : h("p", {}, current.author ? `No open pull requests from @${spelled(current.author)}.` : queued.size ? "No other open pull requests." : "No open pull requests."));
 }

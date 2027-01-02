@@ -4,7 +4,7 @@
 //! is one that `Threads::holds_message` says a person's message waits for, for up to a day, or one
 //! for which any of these can't be read. The swarm's lead is told of each retirement.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -36,8 +36,16 @@ pub(crate) fn left_running(report: &str) -> bool {
     report.contains(RUNNING) && report.trim_end().ends_with(RUNNING_END)
 }
 
-/// Whether `cook`'s last report says jobs it started still run. An earlier agent of its name
-/// that left doesn't count.
+/// Whether the swarm runtime filed `report` because something the agent runs waits at a permission
+/// prompt, as in "Claude blocked, needs approval: Bash". It says nothing about the agent's jobs.
+pub(crate) fn at_prompt(report: &str) -> bool {
+    report
+        .split_once(" blocked, needs approval: ")
+        .is_some_and(|(runtime, _)| !runtime.contains(char::is_whitespace))
+}
+
+/// Whether `cook`'s last report of its own says jobs it started still run ([`at_prompt`] ones are
+/// passed over). An earlier agent of its name that left doesn't count.
 fn has_job_running(history: &[Event], cook: &str) -> bool {
     history
         .iter()
@@ -48,7 +56,7 @@ fn has_job_running(history: &[Event], cook: &str) -> bool {
                 from,
                 text,
                 ..
-            } if from.name == cook => Some(left_running(text)),
+            } if from.name == cook && !at_prompt(text) => Some(left_running(text)),
             Event::AgentChat {
                 activity: Some(AgentActivity::Hired | AgentActivity::ClockedOut),
                 to,
@@ -106,14 +114,31 @@ fn numbers(text: &str) -> Vec<u64> {
 }
 
 /// The pull requests `cook` has named in the project's chat since it joined, its answers to people
-/// included.
-fn named(history: &[Event], cook: &str) -> Vec<u64> {
+/// included. `moved` is the tickets that moves gave it: their messages were first sent to another agent.
+fn named(history: &[Event], cook: &str, moved: &BTreeSet<String>) -> Vec<u64> {
     let asked: HashSet<&str> = history
         .iter()
         .filter_map(|e| match e {
             Event::Sent {
-                id, cook: Some(to), ..
-            } if to == cook => Some(id.as_str()),
+                id,
+                cook: to,
+                ticket,
+                ..
+            } if to.as_deref() == Some(cook)
+                || ticket.as_ref().is_some_and(|t| moved.contains(t)) =>
+            {
+                Some(id.as_str())
+            }
+            Event::AskedAgain {
+                id,
+                ticket: Some(t),
+                ..
+            }
+            | Event::Delivery {
+                id,
+                ticket: Some(t),
+                ..
+            } if moved.contains(t) => Some(id.as_str()),
             _ => None,
         })
         .collect();
@@ -317,7 +342,16 @@ pub fn look(
     let named = if reviews {
         Vec::new()
     } else {
-        named(&history, cook)
+        match crate::limit_move::tickets_moved_to(b.store(), &project.id, cook) {
+            Ok(moved) => named(&history, cook, &moved),
+            Err(e) => {
+                let name = &project.name;
+                crate::applog::write(&format!(
+                    "Reading {name}'s moved tickets to see who is finished: {e}"
+                ));
+                return Ok(Look::Waiting);
+            }
+        }
     };
     if (open.iter()).any(|pr| names.branch(&pr.head) || named.contains(&pr.number)) {
         return Ok(Look::Waiting);
@@ -326,13 +360,22 @@ pub fn look(
     if threads.holds_message(b, project, cook) {
         return Ok(Look::Waiting);
     }
+    // One kept for one person waits for them, however long that is.
+    match crate::reserved::Reserved::read(b, &project.kitchen.host) {
+        Ok(kept) if !kept.has(&status.kitchen_id, cook) => {}
+        Ok(_) => return Ok(Look::Waiting),
+        Err(e) => {
+            crate::applog::write(&format!("Looking at who is finished: {e}"));
+            return Ok(Look::Waiting);
+        }
+    }
     // That may have asked another swarm, long enough for work to arrive.
     crate::agents::check_idle(b, project, cook)?;
     // Stop or Keep can have been pressed during those reads.
-    if stopped() || crate::autoscale::is_kept(b.store().dir(), &project.id, cook).unwrap_or(true) {
+    let held = || stopped() || crate::autoscale::may_be_kept(b.store().dir(), &project.id, cook);
+    if held() || !crate::agents::clock_out_idle(b, project, cook, &held)? {
         return Ok(Look::Waiting);
     }
-    crate::agents::clock_out_checked(b, project, cook)?;
     tell_lead(b, threads, project, &news(cook, idle, &left));
     Ok(Look::Retired)
 }
@@ -471,6 +514,25 @@ mod tests {
     }
 
     #[test]
+    fn a_message_a_move_gave_the_agent_counts_by_the_ticket_its_delivery_names() {
+        let line = |json: serde_json::Value| serde_json::from_value::<Event>(json).unwrap();
+        let history = [
+            line(
+                serde_json::json!({"type": "sent", "id": "m1", "at": 1, "text": "hi", "to": "P", "label": "AD"}),
+            ),
+            line(
+                serde_json::json!({"type": "delivery", "id": "m1", "at": 2, "attempt": 1, "state": "queued", "ticket": "t1"}),
+            ),
+            line(
+                serde_json::json!({"type": "reply", "id": "m1", "at": 3, "file": "m1.md", "seq": null, "is_final": true, "text": "Opened https://github.com/yoke-is/yoke/pull/12"}),
+            ),
+        ];
+        let moved = BTreeSet::from(["t1".to_string()]);
+        assert_eq!(named(&history, "ph-74", &moved), [12]);
+        assert!(named(&history, "ph-74", &BTreeSet::new()).is_empty());
+    }
+
+    #[test]
     fn a_finished_agent_is_retired_and_its_lead_told_once() {
         let s = Swarm::new(&format!(
             "[{},{},{}]",
@@ -531,6 +593,25 @@ mod tests {
         s.heard(AgentActivity::Report, JOBS);
         s.heard(AgentActivity::Hired, "Joined.");
         assert_eq!(s.look(WAITS[0]), Look::Retired);
+    }
+
+    #[test]
+    fn a_job_waiting_at_a_permission_prompt_still_keeps_the_agent() {
+        for prompt in [
+            "Claude blocked, needs approval: PermissionRequest\nLook at its screen with kitchen peek ph-74.",
+            "Codex blocked, needs approval: npm test",
+        ] {
+            let s = Swarm::new(EMPTY);
+            s.heard(AgentActivity::Report, JOBS);
+            s.heard(AgentActivity::Report, prompt);
+            s.kept();
+            // Its own next report still settles it, one that mentions a prompt included.
+            s.heard(
+                AgentActivity::Report,
+                "The tests passed. Claude blocked, needs approval: was the prompt I saw.",
+            );
+            assert_eq!(s.look(WAITS[0]), Look::Retired, "{prompt}");
+        }
     }
 
     #[test]
@@ -626,6 +707,100 @@ mod tests {
         }
     }
 
+    /// A move off a usage limit gives the message to another agent, whose answer it then is.
+    #[test]
+    fn a_pull_request_named_in_the_answer_to_a_message_moved_to_the_agent_keeps_it() {
+        let sent = |s: &Swarm| {
+            s.write(
+                serde_json::json!({"type": "sent", "id": "m1", "at": 1, "text": "Fix the map",
+                "to": s.project.id, "label": "eng", "cook": "eng", "ticket": "t0"}),
+            )
+        };
+        let again = |s: &Swarm| {
+            s.write(
+                serde_json::json!({"type": "asked_again", "id": "m1", "at": 2, "resent": true,
+                "ticket": "t5", "author": {"name": "Ann", "role": "host"}}),
+            )
+        };
+        // It waited with another message, whose ticket t0 ended without an answer to it, so Yoke
+        // sends it again from the waiting list.
+        let from_list = |s: &Swarm| {
+            let dir = s.rig.bridge.store().dir();
+            let kept = serde_json::json!({"id": "m1", "thread": s.project.id,
+                "project": s.project.id, "agent": "eng", "ticket": "t0", "at": 1,
+                "body": "Fix the map"});
+            crate::waiting::keep(dir, serde_json::from_value(kept).unwrap()).unwrap();
+            (s.rig).kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t5"}' ;;"#);
+            let now = crate::chat::now_ms();
+            for at in [now, now + 60_000] {
+                (s.threads).settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), at);
+            }
+            assert_eq!(s.calls("ticket").len(), 1, "sent again once");
+        };
+        /// How it went again before that, if it did.
+        type Again = Option<fn(&Swarm)>;
+        /// A ticket, the one it was handed over as, and to whom.
+        type Moves = &'static [(&'static str, &'static str, &'static str)];
+        let cases: [(&str, Again, Moves, Look); 6] = [
+            ("moved", None, &[("t0", "t1", "ph-74")], Look::Waiting),
+            (
+                "moved twice",
+                None,
+                &[("t0", "t1", "eng-2"), ("t1", "t2", "ph-74")],
+                Look::Waiting,
+            ),
+            (
+                "sent again, then moved",
+                Some(again),
+                &[("t5", "t6", "ph-74")],
+                Look::Waiting,
+            ),
+            (
+                "joined, sent again, then moved",
+                Some(from_list),
+                &[("t5", "t6", "ph-74")],
+                Look::Waiting,
+            ),
+            (
+                "moved to another agent",
+                None,
+                &[("t0", "t1", "qa-ph-74")],
+                Look::Retired,
+            ),
+            (
+                "another message moved",
+                None,
+                &[("t9", "t1", "ph-74")],
+                Look::Retired,
+            ),
+        ];
+        for (case, goes_again, moves, look) in cases {
+            let s = Swarm::new(EMPTY);
+            s.open_pr(12, "fix-map");
+            sent(&s);
+            if let Some(go) = goes_again {
+                go(&s);
+            }
+            let before = s.threads.load(&s.project.id).unwrap().len();
+            assert_eq!(before > 1, goes_again.is_some(), "{case}");
+            for (from, ticket, cook) in moves {
+                let route = crate::limit_move::TicketRoute {
+                    ticket: (*ticket).into(),
+                    cook: (*cook).into(),
+                    at: 1,
+                };
+                let store = s.rig.bridge.store();
+                crate::limit_move::record_ticket_move(store, &s.project.id, from, route).unwrap();
+            }
+            s.write(
+                serde_json::json!({"type": "reply", "id": "m1", "at": 3, "file": "m1.md",
+                "seq": null, "is_final": true, "text": "PR #12 is up."}),
+            );
+            assert_eq!(s.threads.load(&s.project.id).unwrap().len(), before + 1);
+            assert_eq!(s.look(WAITS[1]), look, "{case}");
+        }
+    }
+
     #[test]
     fn an_open_pull_request_keeps_the_agent_by_its_branch_or_its_own_words() {
         for head in ["ph-74/fix-map", "ph74/fix-map", "imac-ph-74/fix-map"] {
@@ -681,12 +856,38 @@ mod tests {
         let s = Swarm::new(EMPTY);
         *s.prs.borrow_mut() = None;
         s.kept();
+        // The record of tickets moved between agents.
+        let s = Swarm::new(EMPTY);
+        let routes = s
+            .rig
+            .bridge
+            .store()
+            .dir()
+            .join(crate::limit_move::TICKET_ROUTES);
+        std::fs::write(routes, "not json").unwrap();
+        s.kept();
         // The agents' reports: this swarm's status isn't one the activity read understands.
         let s = Swarm::new(EMPTY);
         s.threads
             .poll_every_activity(&s.rig.bridge, &s.project.id, &|| false);
         assert!(s.threads.activity_unread(&s.project.id));
         s.kept();
+    }
+
+    #[test]
+    fn an_agent_reserved_for_one_person_is_kept_and_so_is_any_while_that_cant_be_read() {
+        let s = Swarm::new(EMPTY);
+        let dir = s.rig.dir.path().join(".yoke/reserved");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("i1.ph-74"), "m1").unwrap();
+        s.kept();
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, "").unwrap();
+        s.kept();
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("i1.qa-ph-74"), "m1").unwrap();
+        assert_eq!(s.look(WAITS[0]), Look::Retired);
     }
 
     #[test]
@@ -703,6 +904,31 @@ mod tests {
         assert_eq!(s.look_until(WAITS[0], &stopped).unwrap(), Look::Waiting);
         assert!(stopped(), "the reads ran");
         assert!(s.calls("clock-out").is_empty());
+        assert!(s.calls("ticket").is_empty());
+    }
+
+    #[test]
+    fn a_stop_after_an_older_kitchen_refused_the_idle_check_leaves_the_agent_in_place() {
+        let s = Swarm::new(EMPTY);
+        s.rig.kitchen_cases(
+            r#"  clock-out) case "$*" in *--idle-only*) echo "ERR_USAGE error: unexpected argument '--idle-only' found" >&2; exit 1 ;; esac ;;"#,
+        );
+        let stopped = || !s.calls("clock-out").is_empty();
+        assert_eq!(s.look_until(WAITS[0], &stopped).unwrap(), Look::Waiting);
+        assert_eq!(s.calls("clock-out").len(), 1);
+        assert!(s.calls("ticket").is_empty());
+        assert_eq!(s.look(WAITS[0]), Look::Retired);
+        assert_eq!(s.calls("clock-out").len(), 3);
+    }
+
+    #[test]
+    fn an_agent_kitchen_says_isnt_idle_is_left_for_the_next_look() {
+        let s = Swarm::new(EMPTY);
+        s.rig.kitchen_cases(
+            "  clock-out) echo 'ERR_KITCHEN not_idle: cook ph-74 is not idle' >&2; exit 1 ;;",
+        );
+        assert_eq!(s.look(WAITS[0]), Look::Waiting);
+        assert_eq!(s.calls("clock-out").len(), 1);
         assert!(s.calls("ticket").is_empty());
     }
 
@@ -841,6 +1067,56 @@ mod tests {
         std::fs::write(&kept, "not json").unwrap();
         s.kept();
         std::fs::remove_file(kept).unwrap();
+        assert_eq!(s.look(WAITS[0]), Look::Retired);
+    }
+
+    #[test]
+    fn a_message_whose_thread_cant_be_read_keeps_an_agent_for_a_day_at_most() {
+        const DAY: u64 = 24 * 3_600_000;
+        for (ago, holds) in [(DAY - 60_000, true), (DAY + 60_000, false)] {
+            let s = Swarm::new(EMPTY);
+            joined(&s, "m2", &s.project.id, "ph-74", ago);
+            let threads = s.rig.bridge.store().dir().join("threads");
+            let log = threads.join(format!("{}.jsonl", s.project.id));
+            std::fs::remove_file(&log).unwrap();
+            std::fs::create_dir(&log).unwrap();
+            assert!(s.threads.load(&s.project.id).is_err());
+            let held = (s.threads).holds_message(&s.rig.bridge, &s.project, "ph-74");
+            assert_eq!(held, holds, "sent {ago} ms ago");
+        }
+    }
+
+    #[test]
+    fn a_keep_list_that_cant_be_read_keeps_every_agent_and_is_logged_once() {
+        let s = Swarm::new(EMPTY);
+        let list = s.rig.bridge.store().dir().join("autoscaler.json");
+        let logged = || {
+            let lines = crate::report::recent_lines();
+            let named = |l: &&String| l.contains(list.to_str().unwrap());
+            lines.iter().filter(named).cloned().collect::<Vec<_>>()
+        };
+        std::fs::write(&list, "not json").unwrap();
+        s.kept();
+        s.kept();
+        let said = logged();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("The Keep list can't be read, so auto-retire keeps every agent: ")
+        );
+        // Read again since, so the next time it can't be is news.
+        std::fs::write(
+            &list,
+            format!(
+                r#"{{"enabled":false,"note":"","kept":["{}:ph-74"]}}"#,
+                s.project.id
+            ),
+        )
+        .unwrap();
+        s.kept();
+        std::fs::write(&list, "not json").unwrap();
+        s.kept();
+        assert_eq!(logged().len(), 2);
+        std::fs::remove_file(&list).unwrap();
         assert_eq!(s.look(WAITS[0]), Look::Retired);
     }
 

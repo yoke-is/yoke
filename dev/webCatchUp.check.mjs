@@ -87,9 +87,8 @@ async function run(engine, name) {
     await page.getByRole('button', { name: /^Join project/ }).waitFor();
     await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'catch-up', verifier: 'v'.repeat(43) })));
     await page.goto(`${app}/oauth/callback?code=code&state=catch-up`);
-    await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
+    await page.locator('.app-bar').waitFor();
     await page.goto(`${app}/join/${room}#k=${key.toString('base64url')}&i=catch-up&r=viewer&relay=${relay}`);
-    await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     const took = {};
     const shows = async (what, locator) => {
       await locator.waitFor({ timeout: Number(process.env.WAIT_MS ?? 60_000) });

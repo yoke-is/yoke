@@ -1,5 +1,6 @@
 // What the Deploy tab says about a project's merge queue: pure, from what src-tauri/src/merge_queue.rs sends.
 import { ago } from "../agoLogic";
+import { spelled } from "../spelledName";
 
 export type QueueState = "waiting" | "checking" | "passed" | "failing" | "merging" | "unknown";
 export interface Queued { number: number; title: string; author: string | null; place: number; state: QueueState }
@@ -37,7 +38,7 @@ export function meta(queue: Queued[], i: number): string[] {
   const ahead = queue.slice(0, i).map(q => `#${q.number}`);
   const place = i === 0 ? (pull.state === "merging" ? "" : "Next to merge")
     : `Waiting behind ${ahead.length > 2 ? `${ahead.length} PRs` : ahead.join(" and ")}`;
-  return [pull.author ? `@${pull.author}` : "Unknown author", STATES[pull.state] ?? STATES.unknown, place].filter(Boolean);
+  return [pull.author ? `@${spelled(pull.author)}` : "Unknown author", STATES[pull.state] ?? STATES.unknown, place].filter(Boolean);
 }
 
 export const jumping = (jump: QueueJump | null) => jump?.step === "waiting" || jump?.step === "moving";
@@ -64,7 +65,7 @@ export function jumpLine(jump: QueueJump, queue: Queued[], now: number, left: nu
   if (jump.step === "refused") return say(`#${jump.number} wasn't moved. ${jump.why ?? ""}`.trim());
   // Merged since, most likely: the row it was about is gone.
   if (!listed) return null;
-  if (jump.step === "back") return say(`GitHub didn't take ${jump.by}'s move to the front. It's back in the queue, at the place shown.`);
-  if (jump.step === "accepted") return say(`GitHub accepted ${jump.by}'s move to the front, ${ago(age)}.`);
-  return say(`Moved to the front by ${jump.by}, ${ago(age)}`);
+  if (jump.step === "back") return say(`GitHub didn't take ${spelled(jump.by)}'s move to the front. It's back in the queue, at the place shown.`);
+  if (jump.step === "accepted") return say(`GitHub accepted ${spelled(jump.by)}'s move to the front, ${ago(age)}.`);
+  return say(`Moved to the front by ${spelled(jump.by)}, ${ago(age)}`);
 }

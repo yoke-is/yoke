@@ -6,8 +6,9 @@
 // also checks Build's own bar under the app bar with tasks that need the person (?needs=12): it
 // fits too, the Board tab's name says how many, and neither bar shows a count beside it.
 // With seven members (?members=7) their circles drop out whole, so they never push a control out.
-// With the agents panel folded away the sidebar takes its width back and the bar ends in the button
-// that opens the panel again, with the panel's counts: that button shows whole, its red count too,
+// With the agents panel folded away the sidebar takes its width back and Discuss's own bar, on the
+// row below, ends in the button that opens the panel again, with the panel's counts: that button
+// shows whole on that row, its red count too,
 // and its mark when another Mac can't be reached (?unreachable), its widest.
 // Run: python3 scripts/check-ui.py -- node scripts/check-app-bar-fit.mjs [screenshot-prefix]
 // APP_BAR_WIDTHS=700,720,... overrides the window widths for a sweep.
@@ -29,23 +30,55 @@ async function settled(page, at) {
     throw new Error(`${at}: the app bar kept changing for 10s, so it was never measured`, { cause: e });
   });
 }
+// Each page fetches the app's modules afresh, tens of thousands of requests in a run. One that fails
+// or never ends leaves the page blank for good, whatever the bar looks like, so the page is opened
+// again, in a new window. A third such page fails the check, with what each was waiting for.
+const READY_MS = 20_000;
+async function open(at, width, query, prepare = async () => {}) {
+  for (let tries = 1; ; tries++) {
+    const page = await browser.newPage({ viewport: { width, height: 700 } });
+    page.setDefaultTimeout(READY_MS);
+    const waiting = new Set();
+    const wrong = [];
+    const name = (request) => request.url().replace(/^https?:\/\/[^/]+/, '');
+    page.on('request', (request) => waiting.add(request));
+    page.on('requestfinished', (request) => waiting.delete(request));
+    page.on('requestfailed', (request) => { waiting.delete(request); wrong.push(`${name(request)} failed: ${request.failure()?.errorText}`); });
+    const broken = new Promise((_, no) => page.on('pageerror', (error) => {
+      wrong.push(error.message);
+      if (/dynamically imported module/.test(error.message)) no(error);
+    }));
+    broken.catch(() => {});
+    try {
+      await prepare(page);
+      await page.goto(process.env.YOKE_MOCK_URL + query);
+      await Promise.race([page.locator('html[data-mock-ready]').waitFor({ state: 'attached' }), broken]);
+      return page;
+    } catch (cause) {
+      const left = [...waiting].map(name);
+      const why = `${at}: the page never got ready (${[...wrong, `${left.length} requests unanswered${left.length ? `: ${left.slice(0, 5).join(', ')}` : ''}`].join('; ')})`;
+      if (tries === 3) throw new Error(`${why}, three times in a row`, { cause });
+      console.log(`${why}. Opening it again.`);
+      await page.close();
+    }
+  }
+}
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
 try {
   for (const [relay, variant] of [['down', ''], ['up', ''], ['up', 'ten'], ['up', 'members'], ['up', 'folded'], ['up', 'folded-unreachable']]) {
     for (const width of widths) {
-      const page = await browser.newPage({ viewport: { width, height: 700 } });
+      const at = `${width}px, relay ${relay}${variant ? `, ${variant}` : ''}`;
       const folded = variant.startsWith('folded');
-      if (folded) await page.addInitScript(() => localStorage.setItem('yoke.panes.main', JSON.stringify({ panelCollapsed: true })));
-      await page.goto(process.env.YOKE_MOCK_URL + `?silent=1&update=none${relay === 'up' ? '&relay=up' : ''}${variant && !folded ? '&needs=12' : ''}${variant === 'members' ? '&members=7' : ''}${variant === 'folded-unreachable' ? '&unreachable' : ''}`);
-      await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+      const fold = (page) => page.addInitScript(() => localStorage.setItem('yoke.panes.main', JSON.stringify({ panelCollapsed: true })));
+      const page = await open(at, width, `?silent=1&update=none${relay === 'up' ? '&relay=up' : ''}${variant && !folded ? '&needs=12' : ''}${variant === 'members' ? '&members=7' : ''}${variant === 'folded-unreachable' ? '&unreachable' : ''}`, folded ? fold : undefined);
       await page.locator('.app-bar h1').waitFor({ state: 'attached' });
       // What each case adds arrives with the mock's data; the quiet window starts after it.
       if (relay === 'up') await page.locator('.side button.people-invite').waitFor({ state: 'attached' });
       if (variant && !folded) await page.locator('.view-toggle button[aria-label^="Build, "][aria-label*=" need you"]').waitFor({ state: 'attached' });
-      if (folded) await page.locator('.app-bar button.agents-panel-open .agent-count.count-red').waitFor({ state: 'attached' });
-      if (variant === 'folded-unreachable') await page.locator('.app-bar button.agents-panel-open .agents-unread-mark').waitFor({ state: 'attached' });
+      if (folded) await page.locator('.build-bar button.agents-panel-open .agent-count.count-red').waitFor({ state: 'attached' });
+      if (variant === 'folded-unreachable') await page.locator('.build-bar button.agents-panel-open .agents-unread-mark').waitFor({ state: 'attached' });
       if (variant === 'members') await page.locator('.member-avatar').first().waitFor({ state: 'attached' });
-      await settled(page, `${width}px, relay ${relay}${variant ? `, ${variant}` : ''}`);
+      await settled(page, at);
       const m = await page.evaluate(() => {
         const bar = document.querySelector('.app-bar');
         const shown = (el) => (el?.getBoundingClientRect().width ?? 0) > 0;
@@ -68,19 +101,20 @@ try {
           active: ((b) => b && getComputedStyle(b).backgroundColor)(bar.querySelector('.view-toggle button[aria-pressed="true"]')),
           barCounts: bar.querySelectorAll('.badge').length,
           sub: ((b) => b && { scroll: b.scrollWidth, client: b.clientWidth })(document.querySelector('.build-bar')),
-          // The button that opens a folded agents panel, and its red count: each whole inside the bar.
+          // The button that opens a folded agents panel, and its red count: each whole inside Discuss's
+          // bar, on the row below the app bar.
           opener: ((o) => {
             if (!o) return null;
-            const inside = (el) => !!el && el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().right <= bar.getBoundingClientRect().right + 0.5;
+            const row = document.querySelector('.build-bar').getBoundingClientRect();
+            const inside = (el) => ((r) => !!r && r.width > 0 && r.right <= row.right + 0.5 && r.top >= bar.getBoundingClientRect().bottom && r.bottom <= row.bottom)(el?.getBoundingClientRect());
             const mark = o.querySelector('.agents-unread-mark');
             return { whole: inside(o), red: inside(o.querySelector('.count-red')), ...(mark ? { mark: inside(mark) } : {}) };
-          })(bar.querySelector('button.agents-panel-open')),
+          })(document.querySelector('button.agents-panel-open')),
         };
       });
-      const at = `${width}px, relay ${relay}${variant ? `, ${variant}` : ''}`;
-      if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}-${relay}${variant ? `-${variant}` : ''}-${width}.png`, clip: { x: 0, y: 0, width, height: 70 } });
-      if (folded) assert.deepEqual(m.opener, { whole: true, red: true, ...(variant === 'folded-unreachable' ? { mark: true } : {}) }, `${at}: the button that opens the agents panel, its red count or its mark is cut off or missing`);
-      else assert.equal(m.opener, null, `${at}: the bar has a button to open an agents panel that is open`);
+      if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}-${relay}${variant ? `-${variant}` : ''}-${width}.png`, clip: { x: 0, y: 0, width, height: 100 } });
+      if (folded) assert.deepEqual(m.opener, { whole: true, red: true, ...(variant === 'folded-unreachable' ? { mark: true } : {}) }, `${at}: the button that opens the agents panel, its red count or its mark is cut off, missing or not on the row below the app bar`);
+      else assert.equal(m.opener, null, `${at}: there is a button to open an agents panel that is open`);
       if (variant && !folded) assert.match(m.buildLabel ?? '', /^Build, \d\d tasks need you/, `${at}: the Build tab's name should say how many tasks need you`);
       assert.equal(m.barCounts, 0, `${at}: the app bar shows a count`);
       assert.equal(m.chips, 0, `${at}: a separate needs-you chip repeats the Build tab's count`);
@@ -108,14 +142,12 @@ try {
   }
   // An invited person's bar says who they are; however long that is, the tabs and controls keep their places.
   for (const access of ['collaborator', 'owner']) for (const width of [910, 1000, 1280, 1500]) {
-    const page = await browser.newPage({ viewport: { width, height: 700 } });
-    await page.goto(process.env.YOKE_MOCK_URL + `?silent=1&update=none&mode=guest&access=${access}`);
-    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-    await page.locator('.app-bar .bar-end .meta').waitFor({ state: 'attached' });
     const at = `${width}px, guest ${access}`;
+    const page = await open(at, width, `?silent=1&update=none&mode=guest&access=${access}`);
+    await page.locator('.app-bar .bar-end .meta').waitFor({ state: 'attached' });
     const m = await page.evaluate(async () => {
       const { state, render } = await import('/src/app.ts');
-      state.joined.name = 'Maximiliana Featherstonehaugh-Cholmondeley the Third of Somewhere';
+      state.joined[0].name = 'Maximiliana Featherstonehaugh-Cholmondeley the Third of Somewhere';
       render();
       await new Promise((r) => requestAnimationFrame(r));
       const box = (el) => el.getBoundingClientRect();

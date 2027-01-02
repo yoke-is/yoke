@@ -25,7 +25,9 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(mock.href);
   await page.locator('html[data-mock-ready]').waitFor();
-  await page.waitForFunction(async () => (await import('/src/app.ts')).state.loaded);
+  // Kept on window: waitForFunction takes an async predicate's promise as true, and never waits.
+  await page.evaluate(async () => { window.__app = (await import('/src/app.ts')).state; });
+  await page.waitForFunction(() => window.__app.loaded);
   const shot = async name => {
     await page.mouse.move(0, 0);
     await page.screenshot({ path: join(out, name) });

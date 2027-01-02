@@ -31,12 +31,15 @@ try {
   await open('Launch');
   await page.locator('aside.panel .panel-add-agent').click();
   const dialog = page.locator('.dialog[aria-label="Add agents to Yoke"]');
-  await dialog.locator('button.type-tile', { hasText: 'Codex' }).click();
-  await dialog.locator('input[name="cook"]').fill('helper');
-  await dialog.locator('button[type="submit"]').click();
+  // Their own Mac is chosen first; the host's is the choice beside it.
+  await dialog.locator('.where-host').click();
+  const onHost = dialog.locator('.ask-host');
+  await onHost.locator('button.type-tile', { hasText: 'Codex' }).click();
+  await onHost.locator('input[name="cook"]').fill('helper');
+  await onHost.getByRole('button', { name: 'Send request' }).click();
   const said = dialog.locator('.hire-status .notice');
   await said.waitFor({ timeout: 10000 });
-  assert.match(await said.innerText(), /^Added helper on DROdio's Mac/);
+  assert.match(await said.innerText(), /^Added helper on Marlow's Mac/);
   await page.screenshot({ path: `${out}/joined-hire-launch-${tag}.png` });
   await page.keyboard.press('Escape');
   const helperRow = agentRow(page, 'helper');

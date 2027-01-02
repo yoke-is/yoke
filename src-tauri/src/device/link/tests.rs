@@ -1,6 +1,6 @@
 use super::*;
 use crate::device::code::{Answerer, Mismatches, Newcomer};
-use crate::device::Countersign;
+use crate::device::{Body, Countersign};
 use crate::seal::Sender;
 use std::cell::{Cell, RefCell};
 
@@ -84,6 +84,7 @@ impl World {
             view: &self.view,
             keys: &self.keys,
             chain: &self.chain,
+            waiting: &[],
             hosted: false,
         }
     }
@@ -323,15 +324,28 @@ fn the_host_writes_no_row_while_the_keychain_hasnt_taken_the_change() {
     w.kc.no_write.set(true);
     let n = RoomNumbers::new(&w.kc);
     let linked =
-        w.h.link(&w.host, &n, |_| Ok(()), NOW, opened.statement, &w.epochs)
-            .unwrap();
+        w.h.link(
+            &w.host,
+            &n,
+            |_| Ok(()),
+            NOW,
+            opened.statement.clone(),
+            &w.epochs,
+        )
+        .unwrap();
     assert!(linked.changed.keychain_error.is_some());
     assert!(linked.changed.released.is_empty());
     assert!(linked.rows.unwrap().rows.is_empty());
+    // Delivered again while it waits, there is still nothing to send.
+    let again =
+        w.h.link(&w.host, &n, |_| Ok(()), NOW, opened.statement, &w.epochs)
+            .unwrap();
+    assert!(again.changed.released.is_empty());
+    assert!(again.rows.unwrap().rows.is_empty());
 }
 
 #[test]
-fn a_statement_the_chain_refuses_raises_no_room_number() {
+fn a_statement_delivered_again_or_refused_raises_no_room_number() {
     let mut w = world();
     let new = DeviceKey::random();
     let (mine, theirs) = paired(&new, &w.old);
@@ -352,9 +366,11 @@ fn a_statement_the_chain_refuses_raises_no_room_number() {
         opened.statement.clone(),
         &w.epochs,
     );
-    assert!(first.is_ok());
+    let first = first.unwrap();
+    assert_eq!(first.changed.released.len(), 1);
     let after = writes;
-    // The same statement again: the new Mac is already in the chain.
+    let body = opened.statement.body.clone();
+    // The same statement again: what the host sent the first time, and a row once more.
     let again = w.h.link(
         &w.host,
         &n,
@@ -366,7 +382,33 @@ fn a_statement_the_chain_refuses_raises_no_room_number() {
         opened.statement,
         &w.epochs,
     );
-    assert_eq!(again.err(), Some(Err(Refusal::AlreadyInChain)));
+    let again = again.unwrap();
+    assert_eq!(again.changed.released, first.changed.released);
+    assert_eq!(again.rows.unwrap().rows[0].body.device, new.id());
+    // Another statement for that Mac is refused: it is in the chain already.
+    let other = Statement::sign(
+        &w.old,
+        Body {
+            claim: Claim::Add {
+                device: new.public(),
+                name: "Ann's iMac".into(),
+                added_at: NOW + 1,
+            },
+            ..body
+        },
+    );
+    let refused = w.h.link(
+        &w.host,
+        &n,
+        |_| {
+            writes += 1;
+            Ok(())
+        },
+        NOW,
+        other,
+        &w.epochs,
+    );
+    assert_eq!(refused.err(), Some(Err(Refusal::AlreadyInChain)));
     assert_eq!(writes, after);
 }
 
@@ -611,6 +653,7 @@ fn the_new_mac_refuses_a_statement_that_isnt_its_own_addition() {
         restated(None, Some("another-chain")),
         elsewhere(|b| b.room = "room-2".into()),
         elsewhere(|b| b.member = "user_bob".into()),
+        elsewhere(|b| b.admission = "an-earlier-admission".into()),
     ] {
         assert_eq!(bad.open(&new, &mine).err(), Some(LinkRefusal::BadStatement));
     }
@@ -647,6 +690,7 @@ fn a_statement_held_for_the_old_macs_revocation_gets_no_row_and_raises_no_number
             room: ROOM.into(),
             member: ANN.into(),
             chain: w.view.chain.clone(),
+            admission: w.h.members[ANN].devices[&mini.id()].admission.clone(),
             claim: Claim::Revoke {
                 target: w.old.id(),
                 keep: Vec::new(),
@@ -770,6 +814,7 @@ fn a_mac_whose_revocation_waits_for_the_host_is_handed_nothing() {
             room: ROOM.into(),
             member: ANN.into(),
             chain: w.view.chain.clone(),
+            admission: w.h.members[ANN].devices[&w.old.id()].admission.clone(),
             claim: Claim::Revoke {
                 target: new.id(),
                 keep: Vec::new(),
