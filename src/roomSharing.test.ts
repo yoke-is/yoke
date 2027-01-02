@@ -86,7 +86,12 @@ beforeEach(() => {
     return { links: [...kept, ...made].filter((l) => !gone.has(l.id)), history: history ?? [] };
   });
 });
-afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); });
+afterEach(() => {
+  // A test's own timers and reads can ask for a draw after it ends, which would put its Share on the next test's page.
+  app.render.mockReset();
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+});
 
 it("shows a plain sharing error and Retry, retries once, then clears the error on success", async () => {
   let room: typeof openRoom | null = null;
