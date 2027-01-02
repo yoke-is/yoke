@@ -204,10 +204,11 @@ function ownProject(): Project | undefined {
   return own.find((p) => p.id === state.selected) ?? own[0];
 }
 
-/** `answer` is the one setup asked for: agents may run already, so opening a project keeps it too. */
+/** Agents may run already, so opening a project keeps the `answer` someone chose. One nobody touched
+ *  isn't an answer: setup asks again when agents are started. */
 async function openOwn(p: Project, answer: typeof autonomy) {
   let unsaved: string | null = null;
-  if (answer) {
+  if (answer?.chosen()) {
     working = "open";
     render();
     unsaved = await saveAnswer(answer);

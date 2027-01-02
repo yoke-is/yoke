@@ -23,19 +23,23 @@ export async function setupAutonomy() {
   if (!(await untouched().catch(() => null))) return null;
   // Today's default.
   let pick: AutonomyCode = "teammate";
+  let chosen = false;
   const where = h("p", { class: "note" });
   const draw = () => (where.textContent = `You can change this any time in Settings, under Autonomy, where this choice is called ${AUTONOMY_LEVELS.find((l) => l.code === pick)!.name}.`);
   const element = h("fieldset", { class: "setup-autonomy" },
     h("legend", {}, "How much may your agents do without asking you?"),
     ...CHOICES.map(([level, say, more]) => {
       const radio = h("input", { type: "radio", name: "setup-autonomy", value: level, ...(level === pick ? { checked: "" } : {}) });
-      radio.addEventListener("change", () => { pick = level; draw(); });
+      // A click also says so of the one already chosen, which changes nothing.
+      for (const e of ["change", "click"]) radio.addEventListener(e, () => { pick = level; chosen = true; draw(); });
       return h("label", {}, radio, h("span", {}, h("b", {}, say), h("span", { class: "note" }, more)));
     }),
     where);
   draw();
   return {
     element,
+    /** Whether the person chose one, be it the default. */
+    chosen: () => chosen,
     /** Keep the answer, unless `wanted` says no by then. The default is saved like any other, so a
      *  later default doesn't move someone who chose this one. Throws when a level was chosen
      *  elsewhere meanwhile, which stays. */

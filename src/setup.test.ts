@@ -413,16 +413,39 @@ describe("host setup", () => {
       expect(order.indexOf("set_risk_levels")).toBeGreaterThan(order.indexOf("give_own_team"));
     });
 
-    it("keeps the answer when a project that has its agents is opened instead, and asks nothing of one alone", async () => {
-      const shop = { id: "o", name: "Shop", folder: "/shop", kitchen: { host: "local", name: "shop" } };
-      for (const [projects, saved] of [[[shop, garden], [{ ...LEVELS, autonomy: "intern", ask_before_merging_at: "low" }]], [[shop], []]] as const) {
-        await ready();
-        Object.assign(app.state, { projects });
-        if (saved.length) choose("intern");
-        press("Open Shop");
-        await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("o"));
-        expect(saves()).toEqual(saved);
-      }
+    const shop = { id: "o", name: "Shop", folder: "/shop", kitchen: { host: "local", name: "shop" } };
+
+    it.each([["intern", "low"], ["teammate", "medium"]])("keeps %s, once chosen, when a project that has its agents is opened instead", async (level, merge) => {
+      await ready();
+      Object.assign(app.state, { projects: [shop, garden] });
+      radios().find((r) => r.value === level)!.click();
+      press("Open Shop");
+      await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("o"));
+      expect(saves()).toEqual([{ ...LEVELS, autonomy: level, ask_before_merging_at: merge }]);
+    });
+
+    it("takes no answer from opening a project with the question untouched, and asks again", async () => {
+      await ready();
+      Object.assign(app.state, { projects: [garden] });
+      press("Open Garden");
+      await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("g"));
+      expect(saves()).toEqual([]);
+      await startSetup();
+      expect(radios()).toHaveLength(3);
+    });
+
+    it("holds the other buttons while opening saves the answer, and says so when that fails", async () => {
+      let fail!: (e: unknown) => void;
+      await ready({ set_risk_levels: () => new Promise((_, no) => (fail = no)) });
+      Object.assign(app.state, { projects: [shop, garden] });
+      choose("intern");
+      press("Open Shop");
+      await vi.waitFor(() => expect(saves()).toHaveLength(1));
+      const off = [...setupView().querySelectorAll<HTMLButtonElement>(".actions button")].map((b) => [b.textContent, b.disabled]);
+      expect(off).toEqual([["Open Shop", true], ["Start agents in Garden", true], ["Skip", true]]);
+      fail({ kind: "failed", message: "disk full" });
+      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith(expect.stringContaining("Yoke didn't save how much your agents may do without asking.")));
+      expect(app.select).toHaveBeenCalledWith("o");
     });
 
     it("doesn't ask where no agents are left to start", async () => {
