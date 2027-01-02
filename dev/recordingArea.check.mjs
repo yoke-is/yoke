@@ -188,9 +188,13 @@ try {
   // A sent screenshot and a sent sketch.
   const SENT = "01MA2R7PVQZH4EQDN36ZJBBQ";
   const files = (id, only, name) => sentBy(id, `Two files\n\nAttached:\n- /tmp/yoke-shots/Screenshot-${id}.png\n- /tmp/sketches/Sketch-${id}.png\n\n![Screenshot-${id}.png](${SOLID})\n\n![${name}](${SOLID})`, only);
+  const posted = (id, file, text) => ({ type: "posted", id, at: Date.now() - 600_000, file, text });
   const events = [
     // First, as the mock's audit log is about the first message.
-    sentBy("01AUDITED", "Walrus teapot", true),
+    sentBy("01AUDITED", "Walrus teapot", true), sentBy("01LONG", "Emu mandolin at the lake by seven", true),
+    // Agents' posts, which fold under one line but for the last: one about a private message, one that repeats one, an ordinary one.
+    posted("01FOLDONE", "shipped-01AUDITED-0.1.9.md", `Gibbon zurna\n\n![Numbat viola](${SOLID})`), posted("01FOLDTWO", "news.md", "The plan: Emu mandolin at the lake by seven."),
+    posted("01FOLDTHREE", "more.md", "Osprey clarinet"), posted("01FOLDLAST", "last.md", "An ordinary post."),
     sentBy("01ORDINARY", "An ordinary message about the plan."), answer("01ORDINARY", "An ordinary answer to it."),
     { ...sentBy("01INTHREAD", "Gecko harp", true), context: quoting("01ORDINARY") }, answer("01INTHREAD", "Tapir flute"),
     { ...sentBy("01QUOTING", "Another ordinary message."), context: quoting(SHORT, { image: 1, text: "Zebra xylophone" }) }, answer("01QUOTING", "An ordinary yes."),
@@ -328,9 +332,18 @@ try {
       await page.locator(".yk-pop .vc-text").pressSequentially("Typed question");
     }, ".yk-pop-composer .vc-text", "Typed question", true],
   ]);
+  // Scrolled to, as the chat opens at its end.
+  const folded = (open = false) => async (page) => {
+    const line = page.locator(".thread .chat-fold.of-posts > .chat-fold-line", { hasText: "3 agent updates" });
+    await line.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    if (open) await line.click();
+    await page.waitForTimeout(600);
+  };
   const places = [
     ...opens, ...sketches,
     ["a message in the chat", () => {}, ".thread .msg.me", "Zebra"],
+    ["the line of agents' posts that are folded", folded(), ".thread .chat-fold-line", "3 agent updates", true],
+    ...[["Gibbon", false], ["Numbat", false], ["Emu", false], ["Osprey", true]].map(([words, ordinary]) => ["a folded post, opened", folded(true), ".thread .chat-fold.of-posts", words, ordinary]),
     ["a progress note", (page) => inYoke(page, 'y.showInChat(p.id, "01WAITING#0")'), ".side-panel", "Panda"],
     ["an answer being written", (page) => inYoke(page, 'y.tookFrontText({ thread: p.id, id: "01WAITING", text: "Koala lute" }); y.render()'), ".being-written", "Koala"],
     ["a message on its way", (page) => inYoke(page, 'y.chat.sending.set(p.id, [{ id: "01SENDING", at: Date.now(), text: "Magpie trombone", context: arg, channel: "general" }]); y.showInChat(p.id, `${y.chat.threads.get(p.id).at(-1).id}#0`)', quoting(SHORT)), ".msg.pending", "Magpie"],
