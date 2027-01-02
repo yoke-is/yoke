@@ -22,6 +22,8 @@ Left out, and sent as one more review of the same commit, with the diff in its p
 - a commit it did review: only the Markdown that instructs agents, since other documents rarely matter beside code
 A commit with none of these is left alone, so a skip then means there was nothing to read.
 
+Two reviews of one commit that end at the same moment can each send it, which costs one extra review.
+
 That second review has the source `review_prompt`, names the same commit or range, and reports Medium findings and up. Roborev
 doesn't run this repo's hooks for it. --dry-run prints the prompt instead of sending it.
 Exit 0: sent, or nothing to send. 1: roborev or git didn't answer. Roborev keeps the output in its log.
@@ -67,8 +69,8 @@ def git(*args):
     return subprocess.run(["git", *args], capture_output=True, text=True, errors="replace", check=True, timeout=300).stdout
 
 
-def names(*args):
-    return {x for x in git(*args, "--name-only", "-z").split("\0") if x}
+def names(show, *args):
+    return {x for x in git(show, "--name-only", "-z", *args).split("\0") if x}
 
 
 def daemon():
@@ -111,23 +113,26 @@ def asked(ref):
     return any(j.get("source") == "review_prompt" and j["status"] not in ("failed", "canceled") for j in jobs)
 
 
-def excludes_markdown():
+def excluded():
+    """Git's form of roborev's exclude_patterns, as roborev makes it: a plain name matches in any folder, and a folder takes all in it."""
     got = subprocess.run([ROBOREV, "config", "get", "exclude_patterns"], capture_output=True, text=True, timeout=60)
     if got.returncode:
         raise OSError(f"couldn't read roborev's exclude_patterns: {got.stderr.strip()[:300]}")
-    return any(p.strip() in ("*.md", "**/*.md") for p in got.stdout.split(","))
+    paths = [p if "/" in p else "**/" + p for p in (x.strip().rstrip("/") for x in got.stdout.split(",")) if p]
+    return [f":(exclude,glob){p.lstrip('/')}{end}" for p in paths for end in ("", "/**")]
 
 
-def unread(sha, skipped, markdown):
+def unread(sha, skipped, exclude):
     """(the files of this commit its review may not have had in full, the git command that prints them)."""
     show = ["show", "--format=", sha]
     if len(git("show", "-s", "--format=%P", sha).split()) > 1:
         # Every file: one that `git show` prints can still lack its conflict there, when another change in it merged cleanly.
         show = ["show", "--remerge-diff", "--format=", sha]
         return sorted(names(*show)), show
-    if not markdown:
-        return [], show
-    return sorted(f for f in names(*show, "--no-renames") if MARKDOWN.search(f) and (skipped or INSTRUCTS.search(f))), show
+    files = {f for f in names(*show, "--no-renames") if MARKDOWN.search(f)}
+    if not skipped:
+        files = {f for f in files - names(*show, "--no-renames", "--", ".", *exclude) if INSTRUCTS.search(f)}
+    return sorted(files), show
 
 
 def commits(ref):
@@ -137,9 +142,9 @@ def commits(ref):
 
 def prompt(ref, skipped):
     """The second review's prompt, or "" when nothing was left out."""
-    markdown, parts, room = excludes_markdown(), [], LIMIT
+    exclude, parts, room = excluded(), [], LIMIT
     for sha in commits(ref):
-        files, show = unread(sha, skipped, markdown)
+        files, show = unread(sha, skipped, exclude)
         if not files:
             continue
         diff = git(*show, "--", *(":(literal)" + f for f in files))

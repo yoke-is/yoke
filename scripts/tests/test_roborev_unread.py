@@ -148,6 +148,16 @@ class Unread(unittest.TestCase):
         self.git("commit", "-q", "--allow-empty", "-m", "empty")
         self.assertEqual(self.after(self.git("rev-parse", "HEAD")), [])
 
+    def test_any_exclusion_that_hides_the_markdown_counts(self):
+        for pattern, name in (("AGENTS.md", "AGENTS.md"), ("AGENTS.md", "web/AGENTS.md"), ("/docs/", "docs/AGENTS.md"), ("**/*.markdown", ".claude/rules.markdown")):
+            with self.subTest(pattern=pattern, name=name):
+                self.setUp()
+                self.excludes("vendor/," + pattern)
+                [body] = self.after(self.commit("rule", {name: "new rule\n"}))
+                self.assertIn(f"Files: {name}\n", body["review_prompt"])
+                [body] = self.after(self.commit("both", {name: "newer rule\n", "app.ts": "5\n"}), "done")
+                self.assertIn(f"Files: {name}\n", body["review_prompt"])
+
     def test_where_markdown_is_not_excluded_it_was_read_already(self):
         self.excludes("vendor/")
         self.assertEqual(self.after(self.commit("rule", {"AGENTS.md": "one\n"}), "done"), [])
