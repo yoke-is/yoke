@@ -7,7 +7,7 @@ script="$(cd "$(dirname "$0")/../.." && pwd)/scripts/cargo-slot.sh"
 slot="$(cd "$(dirname "$0")/../.." && pwd)/scripts/slot.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$tmp"' EXIT
 export YOKE_SLOT_MIN_IDLE=0 YOKE_SLOT_RETRY=1 # the caps below hold however busy this Mac is
-unset CI YOKE_SLOTS YOKE_SLOT_DIR YOKE_SLOT_HELD YOKE_SLOT_TIMEOUT YOKE_CARGO_SLOTS YOKE_CARGO_SLOT_DIR \
+unset CI YOKE_SLOTS YOKE_SLOT_DIR YOKE_SLOT_HELD YOKE_CARGO_SLOT_HELD YOKE_CARGO_SLOT_OWNER YOKE_SLOT_TIMEOUT YOKE_CARGO_SLOTS YOKE_CARGO_SLOT_DIR \
   YOKE_CARGO_LOAD CARGO_BUILD_JOBS RUST_TEST_THREADS YOKE_CARGO_MIN_FREE_GIB CARGO_TARGET_DIR GIT_CONFIG_GLOBAL
 
 failures=0
@@ -82,6 +82,45 @@ out=$(YOKE_CARGO_SLOT_HELD=999999 YOKE_SLOT_TIMEOUT=0 bash "$script" test one 2>
 expect "a caller that is gone shares nothing" 1 "$(echo "$out" | grep -c 'no slot came free')"
 exec 9>&-; wait "$holder"
 expect "the held slot is given back when the caller closes it" "" "$(ls "$YOKE_CARGO_SLOT_DIR")"
+
+# Work wrapped in a cargo slot whose own builds use this script too: they share the slot, and say so.
+fresh
+printf '#!/bin/bash\nYOKE_CARGO=%q YOKE_SLOT_TIMEOUT=0 exec bash %q test one\n' "$stub" "$script" > "$tmp/wrapped"; chmod +x "$tmp/wrapped"
+out=$(YOKE_CARGO="$tmp/wrapped" bash "$script" build 2>&1)
+expect "a build started inside a cargo slot shares it" "1 0 1" \
+  "$(echo "$out" | grep -c '^args: test one') $(echo "$out" | grep -c 'no slot came free') $(echo "$out" | grep -c 'shares that one')"
+out=$(YOKE_SLOT_DIR="$YOKE_CARGO_SLOT_DIR" bash "$slot" -- "$tmp/wrapped" 2>&1)
+expect "also when slot.sh gave out the cargo slot" "1 0" "$(echo "$out" | grep -c 'shares that one') $(echo "$out" | grep -c 'no slot came free')"
+# As scripts/mutate-list.py does under a slot: take one with --hold, and point the builds at that holder.
+cat > "$tmp/list" <<EOF
+#!/bin/bash
+YOKE_SLOT_TIMEOUT=0 bash "$script" --hold < /dev/null 2>&1
+sleep 30 & holder=\$!
+YOKE_SLOT_HELD=\$holder YOKE_CARGO_SLOT_HELD=\$holder STUB_POOL=1 "$tmp/wrapped" 2>&1
+echo "slot 0: \$(head -1 "$YOKE_CARGO_SLOT_DIR/0/owner")"
+kill \$holder
+EOF
+chmod +x "$tmp/list"
+out=$(YOKE_CARGO="$tmp/list" bash "$script" build 2>&1)
+expect "--hold inside a cargo slot shares it too" "1 0" "$(echo "$out" | grep -c '^held$') $(echo "$out" | grep -c 'no slot came free')"
+expect "and builds under that holder still see who has the slot" "$(echo "$out" | sed -n 's/^slot 0: //p')" "$(echo "$out" | sed -n 's/^pool: .* held by //p')"
+: > "$tmp/hold-out"
+YOKE_SLOT_DIR="$YOKE_CARGO_SLOT_DIR" bash "$slot" --hold < "$tmp/hold-in" > "$tmp/hold-out" 2>&1 & holder=$!
+exec 9> "$tmp/hold-in"
+for _ in $(seq 100); do grep -q held "$tmp/hold-out" && break; sleep 0.1; done
+out=$(YOKE_SLOT_DIR="$tmp/general" bash "$slot" -- "$tmp/wrapped" 2>&1)
+expect "a general slot doesn't stand in for a cargo one" "0 1" "$(echo "$out" | grep -c 'shares that one') $(echo "$out" | grep -c 'no slot came free')"
+exec 9>&-; wait "$holder"
+# A slot left behind by a process that is gone, whose PID another process has now.
+sleep 60 & reused=$!
+for how in "test one" --hold; do
+  fresh; mkdir -p "$YOKE_CARGO_SLOT_DIR/0"
+  printf '%s\nThu Jan  1 00:00:00 1970\nold build\n' "$reused" > "$YOKE_CARGO_SLOT_DIR/0/owner"
+  out=$(YOKE_CARGO_SLOT_OWNER=$reused YOKE_SLOT_TIMEOUT=0 bash "$script" $how < /dev/null 2>&1)
+  expect "$how doesn't share a slot whose PID went to another process" "1 0 0 " \
+    "$(echo "$out" | grep -cE '^(args: test one|held)$') $(echo "$out" | grep -c 'shares that one') $(echo "$out" | grep -c 'no slot came free') $(ls "$YOKE_CARGO_SLOT_DIR")"
+done
+kill $reused; wait $reused 2>/dev/null
 unset YOKE_CARGO_SLOTS
 
 # With every slot held and the disk full, fmt still runs at once.
