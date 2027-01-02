@@ -8,7 +8,7 @@ import { routeBot } from "../bots";
 import { andList } from "../addAgent";
 import { chat, composerAgent, draftRecipients, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
-import { button, h } from "../dom";
+import { button, h, mount } from "../dom";
 import { afterPrefix, codeRanges, formatSpans, quoteRanges, type FormatSpan } from "../markdown";
 import { pastedAt, pastedWords } from "../richPasteLogic";
 import { offFence } from "../voice/formatLogic";
@@ -35,10 +35,11 @@ import { dropThread, heldAt, openThread, parked, placeOf, places } from "../thre
 import { encodeReply, type ReplyReference } from "../replyLogic";
 import { threadTurns } from "../chat";
 import type { DraftAttachment } from "../attachLogic";
+import { eventCame, noting } from "../messageReads";
 import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { answersAgent, answersFindings } from "../chat";
-import { chatToEnd, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
+import { chatToEnd, focusKept, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
 import { threadToEnd } from "./threadPanel";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
@@ -350,6 +351,9 @@ function insertAtCaret(b: Built, words: string) {
   b.text.setSelectionRange(from + words.length, from + words.length);
 }
 
+/** The quote above the box, with a copy of it as first built. */
+let shownQuote: ReturnType<typeof noting<HTMLElement>> & { first: Node } | null = null;
+
 /** The pill for the task the message is about, over the words of the project it writes to. */
 function showRef(b: Built) {
   const p = current;
@@ -371,16 +375,22 @@ function showRef(b: Built) {
   }, "attach-x")));
   const reply = replyFor(p.id);
   const events = chat.threads.get(p.id) ?? [];
-  const anchor = reply && sourceAnchor(events, reply);
-  b.ref.replaceChildren(
-    ...(reply ? [replyQuote(reply, anchor ? () => showInChat(p.id, anchor) : null, () => {
-      clearReply(p.id);
-      showRef(b);
-      b.text.focus();
-    }, sourceImage(events, reply), p.id, sourceWords(events, reply))] : []),
+  const anchor = () => reply && sourceAnchor(chat.threads.get(p.id) ?? [], reply);
+  const quote = reply ? noting(false, () => focusKept(replyQuote(reply, anchor() ? () => { const at = anchor(); if (at) showInChat(p.id, at); } : null, () => {
+    clearReply(p.id);
+    showRef(b);
+    b.text.focus();
+  }, sourceImage(events, reply), p.id, sourceWords(events, reply)), `quote:${reply.source}:${reply.image ?? ""}`)) : null;
+  // One built the same stays on the page: a button replaced while Space is down never gets its click. It is
+  // compared as first built, since a pull request's pill fills in later; `eventCame` reads that again.
+  if (!quote || !shownQuote || shownQuote.value !== b.ref.firstElementChild || !shownQuote.first.isEqualNode(quote.value) || !eventCame(shownQuote.made))
+    shownQuote = quote && { ...quote, first: quote.value.cloneNode(true) };
+  mount(b.ref, [
+    shownQuote?.value,
     ...(id ? [h("div", { class: "ref-strip" }, h("span", { class: "ref-chip" }, h("span", { class: "ref-re" }, "re:"), beadChip(id, p.id), remove))] : []),
     ...(mentions.length ? [h("div", { class: "ref-strip task-mentions", style: "flex-wrap: wrap; gap: 8px" }, ...mentions)] : []),
-  );
+  ]);
+  focusKept(b.ref, "ref");
   // A chosen Reply can change who the message reaches.
   showTo(b);
   label(b, p);

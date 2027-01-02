@@ -1014,7 +1014,7 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   return interleaveByTime(rows, [...asks.map((e) => ({ at: e.at, node: focusKept(agentMessage(p, e, true), `chat:${e.id}`) })), ...ended].sort((a, b) => a.at - b.at)).map((r) => r.node);
 }
 
-/** Mark the controls in `el`, an agent line drawn anew on each redraw, so the one with focus keeps it.
+/** Mark the controls in `el`, such as an agent line, drawn anew on each redraw, so the one with focus keeps it.
  *  `place` is unique on the page: the chat and the agent log can show the same line. */
 export function focusKept(el: HTMLElement, place: string): HTMLElement {
   const seen = new Map<string, number>();
