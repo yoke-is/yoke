@@ -1,0 +1,81 @@
+name: Inbox main integration proof
+on:
+  push:
+    branches: [researcher-1/inbox-proof-641fd60a]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: macos-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/rust
+        with:
+          components: clippy,rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: default features
+          save-if: 'false'
+      - name: Install bd
+        env:
+          BD_VERSION: 1.4.0
+        run: |
+          asset="beads_${BD_VERSION}_darwin_$(uname -m | sed 's/x86_64/amd64/').tar.gz"
+          base="https://github.com/gastownhall/beads/releases/download/v${BD_VERSION}"
+          dir="$RUNNER_TEMP/bd"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 --retry-all-errors -o "$dir/$asset" "$base/$asset"
+          curl -fsSL --retry 3 --retry-all-errors -o "$dir/checksums.txt" "$base/checksums.txt"
+          sum=$(awk -v a="$asset" '$2 == a' "$dir/checksums.txt")
+          [ -n "$sum" ] || { echo "checksums.txt has no line for $asset"; exit 1; }
+          (cd "$dir" && printf '%s\n' "$sum" | shasum -a 256 -c -)
+          tar -xzf "$dir/$asset" -C "$dir"
+          echo "$dir" >> "$GITHUB_PATH"
+          "$dir/bd" version
+      - name: Verify merged candidate source
+        run: git diff --exit-code 5ea95cbf7cea232ca12c790761d67140df80232c -- src-tauri src scripts docs package.json package-lock.json
+      - name: Unfixed merged tree compile regression
+        run: python3 .github/inbox-compile-proof.py
+      - name: Restored candidate formatting
+        working-directory: src-tauri
+        run: cargo fmt --check
+      - name: Restored candidate builds all targets
+        working-directory: src-tauri
+        run: cargo check --locked --all-targets --features dev-tools,update-e2e
+      - name: Affected Hands native tests
+        working-directory: src-tauri
+        run: cargo test --locked --lib --features dev-tools,update-e2e -- hands:: --nocapture --test-threads=4
+      - name: Native all-target clippy
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets --features dev-tools,update-e2e -- -D warnings
+      - name: Final candidate source verification
+        run: git diff --exit-code 5ea95cbf7cea232ca12c790761d67140df80232c -- src-tauri src scripts docs package.json package-lock.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: inbox-unfixed-check
+          path: ${{ runner.temp }}/inbox-unfixed-check.log
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Affected UI tests
+        run: npm run test:affected -- --ui --base 0d456c63ef42be39af195a49607f6b1bb515a288
+      - name: Desktop typecheck and bundle
+        run: npm run build
+      - name: Web typecheck bundle and guards
+        run: npm run build:web
+      - name: Candidate source verification
+        run: git diff --exit-code 5ea95cbf7cea232ca12c790761d67140df80232c -- src-tauri src scripts docs package.json package-lock.json
