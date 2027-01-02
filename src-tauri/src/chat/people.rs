@@ -109,6 +109,30 @@ pub(crate) fn to_people(e: &Event) -> bool {
     }
 }
 
+/// Whether the front line's model may not be given `e` with the host's message: someone they
+/// invited wrote it, or it is for people alone.
+pub(crate) fn not_for_model(e: &Event) -> bool {
+    match e {
+        Event::Sent { author, .. } | Event::Steered { author, .. } | Event::Bot { author, .. } => {
+            author.role == Role::Guest || to_people(e)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `context` brings, or may bring, the words of one of those in `events`. A quote names
+/// what it quotes, or the message that answers, by its id; one written in a thread quotes the
+/// thread's newest answer, else the message it hangs from. What was selected in the window
+/// (`contextBlock` in src/drag/selection.ts) doesn't say whose words it holds.
+pub(super) fn quotes_not_for_model(events: &[Event], context: Option<&str>) -> bool {
+    if context.is_some_and(|c| c.trim_start().starts_with("[Selected in Yoke]")) {
+        return true;
+    }
+    let kept = events.iter().filter(|e| not_for_model(e));
+    let mut ids = kept.filter_map(crate::channels::message_of);
+    context.is_some_and(|c| ids.any(|id| c.contains(id)))
+}
+
 /// What goes ahead of a message to people in the ticket of the agent that gets it, whose preamble
 /// says how to answer.
 pub(crate) const NOT_FOR_YOU: &str = "(Note from Yoke: this message is for the people it names, not for you. You get it only to follow the conversation. Don't answer it, whatever the lines above say about replying: write no reply file and no progress note for it. Other messages waiting for you still get their answers.)";

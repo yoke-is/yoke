@@ -9,6 +9,7 @@ import type { UiError } from "./logic";
 import { browserGuest } from "./platform";
 import { SOON } from "./renderSoon";
 import { isGuestIn, joinedIn, onServer } from "./role";
+import { mayBeShared } from "./room";
 import { connectionsRunning } from "./stopSignal";
 
 /** Whether the project's host can be told or asked. A project on the server has its own list of who is online. */
@@ -27,6 +28,8 @@ const next = new Map<string, number>();
 function used() {
   const p = selectedProject();
   if (!p || !inFront() || (state.mode.kind !== "view" && state.mode.kind !== "people") || !reachable(p.id)) return;
+  // Nobody is there to be told.
+  if (!isGuestIn(p.id) && !mayBeShared(p.id)) return;
   const now = Date.now();
   const wait = (next.get(p.id) ?? now) - now;
   // A wait past the longest one means the clock was set back.

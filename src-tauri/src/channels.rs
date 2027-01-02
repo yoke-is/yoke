@@ -23,6 +23,7 @@
 //! nothing of the time before. Within one such time, what is written is for the people it had then
 //! and those added since. Someone taken out before the room sent a line gets it once that time is
 //! over or they are back (`HostRoom::missed_now`), and no key while it is still private without them.
+//! So does everyone else, of a line from before it was private that the room sent only then.
 //!
 //! Once the project has moved to its server, the channels are the server's (`project_channels.rs`):
 //! each change is made there first, then recorded here. A channel added before the move keeps its
@@ -660,8 +661,10 @@ fn save(dir: &Path, project: &str, saved: &Saved) -> Result<()> {
 fn recover(dir: &Path, project: &str, saved: &mut Saved) -> Result<Vec<String>> {
     let line = |l| serde_json::from_str::<serde_json::Value>(l).unwrap_or_default();
     let log = std::fs::read_to_string(dir.join(DIR).join(format!("{project}.jsonl")));
-    let log: Vec<_> = log.unwrap_or_default().lines().map(line).collect();
+    let mut log: Vec<_> = log.unwrap_or_default().lines().map(line).collect();
     let whole = !log.contains(&serde_json::Value::Null);
+    // A change the project's server may not have made tells nothing (`log_unsure`).
+    log.retain(|l| l.get("unsure").is_none());
     let keys = std::cell::LazyCell::new(|| crate::room::keyed(dir, project));
     let thread = std::cell::LazyCell::new(|| crate::chat::Threads::new(dir).load(project));
     let mut found = Vec::new();
@@ -855,6 +858,9 @@ pub struct Spell<'a> {
     /// Everyone it was for from when the line asked about was written until it was over, or until
     /// now: some may have been taken out since.
     pub meant: BTreeSet<&'a str>,
+    /// Whether the line asked about was in the thread before then, while the channel was open: it
+    /// is everyone's again once that time is over.
+    pub was_open: bool,
 }
 
 impl<'a> Spell<'a> {
@@ -918,6 +924,7 @@ impl Written {
             people,
             over: false,
             meant: people.iter().map(String::as_str).collect(),
+            was_open: false,
         })
     }
 
@@ -934,6 +941,7 @@ impl Written {
             people: p.people(nth),
             over: c.people.is_none() || nth != p.ended.len(),
             meant: p.people(nth).iter().map(String::as_str).collect(),
+            was_open: false,
         })
     }
 }
@@ -1977,6 +1985,7 @@ pub fn threads_shared(
                         people,
                         over,
                         meant,
+                        was_open: false,
                     };
                     spell.readers().contains(member)
                 })
@@ -2337,10 +2346,16 @@ pub fn private_at<'a>(
                 true => p.people(nth).iter().map(String::as_str).collect(),
                 false => p.meant(nth, at, e),
             },
+            was_open: false,
         })
     };
-    let noted = written.0.get(&channel.id).and_then(of);
-    noted.or_else(|| written.now(channel))
+    let kept = written.0.get(&channel.id);
+    kept.and_then(of).or_else(|| {
+        let now = written.now(channel)?;
+        // With nothing kept of when it became private, no line is known to be from before.
+        let was_open = kept.is_some();
+        Some(Spell { was_open, ..now })
+    })
 }
 
 /// The message `e` is the words of; none for an answer to one, a change of one, or Yoke's note
@@ -2479,7 +2494,12 @@ pub fn only_spell(dir: &Path, project: &str, channel: &str, keyed: bool) -> Opti
 fn made_private(dir: &Path, project: &str, channel: &str) -> Option<u64> {
     let log = std::fs::read_to_string(dir.join(DIR).join(format!("{project}.jsonl"))).ok()?;
     let mut lines = (log.lines().rev()).filter_map(|l| serde_json::from_str(l).ok());
-    let made = |l: &serde_json::Value| l["before"].is_null() && l["people"].is_array();
+    // Only adding it or changing its people can: a removal, or adding it again on the project's
+    // server, says who it was for already, and one marked `unsure` may not have been made.
+    let can = |l: &serde_json::Value| {
+        l["action"] == "channel_add" || l["action"] == "channel_people" && l["unsure"].is_null()
+    };
+    let made = |l: &serde_json::Value| can(l) && l["before"].is_null() && l["people"].is_array();
     lines.find(|l: &serde_json::Value| l["channel"] == channel && made(l))?["at"].as_u64()
 }
 
@@ -3150,6 +3170,65 @@ mod tests {
             assert_eq!(v.unsure, std::slice::from_ref(&plans));
             assert_eq!(only_spell(d.path(), "p1", id, false), None);
         }
+    }
+
+    #[test]
+    fn a_change_the_projects_server_may_not_have_made_leaves_a_channels_record_as_it_is() {
+        let ids = |l: &[&str]| Some(l.iter().map(|m| m.to_string()).collect::<Vec<_>>());
+        // Who the channel is for now, and who it was asked to be for.
+        for (now, asked) in [(None, ids(&["m2"])), (ids(&["m2", "m3"]), None)] {
+            let dir = tempfile::tempdir().unwrap();
+            let d = dir.path();
+            let (c, _) = add(d, "p1", "Plans", None, None, "Ana").unwrap();
+            let turn = |people| set_people(d, "p1", &c.id, people, "Ana").unwrap();
+            turn(ids(&["m1"]));
+            place(d, "p1", "a", &c.id).unwrap();
+            let line = crate::chat::Event::Cancelled {
+                id: "a".into(),
+                at: 1,
+                deleted: false,
+            };
+            let threads = crate::chat::Threads::new(d);
+            let lines = std::slice::from_ref(&line);
+            threads.add_from_server("p1", lines).unwrap();
+            turn(None);
+            if now.is_some() {
+                turn(now.clone());
+            }
+            let record = || load(d, "p1").unwrap().private[&c.id].clone();
+            let was = record();
+            let c = load(d, "p1").unwrap().channels.remove(0);
+            let wanted = Channel {
+                people: asked,
+                ..c.clone()
+            };
+            log_unsure(d, "p1", &wanted, Asked::People(now.as_deref()), "Ana");
+            // Put back on the server as it is, which doesn't say who it was for before.
+            log_add_again(d, "p1", &c);
+            let (v, w) = (view(d, "p1").unwrap(), written(d, "p1").unwrap());
+            let readers = private_at(&v, &w, 0, &line).unwrap().readers();
+            assert_eq!(readers, BTreeSet::from(["m1"]), "for {now:?}");
+            assert_eq!(record(), was, "for {now:?}");
+        }
+    }
+
+    #[test]
+    fn only_adding_it_or_changing_its_people_dates_a_private_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let people = Some(vec!["m1".to_string()]);
+        let (c, _) = add(d, "p1", "Plans", None, people, "Ana").unwrap();
+        let held = crate::chat::now_ms();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        assert!(always_private(d, "p1", &c.id, Some(held)));
+        log_unsure(d, "p1", &c, Asked::Remove, "Ana");
+        assert!(always_private(d, "p1", &c.id, Some(held)), "a removal");
+        log_unsure(d, "p1", &c, Asked::People(None), "Ana");
+        assert!(always_private(d, "p1", &c.id, Some(held)), "its people");
+        log_add_again(d, "p1", &c);
+        assert!(always_private(d, "p1", &c.id, Some(held)), "put back");
+        // Before it was added, nothing was private in it.
+        assert!(!always_private(d, "p1", &c.id, Some(0)));
     }
 
     #[test]
