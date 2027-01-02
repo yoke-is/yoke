@@ -508,6 +508,16 @@ describe("agents panel", () => {
     expect(chat.beadClaims.get("q")?.get("app")).toBe("x-2");
   });
 
+  it("counts a claimed bead's own status turning blocked as news, though it was in the Blocked column already", async () => {
+    const { noteBeads } = await import("../chat");
+    const b = (id: string, status: string, assignee: string | null, dependencies: object[] = []) => ({ id, title: id, description: "", status, issue_type: "task", priority: 2, assignee, labels: [], parent: null, dependencies, created_at: null, updated_at: null, closed_at: null });
+    const list = (status: string) => [b("x-1", status, "app", [{ issue_id: "x-1", depends_on_id: "x-2", type: "blocks" }]), b("x-2", "open", null)] as never;
+    noteBeads("q2", list("in_progress"));
+    expect(noteBeads("q2", list("in_progress"))).toBe(false);
+    expect(noteBeads("q2", list("blocked"))).toBe(true);
+    expect(noteBeads("q2", list("blocked"))).toBe(false);
+  });
+
   it("colours each agent's mark by its state and its task bead, as the project square, live view included", async () => {
     const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
     st.agents.push({ name: "asker", role: "eng", state: "busy", active: "t3" }, { name: "stuck", role: "eng", state: "idle", active: null });
@@ -924,6 +934,70 @@ describe("agents panel", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "app", warned: true }));
   });
 
+  describe("an idle agent Kitchen won't retire while a turn it was released from still runs", () => {
+    let released: string[], refusal: { kind: string; message: string };
+    const asks = () => call.mock.calls.filter((c) => c[0] === "agent_retire").map((c) => (c[1] as { warned: boolean }).warned);
+    const question = async () => row(await panel(), "rev")?.querySelector<HTMLElement>(".ask-del") ?? null;
+    const press = async (label: string) => click([...(await question())!.querySelectorAll("button")].find((b) => b.textContent === label)!);
+    const retire = async () => {
+      await pick("rev", "Retire");
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.mocked(app.showNotice).mockClear();
+      [released, refusal] = [["rev"], { kind: "invalid", message: "rev just got work." }];
+      call.mockImplementation(async (cmd: unknown, args: unknown) => {
+        if (cmd === "agent_retire" && !(args as { warned: boolean }).warned) throw refusal;
+        return cmd === "agent_brief" ? { tickets: {}, last_reports: {}, released } : null;
+      });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      app.state.role = "host";
+      call.mockImplementation(async () => null);
+    });
+
+    it("asks whether to retire it anyway: yes retires it, no leaves it", async () => {
+      await retire();
+      expect((await question())!.querySelector("span")!.textContent).toBe("Retire rev anyway? A turn it was released from is still running, so work it is doing may be cut off.");
+      expect(app.showNotice).not.toHaveBeenCalled();
+      await press("Cancel");
+      expect([await question(), asks()]).toEqual([null, [false]]);
+      await retire();
+      await press("Retire anyway");
+      expect([await question(), asks()]).toEqual([null, [false, false, true]]);
+    });
+
+    it("only says why for any other refusal", async () => {
+      for (const [kind, runs] of [["unreachable", ["rev"]], ["timeout", ["rev"]], ["failed", ["rev"]], ["invalid", []], ["invalid", ["app"]]] as const) {
+        [refusal, released] = [{ kind, message: `zqxv ${kind}` }, [...runs]];
+        await retire();
+        expect(await question()).toBeNull();
+        expect(app.showNotice).toHaveBeenLastCalledWith(`Couldn't retire rev: zqxv ${kind}`);
+      }
+    });
+
+    it("takes the question away once the turn ends, the agent has work or goes, and never shows a guest one", async () => {
+      await retire();
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(await question()).not.toBeNull();
+      app.state.role = "guest";
+      expect(await question()).toBeNull();
+      app.state.role = "host";
+      const st = app.state.status.get("p"), rev = st.agents[2];
+      rev.queued = 1;
+      expect(await question()).toBeNull();
+      rev.queued = 0;
+      st.agents = st.agents.filter((a: unknown) => a !== rev);
+      expect(await question()).toBeNull();
+      st.agents.push(rev);
+      released = [];
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect([await question(), asks()]).toEqual([null, [false]]);
+    });
+  });
+
   it("reads the same drawn again, even when the clock moves on during a draw", async () => {
     const { chat } = await import("../chat");
     const { autoRetire } = await import("../agents");
@@ -1208,7 +1282,7 @@ describe("remote agents", () => {
       expect([details.open, details.querySelector("p")!.textContent]).toEqual([false, "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume"]);
       details.remove();
       // Stopped, Resume is what brings them back.
-      expect(note.textContent).toBe(stopped ? says : `${says}This version of Yoke can't restart them safely yet. File a ticket for help bringing them back.File a ticketTroubleshoot in Claude Code`);
+      expect(note.textContent).toBe(stopped ? says : `${says}Their Mac can't restart them safely from here yet. File a ticket for help bringing them back.File a ticketTroubleshoot in Claude Code`);
       expect(panel.textContent).not.toMatch(/ERR_KITCHEN|No Concierge in swarm|Couldn't read agents/);
       expect([...panel.querySelectorAll("button")].map((b) => b.textContent).filter((t) => /^(Start|Try again)/.test(t!))).toEqual([]);
     }

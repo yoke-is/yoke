@@ -983,6 +983,7 @@ pub fn work_loop(shared: &Arc<Shared>, quit: &AtomicBool) {
                 }
             });
         }
+        super::retry_stops(shared);
         std::thread::sleep(TICK);
     }
 }

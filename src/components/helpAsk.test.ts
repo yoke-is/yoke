@@ -26,7 +26,8 @@ async function setup() {
   control.append(name, " Teammate");
   const other = document.createElement("p");
   other.textContent = "Fine-tune this level";
-  vi.spyOn(control, "getBoundingClientRect").mockReturnValue({ left: 100, top: 50, right: 400, bottom: 90 } as DOMRect);
+  for (const el of [control, name]) vi.spyOn(el, "getBoundingClientRect").mockReturnValue({ left: 100, top: 50, right: 400, bottom: 90 } as DOMRect);
+  vi.spyOn(Range.prototype, "getClientRects").mockImplementation(function (this: Range) { return [this.startContainer.parentElement!.getBoundingClientRect()] as unknown as DOMRectList; });
   vi.spyOn(other, "getBoundingClientRect").mockReturnValue({ left: 100, top: 300, right: 400, bottom: 320 } as DOMRect);
   document.body.append(withHelpAsk(control, name, "the autonomy level"), other);
   return { gesture, control, ask: name.querySelector<HTMLButtonElement>("button.help-ask")! };
@@ -103,7 +104,8 @@ describe("the ? help icon", () => {
   });
 
   it("pressed again while its box draws (Enter, Space), opens one Ask window and asks once", async () => {
-    const { gesture, ask } = await setup();
+    const { gesture, control, ask } = await setup();
+    control.hidden = true;
     ask.click();
     ask.click();
     expect(document.querySelectorAll(".yk-box")).toHaveLength(1);
@@ -111,6 +113,7 @@ describe("the ? help icon", () => {
     await vi.advanceTimersByTimeAsync(gesture.HELP_BOX_MS + OPENING_GRACE_MS);
     expect(document.querySelectorAll(".yk-pop")).toHaveLength(1);
     expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent.mock.calls[0]![2], "none of its text shows, so its name goes").toContain('"text":"the autonomy level"');
     document.querySelector<HTMLButtonElement>(".yk-pop-close")!.click();
     await vi.advanceTimersByTimeAsync(0);
   });
