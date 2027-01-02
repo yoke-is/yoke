@@ -5,7 +5,7 @@ import { TriangleAlert } from "lucide";
 import { call, inboxShown, render, state } from "../app";
 import { unblockPlan, type Comment } from "../boardLogic";
 import { notedBeads } from "../chat";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { firstLine } from "../attention";
 import { mergePrs, taskCard } from "../inboxCardLogic";
 import type { Priority } from "../inboxPriority";
@@ -109,6 +109,14 @@ export function mergeAsks(waiting: readonly Waiting[]): MergeAsk[] {
   });
 }
 
+/** A waiting task with its comments as last read; null until they are. */
+export function waitingNote(project: string, id: string) {
+  const comments = reads.get(project)?.comments.get(id);
+  const all = byId(project);
+  const bead = all.get(id);
+  return comments && bead ? { bead, all, comments } : null;
+}
+
 const byId = (project: string) => new Map(notedBeads(project).map((b) => [b.id, b]));
 
 /** GitHub's owner/name for a repository an agent wrote in short, or left out, by project; null
@@ -163,7 +171,7 @@ function askItem(ask: MergeAsk, p: Priority, now: number, review: () => void, ha
   const project = state.projects.find((x) => x.id === ask.project);
   const prs = named(ask, now);
   const more = prs.length - SHOWN_PRS;
-  const open = button("Review", review, "merge-review");
+  const open = focusKeyed(button("Review", review, "merge-review"), `inbox:merge:${ask.project}:${ask.id}`);
   open.setAttribute("aria-label", `Review ${ask.title}`);
   const title = opensInboxTask(button(firstLine(ask.title, 200), () => openInboxTask(ask.project, ask.id, title), "task-open"), ask.project, ask.id);
   return h("li", { class: "merge-ask" },

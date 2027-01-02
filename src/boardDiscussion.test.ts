@@ -684,3 +684,24 @@ it("marks a message on its way as the host's own when it quotes a line only the 
   chat.threads.delete(room.id);
   chat.sending.delete(room.id);
 });
+
+it("draws names and pull requests in one line as pills, whoever wrote it", async () => {
+  const at = Date.parse("2026-12-17T10:00:00Z");
+  const own: DiscussionLine = { key: MSG, turn: MSG, who: "Owner", at, text: "Is the PR @Dragon opened #42?", reply: false };
+  const reply: DiscussionLine = { key: `${MSG}#0`, turn: MSG, who: "Otter", at, text: "Yes, @Dragon opened #415.", reply: true };
+  const withMentions: ChatLinks["withMentions"] = (text, plain) => text.split(/(@Dragon)/).flatMap((run) => {
+    if (run !== "@Dragon") return plain(run);
+    const pill = document.createElement("i");
+    pill.textContent = run;
+    return [pill];
+  });
+  const { el, call, ready } = open({ discussion: () => [own, reply], discuss: async () => null, withMentions });
+  call.mockImplementation((async (cmd: string, args: { number?: number }) => {
+    if (cmd === "beads_list") return list;
+    if (cmd === "bead_show") return { bead: epic, comments: [] };
+    return cmd === "pull_request" ? { url: `https://github.com/yoke-is/yoke/pull/${args.number}`, repo: "yoke-is/yoke", state: "open" } : [];
+  }) as never);
+  await ready;
+  const pills = () => [...el.querySelectorAll(".drawer .discussion-line .text")].map((l) => [...l.querySelectorAll("i, .pr-pill .pr-label")].map((x) => x.textContent));
+  await vi.waitFor(() => expect(pills()).toEqual([["@Dragon", "#42"], ["@Dragon", "#415"]]));
+});

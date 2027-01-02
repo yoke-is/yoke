@@ -185,7 +185,7 @@ export function installDragToChat(): void {
   let cancelled = false;
   /** The help icon's box while it draws: a press elsewhere or Esc takes it away and asks nothing. */
   let drawing: HTMLElement | null = null;
-  /** A press that would start a box if a project were open. */
+  /** A press that would start a box if a project were open, with drag to capture on. */
   let unopened: Point | null = null;
 
   installTextSelection((text, rect, origin) => {
@@ -215,7 +215,7 @@ export function installDragToChat(): void {
     };
   });
 
-  setAskAbout((control) => {
+  setAskAbout((control, what) => {
     const project = selectedProject();
     if (!project || !control.isConnected || !inAskScope(control, project.id)) return false;
     // Pressed again (Enter, Space) while its box draws: the one Ask window is already on its way.
@@ -233,7 +233,10 @@ export function installDragToChat(): void {
     const hidden = coversHostOnly(sel);
     const items = hidden ? [] : collect(sel);
     const picked = selectionFor(items, hidden || items.length ? "" : visibleText(sel));
-    const block = contextBlock(picked.length ? picked : [{ kind: "region", text: (hidden && (control.closest(`[${HOST_ONLY}]`) || hostOnlyWords(control.textContent ?? "")) ? "" : control.textContent?.replace(/\s+/g, " ").trim()) || "A control in the Yoke window" }], where());
+    // What would be sent is checked too: a description can say more than shows. In its place goes the control's
+    // name, never its textContent, which isn't only what shows.
+    const sends = picked.length > 0 && !hostOnlyWords(picked.flatMap((c) => Object.values(c)).join("\n"));
+    const block = contextBlock(sends ? picked : [{ kind: "region", text: what || "A control in the Yoke window" }], where());
     const { view, mode } = state;
     const outline = h("div", { class: "yk-box yk-box-help", "aria-hidden": "true" });
     outline.style.left = `${sel.left}px`;
@@ -361,7 +364,7 @@ export function installDragToChat(): void {
       if (!mayStartDrag(e) || !target) return;
       if (!project) {
         const known = state.role === "fresh" || state.loaded;
-        if (known && startsAsk(target, e.altKey, pressOnText(target, e.clientX, e.clientY, e.altKey))) unopened = { x: e.clientX, y: e.clientY };
+        if (on && known && startsAsk(target, e.altKey, pressOnText(target, e.clientX, e.clientY, e.altKey))) unopened = { x: e.clientX, y: e.clientY };
         return;
       }
       if (othersPaste(target, project.id)) return;

@@ -530,6 +530,17 @@ describe("an agent's task bead", () => {
     ]);
     expect([...claims]).toEqual([["panel", "a-2"], ["rev", "a-8"], ["tie", "a-09"], ["odd", "a-12"], ["ops", "a-6"]]);
   });
+
+  it("keeps a blocked bead its assignee's until they have one in progress", () => {
+    const b = (id: string, status: string, updated_at: string | null) => ({ id, status, assignee: "panel", updated_at });
+    const held = b("a-1", "blocked", "2026-12-12T12:00:00Z");
+    const going = b("a-2", "in_progress", null);
+    expect([...claimsOf([held])]).toEqual([["panel", "a-1"]]);
+    expect([...claimsOf([held, going])]).toEqual([["panel", "a-2"]]);
+    expect([...claimsOf([going, held])]).toEqual([["panel", "a-2"]]);
+    expect([...claimsOf([held, b("a-0", "blocked", "2026-12-12T13:00:00Z")])]).toEqual([["panel", "a-0"]]);
+    expect([...claimsOf([b("a-3", "closed", null), b("a-4", "open", null)])]).toEqual([]);
+  });
 });
 
 describe("an agent's mark colour", () => {
@@ -653,6 +664,11 @@ describe("another Mac's agent's claim on the panel's board", () => {
     expect(macClaim("mini-101", mini, claims, [{ mac: imac, agents: ["ph-61"] }])).toEqual(sure("yoke-2"));
     expect(macClaim("ph-6", imac, claims, [])).toEqual(none);
     expect(macClaim("ph-61", imac, undefined, [])).toEqual(none);
+  });
+  it("takes a claim in progress before a blocked one signed under the Mac's other name", () => {
+    const both = new Map([["DROdio-Mac-Mini-101", "yoke-8"], ["mini-101", "yoke-9"]]);
+    expect(macClaim("101", mini, both, [], (b) => b === "yoke-8")).toEqual(sure("yoke-9"));
+    expect(macClaim("101", mini, both, [], () => true)).toEqual(sure("yoke-8"));
   });
   it("is unsure of a claim under the agent's bare name, which an agent anywhere could have signed", () => {
     expect(macClaim("improver", imac, claims, [])).toEqual(unsure);

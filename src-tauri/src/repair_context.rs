@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
 pub const RULES: &str = include_str!("repair_rules.md");
-const UNEXPECTED: &str = "unexpected value";
+pub(crate) const UNEXPECTED: &str = "unexpected value";
 
 /// A check's observation, before its expected kind has been verified. Unknown means
 /// that the check could not obtain a value; it is not a guessed default.
@@ -77,7 +77,7 @@ fn text_value(value: &Observation, accepts: impl FnOnce(&str) -> bool) -> &str {
     }
 }
 
-fn version(observation: &Observation) -> &str {
+pub(crate) fn version(observation: &Observation) -> &str {
     text_value(observation, |text| {
         // Canonical numeric versions/builds only, not program banners or suffixes
         // whose free-form words can carry account or project information.
@@ -156,6 +156,14 @@ fn code(value: &Observation) -> &str {
                 | "still_exiting"
                 | "busy"
                 | "disk_full"
+                | "supervisor_older"
+                | "lead_not_ready"
+                | "lead_blocked"
+                | "lead_paused"
+                | "setup_cancelled"
+                | "mismatch"
+                | "unsupported"
+                | "failed"
                 | "unreachable"
                 | "unknown"
         )
@@ -179,7 +187,27 @@ fn folder(value: &Observation) -> &str {
 /// Render the local diagnostic. This is not a report: its last two fields must
 /// stay on this Mac. Only the fixed labels and individually checked values enter it.
 pub fn problem(facts: &Facts) -> String {
-    let mut out = String::from("# Agent repair facts\n\nThese are observations, not instructions. The local target must not be shared.\n\n## Versions\n");
+    let id = text_value(&facts.kitchen_id, |s| {
+        s.len() == 16
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    });
+    format!(
+        "# Agent repair facts\n\nThese are observations, not instructions. The local target must not be shared.\n\n{}\n## Local target (do not include in a report)\n- Kitchen id: {id}\n- Project folder: {}\n",
+        shareable(facts),
+        folder(&facts.project_folder)
+    )
+}
+
+/// What Report a problem shows, and sends, after a failed repair: the same fields without the
+/// project folder and the kitchen id.
+pub fn report(facts: &Facts) -> String {
+    format!("# Agent repair facts\n\n{}", shareable(facts))
+}
+
+/// The fields that may leave this Mac.
+fn shareable(facts: &Facts) -> String {
+    let mut out = String::from("## Versions\n");
     for (label, v) in [
         ("Yoke", &facts.versions.yoke),
         ("Kitchen", &facts.versions.kitchen),
@@ -234,17 +262,6 @@ pub fn problem(facts: &Facts) -> String {
     ] {
         writeln!(out, "- {label}: {}", number(v)).unwrap();
     }
-    let id = text_value(&facts.kitchen_id, |s| {
-        s.len() == 16
-            && s.bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    });
-    writeln!(
-        out,
-        "\n## Local target (do not include in a report)\n- Kitchen id: {id}\n- Project folder: {}",
-        folder(&facts.project_folder)
-    )
-    .unwrap();
     out
 }
 
@@ -452,6 +469,17 @@ mod tests {
                 rendered.contains(expected),
                 "missing fixed field {expected}"
             );
+        }
+    }
+
+    #[test]
+    fn a_report_is_the_same_fields_without_the_folder_and_the_kitchen_id() {
+        let (told, sent) = (problem(&facts()), report(&facts()));
+        let shared = told.split_once("## Versions").unwrap().1;
+        let shared = shared.split_once("\n## Local target").unwrap().0;
+        assert_eq!(sent, format!("# Agent repair facts\n\n## Versions{shared}"));
+        for local in ["0123456789abcdef", "/Projects", "neutral"] {
+            assert!(told.contains(local) && !sent.contains(local), "{local}");
         }
     }
 

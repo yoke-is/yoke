@@ -5,7 +5,7 @@ import { startHandsPolling } from "./components/hands";
 import { notePlace } from "./nav";
 import { ownerAskBar } from "./components/ownerAsk";
 import { limitBar, setLimitAccountsFromSettings, setLimitMovePaused, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
-import { installCommandPalette } from "./commandPalette";
+import { installCommandPalette, withChatSearch } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
 import { registerSecretItemPublisher } from "./components/secretLinkButton";
@@ -15,6 +15,7 @@ import { waitingRoom } from "./components/waitingRoom";
 import { callOwner, admittedOwner, featuresIn, guestHere, guestShutOut, guestWindow, watchingStream } from "./role";
 import { browserGuest } from "./platform";
 import { startTheme } from "./theme";
+import { keepingPlace } from "./components/firstRun";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, focusKeyed, h, keepingFocus, mount } from "./dom";
 import { keepingScroll } from "./scroll";
@@ -22,13 +23,14 @@ import { addForm } from "./components/addForm";
 import { agentsPanel, agentsPanelOpener, foldedRestarts } from "./components/agentsPanel";
 import { agentChatLogPanel, dropAgentChatLogs } from "./components/agentChatLogPanel";
 import { deployView } from "./components/deployView";
+import { mergeQueueSection } from "./components/mergeQueue";
 import { shippedView } from "./components/shippedView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
 import { leaveLibrary, libraryView } from "./components/libraryView";
-import { chatView, dropScrollers, threadsView, tickClocks } from "./components/chatView";
+import { chatView, dropScrollers, newChatView, threadsView, tickClocks } from "./components/chatView";
 import { watchChannels } from "./components/channelsPanel";
-import { threadsListed } from "./threadOpen";
+import { newChatShown, threadsListed } from "./threadOpen";
 import { chatHidden } from "./components/readAloudSwitch";
 import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
@@ -52,7 +54,7 @@ import { roomForTicket } from "./components/ticketRoom";
 import { provideSelectionTicket, provideTicket, ticketAskedHere } from "./supportTicket";
 import { startTicketPolling } from "./supportTickets";
 import { agentPanel, keepAgentPanelFor } from "./components/agentPanel";
-import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
+import { channelSettingsPanel, dropChannelSettings, keepChannelSettingsFor } from "./components/channelsPanel";
 import { installPersonCard, redrawPersonCard } from "./components/personCard";
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
@@ -87,6 +89,7 @@ import { logUiErrors } from "./uiErrors";
 import { showWindowTitle } from "./windowTitle";
 import { watchRepairs } from "./components/repairDialog";
 import { stopBar, watchStop } from "./stop";
+import { watchActions } from "./components/team";
 import { installShortcuts, shortcutSheet } from "./shortcuts";
 import { openSharedItem, watchSharedItemLinks } from "./sharedItemNavigation";
 import type { BrowserSharedItem } from "./web/sharedItemLink";
@@ -217,11 +220,11 @@ function renderWindow(came?: ReadonlySet<string>) {
   if (starting) {
     // The form's fields are kept between renders; so is the focus and caret in them.
     // The Sign in step stays on the page, or its error would be read out again on each redraw.
-    keepingFocus(() => mount(root, [...top, welcome(start), signInOverlay()]));
+    keepingPlace(root, () => mount(root, [...top, welcome(start), signInOverlay()]));
     return;
   }
   if (inSetup()) {
-    root.replaceChildren(...top, h("main", { class: "form-view welcome" }, setupView()));
+    keepingPlace(root, () => mount(root, [...top, setupView()]));
     return;
   }
   // Building a view can move the focused element (the composer is one element, re-parented
@@ -272,11 +275,12 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     );
   else if (state.view === "deploy" && !guest) main = deployView(p);
   else if (state.view === "shipped" && !guest) main = shippedView(p);
-  else if (admittedOwner(p.id) && (state.view === "deploy" || state.view === "shipped")) {
-    const deploy = state.view === "deploy";
-    main = h("main", { class: "form-view" }, h("h2", {}, deploy ? "Ship" : "Use"), h("p", { class: "note" }, deploy
-      ? callOwner("Deploy settings for this project are on the owner’s Mac.", p.id)
-      : callOwner("Shipped products for this project are listed on the owner’s Mac.", p.id)));
+  else if (state.view === "deploy" && featuresIn(p.id).deploy) {
+    main = h("main", { class: "deploy-view", "aria-label": "Ship" }, h("h2", {}, "Ship"),
+      h("p", { class: "note" }, callOwner("Deploy settings for this project are on the owner’s Mac.", p.id)), mergeQueueSection(p.id));
+  }
+  else if (state.view === "shipped" && admittedOwner(p.id)) {
+    main = h("main", { class: "form-view" }, h("h2", {}, "Use"), h("p", { class: "note" }, callOwner("Shipped products for this project are listed on the owner’s Mac.", p.id)));
   }
   else if (waiting && state.view === "board") main = h("main", { class: "board waiting-room" }, waiting);
   else if (waiting) main = h("main", { class: "form-view waiting-room" }, waiting);
@@ -284,7 +288,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   else if (state.view === "library") main = libraryView(p);
   else if (state.view === "catchup" && catchUpShown(p)) main = catchUpView(p);
   else if (state.view === "memory" && featuresIn(p.id).memory) main = memoryView(p);
-  else markNarrowChat(main = threadsListed(p.id) ? threadsView(p) : chatView(p));
+  else markNarrowChat(main = threadsListed(p.id) ? threadsView(p) : newChatShown(p.id) ? newChatView(p) : chatView(p));
   if (!stays) withBuildBar(main, p);
   leaveCatchUp();
   // Chat has the guest's notice above its thread. Once the guest is shut out, every other view shows it too, for its Leave.
@@ -305,7 +309,12 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   }
   // The log and the task take turns when both are requested. The task is laid over the normal view.
   // Settings and other modes leave it as it was: it shows again on the way back.
-  if (p) keepAgentPanelFor(p.id);
+  // Each panel below is only asked while none before it shows, so one that closes when something else
+  // changes is closed here, or where that change is made, never only in its own function.
+  if (p) {
+    keepAgentPanelFor(p.id);
+    keepChannelSettingsFor(p.id);
+  }
   // A conversation with the Yoke team belongs to no project, so it shows with none on screen too.
   const side = state.mode.kind !== "view" ? (p && ticketAskedHere() ? ticketPanel(p) : null) : !p ? supportDmPanel() : agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? supportDmPanel() ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) ?? ticketPanel(p);
   markOnlyShown(main, side?.dataset.panel);
@@ -342,6 +351,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     focusGuestPane("projects");
     go();
   }, dismissGuestProjects, true) : settled(parts, "sidebar", came, sidebar());
+  withChatSearch(main);
   // On the row the panel's own title takes, one below the app bar, so folding moves the counts along
   // it. It stays with a task or a thread open: those start below this row while it is here (--over-top).
   const opener = settled(parts, "agents opener", stays ? came : undefined, folded && p ? agentsPanelOpener(p) : null);
@@ -546,6 +556,7 @@ async function boot() {
   watchRepairs();
   watchChannels();
   watchThreads();
+  watchActions();
   const person = loadPerson();
   void watchSharedItemLinks(Promise.allSettled([projects, person]));
   watchRelay();
