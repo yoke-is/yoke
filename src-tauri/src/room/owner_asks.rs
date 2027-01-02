@@ -50,7 +50,7 @@ pub(super) struct Asked {
 }
 
 /// How the thread names `person`'s own agent `agent`.
-fn agent_of(agent: &str, person: &str) -> String {
+pub(crate) fn agent_of(agent: &str, person: &str) -> String {
     format!("{agent} ({person}'s agent)")
 }
 

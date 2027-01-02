@@ -2511,7 +2511,7 @@ mod tests {
             serde_json::json!({"type": "bot", "id": "d", "at": 1, "alias": "wren", "role": "me", "from": "me",
                 "text": "?", "author": guest("Ola Asks")}),
             serde_json::json!({"type": "bot", "id": "d", "at": 1, "alias": "wren", "role": "bot",
-                "from": "wren (Pia (Ops) Owns's agent)", "text": "Done."}),
+                "from": room::agent_of("wren", "Pia (Ops) Owns"), "text": "Done."}),
             serde_json::json!({"type": "bot", "id": "e", "at": 1, "alias": "shopbot", "role": "bot",
                 "from": "shopbot", "text": "Hi."}),
         ] {
