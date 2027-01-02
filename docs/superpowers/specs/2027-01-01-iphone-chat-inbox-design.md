@@ -98,10 +98,11 @@ On main today, these screens have less to draw from than they look:
 | What is read isn't shared with the Mac | One place per channel and thread, so reading on either counts on both, with the unread counts worked out on the Mac | Unread, Catch up |
 | It connects only to the Mac's private room (`src-tauri-ios/src/link.rs`) | Reading and writing hosted projects on yoke.is with the phone's own sign-in, as the web app does | Working with the Mac off |
 | A request to an agent left on the server isn't taken by any Mac (`src-tauri/src/project_chat.rs` only shows it) | The Mac takes its agents' waiting requests when it comes back, runs each once and reports how it ended | An agent's answer after the Mac was off |
+| On yoke.is, a person's reply doesn't say which message it answers: neither the Mac (`src-tauri/src/project_chat.rs`) nor the web app (`src/web/project.ts`) sends it | The Mac, the web app and the phone send it, and each shows the reply in its thread | Threads with the Mac off |
 
 **The list of threads** is made in Rust, where the phone's requests are answered (`src-tauri/src/control.rs`), not in the Mac's window. It counts as the Mac's chat does (`groupTurns`, `threadsIn` and `summarize` in `src/threadLogic.ts`), and one file of example chats tests both, as `src/limitPauseCases.json` does for limits. Every thread is in it, so any message can show its count; the Threads screen shows only yours. Threads you only follow are missing there at first, because the Mac's window keeps those to itself; they come with what is read (step 1).
 
-For a hosted project with the Mac off, the phone makes the list with the Mac's own chat code from what is on yoke.is. Chat from before the project moved is only on the Mac, so a thread that began before then shows "Replies" with no number.
+For a hosted project with the Mac off, the phone makes the list with the Mac's own chat code, from what is on yoke.is. That needs each reply there to say what it answers (the table's last row). Until it does, the phone shows no threads, counts or Reply in thread for such a project while its Mac is off. Replies sent before then stay in the channel, since nothing says where they belong, so a thread begun before then shows "Replies" with no number.
 
 Reactions, people's names, pictures sent from the phone and direct messages are new data there: each PR that adds one also changes AGENTS.md's list of what leaves the Mac.
 
@@ -117,7 +118,7 @@ Every new command follows the existing rule: the Mac, or the server for a hosted
    3. Mentions with people's names, reactions, Cancel and Delete.
 2. **Inbox tab:** #2971 in the new design (yoke-fav4y.3).
 3. **Changing project** (yoke-fav4y.4). "Works with your Mac off" shows only once step 4 is done.
-4. **Hosted projects with the Mac off:** yoke-fav4y.7 confirms what works. Then the phone's own connection to yoke.is, and the Mac taking requests that waited for it, each a task of its own.
+4. **Hosted projects with the Mac off:** yoke-fav4y.7 confirms what works. Then the phone's own connection to yoke.is, the Mac taking requests that waited for it, and replies on yoke.is that say what they answer, each a task of its own.
 5. **Talking** in threads and Inbox answers, with edit and cancel (yoke-fav4y.5).
 6. **Later:** Catch up, search, sending pictures, direct messages in Chat (they are in the Inbox first) and replies read aloud in the Google voice (yoke-fav4y.6).
 
