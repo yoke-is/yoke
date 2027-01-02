@@ -187,6 +187,7 @@
 //   meet                the Concierge suggests a time two people settled on for their calendars, and one it wrote wrong
 //   onereading          two people's asks for task-7k2.6 wait for one reading (red), and a card whose
 //                       second ask isn't in the chat
+//   nologin             nobody is signed in to Claude or Codex on this Mac, and no account is saved
 //   op=missing|off|one|two|slow|odd  Settings > 1Password (default two accounts)
 //   norelay             with mode=guest: the project can't be reached, so what the guest sends waits
 //   orchard=needs|working  the Orchard project's tasks: one working, plus one needs-you with needs
@@ -750,7 +751,9 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
           ]
         : []),
     ]
-  : [];
+  : params.has("nologin")
+    ? [mockAccount("claude-default", "claude", "This Mac's Claude login", { logged_in: false }), mockAccount("codex-default", "codex", "This Mac's Codex login", { logged_in: false })]
+    : [];
 // Updates: `?update=none` (default), `?update=ready` or `?update=error`; `?noauto=1` starts
 // with the launch check off. Checks take a second; "Restart to update" reloads at v0.2.0.
 const AUTO_KEY = "yoke-mock-auto-update";

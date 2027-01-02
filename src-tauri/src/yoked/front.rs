@@ -348,6 +348,7 @@ fn start(shared: &Arc<Shared>, owner: u64, id: &str, start: Start) -> Result<Ses
             prompt: String::new(),
             model: Some(start.model.clone()),
             effort: start.effort.clone(),
+            account: None,
             role: agents::Role::Agent,
             autonomy: None,
         };
