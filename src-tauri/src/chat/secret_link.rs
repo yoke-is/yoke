@@ -544,7 +544,8 @@ impl Threads {
                 }
                 // Not "made": one made as Stop came may be live though its request is now refused.
                 let why = format!("No link was given: {}.", why.trim_end_matches('.'));
-                agent::tell_session(bridge, project, &from, (&post.file, None), &why, &|| true);
+                let why = (why.as_str(), crate::session_inbox::NOT_SENT);
+                agent::tell_session(bridge, project, &from, (&post.file, None), why, &|| true);
                 return Ok(true);
             }
         };

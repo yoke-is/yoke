@@ -3112,7 +3112,7 @@ impl Threads {
                 let mut asked = None;
                 if post.text.starts_with(agent::MARKER) {
                     if !deliver() {
-                        if self.only_telling_left(project, &post) {
+                        if self.nothing_left_to_send(project, &post) {
                             claimed.waits(&post.file, agent::UNTOLD_HOLD);
                             continue;
                         }
@@ -3210,7 +3210,8 @@ impl Threads {
                                 let from = from.as_deref().unwrap_or(agent::chief(project));
                                 let why = format!("Not posted, and shown to no one: {why}.");
                                 let request = (post.file.as_str(), None);
-                                agent::tell_session(bridge, project, from, request, &why, deliver);
+                                let why = (why.as_str(), crate::session_inbox::NOT_SENT);
+                                agent::tell_session(bridge, project, from, request, why, deliver);
                                 files.push(post.file);
                             } else {
                                 // It won't go out as it stands, so waiting is no use.

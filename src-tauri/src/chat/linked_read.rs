@@ -329,7 +329,8 @@ impl Threads {
                     return Ok(false);
                 }
                 let why = format!("Nothing was read: {}.", why.trim_end_matches('.'));
-                agent::tell_session(bridge, reader, &from, (&post.file, None), &why, &|| true);
+                let why = (why.as_str(), crate::session_inbox::NOT_SENT);
+                agent::tell_session(bridge, reader, &from, (&post.file, None), why, &|| true);
             }
             Ok((source, words)) => {
                 let left =
