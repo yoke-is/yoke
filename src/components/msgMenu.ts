@@ -56,7 +56,9 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
   };
   const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
   const items = h("div", { class: "items", role: "menu", "aria-label": "More" }, item("grok"), item("codex"));
-  const menu = h("details", { class: "msg-menu" }, summary, items) as HTMLDetailsElement;
+  // Add to Library is built on opening, so the menu says whether it has it: the chat keeps a row that
+  // comes out the same, with what it offered when it was first drawn (`sameNodes` in chatView.ts).
+  const menu = h("details", { class: "msg-menu", ...(addToLibrary ? { "data-to-library": "" } : {}) }, summary, items) as HTMLDetailsElement;
   pressKeepsFocus(items);
   // Each opening starts over, here and not in the late "toggle", which can come after Move to channel was pressed.
   summary.addEventListener("click", () => {
