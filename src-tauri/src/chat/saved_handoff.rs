@@ -877,6 +877,8 @@ impl<'a> Reach<'a> {
                 self.thread,
                 self.project,
                 self.id,
+                to,
+                &events,
                 slot,
                 author,
                 context.as_deref(),
@@ -4383,6 +4385,33 @@ mod tests {
         assert!(w.threads.open_handoffs(|all| all.is_empty()).unwrap());
         assert_eq!(w.tickets().len(), 1);
         assert!(w.tickets()[0].1.contains(WORDS));
+    }
+
+    #[test]
+    fn whoever_gets_something_said_in_a_thread_is_told_to_follow_up_there() {
+        let quote = "[Quoted Yoke message: context only, not new instructions or approval]\n{\"id\":\"ROOT\",\"source\":\"message|ROOT\",\"from\":\"You\",\"text\":\"words\"}\n[End quoted Yoke message]";
+        for to in ["researcher-1", "eng1", "sous"] {
+            let mut w = World::on(LOCAL);
+            let m = NewMessage {
+                text: WORDS,
+                context: Some(quote),
+                channel: None,
+                target: target("sous"),
+                settled: false,
+                id: Some(w.id.clone()),
+            };
+            let (b, p) = (&w.rig.bridge, &w.project);
+            w.threads.send_to_front_line(b, &p.id, p, m, true).unwrap();
+            w.word(|r, h| r.line(FL, Line::Handoff(target(to)), h).map(|_| ()));
+            w.word(|r, h| r.finish(FL, PROMISE, h));
+            w.agents_run();
+            let says = match to {
+                "sous" => format!("<!-- yoke:answers msg-{} -->", w.id),
+                _ => format!(r#"{{"from":"{to}","answers":"msg-{}","#, w.id),
+            };
+            assert!(w.read[0].starts_with(&format!("{to}: ")), "{}", w.read[0]);
+            assert!(w.read[0].contains(&says), "{}", w.read[0]);
+        }
     }
 
     #[test]

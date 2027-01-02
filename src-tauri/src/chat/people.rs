@@ -836,6 +836,8 @@ mod tests {
             id,
             &s.project,
             "h1",
+            "birch",
+            &s.threads.load(id).unwrap(),
             "h1.a",
             &lee,
             Some(&context),

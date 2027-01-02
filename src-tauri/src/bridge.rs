@@ -2529,6 +2529,7 @@ impl KitchenBridge {
         scope.names_thread = person;
         scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
         scope.owner = self.asked_by_owner(project, author);
+        scope.follow_up = preamble::follow_up(id, agent, thread == project.id, context, &text);
         // An agent's words to another start with that one's name, which isn't a call for Help.
         let text = if author.role == Role::Agent {
             preamble::with_context(context, &text)
@@ -4236,6 +4237,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         hand_off: false,
         card_discussion: false,
         owner: false,
+        follow_up: String::new(),
         next_task_script: false,
     }
 }

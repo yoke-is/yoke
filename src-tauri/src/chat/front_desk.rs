@@ -452,6 +452,8 @@ pub(super) fn handed_on(
     thread: &str,
     project: &Project,
     id: &str,
+    to: &str,
+    events: &[Event],
     reply_id: &str,
     author: &Author,
     context: Option<&str>,
@@ -459,6 +461,10 @@ pub(super) fn handed_on(
     original: &str,
     card_discussion: bool,
 ) -> Result<String> {
+    // Whether a post by `to` can go where the message is: `events` are its thread's.
+    let reaches = thread == project.id
+        && crate::channels::view(b.store().dir(), thread)
+            .is_ok_and(|view| super::channel_post::answered(&view, events, id, Some(to)).is_ok());
     let scope = Scope {
         id: project.id.clone(),
         name: project.name.clone(),
@@ -468,6 +474,7 @@ pub(super) fn handed_on(
         card_discussion,
         owner: b.asked_by_owner(project, author),
         next_task_script: b.next_task_script(&project.kitchen.host),
+        follow_up: preamble::follow_up(id, to, reaches, context, original),
         // The lead's own answer names it, once it has the findings.
         names_thread: handed != FIND_FOR_LEAD,
         ..Scope::default()
@@ -781,6 +788,8 @@ impl Threads {
             thread,
             project,
             id,
+            &helper,
+            &events,
             &reply_id,
             author,
             context.as_deref(),
@@ -1807,6 +1816,42 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_researcher_is_told_how_to_follow_up_only_in_a_thread_it_can_post_in() {
+        let quote = "[Quoted Yoke message: context only, not new instructions or approval]\n{\"id\":\"ROOT\",\"source\":\"message|ROOT\",\"from\":\"You\",\"text\":\"words\"}\n[End quoted Yoke message]";
+        let r = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[
+            {"name":"sous","role":"sous","state":"busy","active":"ops","queued":0},
+            {"name":"researcher-1","role":"researcher","state":"idle","queued":0}
+        ]}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let dir = r.bridge.store().dir();
+        let t = Threads::new(dir);
+        let only = Some(vec!["fern".to_string()]);
+        let (closed, _) = crate::channels::add(dir, &p.id, "Bugs", only, None, "Ana").unwrap();
+        let host = r.bridge.host_author();
+        for channel in [None, Some(&closed.id)] {
+            let sent = t
+                .send_intake_with(&r.bridge, &p.id, &p, "Which release?", Some(quote), &host)
+                .unwrap();
+            let Event::Sent { id, .. } = sent else {
+                unreachable!()
+            };
+            if let Some(channel) = channel {
+                crate::channels::place(dir, &p.id, &id, channel).unwrap();
+            }
+            lead_hand_off(&r, &id);
+            t.poll(&r.bridge, &p.id).unwrap();
+            let handed = tickets_to(&r, "researcher-1").pop().unwrap();
+            assert!(handed.contains(&id), "{handed}");
+            let post = format!(r#"{{"from":"researcher-1","answers":"msg-{id}","#);
+            assert_eq!(handed.contains(&post), channel.is_none(), "{handed}");
+            let refused = "no later post can go there";
+            assert_eq!(handed.contains(refused), channel.is_some(), "{handed}");
+        }
     }
 
     #[test]
