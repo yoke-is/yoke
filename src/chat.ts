@@ -82,7 +82,7 @@ export const chat = {
   /** Each project's chat messages that its beads cite, with the citing beads' ids; no entry until
    *  the project's task list has been read. */
   filedFor: new Map<string, Map<string, string[]>>(),
-  /** Each project's in-progress beads by assignee, for an agent's task pill. */
+  /** Each project's assignees and the bead each has, for an agent's task pill: one in progress, else a blocked one (`claimsOf`). */
   beadClaims: new Map<string, Map<string, string>>(),
   /** Each project's beads' Responsible owners (bd assignee), for an ask's work state. */
   beadOwners: new Map<string, Map<string, string>>(),
@@ -286,8 +286,8 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
 }
 
 /** Take a fresh list of the project's beads; true if anything the chat shows of them changed
- *  (which ids are beads, their columns, the counts its status light reads, who has which in
- *  progress, which messages they cite). */
+ *  (which ids are beads, their columns, the counts its status light reads, who has which
+ *  task, which messages they cite). */
 export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()): boolean {
   // A list whose read started before the newest one taken is older than it: it tells nothing.
   if (read < (newestRead.get(projectId) ?? 0)) return false;
@@ -310,6 +310,8 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   const oldFiled = chat.filedFor.get(projectId);
   const claims = claimsOf(beads);
   const oldClaims = chat.beadClaims.get(projectId);
+  // Its column can't tell: a task waiting on another is in Blocked before its own status says so.
+  const stuck = (list: readonly Bead[] = []) => list.filter((b) => b.assignee && b.status === "blocked").map((b) => b.id).sort().join();
   // A blank assignee is nobody, as on the Board.
   const owners = new Map(beads.flatMap((b) => (b.assignee?.trim() ? [[b.id, b.assignee.trim()] as const] : [])));
   const oldOwners = chat.beadOwners.get(projectId);
@@ -333,6 +335,7 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
     oldClaims?.size === claims.size &&
     [...claims].every(([who, id]) => oldClaims.get(who) === id) &&
     claimOrder(oldClaims) === claimOrder(claims) &&
+    stuck(before) === stuck(beads) &&
     oldOwners?.size === owners.size &&
     [...owners].every(([id, who]) => oldOwners.get(id) === who) &&
     oldWork?.size === work.size &&
@@ -368,6 +371,8 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
 const noted = new Map<string, Bead[]>();
 /** That list: empty until one is read. */
 export const notedBeads = (projectId: string): readonly Bead[] => noted.get(projectId) ?? [];
+/** Whether bd itself says bead `id` is blocked, as a claim in `beadClaims` may be. */
+export const isBlockedBead = (projectId: string, id: string) => notedBeads(projectId).find((b) => b.id === id)?.status === "blocked";
 /** Project id → the number of the newest task-list read `noteBeads` took (see beadsRead). */
 const newestRead = new Map<string, number>();
 

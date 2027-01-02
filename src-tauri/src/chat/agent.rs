@@ -266,9 +266,8 @@ fn name_key(name: &str) -> String {
     crate::mention::mention_key(&words.join(" "))
 }
 
-/// Whether a name can end between `before` and `after`: at a closing "_", as Markdown writes, and
-/// where the letters change script, as a handle does in src/thread.ts (`SCRIPTS`): "Fernさん".
-fn ends_name(before: &str, after: &str) -> bool {
+/// Whether `letters` are all of one script, as a handle's are in src/thread.ts (`SCRIPTS`).
+pub(super) fn one_script(letters: &str) -> bool {
     static ONE_SCRIPT: LazyLock<Regex> = LazyLock::new(|| {
         let scripts = "Latin Cyrillic Greek Armenian Georgian Hebrew Arabic Thaana Devanagari \
             Bengali Gurmukhi Gujarati Oriya Tamil Telugu Kannada Malayalam Sinhala Thai Lao \
@@ -276,6 +275,12 @@ fn ends_name(before: &str, after: &str) -> bool {
         let runs = scripts.replace(' ', r"}+|\p{scx=");
         Regex::new(&format!(r"^(?:\p{{scx={runs}}}+)$")).unwrap()
     });
+    ONE_SCRIPT.is_match(letters)
+}
+
+/// Whether a name can end between `before` and `after`: at a closing "_", as Markdown writes, and
+/// where the letters change script, as a handle does: "Fernさん".
+fn ends_name(before: &str, after: &str) -> bool {
     let rest = after.trim_start_matches('_');
     let next = rest.strip_prefix(['.', '-']).unwrap_or(rest).chars().next();
     let Some(next) = next.filter(|&c| c.is_alphanumeric() || c == '_' || is_combining_mark(c))
@@ -283,11 +288,10 @@ fn ends_name(before: &str, after: &str) -> bool {
         return true;
     };
     let last = before.chars().rfind(|&c| !is_combining_mark(c));
-    let one_script = |letters: String| ONE_SCRIPT.is_match(&letters);
     rest.len() == after.len()
         && next.is_alphabetic()
-        && one_script(next.into())
-        && last.is_some_and(|c| c.is_alphabetic() && !one_script(format!("{c}{next}")))
+        && one_script(&next.to_string())
+        && last.is_some_and(|c| c.is_alphabetic() && !one_script(&format!("{c}{next}")))
 }
 
 /// Where the name with key `key` ends in `rest`, when `rest` starts with all of it on one line.
@@ -3293,6 +3297,48 @@ mod tests {
         assert!(one("@Dragon Lee look").is_err());
         crate::session_members::connect(&rig.bridge, &source, "Dragon-Lee", "Ana").unwrap();
         assert_eq!(one("@Dragon Lee look").unwrap(), "Dragon");
+    }
+
+    #[test]
+    fn the_name_agents_are_given_for_a_person_reaches_no_agent_with_its_first_word() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"agents":[{"name":"sous","role":"sous"},{"name":"Dragon","role":"eng"},{"name":"cx-1","role":"eng"}]}"#,
+        );
+        let source = pair(&rig);
+        let store = rig.bridge.store();
+        let mut room = crate::room::new_room(&source.id, "https://relay.test", "r1", "org", 0);
+        room.members = serde_json::from_value(serde_json::json!([
+            {"id": "m1", "name": "Dragon Lee", "admitted": true},
+        ]))
+        .unwrap();
+        crate::room::HostRoom::new(store.dir(), room).unwrap();
+        let reached = |text: &str| {
+            let request = Request {
+                from: "AD".into(),
+                text: text.into(),
+                thread: false,
+                channel: None,
+                answers: None,
+            };
+            route(&rig.bridge, &source, &request).map(|r| r.cook)
+        };
+        // Who the agents are is known once the swarm was asked.
+        rig.bridge.status(&source).unwrap();
+        let given = || people::names_to_mention(&rig.bridge, &source);
+        assert!(given().contains(&"Dragon-Lee".to_string()), "{:?}", given());
+        for text in ["@Dragon-Lee can you look?", "@Dragon Lee can you look?"] {
+            assert!(reached(text).is_err(), "{text}");
+        }
+        assert_eq!(reached("@Dragon can you look?").unwrap(), "Dragon");
+        // Nor one that is only shown under that word.
+        crate::agents::set_alias(store, &source.id, "cx-1", "Lee").unwrap();
+        assert!(given().contains(&"Dragon-Lee".to_string()), "{:?}", given());
+        assert!(reached("@Dragon-Lee can you look?").is_err());
+        // One given the whole name has it with a space; the name for the person stays theirs.
+        crate::agents::set_alias(store, &source.id, "cx-1", "Dragon Lee").unwrap();
+        assert!(given().contains(&"Dragon-Lee".to_string()), "{:?}", given());
+        assert!(reached("@Dragon-Lee can you look?").is_err());
+        assert_eq!(reached("@Dragon Lee can you look?").unwrap(), "cx-1");
     }
 
     #[test]

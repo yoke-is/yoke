@@ -110,6 +110,8 @@ mod imp {
 pub struct StandIn {
     pub yes: std::sync::atomic::AtomicBool,
     pub asked: std::sync::atomic::AtomicUsize,
+    /// What each prompt said.
+    pub said: std::sync::Mutex<Vec<String>>,
     /// Run once, as if while the person's prompt is open, before the answer.
     pub during: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -120,6 +122,7 @@ impl StandIn {
         StandIn {
             yes: yes.into(),
             asked: Default::default(),
+            said: Default::default(),
             during: Default::default(),
         }
     }
@@ -136,7 +139,8 @@ impl StandIn {
 
 #[cfg(test)]
 impl Confirm for StandIn {
-    fn confirm(&self, _: &str) -> Result<(), String> {
+    fn confirm(&self, reason: &str) -> Result<(), String> {
+        self.said.lock().unwrap().push(reason.into());
         self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Some(during) = self.during.lock().unwrap().take() {
             during();

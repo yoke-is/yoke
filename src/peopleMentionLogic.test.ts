@@ -121,6 +121,11 @@ describe("spacedNameRuns", () => {
 });
 
 describe("mentionsAny", () => {
+  it("counts a mention right after an ARCI letter, by a name the person has", () => {
+    expect(mentionsAny("[I] @Andi, anything you'd like?", ["Andi"])).toBe(true);
+    expect(mentionsAny("[I] @Andreas-Smith, anything you'd like?", ["Andi"])).toBe(false);
+  });
+
   it("finds a handle in any script", () => {
     expect(mentionsAny("Can @李雷 look?", ["李雷"])).toBe(true);
     expect(mentionsAny("Ask @ольга.", ["Ольга"])).toBe(true);

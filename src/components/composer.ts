@@ -22,7 +22,7 @@ import type { Look, Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { DRAFT_REPLACED } from "../voice/draftReplaced";
-import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, isUnplaced, messageFor, sentWith, sketchPlace, swapAttachments } from "./attachments";
+import { attachDropped, attachIcons, attachPngFiles, isPng, attachmentChips, attachmentNote, dropAttachments, isUnplaced, messageFor, sentWith, sketchPlace, swapAttachments } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { plusMenu } from "./projectLinks";
 import { beadChip } from "./beadChip";
@@ -1162,11 +1162,11 @@ function build(): Built {
     if (built !== b) clearInterval(refresh);
     else showTo(b);
   }, TO_REFRESH_MS);
+  const taking = () => (current?.id === shown?.id && !switching && !text.disabled ? current : null);
   function attachImages(transfer: DataTransfer | null): boolean {
-    const p = current;
-    if (!p || p.id !== shown?.id || switching || text.disabled) return false;
-    const images = Array.from(transfer?.files ?? []).filter((file) => file.type === "image/png" || /\.png$/i.test(file.name));
-    if (!images.length) return false;
+    const p = taking();
+    const images = Array.from(transfer?.files ?? []).filter(isPng);
+    if (!p || !images.length) return false;
     void attachPngFiles(p, images);
     return true;
   }
@@ -1211,9 +1211,16 @@ function build(): Built {
     if (!e.dataTransfer?.types.includes("Files") || text.disabled) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
+    vc.el.classList.add("drop");
   });
+  vc.el.addEventListener("dragleave", () => vc.el.classList.remove("drop"));
   vc.el.addEventListener("drop", (e) => {
-    if (attachImages(e.dataTransfer)) e.preventDefault();
+    vc.el.classList.remove("drop");
+    const p = taking();
+    const dropped = Array.from(e.dataTransfer?.files ?? []);
+    if (!p || !dropped.length) return;
+    e.preventDefault();
+    void attachDropped(p, dropped);
   });
   text.addEventListener("blur", () => {
     steerNext = false;

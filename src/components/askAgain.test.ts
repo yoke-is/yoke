@@ -250,6 +250,10 @@ describe("Ask again", () => {
     // A day after the message Yoke has stopped too, however few tries went.
     expect(marks((await retried(5, 24 * 60 * MINUTE)).draw())).toEqual(["No answer when Yoke stopped asking, despite 5 retries: Ship the fix"]);
 
+    // A researcher has it: Yoke waits on that one, not on the agent it stopped asking.
+    const passed = (at: number) => [{ type: "reply", id: "m1", at: at - MINUTE, file: "m1.1.md", seq: 1, is_final: false, text: "<!-- yoke:front-desk-receipt -->@researcher-1 is on it." }];
+    expect(marks((await retried(13, 10 * MINUTE, passed)).draw())).toEqual([]);
+
     // One sent to two agents is one mark.
     const group = await retried(13, 10 * MINUTE);
     const events = group.chat.threads.get("p")!.map((e) => ({ ...e, ...(e.type === "sent" ? { group_id: "g" } : {}) }));
@@ -326,7 +330,7 @@ describe("Ask again", () => {
       m.chat.atWork.set("p", new Set(["m1"]));
       const el = m.draw();
       expect(lines(el, "m1")).toHaveLength(1);
-      expect(lines(el, "m1")[0]).toMatch(/^(Dragon has it and is busy|Waiting for Dragon, who is busy), /);
+      expect(lines(el, "m1")[0]).toMatch(/^Waiting for Dragon, who is busy, /);
       expect(el.textContent).not.toMatch(/retry|of 13/i);
       expect(el.querySelector<HTMLElement>(".working")!.title).toBe("Yoke last asked again on its own at 2:07 PM. It won't while Dragon is on this.");
       // Gone quiet, Yoke asks on, and says so.
