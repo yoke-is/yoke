@@ -313,7 +313,13 @@ pub(crate) fn can_recover_change(b: &KitchenBridge, k: &KitchenRef) -> crate::br
     let answer: serde_json::Value = serde_json::from_str(&answer).map_err(|_| {
         BridgeError::Failed("The engine's recovery check could not be read.".into())
     })?;
-    Ok(answer["code"] == "supported")
+    match answer["code"].as_str() {
+        Some("supported") => Ok(true),
+        Some("version_unsupported") => Ok(false),
+        _ => Err(BridgeError::Failed(
+            "The engine's recovery support could not be confirmed.".into(),
+        )),
+    }
 }
 
 /// Bring back kitchen `k`, which Yoke suspended or a Mac restart ended, by its `id` when known, and

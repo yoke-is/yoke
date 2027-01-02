@@ -291,13 +291,16 @@ fn restart(
     look: Duration,
 ) -> Result<End> {
     let k = b.kitchen_of(project)?;
-    if !crate::agents_start::can_recover_change(b, &k).map_err(|_| {
+    let recoverable = crate::agents_start::can_recover_change(b, &k).map_err(|_| {
         BridgeError::Refused("Yoke couldn't check whether this version can recover a model change. Nothing was changed.".into())
-    })? {
-        return Err(BridgeError::Refused("This version can't safely recover a Concierge model change. Nothing was changed. File a ticket from Help.".into()));
-    }
+    })?;
+    let args: &[&str] = if recoverable {
+        &["lead-model", "--recoverable", model]
+    } else {
+        &["lead-model", model]
+    };
     let mut already = false;
-    let lost = match b.kitchen_call(&k.host, &k.name, &["lead-model", "--recoverable", model]) {
+    let lost = match b.kitchen_call(&k.host, &k.name, args) {
         Ok(_) => None,
         Err(BridgeError::Failed(said)) if said.contains("already runs on that model") => {
             // Kitchen says so of one that is down too: the status says whether it is up.
@@ -562,7 +565,7 @@ mod tests {
     }
 
     #[test]
-    fn an_engine_without_change_recovery_refuses_before_model_mutation() {
+    fn a_legacy_engine_changes_models_without_the_recoverable_flag() {
         for client_supports in [false, true] {
             let rig = Rig::new();
             let p = rig.project("local", "chef", "/work/chef");
@@ -570,23 +573,65 @@ mod tests {
             let operations = if client_supports {
                 r#"["resume-only","start-delivery","recover-change"]"#
             } else {
-                r#"["resume-only","start-delivery"]"#
+                "[]"
             };
             rig.kitchen_cases(&format!(
                 r#"  ls) echo '{{"operations":{operations},"kitchens":[]}}' ;;
   recover-change) echo '{{"code":"version_unsupported"}}' ;;
-  lead-model) echo '{{}}' ;;
+  lead-model) [ "$#" = 4 ] && [ "$4" = opus ] || exit 1
+    d=$(dirname "$0"); sed 's/"model":null/"model":"opus"/' "$d/lead.json" > "$d/next.json"; mv "$d/next.json" "$d/lead.json"; echo '{{}}' ;;
   status) cat "$(dirname "$0")/lead.json" ;;"#
             ));
-            let result = try_switch(&rig, &p, "opus");
-            assert!(
-                ran(&rig, "lead-model").is_empty(),
-                "an unsupported mutation must never be sent"
+            assert_eq!(try_switch(&rig, &p, "opus"), Ok(Switch::Done));
+            assert_eq!(
+                ran(&rig, "lead-model"),
+                [vec!["lead-model", "--kitchen", "chef", "opus"]]
             );
-            assert!(result.unwrap_err().to_string().contains("safely recover"));
+            assert_eq!(
+                chosen(rig.bridge.store(), &p).unwrap(),
+                on("claude", Some("opus"))
+            );
+            assert_eq!(logged(&rig, &p).len(), 1);
+            assert!(ran(&rig, "recover-change").is_empty());
+        }
+    }
+
+    #[test]
+    fn an_unreadable_recovery_probe_does_not_send_a_legacy_change() {
+        for probe in [
+            "exit 1",
+            "echo garbled",
+            "echo '{}'",
+            r#"echo '{"code":"unknown"}'"#,
+        ] {
+            let rig = Rig::new();
+            let p = rig.project("local", "chef", "/work/chef");
+            cases(&rig, &format!("  recover-change) {probe} ;;"));
+            let error = try_switch(&rig, &p, "opus").unwrap_err();
+            assert!(error.to_string().contains("couldn't check"), "{error:?}");
+            assert!(ran(&rig, "lead-model").is_empty());
             assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
             assert!(logged(&rig, &p).is_empty());
         }
+    }
+
+    #[test]
+    fn kitchen_0_1_0_39_without_lead_model_keeps_the_old_choice() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[]}' ;;
+  lead-model) echo "error: unrecognized subcommand 'lead-model'" >&2; exit 1 ;;
+  recover-change) exit 1 ;;"#,
+        );
+        let error = try_switch(&rig, &p, "opus").unwrap_err();
+        assert!(error.to_string().contains("too old to change"), "{error:?}");
+        assert_eq!(
+            ran(&rig, "lead-model"),
+            [vec!["lead-model", "--kitchen", "chef", "opus"]]
+        );
+        assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
+        assert!(logged(&rig, &p).is_empty());
     }
 
     #[test]
