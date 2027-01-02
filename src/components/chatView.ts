@@ -42,7 +42,7 @@ import { beadsLabel, kitchenLabel, peopleOnly, type KitchenStatus, type Project,
 import { environments } from "../registryLogic";
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
-import { forSeveral, isYokeNote, notStarted, noteOutcome, noteRecipient, cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, markKey, waitingKeys, splitBeadIds, splitMentions, stripMarkers, waitingAsks, withoutStatusLine, waitState, waitingSince, retriesRanOut, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, mentionSource, namesBead } from "../thread";
+import { forSeveral, isYokeNote, withNotesStoodFor, notStarted, noteOutcome, noteRecipient, cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, markKey, waitingKeys, splitBeadIds, splitMentions, stripMarkers, waitingAsks, withoutStatusLine, waitState, waitingSince, retriesRanOut, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, mentionSource, namesBead } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -1528,7 +1528,7 @@ function endedNotes(p: Project, log: readonly AgentChat[], waiting: ReadonlySet<
   if (drawnNotes.project !== p.id) Object.assign(drawnNotes, { project: p.id, ids: new Set() });
   const events = chat.threads.get(p.id) ?? [];
   // One the viewer marked answered left by their own press: nothing more is said of it here.
-  const marked = answeredIn(viewerIn(p.id), p.id);
+  const marked = withNotesStoodFor(events, answeredIn(viewerIn(p.id), p.id));
   const ended = log.filter((e) => drawnNotes.ids.has(e.id) && !waiting.has(e.id) && !marked.has(eventKey(e))).flatMap((e) => {
     const came = noteOutcome(events, e, viewerIn(p.id));
     const who = noteRecipient(events, e)?.label;

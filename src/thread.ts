@@ -1178,6 +1178,7 @@ function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: Readonl
   });
   const gone = goneFrom(events);
   const cleared = clearedNotes(events, places);
+  const settled = withNotesStoodFor(events, answered);
   const openEdits = new Set<string>();
   let wrote = false;
   let wroteToNoAgent = false;
@@ -1212,7 +1213,7 @@ function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: Readonl
     // Asks as the chat draws it, after any reviewer's edit; settled as settledAsks reads it.
     const asked = place === i && !gone(e) && asksPerson(e, shown?.text);
     const ids = [shown?.id ?? e.id, ...(foldedIds.get(key) ?? [])];
-    if ((open || openEdits.has(key)) && asked && !answered.has(shown?.mark ?? key) && !moot() && !(asker !== undefined && ids.some((id) => resolved.has(`${asker}\0${id}`)))) {
+    if ((open || openEdits.has(key)) && asked && !settled.has(shown?.mark ?? key) && !moot() && !(asker !== undefined && ids.some((id) => resolved.has(`${asker}\0${id}`)))) {
       asks.push({ ask: shown && "text" in e && shown.text !== e.text ? { ...e, text: shown.text } : e, at: i });
     }
     if (asker !== undefined && "text" in e) {
@@ -1329,16 +1330,39 @@ function clearedNotes(events: ChatEvent[], places: { place: number }[]): Set<num
   return cleared;
 }
 
-/** `asks` (newest first) with Yoke's notes on one message's deliveries to several agents as one: the
- *  newest, as a copy that first names every agent, since each still needs the person and the Inbox
- *  shows a note's start. */
-function oncePerMessage(events: ChatEvent[], asks: { ask: ChatEvent; at: number }[]): { ask: ChatEvent; at: number }[] {
+/** The message each of its deliveries to several agents is of, and the agent it went to. */
+function sendsIn(events: readonly ChatEvent[]): Map<string, { message: string; agent: string }> {
   const sends = new Map<string, { message: string; agent: string }>();
   for (const e of events) {
     if (sends.has(e.id)) continue;
     if (e.type === "sent" && e.group_id) sends.set(e.id, { message: e.group_id, agent: e.label });
     else if (e.type === "agent_chat" && e.thread) sends.set(e.id, { message: e.thread, agent: e.to.name });
   }
+  return sends;
+}
+
+/** `answered`, with every note a marked one stood for (`oncePerMessage`): the earlier ones on the same
+ *  message's other deliveries. One that comes later asks on its own. */
+export function withNotesStoodFor(events: readonly ChatEvent[], answered: ReadonlySet<string>): ReadonlySet<string> {
+  if (!answered.size) return answered;
+  const sends = sendsIn(events);
+  if (!sends.size) return answered;
+  const all = new Set(answered);
+  const marked = new Set<string>();
+  for (let i = events.length - 1; i >= 0; i--) {
+    const message = sends.get(yokeLineOn(events[i]) ?? "")?.message;
+    if (message === undefined) continue;
+    if (answered.has(eventKey(events[i]))) marked.add(message);
+    else if (marked.has(message)) all.add(eventKey(events[i]));
+  }
+  return all;
+}
+
+/** `asks` (newest first) with Yoke's notes on one message's deliveries to several agents as one: the
+ *  newest, as a copy that first names every agent, since each still needs the person and the Inbox
+ *  shows a note's start. */
+function oncePerMessage(events: ChatEvent[], asks: { ask: ChatEvent; at: number }[]): { ask: ChatEvent; at: number }[] {
+  const sends = sendsIn(events);
   const others = new Map<string, string[]>();
   const kept = asks.filter(({ ask }) => {
     const send = sends.get(yokeLineOn(ask) ?? "");

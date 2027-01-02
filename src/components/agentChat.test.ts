@@ -241,6 +241,26 @@ it("marks Yoke's note on a message not started yet answered, and says nothing mo
   expect(callsButReads()).toEqual([]);
 });
 
+it("takes one Mark answered for Yoke's notes on a message to two agents, and says nothing more of either", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  const { NEEDS_ANSWER_MARKER } = await import("../thread");
+  const two = ["basil", "fern"];
+  const sent = two.map((to, i) => ({ type: "sent" as const, id: `m${i}`, at: 1, to: "p", label: to, cook: to, group_id: "g", text: "Ship it" }));
+  const notes = two.map((to, i) => ({ type: "agent_chat" as const, id: `not-picked-up-m${i}`, at: 2 + i, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: `m${i}`, is_final: false, text: `${NEEDS_ANSWER_MARKER}\nNot picked up: ${to} is busy and hasn't started on “Ship it”. Check ${to}'s live screen.` }));
+  const draw = (...more: object[]) => {
+    chat.threads.set("p", [...sent, ...notes, ...more] as never);
+    return chatView(p as never);
+  };
+  // Seen one at a time first, so the chat would say how each ended.
+  chat.threads.set("p", [...sent, notes[0]] as never);
+  chatView(p as never);
+  draw().querySelector<HTMLButtonElement>(".agent-needs-you .mark-answered")!.click();
+  expect(draw().querySelector(".agent-needs-you")).toBeNull();
+  const answers = two.map((_, i) => ({ type: "reply", id: `m${i}`, at: 5 + i, file: `m${i}.md`, seq: 1, is_final: true, text: "Shipped." }));
+  expect(draw(...answers).querySelector(".agent-note-over")).toBeNull();
+});
+
 it("offers Mark answered again when a reviewer's edit rewords a question the viewer marked", async () => {
   const { chat } = await import("../chat");
   const { chatView } = await import("./chatView");

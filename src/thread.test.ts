@@ -1349,6 +1349,16 @@ describe("Yoke's notes that a message didn't get through", () => {
     expect(waiting(line("a0", "fern"), ...failed)).toBe(1);
   });
 
+  it("closes every note a marked one stands for, and asks again of one that comes later", () => {
+    const all = ["fern", "basil", "sage"].map((cook, i) => sent(`m${i}`, cook, { group_id: "g" }));
+    const left = (events: ChatEvent[], ...marks: string[]) => waitingAsks(events, HOST, here, new Set(marks)).map((e) => e.id);
+    const two = [...all, sent("o", "fern"), idle("o"), idle("m0"), idle("m1")];
+    const [shown, apart] = left(two);
+    expect(shown).toBe(idle("m1").id);
+    expect(left(two, `agent_chat|${shown}`)).toEqual([apart]);
+    expect(left([...two, idle("m2")], `agent_chat|${shown}`)).toEqual([idle("m2").id, apart]);
+  });
+
   it("counts one message to many agents once, naming every agent that still needs checking", () => {
     const all = ["fern", "basil", "sage"].map((cook, i) => sent(`m${i}`, cook, { group_id: "g" }));
     const notes = [idle("m0"), idle("m1"), idle("m2")];
