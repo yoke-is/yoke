@@ -55,6 +55,13 @@ describe("inboxOf", () => {
     expect(inboxUnread(inboxOf([project("p")], new Map([["p", events]]), HOST, ["DROdio"], {}))).toBe(0);
   });
 
+  it("lists a question again once the message that answered it is deleted", () => {
+    const answered: ChatEvent[] = [events[5], { type: "sent", id: "yes", at: 60, text: "Yes, go.", to: "p", label: "AD" }];
+    const listed = (thread: ChatEvent[]) => inboxOf([project("p")], new Map([["p", thread]]), HOST, ["DROdio"], {}).answer.map((i) => i.key);
+    expect(listed(answered)).toEqual([]);
+    expect(listed([...answered, { type: "cancelled", id: "yes", at: 70, deleted: true }])).toEqual(["p1"]);
+  });
+
   it("what is at or before the cursor has been seen; a question still waits", () => {
     const inbox = inboxOf([project("p")], new Map([["p", events]]), HOST, ["DROdio"], { p: seenAll(events) });
     expect([inbox.mentions, inbox.replies]).toEqual([[], []]);
@@ -313,4 +320,14 @@ describe("a message someone else deleted", () => {
     // Both were there before.
     expect(inboxCount(box(deleted.slice(0, 3)))).toBe(2);
   });
+});
+
+it("spells who wrote a mention as they do, from Yoke and from a chat outside it", () => {
+  const author = { id: "m-d", name: "drodio", role: "guest" as const };
+  const ev: ChatEvent[] = [
+    { type: "sent", id: "n3", at: 10, text: "@Sam look", to: "p", label: "AD", author },
+    { type: "bot", id: "b1", at: 11, alias: "grok", role: "me", text: "@Sam and here", author } as ChatEvent,
+  ];
+  const inbox = inboxOf([project("p")], new Map([["p", ev]]), HOST, ["Sam"], { p: { k: "", n: -1 } });
+  expect(inbox.mentions.map((i) => [i.key, i.who])).toEqual([["b1", "DROdio"], ["n3", "DROdio"]]);
 });
