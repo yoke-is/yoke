@@ -14,7 +14,7 @@ import { agentPill, agentReferences, pillWords, repaintAgentPills } from "./agen
 import { mentionedAgent, seenAgents, type MentionWorld } from "../agentMentionLogic";
 import { agents } from "../agents";
 import { readsSame, setClocks } from "../arrivalRedraw";
-import { openLive } from "./liveView";
+import { liveCook, openLive } from "./liveView";
 import { closeSidePanels, openAgentPanel } from "./agentPanel";
 import { messagePill, messageReferences } from "./messageReference";
 import { call, initBeads, render, setView, state } from "../app";
@@ -42,7 +42,7 @@ import { beadsLabel, kitchenLabel, peopleOnly, type KitchenStatus, type Project,
 import { environments } from "../registryLogic";
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, withoutStatusLine, waitState, waitingSince, retriesRanOut, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, mentionSource, namesBead } from "../thread";
+import { isYokeNote, notStarted, noteOutcome, noteRecipient, cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, withoutStatusLine, waitState, waitingSince, retriesRanOut, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, mentionSource, namesBead } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -592,7 +592,7 @@ export function chatView(p: Project): HTMLElement {
     const ticks = answers.flatMap((item): RailAnswer[] => {
       const key = answerKey(item, turns.find((t) => t.id === item.key));
       const el = near(key);
-      return el ? [{ el, label: `Needs you: ${firstLine(item.text, 160)}`, open: () => showInChat(p.id, key) }] : [];
+      return el ? [{ el, label: `${notStarted(item.key, item.text) ? "Not started yet" : "Needs you"}: ${firstLine(item.text, 160)}`, open: () => showInChat(p.id, key) }] : [];
     });
     const mentionTick = (el: RailAnswer["el"], t: Turn, more = 0): RailAnswer => ({ el, mention: true, label: `Mentions you: ${firstLine(t.text, 160)}${more ? ` (and ${more} more ${el === "start" ? "above" : "below"})` : ""}`, open: () => {
       markOpened(browserStore(), p.id, mentionKey(t));
@@ -999,7 +999,8 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   const shown = new Map(agentChatLog(projectChatEvents(stored, viewerIn(p.id), writableAgents(p))).map((e) => [e.id, e]));
   const asks = agentChatLog(stored).filter((e) => shown.has(e.id) || answerIds.has(e.id)).map((e) => shown.get(e.id) ?? e);
   done();
-  return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: focusKept(agentMessage(p, e, true), `chat:${e.id}`) }))).map((r) => r.node);
+  const ended = endedNotes(p, agentChatLog(stored), new Set(asks.map((e) => e.id)));
+  return interleaveByTime(rows, [...asks.map((e) => ({ at: e.at, node: focusKept(agentMessage(p, e, true), `chat:${e.id}`) })), ...ended].sort((a, b) => a.at - b.at)).map((r) => r.node);
 }
 
 /** Mark the controls in `el`, an agent line drawn anew on each redraw, so the one with focus keeps it.
@@ -1431,6 +1432,39 @@ function imessageNote({ text, quotesImessage }: Turn): HTMLElement | null {
   return h("div", { class: "imessage-origin" }, from.sent === null ? "From iMessage" : `From iMessage · sent ${time(from.sent)}`);
 }
 
+/** Opens the screen of the agent that Yoke's note `e` is about; null where this window can't show it. */
+function noteScreen(p: Project, e: AgentChat): (() => void) | null {
+  const to = noteRecipient(chat.threads.get(p.id) ?? [], e);
+  if (!to || roleIn(p.id) !== "host") return null;
+  const agent = rosterOf(p).find((a) => (to.cook ? a.name === to.cook : a.role === "sous"));
+  return agent ? () => {
+    // openLive closes a view already open for this agent.
+    const open = liveCook();
+    if (open?.project !== p.id || open.cook !== agent.name) openLive(p, agent.name);
+  } : null;
+}
+
+/** Yoke's notes drawn as waiting since the chat of `project` opened. One that ends meanwhile says how,
+ *  so it never goes from under the pointer without a word. */
+const drawnNotes = { project: "", ids: new Set<string>() };
+
+/** The lines for the notes in `log` drawn as waiting before and not in `waiting` any more. */
+function endedNotes(p: Project, log: readonly AgentChat[], waiting: ReadonlySet<string>): { at: number; node: Node }[] {
+  if (drawnNotes.project !== p.id) Object.assign(drawnNotes, { project: p.id, ids: new Set() });
+  const events = chat.threads.get(p.id) ?? [];
+  const ended = log.filter((e) => drawnNotes.ids.has(e.id) && !waiting.has(e.id)).flatMap((e) => {
+    const came = noteOutcome(events, e, viewerIn(p.id));
+    const who = noteRecipient(events, e)?.label;
+    if (!came || !who) return [];
+    const said = came.kind === "answered" ? `${who} has answered your message.` : came.kind === "started" ? `${who} has started on your message.` : `${who} has finished other work since.`;
+    const show = came.kind === "answered" ? button("Show the answer", () => showInChat(p.id, came.key), "agent-needs-card") : null;
+    const node = h("div", { class: "msg agent-needs-you", "data-msg": e.id, role: "status" }, h("div", { class: "who" }, h("span", { class: "agent-note-over" }, said), show));
+    return [{ at: e.at, node: focusKept(node, `chat:${e.id}`) }];
+  });
+  for (const e of log) if (waiting.has(e.id) && isYokeNote(e.id)) drawnNotes.ids.add(e.id);
+  return ended;
+}
+
 /** One agent line. `cache` keeps each collapsed row's element, so its open state, focus and pills
  *  survive redraws; `fresh` draws a kept row again, because what it was drawn from changed. `place`
  *  tells the agent log's copy of a line from the chat's. */
@@ -1460,6 +1494,14 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
       openInboxFor(p.id);
       openInboxCard({ kind: "ask", item: { project: p.id, projectName: p.name, key: e.id, at: e.at, who: e.from.name, asker: e.from.name, text: e.text, agent: true }, discuss: () => showInChat(p.id, e.id) });
     }).catch(() => showInChat(p.id, e.id));
+    if (isYokeNote(e.id)) {
+      const waits = notStarted(e.id, e.text);
+      const watch = noteScreen(p, e);
+      const words = waits ? `${waits.agent} is busy and hasn't started on ${waits.message} yet. You can wait, or look at ${waits.look} to see what it's doing.` : text;
+      return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id, ...only },
+        h("div", { class: "who" }, h("b", { class: waits ? "agent-waits-label" : "agent-needs-label" }, waits ? "Not started yet" : "Needs you"), watch ? button("Open live screen", watch, "agent-needs-card") : button("Open card", card, "agent-needs-card")),
+        h("div", { class: "who" }, h("span", {}, time(e.at)), ...tools()), ...paragraphs(p, words, `${p.id}:${place}${e.id}`, pictureTools(p.id, e.id, drawnIn))), context);
+    }
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id, ...only },
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), h("span", { class: "agent-chat-direction" }, pill(e.from), h("span", {}, "→"), h("span", { class: "chat-agent-pill" }, "you")), button("Open card", card, "agent-needs-card")),
       h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), ...tools()), ...paragraphs(p, text, `${p.id}:${place}${e.id}`, pictureTools(p.id, e.id, drawnIn))), context);

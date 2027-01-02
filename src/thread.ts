@@ -906,7 +906,7 @@ export const asksPerson = (e: ChatEvent, text = "text" in e ? e.text : "") => "t
 /** Yoke's note on a request, addressed to the agent that sent it. One on a person's message names
  *  them "you", or marks them a person. */
 const toAgentOnRequest = (e: ChatEvent & { type: "agent_chat" }) =>
-  [NOT_DELIVERED, NOT_PICKED_UP, CUT_SHORT].some((kind) => e.id.startsWith(kind)) && !e.to.person && e.to.name !== "you";
+  isYokeNote(e.id) && !e.to.person && e.to.name !== "you";
 // Protocol examples are not instructions; hex backticks keep uiKitchenWords' literal scan intact.
 /** The text's lines outside code, trimmed: a marker counts only on a line of its own there. */
 export const markerLines = (text: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
@@ -1200,6 +1200,46 @@ const NOT_DELIVERED = "not-delivered-";
 const CUT_SHORT = "cut-short-";
 /** Yoke writes these only about a message that reached its agent's swarm or inbox. */
 const AFTER_DELIVERY = ["picked-up-", NOT_PICKED_UP, CUT_SHORT];
+
+/** Whether `id` is a note of Yoke's own that a message didn't reach its agent, or wasn't picked up or
+ *  finished. The sender it is stored with is the app, which reads as a project or agent named Yoke. */
+export const isYokeNote = (id: string) => [NOT_DELIVERED, NOT_PICKED_UP, CUT_SHORT].some((kind) => id.startsWith(kind));
+
+const BUSY = /^Not picked up: (.+?) is busy and hasn't started on (.+)\. Check \1's (live screen|session)\.$/s;
+/** Yoke's note that an agent is busy and hasn't started on a message, in its parts; else null. Nothing
+ *  is asked of the person: they can wait, or look. */
+export function notStarted(id: string, text: string): { agent: string; message: string; look: string } | null {
+  const m = id.startsWith(NOT_PICKED_UP) ? BUSY.exec(stripMarkers(text).trim()) : null;
+  return m && { agent: m[1], message: m[2], look: `${m[1]}'s ${m[3]}` };
+}
+
+/** Who the message a note of Yoke's is about went to: as its sender saw them, and the agent's own name,
+ *  which a message to the lead has none of. */
+export function noteRecipient(events: readonly ChatEvent[], e: ChatEvent): { label: string; cook?: string } | null {
+  const about = yokeLineOn(e);
+  if (about === undefined || !isYokeNote(e.id)) return null;
+  const sent = events.find((x) => x.id === about && agentSent(x) !== undefined);
+  if (sent?.type === "sent") return { label: sent.label, ...(sent.cook ? { cook: sent.cook } : {}) };
+  return sent?.type === "agent_chat" ? { label: sent.to.name, cook: sent.to.name } : null;
+}
+
+/** What came of the message that a note of Yoke's said wasn't picked up, in `events` after the note:
+ *  its agent answered it (`key`, as `showInChat` takes it), started on it, or finished something else. Null for
+ *  anything else that ends the note, which the person did themselves, and once they write again. */
+export function noteOutcome(events: ChatEvent[], note: ChatEvent, viewer: Author): { kind: "answered"; key: string } | { kind: "started" | "finished_other" } | null {
+  const about = yokeLineOn(note);
+  const at = events.indexOf(note);
+  if (about === undefined || at < 0 || !note.id.startsWith(NOT_PICKED_UP)) return null;
+  const later = events.slice(at + 1);
+  if (later.some((e) => (e.type === "cancelled" && e.id === about) || ((e.type === "sent" || e.type === "steered") && sameAuthor(e.author ?? HOST, viewer)))) return null;
+  const own = later.filter((e) => e.type === "reply" && e.id === about && !e.text.startsWith(RECEIPT) && !isFrontReply(e));
+  if (own.some((e) => e.type === "reply" && e.is_final)) {
+    const place = turns(events).find((t) => t.id === about)?.replies.map((r) => r.isFinal).lastIndexOf(true) ?? -1;
+    return place < 0 ? null : { kind: "answered", key: `${about}#${place}` };
+  }
+  if (own.length || later.some((e) => e.id === `picked-up-${about}`)) return { kind: "started" };
+  return clearedNotes(events, drawnPlaces(events)).has(at) ? { kind: "finished_other" } : null;
+}
 
 /** The agent a message went to, told apart from one of the same name in another project. */
 const agentSent = (e: ChatEvent): string | undefined =>

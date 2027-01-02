@@ -5,7 +5,7 @@ import { APPROVED, type UnblockPlan } from "./boardLogic";
 import { MESSAGE_CITATION } from "./messageIdLogic";
 import { prReferences } from "./prReferenceLogic";
 import { parseMarkdown, readImageLine } from "./markdown";
-import { stripMarkers } from "./thread";
+import { isYokeNote, notStarted, stripMarkers } from "./thread";
 
 export interface InboxCard {
   needs: string;
@@ -45,6 +45,24 @@ const plain = (s: string) => s.replace(/\s+/g, " ").trim();
  *  otherwise the question is what's needed, the sentence before it is why, and a sentence that
  *  recommends is the recommendation. `below` when the question was asked inside another card, whose
  *  conversation holds it: the chat leaves those out. */
+/** The title of the card for what `item` asks. A note of Yoke's own is about the message, not from someone. */
+export function askTitle(item: { key: string; who: string; text: string }): string {
+  const waits = notStarted(item.key, item.text);
+  return waits ? `${waits.agent} hasn't started yet` : isYokeNote(item.key) ? `Your message to ${item.who}` : `${item.who} asks`;
+}
+
+/** The card for Yoke's note that an agent is busy; null for any other item. */
+export function waitCard(item: { key: string; text: string }): InboxCard | null {
+  const waits = notStarted(item.key, item.text);
+  return waits && {
+    needs: `Nothing right now. You can wait, or look at ${waits.look} to see what it's doing.`,
+    why: `${waits.agent} is busy and hasn't started on ${waits.message} yet.`,
+    recommend: `Wait. This goes away by itself once ${waits.agent} answers.`,
+    approve: false,
+    recommended: false,
+  };
+}
+
 export function askCard(text: string, below = false): InboxCard {
   const said = stripMarkers(text);
   // The pictures the card draws; `unshown` when the message has one it can't.
