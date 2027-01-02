@@ -14,11 +14,12 @@ const seed = () => {
   const good = c.toDataURL('image/png');
   const bytes = atob(good.split(',')[1]);
   const broken = `data:image/png;base64,${btoa(bytes.slice(0, bytes.indexOf('IDAT') - 4) + bytes.slice(bytes.indexOf('IEND') - 4))}`;
-  // Posts, since an answer's pictures show only in its question's thread.
+  // Posts, since an answer's pictures show only in its question's thread. They ask something, since
+  // plain news from an agent folds under one line.
   const post = (id, at, text) => ({ type: 'posted', id, at, file: `${id}.md`, text });
-  const filler = Array.from({ length: 20 }, (_, i) => post(`f${i}`, 2_000 + i * 10, `Post ${i}.\n\n![Filler ${i}](${good})`));
+  const filler = Array.from({ length: 20 }, (_, i) => post(`f${i}`, 2_000 + i * 10, `Post ${i}?\n\n![Filler ${i}](${good})`));
   localStorage.setItem('yoke-mock-thread-01SEEDLOCAL', JSON.stringify([
-    post('far', 1_000, `![Far (actual)](${broken})`), ...filler,
+    post('far', 1_000, `Is this right?\n\n![Far (actual)](${broken})`), ...filler,
     post('near', 3_000, `![Before (actual)](${good})\n\nThen:\n\n![After (actual)](${broken})`)]));
 };
 for (const engine of [chromium, webkit]) {

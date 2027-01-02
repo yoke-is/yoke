@@ -1546,8 +1546,10 @@ and one that started without it gives them back.
 While Clerk can't be read, or the person has no verified address, routes that would
 start the ledger refuse the request and decide nothing. For no verified address every one of
 them (credits, read-aloud, Memory and deploys) answers 409 `verified_email_required`, and the
-app asks the person to verify one; a banned, locked or unknown user gets the route's ordinary
-failure instead. Those tries are limited per person (`credits-start:<user>` on `ROOMS_RL`),
+app asks the person to verify one at `/sign-in/verify-email#<user id>` on the same relay: Clerk
+emails a code to an address already on the account and marks it verified, and the page says so when
+the browser is logged in to another account than the app. A banned, locked or unknown user gets the
+route's ordinary failure instead. Those tries are limited per person (`credits-start:<user>` on `ROOMS_RL`),
 before Clerk is asked: past the limit `GET /api/credits` answers 429, and the other routes
 their ordinary failure. Without `SIGNUP_MAILBOX_KEY`
 they do the same, and the relay logs `sign-up grant refused: SIGNUP_MAILBOX_KEY is not

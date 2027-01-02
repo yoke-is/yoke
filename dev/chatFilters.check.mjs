@@ -209,4 +209,28 @@ async function run(engine, width) {
   }
 }
 
+/** Agents' posts fold in a busy chat, and never in a filtered one: they are what was asked for. */
+async function folds(engine) {
+  const browser = await engine.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    const posts = Array.from({ length: 30 }, (_, i) => ({ type: 'posted', id: `post${i}`, at: ago(200 - i), file: `post${i}.md`, text: `Update ${i + 1}: the tests pass.` }));
+    await page.addInitScript(([key, events]) => localStorage.setItem(key, JSON.stringify(events)), [KEY, [...posts, ...events]]);
+    await page.goto(`${process.env.YOKE_MOCK_URL}?calm&silent&update=none&relay=up&members=3`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await page.locator('.thread .chat-fold.of-posts').first().waitFor({ state: 'attached' });
+    await page.locator('.filter-open').click();
+    await page.locator('.filter-row', { hasText: 'From' }).click();
+    await page.locator('.filter-row', { hasText: 'AD' }).click();
+    await page.locator('.chat-filtered', { hasText: '31 of 37 threads' }).waitFor();
+    assert.equal(await page.locator('.thread .chat-fold.of-posts').count(), 0);
+    await page.getByRole('button', { name: 'Clear', exact: true }).click();
+    await page.locator('.chat-filtered').waitFor({ state: 'detached' });
+    console.log(`ok folds ${engine.name()}`);
+  } finally {
+    await browser.close();
+  }
+}
+
+for (const engine of [chromium, webkit]) await folds(engine);
 for (const engine of [chromium, webkit]) for (const width of [1280, 760]) await run(engine, width);
