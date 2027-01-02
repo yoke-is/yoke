@@ -271,6 +271,8 @@
 //   sharedlist=down|once  Settings' Shared projects can't be read at all, or only the first time
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
+//   joinedlist[=part|fail]  with mode=fresh and relay=up, once signed in: the first screen lists four projects the account is
+//                       in; part says one may be missing, fail that they couldn't be read
 //   signedin            starts signed in, as Ana Lee. host_name and the host's own posts, comments and
 //                       picks stay "Me": the app's host_name is the Mac account's name, not the sign-in's
 //   signincheck=fail    the saved sign-in can't be checked: the account row says Couldn't reach sign-in
@@ -2229,6 +2231,15 @@ mockIPC(async (cmd, args) => {
       mockNodePaired = false;
       mockNodeRevoked = false;
       return null;
+    case "auth_joined":
+      await new Promise((r) => setTimeout(r, 300));
+      if (params.get("joinedlist") === "fail") throw { kind: "account", message: "Yoke's server didn't answer. Try again in a minute." };
+      return { incomplete: params.get("joinedlist") === "part", projects: params.has("joinedlist") ? [
+        { project: "a".repeat(32), name: "Community garden", role: "owner", admitted: true, host: "Noor Aziz", onServer: false },
+        { project: "b".repeat(32), name: "Spring newsletter", role: "collaborator", admitted: false, host: "Tamsin", onServer: false },
+        { project: "c".repeat(32), name: "Recipe notes", role: "owner", admitted: true, host: "Ana Lee", onServer: false },
+        { project: "d".repeat(32), name: "Reading group", role: "viewer", admitted: true, host: "Noor Aziz" },
+      ] : [] };
     // `?erases`: deleting the account takes projects on the server with it.
     case "auth_projects":
       return params.has("erases") ? [

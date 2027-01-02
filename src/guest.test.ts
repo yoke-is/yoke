@@ -53,6 +53,39 @@ afterEach(() => {
 const HERE = { id: "r", name: "Rocket" } as never;
 const view = (over: object) => ({ room: "r", member: "m1", name: "Sam", connected: true, host_online: false, admitted: false, removed: false, problem: null, omitted_beads: 0, outbox: [], ...over });
 
+it("a new Mac's first screen lists the account's projects once someone is signed in", async () => {
+  app.state.role = "fresh";
+  let person: object | null = null;
+  app.call.mockImplementation(async (cmd: string) => cmd === "auth_person" ? person
+    : cmd === "auth_joined" ? { projects: [{ project: "p", name: "Garden", role: "viewer", admitted: true, host: "Noor Aziz", onServer: false }], incomplete: false } : true);
+  const { loadPerson } = await import("./signin");
+  await loadPerson();
+  expect(welcome(() => {}).querySelector(".joined-list")).toBeNull();
+  person = { user_id: "u", name: "Sam Rivera", email: "", org: null, org_name: null };
+  await loadPerson();
+  welcome(() => {});
+  await vi.waitFor(() => expect(welcome(() => {}).querySelector(".joined-list strong")?.textContent).toBe("Garden"));
+});
+
+it("Check again hands the keyboard to Start a project once nobody is waiting to be let in", async () => {
+  app.state.role = "fresh";
+  let admitted = false;
+  app.call.mockImplementation(async (cmd: string) => cmd === "auth_person" ? { user_id: "waits", name: "Sam Rivera", email: "", org: null, org_name: null }
+    : cmd === "auth_joined" ? { projects: [{ project: "p", name: "Garden", role: "viewer", admitted, host: "Noor Aziz", onServer: false }], incomplete: false } : true);
+  const { loadPerson } = await import("./signin");
+  const { focusAgain } = await import("./dom");
+  await loadPerson();
+  const draw = () => { document.body.replaceChildren(welcome(() => {})); return document.querySelector<HTMLElement>('[data-focus-key="check-projects"]'); };
+  draw();
+  await vi.waitFor(() => expect(draw()).not.toBeNull());
+  const again = draw()!;
+  admitted = true;
+  again.click();
+  await vi.waitFor(() => expect(draw()).toBeNull());
+  expect(focusAgain(again)?.textContent).toBe("Start a project");
+  document.body.replaceChildren();
+});
+
 describe("the web app's first screen", () => {
   it("tells a signed-in person with no joined projects why it is empty", async () => {
     platform.browser = true;

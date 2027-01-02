@@ -672,6 +672,7 @@ const GUEST_SAFE: &[&str] = &[
     "auth_available",
     "auth_cancel_sign_in",
     "auth_delete_account",
+    "auth_joined",
     "auth_person",
     "auth_photo",
     "auth_project_read",
@@ -1407,6 +1408,29 @@ async fn auth_delete_account(
                 |user| memory_store::clear_deleted(&store, user),
             )
         })
+    })
+    .await
+}
+
+/// A sign-in that couldn't be checked just now, in words fit to show: the window takes any other
+/// `auth` error as one that has ended.
+fn unchecked_not_ended(e: auth::AuthError) -> auth::AuthError {
+    match e {
+        auth::AuthError::Failed(_) | auth::AuthError::Refused(_) => {
+            eprintln!("yoke: couldn't check the saved sign-in: {e}");
+            auth::AuthError::Account(SIGN_IN_UNCHECKED.into())
+        }
+        e => e,
+    }
+}
+
+/// The projects `expected_user`'s account made or is in, whether or not this Mac has them.
+#[tauri::command]
+async fn auth_joined(expected_user: String) -> R<serde_json::Value> {
+    on_auth(move || {
+        let base = relay::base();
+        let token = auth::token_of(&expected_user, &base).map_err(unchecked_not_ended)?;
+        yoke_account::joined(&base, &token).map_err(auth::AuthError::Account)
     })
     .await
 }
@@ -12508,6 +12532,7 @@ pub fn run() {
             auth_sign_out,
             auth_remove_mac,
             auth_delete_account,
+            auth_joined,
             auth_projects,
             auth_project_read,
             auth_save_export,
@@ -14988,6 +15013,23 @@ mod tests {
         }
         let other = super::from_room::<()>(Err("Yoke's server answered 500 ".into())).unwrap_err();
         assert_eq!(other.kind, "failed");
+    }
+
+    #[test]
+    fn only_a_sign_in_that_ended_asks_to_log_in_again_for_the_project_list() {
+        use crate::auth::AuthError;
+        let shown = |e| super::UiError::from(super::unchecked_not_ended(e));
+        for e in [
+            AuthError::Failed("couldn't reach Clerk (Network Error)".into()),
+            AuthError::Refused("temporarily_unavailable".into()),
+        ] {
+            let got = shown(e);
+            assert_eq!(
+                (got.kind.as_str(), got.message.as_str()),
+                ("account", "Couldn't reach sign-in.")
+            );
+        }
+        assert_eq!(shown(AuthError::SignedOut).kind, "auth");
     }
 
     #[test]

@@ -99,6 +99,7 @@ const FAILED: &str = "Yoke couldn't delete your account. Try again.";
 const UNFINISHED: &str = "Yoke started deleting your account but couldn't finish, and some of it may already be gone. Try again to finish.";
 const NOT_SAVED: &str = "Yoke couldn't save that. Try again.";
 const NOT_READ: &str = "Yoke couldn't read that project. Try again.";
+const NOT_LISTED: &str = "Yoke's server didn't answer. Try again in a minute.";
 /// A project's whole Board comes in one answer.
 const READ_MAX_BYTES: u64 = 256 * 1024 * 1024;
 const NAME_REFUSED: &str = "That name wasn't accepted. Try another.";
@@ -118,6 +119,22 @@ pub fn projects(base: &str, token: &str) -> Result<serde_json::Value, String> {
     match v["projects"].take() {
         list @ serde_json::Value::Array(_) => Ok(list),
         _ => Err(NOT_READ.into()),
+    }
+}
+
+/// The projects the account `token` belongs to made or is in, on the server or still on a Mac, and
+/// whether the relay says one may be missing. An answer without the list is an error.
+pub fn joined(base: &str, token: &str) -> Result<serde_json::Value, String> {
+    let mut v = read(base, token, "/api/projects").map_err(|e| match e.as_str() {
+        NOT_READ => NOT_LISTED.into(),
+        _ => e,
+    })?;
+    match v["projects"].take() {
+        list @ serde_json::Value::Array(_) => Ok(serde_json::json!({
+            "projects": list,
+            "incomplete": v["incomplete"] == true,
+        })),
+        _ => Err(NOT_LISTED.into()),
     }
 }
 
@@ -386,6 +403,45 @@ mod tests {
         ] {
             let (base, _got) = serve(code, body);
             assert!(projects(&base, "at").is_err(), "{code} {body}");
+        }
+    }
+
+    #[test]
+    fn joined_lists_the_accounts_projects_and_says_when_one_may_be_missing() {
+        let (base, got) = serve(
+            "200 OK",
+            r#"{"projects":[{"project":"p","name":"Garden","host":"Noor"}],"invites":[]}"#,
+        );
+        assert_eq!(
+            joined(&base, "at-123").unwrap(),
+            serde_json::json!({"projects":[{"project":"p","name":"Garden","host":"Noor"}],"incomplete":false})
+        );
+        let (head, _) = got.recv().unwrap();
+        assert!(head.starts_with("GET /api/projects HTTP/1.1\r\n"), "{head}");
+        assert!(head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer at-123\r\n"));
+        let (base, _got) = serve("200 OK", r#"{"projects":[],"incomplete":true}"#);
+        assert_eq!(joined(&base, "at").unwrap()["incomplete"], true);
+        for (code, body, said) in [
+            (
+                "200 OK",
+                "{}",
+                "Yoke's server didn't answer. Try again in a minute.",
+            ),
+            (
+                "503 Service Unavailable",
+                "",
+                "Yoke's server didn't answer. Try again in a minute.",
+            ),
+            (
+                "429 Too Many Requests",
+                "",
+                "Too many tries. Wait a minute, then try again.",
+            ),
+        ] {
+            let (base, _got) = serve(code, body);
+            assert_eq!(joined(&base, "at").unwrap_err(), said, "{code} {body}");
         }
     }
 

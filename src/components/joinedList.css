@@ -1,0 +1,6 @@
+.joined-list { display: grid; gap: 10px; margin-top: 30px; }
+.joined-list h2 { margin: 0; font-size: 16px; }
+.first-run .joined-list p { margin: 0; }
+.joined-list ul { margin: 0; padding: 0; list-style: none; }
+.joined-list li { display: grid; gap: 2px; padding: 10px 0; border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
+.joined-list .note { font-size: 13px; }
