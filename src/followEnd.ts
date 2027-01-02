@@ -39,7 +39,8 @@ export function followEnd(list: HTMLElement, settled: () => void): FollowEnd {
           stay();
           callOff = whenStill(list, reading, () => {
             callOff = undefined;
-            if (Math.abs(list.scrollTop - end) <= NEAR_END_PX) list.scrollTop = list.scrollHeight;
+            // By a distance: a written position would undo scroll steps the page hasn't heard of yet.
+            if (Math.abs(list.scrollTop - end) <= NEAR_END_PX) list.scrollBy({ top: list.scrollHeight - list.clientHeight - list.scrollTop, behavior: "instant" });
             settled();
           });
         }
