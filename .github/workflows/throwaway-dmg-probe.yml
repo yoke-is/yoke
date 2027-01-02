@@ -1,0 +1,13 @@
+name: Throwaway disk image probe
+on:
+  push:
+    branches: [alpha-4/probe-dmg-detach]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -B probe_dmg.py
