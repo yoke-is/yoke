@@ -38,6 +38,24 @@ try {
   const mine = dialog.locator('form[aria-label="Your own agent"]');
   await mine.waitFor();
   await dialog.screenshot({ path: join(output, `own-agent-${tag}.png`), animations: 'disabled' });
+  // The sheet opens with its button in view, in the window Yoke opens at and in the smallest it can be.
+  const startButton = mine.getByRole('button', { name: 'Start on this Mac' });
+  for (const size of [{ width: 1280, height: 820 }, { width: 760, height: 520 }]) {
+    await page.setViewportSize(size);
+    await dialog.evaluate((d) => { d.scrollTop = 0; });
+    await dialog.screenshot({ path: join(output, `own-agent-${size.width}-${tag}.png`), animations: 'disabled' });
+    const pressable = await startButton.evaluate((b) => {
+      const r = b.getBoundingClientRect();
+      return [r.top + 2, r.bottom - 2].every((y) => b.contains(document.elementFromPoint(r.left + r.width / 2, y)));
+    });
+    assert.ok(pressable, `Start on this Mac is out of view at ${size.width} x ${size.height}`);
+    // A field reached with the keyboard isn't left under it.
+    const field = mine.locator('[name="own-project"]');
+    await field.evaluate((f) => { f.focus(); f.scrollIntoView({ block: 'nearest' }); });
+    const clear = await field.evaluate((f) => f.getBoundingClientRect().bottom <= f.form.querySelector('[type="submit"]').getBoundingClientRect().top);
+    assert.ok(clear, `Works in is under the button at ${size.width} x ${size.height}`);
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
   // Agents this Mac already runs are listed here alone, until the person adds one.
   const running = dialog.getByRole('list', { name: 'Your running agents' }).locator('li');
   await running.first().waitFor();
