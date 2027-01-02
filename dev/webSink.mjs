@@ -1,4 +1,4 @@
-// node --import ./dev/webSink.mjs dev/webInvite.check.mjs
+// node --import ./dev/webSink.mjs dev/webInvite.check.mjs     CI runs the web app checks this way
 // Runs a check with every host outside this Mac refused, and fails it if a browser it launched
 // without a proxy of its own tried to reach one, naming each host and how often.
 import { chromium, webkit } from 'playwright-core';
