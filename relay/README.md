@@ -45,7 +45,7 @@ npm run test:selfhost  # that download unpacked and run: its safe defaults, and 
 npm run test:node      # the Mac's real node against that server, an agent's output included (a Mac with Rust; not run in CI)
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npm run deploy:production              # yoke.is/api/rooms*, /api/projects*, /api/nodes*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
-                                       # /api/account/photo, /api/account/projects, /api/credits*, /api/health, /s/*, /m/*, /sign-in*, /sign-up*,
+                                       # /api/account/photo, /api/account/projects, /api/credits*, /api/stripe/webhook, /api/health, /s/*, /m/*, /sign-in*, /sign-up*,
                                        # /signed-in*, /auth-logo.svg, /.well-known/apple-app-site-association, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
 
