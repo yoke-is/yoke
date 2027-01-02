@@ -106,7 +106,8 @@ export function taskCard(plan: UnblockPlan | null): InboxCard | null {
   return {
     needs: plan.how,
     why: plan.blocker ?? plan.why,
-    recommend: plan.proposal ?? (plan.approve ? plan.how : "No recommendation was given."),
+    // Its first paragraph is the request; `needs` has all of it.
+    recommend: plan.proposal ?? (plan.approve ? plan.how.split("\n\n", 1)[0] : "No recommendation was given."),
     approve: plan.approve,
     recommended: !!plan.proposal,
   };

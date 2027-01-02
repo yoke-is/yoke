@@ -2130,6 +2130,7 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .hands-ask { margin: 8px 0 12px; }
 .hands-ask-part { margin-top: 8px; overflow-wrap: anywhere; }
 .hands-ask-part p { margin: 0; }
+.hands-ask-part p + p { margin-top: 8px; }
 .hands-ask-said { margin: 8px 0 0; }
 .hands-ask-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 10px; cursor: default; }
 .hands-ask-actions .approve { padding: 5px 12px; border-radius: 4px; background: var(--amber); color: var(--on-light); }
@@ -2143,7 +2144,7 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 @media (max-width: 700px) { .inbox-items .inbox-pictures { padding-left: 8px; } }
 .inbox-pictures .media-caption { color: var(--muted); }
 .inbox-card-part { margin: 12px 0; }
-.inbox-card-part p { margin: 2px 0 0; }
+.inbox-card-part p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .inbox-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
 .inbox-card-actions button { border: 1px solid transparent; border-radius: 4px; padding: 5px 12px; background: var(--ink); color: var(--white); }
 .inbox-card-actions button.second { border-color: var(--rule-strong); background: none; color: var(--ink); }

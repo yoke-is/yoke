@@ -248,7 +248,7 @@ const MOVE_LIVE = /\bmove (?:it |(?:the |this )project |(?:(?:the |this )project
 const HOLD_OFF = /\b(?:don't|do not|not|never|until|unless)\b/i;
 
 /** Agents write "Unblock: <what to do>" on a blocked task or one that needs the person; the latest one is its instructions,
- *  up to the first blank line. */
+ *  up to the first blank line, or all that follows when they ask for an approval. */
 export const UNBLOCK = /^[ \t]*unblock[ \t]*:[ \t]*\n?((?:.+\n?)+)/im;
 const NEEDS_YOU_FIELDS = /^The blocker:[ \t]*(\S[^\n]*)\nProposed fix:[ \t]*(\S[^\n]*)\nWhat you can do:[ \t]*(\S[\s\S]*)$/i;
 
@@ -286,7 +286,8 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
   let at = texts.length - 1;
   while (at >= 0 && !UNBLOCK.test(texts[at])) at--;
   if (at >= 0) {
-    const note = UNBLOCK.exec(texts[at])![1].trim();
+    const block = UNBLOCK.exec(texts[at])!;
+    const note = block[1].trim();
     const fields = NEEDS_YOU_FIELDS.exec(note);
     const action = fields?.[3].trim() ?? note;
     const prose = note.replace(/```[\s\S]*?```|`[^`]*`/g, "");
@@ -295,10 +296,12 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
     // repeat action, but plain comment text cannot confirm who made the decision.
     const approved = texts.slice(at + 1).map((t) => t.trim()).filter((t) => t === APPROVED || t === WITHDRAWN).at(-1) === APPROVED;
     const asksApproval = /^approve(\s|$)/i.test(action);
+    // Nobody approves words they weren't shown. A pasted picture keeps its name, without its data.
+    const rest = asksApproval ? texts[at].slice(block.index + block[0].length).replace(/\]\(data:image\/[^)\]\s]*\)/g, "]").trim() : "";
     const asked = action.replace(/\s+/g, " ").replace(/’/g, "'");
     const movesLive = MOVE_LIVE.test(asked) && !HOLD_OFF.test(asked);
     return {
-      blocked, why, how: action, blockers, approve: asksApproval && !approved,
+      blocked, why, how: rest ? `${action}\n\n${rest}` : action, blockers, approve: asksApproval && !approved,
       ...(asksApproval && approved ? { approved: true as const } : {}),
       // Agents write the three fields on any blocked task, not only one that needs the person.
       ...(fields ? { blocker: fields[1].trim(), proposal: fields[2].trim() } : {}),

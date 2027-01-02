@@ -482,7 +482,15 @@ describe("unblockPlan", () => {
       c("Tried it, failed.\nUnblock: approve the staging deploy.\n\nThanks, details below."),
       c("Still waiting."),
     ])!;
-    expect(plan).toEqual({ blocked: true, why: "Blocked", how: "approve the staging deploy.", blockers: [], approve: true });
+    expect(plan).toEqual({ blocked: true, why: "Blocked", how: "approve the staging deploy.\n\nThanks, details below.", blockers: [], approve: true });
+  });
+  it("gives an approval all its words, past blank lines, before and after it is approved", () => {
+    const t = bead("t", { status: "blocked" });
+    const how = (text: string, ...later: string[]) => unblockPlan(t, new Map([["t", t]]), [c(text), ...later.map((x) => c(x))])!.how;
+    expect(how("Unblock: approve the plan.\r\n\r\nIt deletes the old builds.\r\n\r\nIt can't be undone.\r\n")).toBe("approve the plan.\n\nIt deletes the old builds.\n\nIt can't be undone.");
+    expect(how("Unblock: approve the plan.\n\nIt costs $900.", APPROVED)).toBe("approve the plan.\n\nIt costs $900.");
+    expect(how("Unblock:\nThe blocker: No address.\nProposed fix: Buy one.\nWhat you can do: Approve it.\n\nIt costs $900.")).toBe("Approve it.\n\nIt costs $900.");
+    expect(how("Unblock: approve the look.\n\n![The page](data:image/png;base64,iVBORw0KGgo=)\nIt ships today.")).toBe("approve the look.\n\n![The page]\nIt ships today.");
   });
   it("offers Approve only for instructions that start with approve, until someone approves", () => {
     const t = bead("t", { status: "blocked" });
