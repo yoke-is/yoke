@@ -1312,8 +1312,8 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .thread-bar b { font-weight: 500; color: var(--ink); }
 .thread-bar.unread b { font-weight: 700; }
 .thread-bar .thread-waiting { color: var(--bad, #a61b1b); font-weight: 600; }
-.msg:has(+ .thread-bar) { margin-bottom: 4px; }
-.msg.spoken + .thread-bar { margin-left: 38px; }
+.msg:has(+ .thread-bar), .working:is(.filed, .work-state):has(+ .thread-bar) { margin-bottom: 4px; }
+:is(.msg.spoken, .filed, .work-state) + .thread-bar { margin-left: 38px; }
 .thread-faces { display: inline-flex; gap: 3px; }
 .thread-faces :is(.member-avatar, .thread-agent) { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin: 0; font-size: 9px; }
 .thread-faces .thread-agent { border-radius: var(--radius-control); background: var(--side); }

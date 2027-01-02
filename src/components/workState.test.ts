@@ -28,8 +28,9 @@ describe("an ask's work state", () => {
       expect(line()?.textContent).toBe("Assigned to eng1");
       noteBeads("p", [bead("yoke-7k2", { assignee: "eng1", status: "in_progress" })]);
       expect([line()?.textContent, line()?.querySelector<HTMLElement>(".dot")?.style.background]).toEqual(["Working: eng1", "var(--ok, #2a8f52)"]);
+      // Its red pill under the message says a blocked task is blocked; the line doesn't repeat it.
       noteBeads("p", [bead("yoke-7k2", { assignee: "eng1", labels: ["needs-you"] })]);
-      expect([line()?.textContent, line()?.querySelector<HTMLElement>(".dot")?.style.background]).toEqual(["Blocked, needs you", "var(--bad, #a61b1b)"]);
+      expect([line(), chatView(p as never).querySelector(".filed .chip")?.textContent]).toEqual([null, expect.stringContaining("task-7k2")]);
       noteBeads("p", [bead("yoke-7k2", { assignee: "eng1", status: "closed" })]);
       expect([line()?.textContent, line()?.title]).toEqual(["Done", "task-7k2 is done."]);
       // A filed epic stands for its tasks: each is read as if filed itself.
@@ -45,16 +46,38 @@ describe("an ask's work state", () => {
       epic({ status: "closed" }, { status: "closed" });
       expect(line()?.textContent).toBe("Done");
       epic({ labels: ["needs-you"] });
-      expect([line()?.textContent, line()?.querySelector<HTMLElement>(".dot")?.style.background]).toEqual(["Blocked, needs you", "var(--bad, #a61b1b)"]);
+      expect(line()).toBeNull();
       // An epic waiting on its person itself is in its work too.
       noteBeads("p", [bead("yoke-ep", { issue_type: "epic", labels: ["needs-you"] }), bead("yoke-ep.1", { parent: "yoke-ep", description: "", status: "in_progress", assignee: "eng1" })]);
-      expect(line()?.textContent).toBe("Blocked, needs you");
+      expect(line()).toBeNull();
       // A blank assignee is nobody, as on the Board.
       noteBeads("p", [bead("yoke-7k2", { assignee: "  " })]);
       expect(line()?.textContent).toBe("Received");
       // Who is on a task is news the chat redraws for, with nothing else about it changing.
       expect(noteBeads("p", [bead("yoke-7k2", { assignee: "eng2" })])).toBe(true);
       expect(line()?.textContent).toBe("Assigned to eng2");
+    } finally {
+      noteBeads("p", []);
+      chat.threads.delete("p");
+    }
+  });
+
+  it("puts the thread's line under what was filed, else right under the message", async () => {
+    const { chat, noteBeads } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    chat.threads.set("p", [
+      { type: "sent", id: MSG, at: 1, text: "Make the board load faster please", to: "p", label: "Concierge" },
+      { type: "reply", id: MSG, at: 2, file: "m1.md", seq: null, is_final: true, text: "On it." },
+    ]);
+    const order = () => [...chatView(p as never).querySelectorAll(".msg, .filed, .work-state, .thread-bar")].map((n) => ["msg", "filed", "work-state", "thread-bar"].find((c) => n.classList.contains(c)));
+    try {
+      noteBeads("p", [bead("yoke-7k2", { assignee: "eng1", status: "in_progress" })]);
+      expect(order()).toEqual(["msg", "filed", "work-state", "thread-bar"]);
+      noteBeads("p", [bead("yoke-7k2", { status: "blocked" })]);
+      expect(order()).toEqual(["msg", "filed", "thread-bar"]);
+      noteBeads("p", [bead("yoke-x", { description: "unrelated" })]);
+      expect(order()).toEqual(["msg", "thread-bar"]);
     } finally {
       noteBeads("p", []);
       chat.threads.delete("p");

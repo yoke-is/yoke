@@ -39,7 +39,8 @@ describe("not filed yet", () => {
       const filed = view.querySelector(".filed")!;
       // Only the bead the reply doesn't already show; it's a pill that opens the card.
       expect([...filed.querySelectorAll(".bead-pill")].map((b) => b.querySelector(".pill-id")?.textContent)).toEqual(["task-7k2"]);
-      expect(filed.previousElementSibling?.textContent).toContain("On it:");
+      // Right under the message, above its thread's line.
+      expect(filed.previousElementSibling?.matches(".msg")).toBe(true);
       // A cited message whose reply names every citing bead gets no line.
       chat.threads.set("p", [
         { type: "sent", id: "01M9MAJBPEPKKS6V7RJBGMYF46", at: 1, text: "Make the board load faster please", to: "p", label: "Concierge" },

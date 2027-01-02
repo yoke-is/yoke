@@ -147,7 +147,7 @@ import { spelled } from "../spelledName";
 import "../toolsInView";
 
 /** Which board column's colour each work state's mark takes. */
-const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: "backlog", working: "in_progress", blocked: "blocked", done: "done" };
+const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: "backlog", working: "in_progress", done: "done" };
 
 // The thread's scroll box and its prompt rail are kept per project. A redraw of the same chat
 // leaves them mounted; switching projects detaches them, which resets the box's scroll, so its
@@ -983,6 +983,8 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
     const newest = replies.at(-1);
     const stuck = !!newest && isMine(newest[0], viewerIn(p.id)) && turns.some(({ group, k }) => group === newest && k.nodes.some((n) => n instanceof Element && n.matches(".working.slow, .interrupted-wait")));
     let bar = threadBar(p, top, replies, answerIds, threadSending(p, threads, top[0].id) ?? (stuck ? { text: "No answer yet" } : null));
+    // The thread's line comes under what was filed for the message, else right under its words.
+    const filed = turns.flatMap(({ group, k }) => (group === top ? k.nodes : [])).filter((n) => n instanceof Element && n.matches(".filed, .work-state")).at(-1);
     // A post with a thread doesn't fold: its replies, and an answer they wait for, show only on this line.
     const threaded = !!bar;
     for (const { t, group, k } of turns) {
@@ -998,7 +1000,7 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
         const msgKey = node instanceof HTMLElement ? node.dataset.msg : undefined;
         if (msgKey?.startsWith(`${t.id}#`)) at = t.replies[Number(msgKey.slice(t.id.length + 1))]?.at ?? at;
         rows.push({ at, node });
-        if (bar && msgKey) {
+        if (bar && (filed ? node === filed : msgKey)) {
           rows.push({ at, node: bar });
           bar = null;
         }
@@ -2285,10 +2287,10 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // How far the ask has got, from the tasks filed for it; a reply alone never says done.
   const marks = chat.beadMarks.get(t.to);
   const tasks = help ? [] : (chat.workFor.get(t.to)?.get(t.id) ?? []);
-  const work = tasks.length ? workLine(tasks, chat.beadColumns.get(t.to) ?? new Map(), chat.beadOwners.get(t.to) ?? new Map(), chat.beadNeedsYou.get(t.to), (id) => beadLabel(id, marks?.get(id)?.epic)) : null;
+  const work = tasks.length ? workLine(tasks, chat.beadColumns.get(t.to) ?? new Map(), chat.beadOwners.get(t.to) ?? new Map(), (id) => beadLabel(id, marks?.get(id)?.epic)) : null;
   if (work) {
     const column = WORK_COLUMN[work.state];
-    const mark = { epic: false, color: pillDot(column, work.needsYou), words: work.words };
+    const mark = { epic: false, color: pillDot(column, false), words: work.words };
     f.append(h("div", { class: "working note work-state", title: work.why }, markIcon(mark, column), grouped ? `${name}: ${work.words}` : work.words));
   }
   // Only the viewer's own asks, and only once a task list has been read: until then `beadIds` can
