@@ -734,14 +734,24 @@ pub fn from_event(e: &Event) -> Fact {
             f.output = Some(hash(text));
             f
         }
-        Event::Posted { id, at, text, .. } => {
-            let mut f = Fact::new(
-                *at,
-                "post",
-                "Concierge posted unasked".into(),
-                Actor::agent("Concierge"),
+        Event::Posted {
+            id,
+            at,
+            text,
+            by_concierge,
+            ..
+        } => {
+            let by = crate::chat::channel_post::author(*at, *by_concierge, text, "Concierge");
+            let actor = by.map_or_else(
+                || Actor {
+                    name: "Yoke".into(),
+                    kind: "yoke".into(),
+                    id: None,
+                },
+                Actor::agent,
             );
-            f.agent = Some("Concierge".into());
+            let mut f = Fact::new(*at, "post", format!("{} posted unasked", actor.name), actor);
+            f.agent = by.map(Into::into);
             f.link = Some(format!("posted:{id}"));
             f.output = Some(hash(text));
             f
@@ -1465,6 +1475,33 @@ mod tests {
             ("bot", "DROdio", Some("bot:b1"))
         );
         assert_eq!(e.output.as_deref(), Some(hash("hello").as_str()));
+    }
+
+    #[test]
+    fn a_post_is_entered_as_the_agents_that_signed_it_and_a_note_as_yokes() {
+        let now = crate::chat::now_ms();
+        let post = |at: u64, by_concierge: bool, text: &str| {
+            let e = serde_json::json!({"type": "posted", "id": "p", "at": at, "file": "p.md", "text": text, "by_concierge": by_concierge});
+            let f = from_event(&serde_json::from_value(e).unwrap());
+            (f.action, f.actor.name, f.actor.kind, f.agent)
+        };
+        let entry = |by: &str, kind: &str| {
+            let agent = (kind == "agent").then(|| by.to_string());
+            (
+                format!("{by} posted unasked"),
+                by.to_string(),
+                kind.to_string(),
+                agent,
+            )
+        };
+        assert_eq!(
+            post(now, true, "**birch:**\n\nMerged."),
+            entry("birch", "agent")
+        );
+        assert_eq!(post(now, true, "Merged."), entry("Concierge", "agent"));
+        assert_eq!(post(now, false, "Held: waiting."), entry("Yoke", "yoke"));
+        // From before a post said whose it is.
+        assert_eq!(post(1, false, "Merged."), entry("Concierge", "agent"));
     }
 
     #[test]

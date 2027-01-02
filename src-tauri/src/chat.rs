@@ -440,7 +440,8 @@ pub enum Event {
         at: u64,
         file: String,
         text: String,
-        /// The Concierge wrote it. Yoke's own notes are recorded as posts too, without this.
+        /// It came from the project's outbox: the Concierge's, or another agent's that signed it
+        /// (`channel_post::author`). Yoke's own notes are recorded as posts too, without this.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         by_concierge: bool,
         /// The id of the message it answers, whose thread and channel it is in.
@@ -3202,7 +3203,10 @@ impl Threads {
                         }
                     };
                 }
-                post.text = text;
+                post.text = match from {
+                    Some(_) => text,
+                    None => channel_post::unsigned(text),
+                };
                 ordinary.push(post.clone());
                 files.push(post.file);
             }
@@ -7358,7 +7362,7 @@ exit 5
     }
 
     #[test]
-    fn an_agents_question_in_a_channel_is_listed_as_its_own_until_that_agent_resolves_it() {
+    fn an_agents_question_in_a_channel_is_its_own_until_it_or_the_concierge_resolves_it() {
         let (rig, mut p, outbox, t) = channel_rig();
         rig.kitchen_cases(r#"  status) echo '{"agents":[{"name":"sous"},{"name":"birch"}]}' ;;"#);
         p.chief = "AD".into();
@@ -7375,16 +7379,55 @@ exit 5
         let open = post("birch", "<!-- yoke:needs-answer -->\nWhich key?");
         let from = [0, 1, 2].map(|n| open[n]["from"].as_str());
         assert_eq!(from, [None, None, Some("birch")], "{open}");
-        let id = open[2]["id"].as_str().unwrap();
-        let left = post(
-            "birch",
-            &format!("<!-- yoke:resolved msg-{id} -->\nSorted."),
-        );
+        let mark = |q: &serde_json::Value| {
+            format!(
+                "<!-- yoke:resolved msg-{} -->\nSorted.",
+                q["id"].as_str().unwrap()
+            )
+        };
+        // Its mark settles its own question and not the Concierge's, whose mark settles any.
+        assert_eq!(post("birch", &mark(&open[0])), open);
+        let left = post("birch", &mark(&open[2]));
         assert_eq!(left, serde_json::json!([open[0], open[1]]));
+        let again = post("birch", "<!-- yoke:needs-answer -->\nWhich port?");
+        assert_eq!(post("AD", &mark(&again[2])), left);
         // Only posts are signed: a reply is the Concierge's, however it starts.
         let reply = serde_json::json!({"type": "reply", "id": "H", "at": 2, "file": "r.md", "seq": null, "is_final": true, "text": "<!-- yoke:needs-answer -->\n**Now:**\n\nShip it?"});
         let replied = [sent("H", 1), serde_json::from_value(reply).unwrap()];
         assert_eq!(crate::hands::open_questions(&replied)[0].from, None);
+    }
+
+    #[test]
+    fn only_a_post_another_agent_sent_reads_as_signed_however_the_leads_own_starts() {
+        let (rig, p, outbox, t) = channel_rig();
+        rig.kitchen_cases(r#"  status) echo '{"agents":[{"name":"sous"},{"name":"birch"}]}' ;;"#);
+        let ask = |from| serde_json::json!({"from": from, "channel": "product", "text": "**Key:**\n\nIt's in."});
+        let by = |text: String| {
+            // Read twice, as after a failed move: it is still one post.
+            for _ in 0..2 {
+                fs::write(outbox.join("q.md"), &text).unwrap();
+                t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+                    .unwrap();
+            }
+            let events = t.load(&p.id).unwrap();
+            let Some(Event::Posted {
+                at,
+                by_concierge,
+                text,
+                ..
+            }) = events.last()
+            else {
+                panic!("{events:?}")
+            };
+            let by = channel_post::author(*at, *by_concierge, text, "AD");
+            (events.len(), by.map(str::to_string))
+        };
+        let lead = Some("AD".to_string());
+        let plain = "<!-- yoke:needs-answer -->\n**birch:**\n\nShip it?";
+        assert_eq!(by(plain.into()), (1, lead.clone()));
+        assert_eq!(by(format!("{}\n{}", agent::MARKER, ask("sous"))), (2, lead));
+        let birch = by(format!("{}\n{}", agent::MARKER, ask("birch")));
+        assert_eq!(birch, (3, Some("birch".into())));
     }
 
     #[test]

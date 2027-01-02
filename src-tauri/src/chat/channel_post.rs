@@ -108,11 +108,38 @@ pub(super) fn signed(from: Option<&str>, text: &str) -> String {
     format!("{head}\n{by}{body}").trim_start().to_string()
 }
 
-/// The agent `signed` says a post is from. A line of the lead's own can look the same.
+/// The agent `signed` says a post is from. A post of the lead's own from before `unsigned` can look
+/// the same. `postedBy` in src/thread.ts reads it likewise.
 pub(crate) fn signer(text: &str) -> Option<&str> {
     let (by, _) = markers(text).1.trim_start().split_once("\n\n")?;
     let name = by.strip_prefix("**")?.strip_suffix(":**")?;
     (!name.contains(['*', '\n'])).then_some(name)
+}
+
+/// The lead's own post, which `signer` must not take for another agent's: a bold label alone on its
+/// first line gets a space after it, which Markdown doesn't draw.
+pub(super) fn unsigned(text: String) -> String {
+    let Some(line) = signer(&text).map(|name| format!("**{name}:**")) else {
+        return text;
+    };
+    text.replacen(&line, &format!("{line} "), 1)
+}
+
+/// Posts from before this moment (2026-12-25 UTC) may lack `by_concierge` though the Concierge wrote
+/// them: Yoke 0.1.34, out on 2026-12-23, was the first to record it.
+const MARKED_SINCE: u64 = 1_798_156_800_000;
+
+/// Who a post is from: the agent that signed it, else `lead`, or None for a note of Yoke's own.
+pub(crate) fn author<'a>(
+    at: u64,
+    by_concierge: bool,
+    text: &'a str,
+    lead: &'a str,
+) -> Option<&'a str> {
+    match by_concierge {
+        true => Some(signer(text).unwrap_or(lead)),
+        false => (at < MARKED_SINCE).then_some(lead),
+    }
 }
 
 /// Who a post by `cook` is from, in a reason it isn't posted.

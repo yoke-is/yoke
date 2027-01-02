@@ -90,7 +90,15 @@ fn message(event: Event) -> Option<Value> {
             Some(json!({"at":at,"name":from.as_deref().unwrap_or("Concierge"),"body":text}))
         }
         Event::Posted { file, .. } if crate::chat::is_unconfirmed_file(&file) => None,
-        Event::Posted { at, text, .. } => Some(json!({"at":at,"name":"Concierge","body":text})),
+        Event::Posted {
+            at,
+            text,
+            by_concierge,
+            ..
+        } => {
+            let by = crate::chat::channel_post::author(at, by_concierge, &text, "Concierge");
+            Some(json!({"at":at,"name":by.unwrap_or("Yoke"),"body":text}))
+        }
         Event::Bot { at, text, from, .. } => Some(json!({"at":at,"name":from,"body":text})),
         _ => None,
     }
@@ -578,6 +586,19 @@ mod tests {
             gone("c1"),
         ];
         assert!(bodies(thread).is_empty());
+    }
+
+    #[test]
+    fn the_page_names_the_agent_that_signed_a_post_and_yoke_on_its_own_notes() {
+        let now = crate::chat::now_ms();
+        let name = |at: u64, by_concierge: bool, text: &str| {
+            let post = json!({"type": "posted", "id": "p", "at": at, "file": "p.md", "text": text, "by_concierge": by_concierge});
+            message(serde_json::from_value(post).unwrap()).unwrap()["name"].take()
+        };
+        assert_eq!(name(now, true, "**birch:**\n\nMerged."), "birch");
+        assert_eq!(name(now, true, "Merged."), "Concierge");
+        assert_eq!(name(now, false, "Held: waiting."), "Yoke");
+        assert_eq!(name(1, false, "Merged."), "Concierge");
     }
 
     #[test]

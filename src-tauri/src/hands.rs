@@ -1075,7 +1075,8 @@ fn rechecks(saved: &Saved, item: &Item) -> bool {
 /// The messages in which the project's Concierge asked the host something that still waits: the
 /// host hasn't written to it since, and it hasn't marked them resolved. `events` may start
 /// partway through the chat. Another agent's post is listed under its name, as nothing else
-/// rechecks it. Its reply is left out, as only that agent can mark it, and so is an answer to a
+/// rechecks it, until that agent or the Concierge marks it (as `settlers` in src/thread.ts has it).
+/// Its reply is left out, as only that agent can mark it, and so is an answer to a
 /// message from before `events`, which may be another agent's.
 pub(crate) fn open_questions(events: &[crate::chat::Event]) -> Vec<Question> {
     use crate::chat::{channel_post::signer, Event, Role};
@@ -1111,9 +1112,9 @@ pub(crate) fn open_questions(events: &[crate::chat::Event]) -> Vec<Question> {
             _ => continue,
         };
         let lines = || text.lines().map(str::trim);
-        open.retain(|(asked, ..)| {
+        open.retain(|(asked, _, by)| {
             let resolved = format!("<!-- yoke:resolved msg-{asked} -->");
-            !lines().any(|line| line == resolved)
+            !((from.is_none() || from == *by) && lines().any(|line| line == resolved))
         });
         if lines().any(|line| line == "<!-- yoke:needs-answer -->") {
             open.push((id, text, from));

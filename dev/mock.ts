@@ -1654,7 +1654,7 @@ if (params.has("agentchats") && !thread(seed[0].id).some((e) => e.type === "agen
     { type: "reply", id: "01AGENTHUMAN", at: at + 60_000, file: "agent-chat-ack.md", seq: null, is_final: true, text: "I’ll coordinate here so you can follow along." },
     { type: "agent_chat", id: "01AGENTOUT", at: at + 2 * 60_000, from: ad, to: ap, text: "Can you verify the relay on the Sunroom iMac? Keep replies in this project chat." },
     { type: "agent_chat", id: "01AGENTBACK", at: at + 3 * 60_000, from: ap, to: ad, text: "On it. I’ll check delivery across both Macs and report the result here." },
-    { type: "posted", id: "01AGENTUPDATE", at: at + 4 * 60_000, file: "agent-chat-update.md", text: "AP is checking delivery. I’ll bring you the result." },
+    { type: "posted", by_concierge: true, id: "01AGENTUPDATE", at: at + 4 * 60_000, file: "agent-chat-update.md", text: "AP is checking delivery. I’ll bring you the result." },
   ];
   for (const e of events) record(project, e);
 }
@@ -1719,7 +1719,7 @@ if (hooli && !thread(seed[0].id).length) localStorage.setItem(threadKey(seed[0].
 // `?posted`: the local project's Concierge posts unasked, as from its outbox.
 if (params.has("posted") && !thread(seed[0].id).some((e) => e.type === "posted")) {
   const text = "**Research finished:** the relay holds 500 frames or 24 h per room.\n\n- Guests away longer lose what scrolled out\n- Filed as yoke-r2x";
-  record(seed[0].id, { type: "posted", id: "01POSTED", at: Date.now(), file: "relay-research.md", text });
+  record(seed[0].id, { type: "posted", by_concierge: true, id: "01POSTED", at: Date.now(), file: "relay-research.md", text });
 }
 
 // `?asks`: a Concierge posts a question marked as needing an answer, so its project's square is
@@ -1727,7 +1727,7 @@ if (params.has("posted") && !thread(seed[0].id).some((e) => e.type === "posted")
 const asker = params.has("shared") ? SHARED : seed[0].id;
 if (params.has("asks") && !thread(asker).some((e) => e.id === "01ASKS")) {
   const text = "<!-- yoke:needs-answer -->\nShould the relay keep frames for 24 h or 7 days? I recommend 24 h: less to store, and guests rarely stay away longer.";
-  record(asker, { type: "posted", id: "01ASKS", at: Date.now(), file: "relay-retention.md", text });
+  record(asker, { type: "posted", by_concierge: true, id: "01ASKS", at: Date.now(), file: "relay-retention.md", text });
 }
 
 if (params.has("shipped") && !thread("01SEEDLOCAL").some((e) => e.id === SHIPPED_ASK))
@@ -1736,8 +1736,8 @@ if (params.has("shipped") && !thread("01SEEDLOCAL").some((e) => e.id === SHIPPED
 // `?settled`: the Concierge asks a question, then a later post of its own marks it settled.
 if (params.has("settled") && !thread(seed[0].id).some((e) => e.id === "01MA7K4A30SQ542A3WYBX82W3A")) {
   const now = Date.now();
-  record(seed[0].id, { type: "posted", id: "01MA7K4A30SQ542A3WYBX82W3A", at: now - 120_000, file: "settled-ask.md", text: "<!-- yoke:needs-answer -->\nWhich should go first?\n\nA. The relay retention change\nB. The invite email copy\nC. The board paging" });
-  record(seed[0].id, { type: "posted", id: "01MA7K4A30SQ542A3WYBX82W3B", at: now - 60_000, file: "settled-ask-done.md", text: "<!-- yoke:resolved msg-01MA7K4A30SQ542A3WYBX82W3A -->\nWithdrawn: the relay change already landed, so B and C go in that order." });
+  record(seed[0].id, { type: "posted", by_concierge: true, id: "01MA7K4A30SQ542A3WYBX82W3A", at: now - 120_000, file: "settled-ask.md", text: "<!-- yoke:needs-answer -->\nWhich should go first?\n\nA. The relay retention change\nB. The invite email copy\nC. The board paging" });
+  record(seed[0].id, { type: "posted", by_concierge: true, id: "01MA7K4A30SQ542A3WYBX82W3B", at: now - 60_000, file: "settled-ask-done.md", text: "<!-- yoke:resolved msg-01MA7K4A30SQ542A3WYBX82W3A -->\nWithdrawn: the relay change already landed, so B and C go in that order." });
   // The same in the agents' own thread: AP asks AD, then settles it itself.
   const ap = { name: "AP", project: seed[0].id }, ad = { name: "AD", project: seed[0].id };
   record(seed[0].id, { type: "agent_chat", id: "01MA7K4A30SQ542A3WYBX82W3C", at: now - 90_000, from: ap, to: ad, text: "<!-- yoke:needs-answer -->\nShould I rebase the relay branch before review?" });
@@ -1785,7 +1785,7 @@ if (params.has("media") && !thread(seed[0].id).some((e) => e.id === "01MEDIA")) 
   const text = `**Choose a look** for yoke-7k2.4. I recommend A.\n\n![Option A](${mockThumb(640)})`;
   record(seed[0].id, { type: "reply", id, at: Date.now(), file: `${id}.md`, seq: null, is_final: true, text });
   record(seed[0].id, { type: "reply", id, at: Date.now() + 1, file: `${id}.1.md`, seq: 1, is_final: false, text: `Another option, from the same chat.\n\n![Option B](${mockThumb(480)})` });
-  record(seed[0].id, { type: "posted", id: "01M9MAJBPEPKKS6V7RJBGMYF46", at: Date.now() + 2, file: "evidence.md", text: `Evidence from the task's cited chat.\n\n![Evidence](${mockThumb(320)})` });
+  record(seed[0].id, { type: "posted", by_concierge: true, id: "01M9MAJBPEPKKS6V7RJBGMYF46", at: Date.now() + 2, file: "evidence.md", text: `Evidence from the task's cited chat.\n\n![Evidence](${mockThumb(320)})` });
 }
 
 // `?taskrefs`: a reply naming tasks in backticks alone (pills), in commands and ones it doesn't have (code).
@@ -1871,7 +1871,7 @@ if (params.has("onereading") && !thread(seed[0].id).some((e) => e.id === "01MA2R
   const now = Date.now() - 20 * 60_000;
   record(seed[0].id, { type: "sent", id: "01MA2R7PVQZH4EQDN36ZJBBQ8J", at: now, text: "Keep the countdown a fixed 3 seconds. A changing countdown is confusing.", to: seed[0].id, label: "AD" });
   record(seed[0].id, { type: "reply", id: "01MA2R7PVQZH4EQDN36ZJBBQ8J", at: now + 60_000, file: "b.md", seq: null, is_final: true, text: "<!-- yoke:one-reading bead=task-7k2.6 a=msg-01MA2R7PVQZH4EQDN36ZJBBQ8H b=msg-01MA2R7PVQZH4EQDN36ZJBBQ8J -->\nThese two asks pull task-7k2.6 opposite ways, so I've held it.\n\nProposed reading: keep 3 seconds as the default, and shorten it to 1.5 seconds only when the transcript is confident. I recommend Agree: it keeps the countdown predictable and still lets quick notes send fast." });
-  record(seed[0].id, { type: "posted", id: "01MA2R7PVQZH4EQDN36ZJBBQ8K", at: now + 120_000, file: "c.md", text: "<!-- yoke:one-reading bead=task-7k2.4 a=msg-01MA2R7PVQZH4EQDN36ZJBBQ8H b=msg-01M9MAJBPEPKKS6V7RJBGMYF00 -->\nThe speech detector may also conflict with an older ask.\n\nProposed reading: detect pauses of 2 seconds or more. I recommend Keep both if the older ask was about something else." });
+  record(seed[0].id, { type: "posted", by_concierge: true, id: "01MA2R7PVQZH4EQDN36ZJBBQ8K", at: now + 120_000, file: "c.md", text: "<!-- yoke:one-reading bead=task-7k2.4 a=msg-01MA2R7PVQZH4EQDN36ZJBBQ8H b=msg-01M9MAJBPEPKKS6V7RJBGMYF00 -->\nThe speech detector may also conflict with an older ask.\n\nProposed reading: detect pauses of 2 seconds or more. I recommend Keep both if the older ask was about something else." });
 }
 
 // `?meet`: Priya and the host settle on a time, and the Concierge suggests it for their calendars; a
@@ -1882,20 +1882,20 @@ if (params.has("meet") && !thread(seed[0].id).some((e) => e.id === "01MA2R7PVQZH
     record(seed[0].id, { type: "sent", id, at: at + minutes * 60_000, text, to: seed[0].id, label: "AD", ...(author ? { author } : {}) });
   say("01MA2R7PVQZH4EQDN36ZJBBQ99", 0, "This was great. Let's talk tomorrow at three?", { id: "m0", name: "Priya Nair", role: "guest" });
   say("01MA2R7PVQZH4EQDN36ZJBBQ9A", 1, "Yes, three works.");
-  record(seed[0].id, { type: "posted", id: "01MA2R7PVQZH4EQDN36ZJBBQ9B", at: at + 120_000, file: "meet.md", text: "You settled on tomorrow, Wednesday, at 3:00 PM Pacific.\n\n<!-- yoke:meet start=2026-12-30T15:00 zone=America/Los_Angeles minutes=30 Talk again, about the book -->" });
-  record(seed[0].id, { type: "posted", id: "01MA2R7PVQZH4EQDN36ZJBBQ9C", at: at + 180_000, file: "meet2.md", text: "And a check-in at the end of February.\n\n<!-- yoke:meet start=2027-02-30T15:00 zone=America/Los_Angeles minutes=30 Check-in -->" });
+  record(seed[0].id, { type: "posted", by_concierge: true, id: "01MA2R7PVQZH4EQDN36ZJBBQ9B", at: at + 120_000, file: "meet.md", text: "You settled on tomorrow, Wednesday, at 3:00 PM Pacific.\n\n<!-- yoke:meet start=2026-12-30T15:00 zone=America/Los_Angeles minutes=30 Talk again, about the book -->" });
+  record(seed[0].id, { type: "posted", by_concierge: true, id: "01MA2R7PVQZH4EQDN36ZJBBQ9C", at: at + 180_000, file: "meet2.md", text: "And a check-in at the end of February.\n\n<!-- yoke:meet start=2027-02-30T15:00 zone=America/Los_Angeles minutes=30 Check-in -->" });
 }
 
 // `?code`: a Concierge post with inline code and a code block, as commands show in chat.
 if (params.has("code") && !thread(seed[0].id).some((e) => e.id === "01CODE")) {
   const text = "Run `bd ready` to see what's next. To check a change before you push:\n\n```sh\nnpm ci\nnpm test\n```\n\nThen `git push -u origin HEAD`.";
-  record(seed[0].id, { type: "posted", id: "01CODE", at: Date.now(), file: "code.md", text });
+  record(seed[0].id, { type: "posted", by_concierge: true, id: "01CODE", at: Date.now(), file: "code.md", text });
 }
 
 // `?doclinks`: a Concierge post that links to files by their paths, as agents write them.
 if (params.has("doclinks") && !thread(seed[0].id).some((e) => e.id === "01DOCLINKS")) {
   const text = "The evaluation is written up in [autonomy-by-role-evaluation.md](/Users/ada/yoke/docs/autonomy-by-role-evaluation.md). An [older draft](docs/gone.md) and [the site](https://yoke.is) are there too, but not [this one](file:///etc/notes.md). The caps are set in [caps.ts:12](/Users/ada/yoke/src/caps.ts:12), and [step 3](docs/plan.md:40) of the plan uses them.";
-  record(seed[0].id, { type: "posted", id: "01DOCLINKS", at: Date.now(), file: "doclinks.md", text });
+  record(seed[0].id, { type: "posted", by_concierge: true, id: "01DOCLINKS", at: Date.now(), file: "doclinks.md", text });
 }
 
 /** A check sets this to keep agents at "Looking into it." until it has seen that: the app polls every

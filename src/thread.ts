@@ -103,8 +103,8 @@ export type ChatEvent =
    *  `unwatched`: Yoke's own setup message, sent as the host's, or a message to people (`toPeople`). */
   | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author; cook?: string; group_id?: string; unwatched?: boolean }
   | { type: "reply"; id: string; at: number; file: string; seq: number | null; is_final: boolean; text: string; from?: string }
-  /** A message the Concierge posted unasked, from its outbox. */
-  | { type: "posted"; id: string; at: number; file: string; text: string; /** The message it answers, by id. */ answers?: string }
+  /** A message posted unasked from the project's outbox, or a note of Yoke's own (`postedBy`). */
+  | { type: "posted"; id: string; at: number; file: string; text: string; by_concierge?: boolean; /** The message it answers, by id. */ answers?: string }
   /** A line of an @-bot exchange over Plow: the message ("me"), a reply ("bot"), or a status "note". */
   | { type: "bot"; id: string; at: number; alias: string; role: "me" | "bot" | "note"; from: string; text: string; author?: Author }
   /** The host typed `text` into `cook`'s live session mid-task instead of queueing it; no answer is
@@ -1188,7 +1188,7 @@ function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: Readonl
     // Asks as the chat draws it, after any reviewer's edit; settled as settledAsks reads it.
     const asked = place === i && !gone(e) && asksPerson(e, shown?.text);
     const ids = [shown?.id ?? e.id, ...(foldedIds.get(key) ?? [])];
-    if ((open || openEdits.has(key)) && asked && !moot() && !(asker !== undefined && ids.some((id) => resolved.has(`${asker}\0${id}`)))) {
+    if ((open || openEdits.has(key)) && asked && !moot() && !(asker !== undefined && settlers(e, asker).some((who) => ids.some((id) => resolved.has(`${who}\0${id}`))))) {
       asks.push({ ask: shown && "text" in e && shown.text !== e.text ? { ...e, text: shown.text } : e, at: i });
     }
     if (asker !== undefined && "text" in e) {
@@ -1367,7 +1367,7 @@ export function settledAsks(events: ChatEvent[]): ReadonlyMap<string, string> {
     const asker = finalWordBy(recipients, e);
     if (asker === undefined || !("text" in e)) continue;
     const at = drawn[i] ?? { key: eventKey(e), id: e.id, show: e.id, text: e.text };
-    const resolver = by.get(`${asker}\0${at.id}`);
+    const resolver = settlers(e, asker).map((who) => by.get(`${who}\0${at.id}`)).find(Boolean);
     // Keyed by the reply as drawn: the replies of one turn share its id, and a later question there
     // isn't settled by a marker that named an earlier one. A later reply to the same message can't
     // point at itself as what settled it.
@@ -1455,13 +1455,33 @@ function finalWordBy(recipients: ReadonlyMap<string, string>, e: ChatEvent): str
     const agent = recipients.get(e.id);
     return e.is_final && agent !== undefined ? `agent|${agent}` : undefined;
   }
-  if (e.type === "posted") return isPauseNote(e) ? undefined : `agent|${CONCIERGE}`;
+  if (e.type === "posted") {
+    const by = postedBy(e);
+    return by === undefined ? undefined : `agent|${by}`;
+  }
   if (e.type === "bot") return e.role === "bot" ? `bot|${e.alias}` : undefined;
   if (e.type === "agent_chat") {
     const yokes = yokeLineOn(e) !== undefined || (!e.file && e.from.name === YOKE);
     return yokes || e.is_final === false || e.activity ? undefined : `chat|${e.from.name}|${e.to.name}`;
   }
   return undefined;
+}
+
+/** Whose marks settle a question of `asker`'s (`finalWordBy`): its own, and for a post the Concierge's
+ *  too, or one from an agent that is gone would wait for good. */
+const settlers = (e: ChatEvent, asker: string): string[] => (e.type === "posted" ? [asker, `agent|${CONCIERGE}`] : [asker]);
+
+/** Yoke 0.1.34, out on 2026-12-23, was the first to mark a post `by_concierge`: one from before this
+ *  may lack it though the Concierge wrote it. As `MARKED_SINCE` in src-tauri/src/chat/channel_post.rs. */
+const MARKED_SINCE = Date.UTC(2026, 11, 25);
+
+/** The name Yoke writes above another agent's post (`signed` in src-tauri/src/chat/channel_post.rs). */
+const SIGNER = /^(?:\s*<!-- yoke:.*?-->)*\s*\*\*([^*\n]+):\*\*\n\n/;
+
+/** Who a post is from: the agent that signed it, else CONCIERGE, or undefined for Yoke's own note. */
+function postedBy(e: Extract<ChatEvent, { type: "posted" }>): string | undefined {
+  if (e.by_concierge) return SIGNER.exec(e.text)?.[1] ?? CONCIERGE;
+  return e.at < MARKED_SINCE && !isPauseNote(e) ? CONCIERGE : undefined;
 }
 
 /** Whether `e` is Yoke's own note that it holds the agents' thread until the host writes. It is stored
@@ -1514,8 +1534,8 @@ export type AgentAsk = Extract<ChatEvent, { type: "posted" | "reply" }>;
 /**
  * The questions waitingAsks lists, by which of the project's agents asked them, each list oldest
  * first: what an agent's mark is red for. The asker is the cook a message went to, for its answer;
- * CONCIERGE for the Concierge's answers and unasked posts, but not for Yoke's own note that the
- * agents' thread is paused (`agentsPaused`). A bot's reply isn't an agent's in the panel, and an
+ * whoever a post is from (`postedBy`), which leaves out Yoke's own notes; and CONCIERGE for the
+ * Concierge's answers. A bot's reply isn't an agent's in the panel, and an
  * answer whose message isn't in the thread can't be placed, so neither names anyone.
  */
 export function asksByAsker(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ReadonlyMap<string, readonly AgentAsk[]> {
@@ -1538,7 +1558,8 @@ function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<
   // waitingAsks lists newest first; adding each to the front leaves each list oldest first.
   for (const e of waitingAsks(events, viewer, reachable)) {
     if (e.type === "posted") {
-      if (!isPauseNote(e)) add(CONCIERGE, e);
+      const from = postedBy(e);
+      if (from !== undefined) add(from, e);
     }
     else if (e.type === "reply") {
       // Its message is gone from the thread: who was asked isn't known, so no one is named.

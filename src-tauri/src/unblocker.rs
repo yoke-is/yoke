@@ -268,7 +268,7 @@ capacity or eligibility changes.
 const MAX_ASKS: usize = 60;
 
 /// What waits in the host's Inbox beside the tasks: checklist items that came from a reply or a
-/// post, and the Concierge's own questions.
+/// post, and the questions the Concierge, or an agent in a channel, posted.
 #[derive(Clone, Default)]
 struct Asks {
     checklist: Vec<hands::Ask>,
@@ -310,8 +310,8 @@ task it is about; otherwise it stays for the host.
 
 Each question is a message: its id and how it starts. One with \"from\" is that agent's: never decide
 or resolve it. If it looks settled, ask that agent once, naming only msg-<id>, to recheck it and post
-the resolved line below itself, in an agent-chat request with \"answers\":\"msg-<id>\". If no agent has
-that name, it is yours, as the rest are. If one of yours is settled, or you may decide it, record any
+the resolved line below itself, in an agent-chat request with \"answers\":\"msg-<id>\". If no agent
+and no connected session has that name, it is yours, as the rest are. If one of yours is settled, or you may decide it, record any
 decision as described above, then post one ordinary outbox message, even when nothing was decided. It
 holds <!-- yoke:resolved msg-<id> --> on a line of its own for each, then only:
 No answer is needed any more.

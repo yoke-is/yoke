@@ -362,10 +362,8 @@ impl<'a> Outgoing<'a> {
             Event::Posted { id, text, .. }
                 if self.said.contains(id.as_str()) && !post_gone(id, text, &self.deleted) =>
             {
-                Some((
-                    id.clone(),
-                    json!({ "text": shared(text), "agent": self.concierge }),
-                ))
+                let by = crate::chat::channel_post::signer(text).unwrap_or(self.concierge);
+                Some((id.clone(), json!({ "text": shared(text), "agent": by })))
             }
             Event::Steered { id, text, cook, .. } if self.said.contains(id.as_str()) => {
                 let text = format!("@{cook} {}", shared(text));
