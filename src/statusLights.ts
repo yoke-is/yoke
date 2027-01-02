@@ -8,14 +8,16 @@ import { statusLight, type Light, type LightFacts } from "./agentLogic";
 import { askedBy, waitingAgentAsks } from "./components/agentAsks";
 import { chat, loadBeadIds, writableAgents } from "./chat";
 import { openAsksIn } from "./taskAsks";
-import { leadAgents, readPrompts, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
-import { isRemote, isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
+import { leadAgents, readPrompts, rereadOpen, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
+import { isRemote, isRemoteAgent, isUnreachable, withoutAgents, type KitchenStatus, type Project, type UiError } from "./logic";
 import { lastSeenRemote, remoteProblem } from "./remoteStatus";
 import { askingToJoin, waitingToJoin } from "./room";
 import { spelled } from "./spelledName";
 import { viewerIn } from "./role";
 
 export const LIGHT_MS = 15000;
+/** How often a prompt on screen here is checked against its agent's screen. */
+export const PROMPT_MS = 5000;
 /** Beads change more slowly than agents and cost a `bd list` each: read them every fourth time. */
 export const BEADS_EVERY = 4;
 
@@ -54,7 +56,7 @@ function lightFrom(p: Project, prompted: string[], work: Pick<LightFacts, "block
     waitingAgents: waitingAgents(p),
     tipAgents: tipAgents(p),
     leadAgents: leadAgents(p),
-    kitchen: p.kitchen.name,
+    kitchen: withoutAgents(p) ? "" : p.kitchen.name,
     sharedWith: sharers(p),
   };
   const st = state.status.get(p.id);
@@ -94,10 +96,10 @@ async function readAll() {
         const before = shownStatus(p);
         const publish = statusWriter(p.id);
         try {
-          const st = await call<KitchenStatus>("kitchen_status", { id: p.id });
+          const st = await call<KitchenStatus | UiError>("kitchen_status", { id: p.id });
           timeouts.delete(p.id);
           publish(st);
-          void readPrompts(p, st);
+          if ("agents" in st) void readPrompts(p, st);
         } catch (e) {
           if ((e as UiError).kind === "timeout") timeouts.set(p.id, (timeouts.get(p.id) ?? 0) + 1);
           else timeouts.delete(p.id);
@@ -137,4 +139,7 @@ export function startLights() {
     void readAll();
     if (++round % BEADS_EVERY === 0) readBeads(false);
   }, LIGHT_MS);
+  window.setInterval(() => {
+    if (!document.hidden) rereadOpen();
+  }, PROMPT_MS);
 }

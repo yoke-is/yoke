@@ -1,13 +1,13 @@
 import { SELF, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { BASE, addresses, call, clerk, gone, joinTeam, mockClerk, person, project, requestId, socket, type Msg, type Someone } from "./projectFixture";
+import { BASE, addresses, call, clerk, gone, joinTeam, mockClerk, named, person, project, requestId, socket, type Msg, type Someone } from "./projectFixture";
 import { inviteAddress } from "../src/clerk";
 import { INVITE_KEEP_MS } from "../src/room";
 import { Directory } from "../src/mail";
 import worker, { type Env } from "../src/index";
 
 beforeEach(mockClerk);
-afterEach(() => { vi.restoreAllMocks(); addresses.clear(); gone.clear(); });
+afterEach(() => { vi.restoreAllMocks(); addresses.clear(); gone.clear(); named.clear(); });
 
 const mail = (who: Someone) => `${who.user}@example.com`;
 const list = async (who: Someone) => (await call(who, "GET", "/api/projects")).body;
@@ -24,7 +24,7 @@ it("lets someone with only an email identity in: invited, listed, joined, workin
   // An invite alone shows nothing of the project.
   expect((await p.api(ada, "GET", "/tasks")).status).toBe(403);
   expect((await p.api(ada, "POST", "/join")).body).toMatchObject({ member: ada.user, role: "collaborator", admitted: true });
-  expect(await list(ada)).toEqual({ projects: [{ project: p.room, name: "Garden", role: "collaborator", admitted: true, host: p.host.user.slice(5) }], invites: [] });
+  expect(await list(ada)).toEqual({ projects: [{ project: p.room, name: "Garden", role: "collaborator", admitted: true, membership: expect.stringMatching(/^[0-9a-f]{32}$/), host: p.host.user.slice(5) }], invites: [] });
   expect((await p.api(ada, "POST", "/messages", { text: "hello" })).status).toBe(201);
   expect((await p.api(ada, "POST", "/tasks", { title: "Plant" })).status).toBe(201);
   expect((await p.api(p.host, "GET", "/invites")).body).toEqual({ invites: [] });
@@ -123,7 +123,7 @@ it("lists a project still on a Mac by the name its creator's app gave it, which 
   expect((await unmoved.api(ada, "PATCH", "/name", { name: "Not hers" })).body).toEqual({ error: "owner_only" });
   expect((await unmoved.api(unmoved.host, "PATCH", "/name", { name: "Launch plan" })).status).toBe(200);
   expect((await list(unmoved.host)).projects).toEqual([{ project: unmoved.room, name: "Launch plan", role: "owner", admitted: true, host: unmoved.host.user.slice(5), onServer: false }]);
-  expect((await list(ada)).projects).toEqual([{ project: unmoved.room, name: "Launch plan", role: "collaborator", admitted: true, host: unmoved.host.user.slice(5), onServer: false }]);
+  expect((await list(ada)).projects).toEqual([{ project: unmoved.room, name: "Launch plan", role: "collaborator", admitted: true, membership: expect.stringMatching(/^[0-9a-f]{32}$/), host: unmoved.host.user.slice(5), onServer: false }]);
 });
 
 it("doesn't count a Mac-kept project's name as something deleting its creator's account erases", async () => {
@@ -160,8 +160,8 @@ it("lists what the creator made and each project someone is in, however they joi
   // A project still kept on its creator's Mac is listed too, saying it can't open here yet.
   expect((await list(unmoved.host)).projects).toEqual([{ project: unmoved.room, name: null, role: "owner", admitted: true, host: unmoved.host.user.slice(5), onServer: false }]);
   expect((await list(ada)).projects).toEqual([
-    { project: p.room, name: null, role: "viewer", admitted: true, host: p.host.user.slice(5) },
-    { project: unmoved.room, name: null, role: "viewer", admitted: true, host: unmoved.host.user.slice(5), onServer: false },
+    { project: p.room, name: null, role: "viewer", admitted: true, membership: expect.stringMatching(/^[0-9a-f]{32}$/), host: p.host.user.slice(5) },
+    { project: unmoved.room, name: null, role: "viewer", admitted: true, membership: expect.stringMatching(/^[0-9a-f]{32}$/), host: unmoved.host.user.slice(5), onServer: false },
   ]);
   expect(await list(eve)).toEqual({ projects: [], invites: [] });
   // A line left in someone's directory lets them see nothing: the room answers.
@@ -191,7 +191,7 @@ it("lists a project still on a Mac to someone waiting for Admit, as waiting", as
   const unmoved = await project({ moved: false });
   const ada = await person("ada");
   await unmoved.join(ada, "collaborator", false);
-  expect((await list(ada)).projects).toEqual([{ project: unmoved.room, name: null, role: "collaborator", admitted: false, host: unmoved.host.user.slice(5), onServer: false }]);
+  expect((await list(ada)).projects).toEqual([{ project: unmoved.room, name: null, role: "collaborator", admitted: false, membership: expect.stringMatching(/^[0-9a-f]{32}$/), host: unmoved.host.user.slice(5), onServer: false }]);
 });
 
 it("never names the host by an email address in anyone's list", async () => {
@@ -263,6 +263,8 @@ it("deleting an account ends the device chain kept in a room the person left, on
   }
   for (const who of [ada, cy]) {
     expect((await p.api(who, "POST", "/leave")).status).toBe(204);
+    // As if they came in with no name: the log keeps none, so Ada's chain alone is left of them.
+    await runInDurableObject(p.stub, (_, state) => void state.storage.sql.exec("UPDATE events SET data = json_remove(data, '$.name') WHERE kind = 'member' AND ref = ?", who.user));
     expect((await list(who)).projects).toEqual([]);
     expect(await directory(who).notedProjects(), "off the list, so it isn't asked again").toEqual([]);
   }
@@ -274,6 +276,21 @@ it("deleting an account ends the device chain kept in a room the person left, on
   expect(await held("device_chain")).toEqual([bo.user]);
   expect(await held("chain_revocations")).toEqual([bo.user]);
   expect(await directory(ada).joinedRooms()).toEqual([]);
+});
+
+it.each(["left", "were removed from"])("deleting an account clears someone's name from the log of a project they %s, once their list has dropped it", async (how) => {
+  const p = await project();
+  const ada = await p.member("ada"), bo = await p.member("bo");
+  const named = () => runInDurableObject(p.stub, (_, state) =>
+    state.storage.sql.exec<{ ref: string }>("SELECT DISTINCT ref FROM events WHERE kind = 'member' AND json_extract(data, '$.name') IS NOT NULL").toArray().map((r) => r.ref).filter((id) => id === ada.user || id === bo.user).sort());
+  for (const who of [ada, bo]) expect((how === "left" ? await p.api(who, "POST", "/leave") : await p.rooms("DELETE", `/members/${who.user}`)).status).toBe(204);
+  for (const time of ["first", "second"]) expect((await list(ada)).projects, time).toEqual([]);
+  expect(await named()).toEqual([ada.user, bo.user]);
+  const gone = await worker.fetch(new Request(`${BASE}/api/account`, {
+    method: "DELETE", headers: { authorization: `Bearer ${ada.token}`, "content-type": "application/json" }, body: JSON.stringify({ erases: [] }),
+  }), { ...env, SPARKLE_PARTNER_KEY: undefined } as Env);
+  expect(gone.status).toBe(204);
+  expect(await named(), "nobody else's").toEqual([bo.user]);
 });
 
 it("lets a member leave, and the creator not", async () => {
@@ -475,6 +492,43 @@ it("ends the invite to someone who joins a team's project by a link, as Clerk re
   const reusable = (await call(host, "POST", `/api/rooms/${room}/invites`, { role: "viewer", reusable: true })).body;
   expect((await call(ada, "POST", `/api/rooms/${room}/redeem`, { invite: reusable.secret })).body).toMatchObject({ role: "viewer", admitted: true });
   expect((await api("GET", "/invites")).body).toEqual({ invites: [] });
+  // One the team's list has no name for is looked up for their username first. An invite to an
+  // address that couldn't let them in ends as well.
+  const una = await person("una");
+  named.set(una.user, { username: "una" });
+  joinTeam("org_t", una);
+  addresses.set(una.user, [{ id: "work", email_address: "una@work.example", verification: { status: "verified", strategy: "oauth_microsoft" } }]);
+  expect((await api("POST", "/invites", { email: "una@work.example", role: "owner" })).status).toBe(201);
+  expect((await call(una, "POST", `/api/rooms/${room}/redeem`, { invite: reusable.secret, asks_name: true })).body).toMatchObject({ name: "una", admitted: true });
+  expect((await api("GET", "/invites")).body).toEqual({ invites: [] });
+});
+
+it("keeps an invite sent again to someone removed while their join was finishing", async () => {
+  const p = await project();
+  expect((await p.api(p.host, "POST", "/domains", { domain: "ibm.com", role: "viewer" })).status).toBe(201);
+  const reusable = (await p.rooms("POST", "/invites", { role: "viewer", reusable: true })).body;
+  const ways: [string, (who: Someone) => Promise<{ status: number }>][] = [
+    ["ada", (who) => call(who, "POST", `/api/rooms/${p.room}/redeem`, { invite: reusable.secret })],
+    ["bo", (who) => p.api(who, "POST", "/join", { domain: "ibm.com" })],
+  ];
+  for (const [name, comeIn] of ways) {
+    const who = await person(name);
+    addresses.set(who.user, [{ id: "ibm", email_address: `${name}@ibm.com`, verification: { status: "verified", strategy: "email_code" } }]);
+    await p.invite(mail(who), "viewer");
+    // The join waits for the project to be noted in their list. The creator acts in that moment.
+    const noting = vi.spyOn(Directory.prototype, "noteProject").mockImplementationOnce(async () => {
+      expect((await p.api(p.host, "DELETE", `/members/${who.user}`)).status).toBe(204);
+      expect((await p.invite(mail(who), "owner")).status).toBe(201);
+      return true;
+    });
+    expect((await comeIn(who)).status, name).toBe(201);
+    expect(noting, name).toHaveBeenCalled();
+    noting.mockRestore();
+    expect((await p.api(p.host, "GET", "/invites")).body.invites, name).toMatchObject([{ email: mail(who), role: "owner" }]);
+    expect((await env.DIRECTORY.get(env.DIRECTORY.idFromName(`email:${mail(who)}`)).notedProjects()).map((r) => r.room), name).toEqual([p.room]);
+    // It is theirs to take, and waits for Admit, as any invite does after a removal.
+    expect((await p.api(who, "POST", "/join")).body, name).toMatchObject({ role: "owner", admitted: false });
+  }
 });
 
 it("leaves an invite that changes the role of someone already in, and one Clerk couldn't be asked about", async () => {

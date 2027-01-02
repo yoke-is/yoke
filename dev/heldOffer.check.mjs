@@ -3,6 +3,7 @@
 // Run with scripts/check-ui.py (SHOT_DIR for the shots).
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
+import { redrawn } from './redrawn.mjs';
 
 const out = process.env.SHOT_DIR ?? '.';
 const browser = await chromium.launch();
@@ -20,8 +21,8 @@ try {
   assert.doesNotMatch(share, /Let scout, a Gemini agent/, 'the row names it once, not twice');
   const approveContext = JSON.parse(await held.getByRole('button', { name: 'Approve' }).getAttribute('data-yoke-context'));
   assert.equal(approveContext.purpose, "Let scout join; it runs on their Mac, and isn't asked about again");
-  await held.scrollIntoViewIfNeeded();
-  await held.locator('xpath=..').screenshot({ path: `${out}/held-offer-share.png` });
+  await redrawn(() => held.scrollIntoViewIfNeeded());
+  await redrawn(() => held.locator('xpath=..').screenshot({ path: `${out}/held-offer-share.png` }));
   await page.keyboard.press('Escape');
 
   await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
