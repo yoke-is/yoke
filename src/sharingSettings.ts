@@ -30,6 +30,19 @@ export let sharingDrawn = () => {};
 /** The projects whose Owner's Yoke was said to be too old, which is said once. */
 const toldOld = new Set<string>();
 
+/** Whether Settings has the section. A joined project's Owner isn't asked again here, as that goes to their Mac. */
+export async function sharingShown(call: Call): Promise<boolean> {
+  const p = state.projects.find((x) => x.id === state.selected);
+  const from = p && linksFrom(p.id);
+  if (!p || !from) return false;
+  if (from !== "here") return answeredOn.has(p.id);
+  try {
+    return !!(await call<LinksView | null>("project_links", { project: p.id }))?.on;
+  } catch (e) {
+    return toUiError(e).message === UNREAD;
+  }
+}
+
 /** The section, or null when no project is open or this person may not link it. Hidden until the core says there is something to show. */
 export function sharingSection(call: Call): HTMLElement | null {
   const p = state.projects.find((x) => x.id === state.selected);

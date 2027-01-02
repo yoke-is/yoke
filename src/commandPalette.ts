@@ -33,7 +33,15 @@ import { openShortClip } from "./components/shortClip";
 import { pointTo } from "./components/activeOption";
 import { openCopyLogs } from "./components/copyLogs";
 import { focusSettingsSection } from "./settings";
-import { featuresIn, roleIn, viewerIn } from "./role";
+import { botAliases, type BotSettings } from "./bots";
+import { ownProjectOpen } from "./components/keepImproving";
+import { aiStatusNow, readStatus } from "./components/listenButton";
+import { readAloudShown } from "./readAloudSettings";
+import { sharingShown } from "./sharingSettings";
+import { hasVoice } from "./talkKeySettings";
+import { readVoiceprint } from "./voiceprint";
+import { usageAvailable } from "./usage";
+import { featuresIn, ownProjects, roleIn, viewerIn } from "./role";
 import { spelled } from "./spelledName";
 import { isMine, type Author, type Turn } from "./thread";
 
@@ -58,6 +66,22 @@ const icons: Record<keyof typeof headings, Icon> = {
 const found = new Map<string, string>();
 /** Task rows before message hits; every remaining task is still listed below them. */
 const TASK_PREVIEW = 3;
+
+/** The Settings sections not everyone has, and whether this person's Settings shows each: its own condition. */
+const SOMETIMES: Record<string, () => Promise<boolean>> = {
+  "Keep improving": async () => !!ownProjectOpen(),
+  Concierge: async () => !!ownProjectOpen(),
+  Sharing: () => sharingShown(call),
+  // The last status read: reading it again asks Yoke's server for the credits.
+  "Read aloud": async () => readAloudShown(call, aiStatusNow() ?? (await readStatus(), aiStatusNow())),
+  "Your voice": () => readVoiceprint(call).then(() => true),
+  "Push to talk": () => hasVoice(call),
+  // The Macs it lists are those that run a project; its own read asks each of them over SSH.
+  "Accounts on your other Macs": async () => ownProjects().some((p) => p.kitchen.host !== "local"),
+  "Anonymous usage": async () => usageAvailable(),
+  "Try a bot": () => call<{ bots?: BotSettings }>("get_settings", {}).then((d) => botAliases(d?.bots).length > 0),
+};
+const settingEntry = (section: string, keywords: string): PaletteEntry => ({ id: `setting:${section}`, label: section, detail: "Setting", keywords, target: { kind: "setting", section } });
 
 function destinations(): PaletteEntry[] {
   const entries: PaletteEntry[] = [];
@@ -101,7 +125,7 @@ function destinations(): PaletteEntry[] {
     }
   }
   if (state.role === "host") {
-    for (const [section, keywords] of PALETTE_SETTINGS) entries.push({ id: `setting:${section}`, label: section, detail: "Setting", keywords, target: { kind: "setting", section } });
+    for (const [section, keywords] of PALETTE_SETTINGS) if (!SOMETIMES[section]) entries.push(settingEntry(section, keywords));
     action("settings", "Open Settings"); action("add-project", "Add project…");
     action("record-short", "Record a short…", "Action", "video clip youtube shorts tiktok screen recording");
   }
@@ -137,19 +161,10 @@ export function openCommandPalette(beforeActivate = beforeAny, messagesOnly = fa
   draw(current); input.focus();
   // Chat search uses only the messages already held by this window, not task or setting reads.
   if (messagesOnly) return;
-  if (state.role === "host") {
-    const setting = (section: string, keywords: string) => {
-      if (palette !== current) return;
-      current.entries.push({ id: `setting:${section}`, label: section, detail: "Setting", keywords, target: { kind: "setting", section } });
-      draw(current);
-    };
-    void call<{ bots?: { aliases?: Record<string, unknown> } }>("get_settings", {}).then((data) => {
-      if (Object.keys(data?.bots?.aliases ?? {}).length) setting("Try a bot", "plow send test message");
-    }).catch(() => {});
-    void call<{ available: boolean }>("voice_status", {}).then(async (status) => {
-      if (!status || palette !== current) return;
-      await call("voice_voiceprint", {});
-      setting("Your voice", "voiceprint speaker record sample");
+  if (state.role === "host") for (const [section, keywords] of PALETTE_SETTINGS) {
+    void SOMETIMES[section]?.().then((shown) => {
+      if (!shown || palette !== current) return;
+      current.entries.push(settingEntry(section, keywords)); draw(current);
     }).catch(() => {});
   }
   for (const p of state.projects) void call<Bead[]>("beads_list", { id: p.id }).then((tasks) => {

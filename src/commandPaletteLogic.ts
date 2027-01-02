@@ -42,6 +42,7 @@ export function byKind(ranked: PaletteEntry[]): PaletteEntry[] {
   return [...runs.values()].flat();
 }
 
+/** Every section Settings can show, by its heading, and other words people type for it. */
 export const PALETTE_SETTINGS = [
   ["Autonomy", "approval ask before merging risk autonomous"], ["Guidelines", "instructions preferences"],
   ["Risk levels", "risk low medium high very high"], ["Text replacements", "voice dictation words"],
@@ -49,8 +50,16 @@ export const PALETTE_SETTINGS = [
   ["Keyboard shortcuts", "keys one-key letters hotkeys"], ["Plow", "home folder"], ["Updates", "automatic download restart version"], ["Help", "support report problem"],
   ["Idle agents", "retire delay keep"], ["Shipped chart", "agent sessions claude code codex activity"], ["Tool paths on this Mac", "kitchen bd plow ssh executable"],
   ["Accounts", "claude codex sign in subscription"], ["Your phone", "iphone pair notifications"],
-  ["1Password", "vault backup env"], ["AI Enabled", "ai integrations"], ["Stop everything", "emergency resume"],
+  ["1Password", "vault backup env"], ["Credits", "ai enabled balance"], ["Stop everything", "emergency resume"],
   ["Drag to capture", "screenshot picture selection"], ["Sending messages", "send key return enter"],
+  ["Appearance", "theme dark light mode"], ["Integrations", "builder index"], ["What leaves the Mac", "privacy data sent"],
+  ["Usage limits", "switch account rate limit"], ["Shared projects", "rooms stop sharing"],
+  ["Automatic staffing", "autoscale add retire agents"], ["Knightwatch reviews", "pull request pr"], ["Blogs", "post publish draft"],
+  ["Previews from removed projects", "deploy site take down"], ["Macs", "your fleet machines paired node pair other remote ssh forget"],
+  ["Disk space", "build cleanup worktrees node_modules clear"], ["Pull requests", "match commits agent sessions"],
+  ["Accounts on your other Macs", "remote claude sign in login"], ["Anonymous usage", "privacy share analytics posthog"],
+  ["Keep improving", "improver lessons"], ["Concierge", "model opus fable codex"], ["Sharing", "link projects agents read share data"], ["Read aloud", "voice speech speed listen"],
+  ["Your voice", "voiceprint speaker record sample"], ["Push to talk", "voice key fn hold"], ["Try a bot", "plow send test message"],
 ] as const;
 
 /** A chat message as ⌘K searches it: a turn (`key` its id) or a reply (`turn#n`), as chatView draws them. */

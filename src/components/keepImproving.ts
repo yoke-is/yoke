@@ -10,10 +10,13 @@ import { peopleOnly, type Project, type UiError } from "../logic";
 import { isGuestIn } from "../role";
 import { settingsHelp } from "../settingsDetails";
 
+/** The project open behind Settings when it is this Mac's own: some sections are about it. */
+export const ownProjectOpen = (): Project | undefined => state.projects.find((p) => p.id === state.selected && !isGuestIn(p.id));
+
 /** Settings' first section: the switch for the project open behind Settings, or nothing when
  *  none is open or it is someone else's project. */
 export function keepImprovingSection(): HTMLElement | null {
-  const p = state.projects.find((x) => x.id === state.selected);
+  const p = ownProjectOpen();
   const box = p && keepImproving(p);
   if (!p || !box) return null;
   return h(

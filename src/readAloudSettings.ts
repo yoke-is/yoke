@@ -14,6 +14,23 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, 
   return el;
 }
 
+interface Voices { choices: VoiceChoices | null; list: MacVoice[] | null; natural: boolean | null }
+
+async function readVoices(call: Call): Promise<Voices> {
+  const [c, l, n] = await Promise.allSettled([call<VoiceChoices>("voices_get"), call<MacVoice[]>("tts_voices"), call<boolean>("tts_natural_preference")]);
+  return {
+    choices: c.status === "fulfilled" ? c.value ?? { voices: {}, speed: { agents: {} } } : null,
+    list: l.status === "fulfilled" ? pickableVoices(l.value ?? []) : null,
+    natural: n.status === "fulfilled" && typeof n.value === "boolean" ? n.value : null,
+  };
+}
+
+const shows = (ai: Pick<AiStatus, "enabled"> | null | undefined, v: Voices): boolean =>
+  ai?.enabled === true && (!!(v.choices && v.list?.length && voicePreview()) || v.natural !== null);
+
+/** Whether Settings has the section, given the last AI status read. */
+export const readAloudShown = async (call: Call, ai: Pick<AiStatus, "enabled"> | null | undefined): Promise<boolean> => shows(ai, await readVoices(call));
+
 export function readAloudSection(call: Call): { element: HTMLElement; dispose: () => void } {
   const element = h("section", { "aria-label": "Read aloud" });
   element.hidden = true;
@@ -73,8 +90,7 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
 
   function draw() {
     const play = voicePreview();
-    const macControls = choices && list.length && play;
-    element.hidden = ai?.enabled !== true || (!macControls && natural === null);
+    element.hidden = !shows(ai, { choices, list, natural });
     if (element.hidden) return element.replaceChildren();
     const naturalVoice = h("input", {
       type: "checkbox", role: "switch", "aria-describedby": "read-aloud-natural-help",
@@ -125,13 +141,12 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
     );
   }
 
-  void Promise.allSettled([call<AiStatus>("ai_status"), call<VoiceChoices>("voices_get"), call<MacVoice[]>("tts_voices"), call<boolean>("tts_natural_preference")]).then(([a, c, l, n]) => {
+  void Promise.all([call<AiStatus>("ai_status").catch(() => null), readVoices(call)]).then(([a, read]) => {
     if (disposed) return;
-    if (a.status === "fulfilled" && !ai) ai = a.value;
-    if (c.status === "fulfilled") choices = c.value ?? { voices: {}, speed: { agents: {} } };
+    ai ??= a;
+    ({ choices, natural } = read);
     // Shared with the player, which lists the Mac's voices only once: one downloaded since works.
-    if (l.status === "fulfilled") voices.list = list = pickableVoices(l.value ?? []);
-    if (n.status === "fulfilled" && typeof n.value === "boolean") natural = n.value;
+    if (read.list) voices.list = list = read.list;
     draw();
   });
   return { element, dispose: () => { disposed = true; document.removeEventListener(AI_STATUS_EVENT, onAi); document.removeEventListener(VOICE_PREVIEW_CHANGED, onPreview); } };

@@ -208,9 +208,12 @@ function noteEl(on: boolean, guest: boolean): HTMLElement {
   );
 }
 
+/** Whether this build can count usage, so Settings has the section. */
+export const usageAvailable = () => !!view?.available;
+
 /** Settings' section, or none in a copy of Yoke that never shares. */
 export function usageSection(): HTMLElement | null {
-  if (!view?.available) return null;
+  if (!usageAvailable()) return null;
   const section = h("section", { class: "usage-settings" });
   let said = "";
   /** The choice that couldn't be saved. */

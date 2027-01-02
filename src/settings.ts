@@ -14,7 +14,7 @@ import { readAloudSection } from "./readAloudSettings";
 import { themeChoices } from "./theme";
 import "./settings.css";
 import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, shownInstructions, slideTo, type InstructionDrafts, type LevelInstructions, type RiskCode, type RiskSettings } from "./autonomyLogic";
-import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
+import { botAliases, eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { plainSentence, plainWords } from "./logic";
 import { agents, autoRetire } from "./agents";
 import { agentName } from "./agentLogic";
@@ -654,7 +654,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     if (left()) return;
     const d = data;
     limits.refresh();
-    const aliases = d ? Object.entries(d.bots.aliases) : [];
+    const aliases = botAliases(d?.bots);
     if (d && replacements === null) {
       replacements = keptReplacements() ?? (d.replacements ?? []).map((r) => ({ ...r }));
       drawReplacements();

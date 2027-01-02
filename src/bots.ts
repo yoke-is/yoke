@@ -6,6 +6,9 @@ export interface BotSettings {
   plow_home: string | null;
 }
 
+/** The bots set up to be tried; a build that can't say has none. */
+export const botAliases = (bots?: BotSettings): [string, string][] => Object.entries(bots?.aliases ?? {});
+
 export interface BotSent {
   chat: string;
   baseline: string | null;
