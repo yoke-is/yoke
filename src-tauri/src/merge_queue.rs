@@ -520,6 +520,12 @@ fn log(at: &Place, jump: &Jump, how: &str) -> std::io::Result<()> {
     let mut fact = crate::audit::Fact::new(crate::chat::now_ms(), "queue_jump", action, who);
     fact.requester = Some(jump.by.clone());
     fact.link = Some(format!("pull:{}", jump.number));
+    // It is about the pull request's task, which isn't said here, and a name alone doesn't say
+    // whether the host or someone let in pressed it.
+    fact.said = Some(crate::audit_subject::Said {
+        mid_work: true,
+        ..Default::default()
+    });
     crate::audit::record(&at.dir, &at.project, &[fact])
 }
 

@@ -106,10 +106,10 @@ it("makes no pill of another project's agent in a reply, a steer or an interrupt
 it("makes no pill of a person whose name an agent shares, wherever the entry names them", async () => {
   state.status.set("p", { agents: [agent("Iris", "idle"), agent("vale", "idle"), agent("Iris-2", "idle")] });
   const person = (name: string) => ({ name, kind: "person" });
-  const asked = await open(entry({ action: "Iris Chen asked vale in p", actor: person("Iris Chen"), requester: "Iris Chen", agent: "vale", agent_owner: { name: "Iris Ito" }, accountable: "Iris Ode" }));
+  const asked = await open(entry({ action: "Iris Chen asked vale in p", actor: person("Iris Chen"), requester: "Iris Chen", agent: "vale", agent_owner: { name: "Iris Ito" }, first_asked_by: "Iris", accountable: "Iris Ode" }));
   expect(asked.pills()).toEqual(["vale", "vale"]);
   expect(asked.el.querySelector(".audit-action")?.textContent).toBe("Iris Chen asked vale");
-  expect(asked.el.querySelector(".audit-who")?.textContent).toBe("By Iris Chen · Rvale (Iris Ito's agent) · AIris Ode");
+  expect(asked.el.querySelector(".audit-who")?.textContent).toBe("By Iris Chen · Rvale (Iris Ito's agent) · Task: Not known · First asked by: Iris · AIris Ode");
   const approved = await open(entry({ kind: "approval", action: "DROdio approved vale working on this for Iris Chen", actor: person("DROdio"), requester: "Iris Chen", agent: "vale" }));
   expect(approved.pills()).toEqual(["vale", "vale"]);
   const yolo = await open(entry({ kind: "approval", action: "Approved automatically: Iris answering Iris Chen", actor: { name: "Iris", kind: "agent" }, requester: "Iris Chen", agent: "Iris" }));
@@ -119,7 +119,7 @@ it("makes no pill of a person whose name an agent shares, wherever the entry nam
   // The sentence can't say which vale is the agent; the line under it does.
   const same = await open(entry({ action: "vale asked vale in p", actor: person("vale"), requester: "vale", agent: "vale" }));
   expect(same.el.querySelector(".audit-action .agent-pill")).toBeNull();
-  expect(same.el.querySelector(".audit-who")?.textContent).toBe("By vale · Rvale");
+  expect(same.el.querySelector(".audit-who")?.textContent).toBe("By vale · Rvale · Task: Not known · First asked by: Not known · ANot known");
   expect(same.pills()).toEqual(["vale"]);
 });
 
@@ -227,7 +227,7 @@ it("shows an Accountable person the log doesn't know as the A and plain words, n
   const { el, pills } = await open(entry({ kind: "request", action: "Megan asked dragon", actor: { name: "Megan", kind: "person" }, agent: "dragon", accountable: "Not known" }));
   const who = el.querySelector(".audit-who")!;
   expect(who.querySelector(".arci-a")?.getAttribute("aria-label")).toBe("Accountable:");
-  expect(who.textContent).toBe("By Megan · Rdragon · ANot known");
+  expect(who.textContent).toBe("By Megan · Rdragon · Task: Not known · First asked by: Not known · ANot known");
   expect(pills()).toEqual(["dragon", "dragon"]);
 });
 
@@ -297,5 +297,5 @@ it("gives a joining agent no role when the ask to add it is on an older page", a
     context: [entry({ kind: "request", action: "Megan asked to add dragon", actor: megan, agent: "dragon", link: "ask:1" })],
   } : { channels: [], placed: {} });
   const { el } = await open();
-  expect(el.querySelector(".audit-who")?.textContent).toBe("By Megan · Agent dragon");
+  expect(el.querySelector(".audit-who")?.textContent).toBe("By Megan · Agent dragon · Task: Not known · First asked by: Not known · ANot known");
 });

@@ -3197,7 +3197,7 @@ mockIPC(async (cmd, args) => {
         broken_at: params.get("audit") === "broken" ? 3 : null,
         entries: [
           ...Array.from({ length: long ? 250 : 0 }, (_, i) => ({ ...base, id: `old${i}`, at: now - (400 - i) * 60_000, kind: "agent_message", action: "dragon wrote to Concierge", actor: { name: "dragon", kind: "agent" }, agent: "dragon", requester: "dragon", link: `agent:c${i}`, output: "sha256:0" })),
-          { ...base, id: "a1", at: now - 50 * 60_000, kind: "message", action: "Marlow asked Concierge in Yoke", actor: { name: "Marlow", kind: "person" }, agent: "Concierge", agent_owner: { name: "Marlow" }, requester: "Marlow", approval: { mode: "not_required" }, link: `message:${auditedMessage(a.id)}` },
+          { ...base, id: "a1", at: now - 50 * 60_000, kind: "message", task: "task-m1", first_asked_by: "Tamsin", first_asked_by_id: "m-tamsin", action: "Marlow asked Concierge in Yoke", actor: { name: "Marlow", kind: "person" }, agent: "Concierge", agent_owner: { name: "Marlow" }, requester: "Marlow", approval: { mode: "not_required" }, link: `message:${auditedMessage(a.id)}` },
           ...gateEntries.map((e, i) => ({ ...base, ...e, id: `a${i + 2}`, at: now - minutesAgo[i] * 60_000 })),
         ],
       };

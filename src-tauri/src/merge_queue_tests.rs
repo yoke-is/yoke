@@ -383,6 +383,24 @@ fn a_jump_says_who_asked_then_takes_it_out_and_adds_it_at_the_front() {
 }
 
 #[test]
+fn a_jumps_entries_dont_name_the_host_for_what_someone_else_asked() {
+    let k = kitchen(&[1, 2, 3], 50);
+    std::fs::write(k.at.dir.join("config.json"), r#"{"user_name":"DROdio"}"#).unwrap();
+    k.jump(3).unwrap();
+    k.settled();
+    std::thread::sleep(Duration::from_millis(100));
+    let entries = crate::audit::read(&k.at.dir, "P").unwrap().entries;
+    assert_eq!(entries.len(), 2);
+    for e in &entries {
+        assert_eq!(
+            [&e.task, &e.accountable, &e.first_asked_by].map(|f| f.as_deref()),
+            [Some("Not known"); 3]
+        );
+        assert_eq!(e.requester.as_deref(), Some("Andi"));
+    }
+}
+
+#[test]
 fn undo_before_the_wait_ends_sends_nothing_and_after_it_is_refused() {
     let k = kitchen(&[1, 3], 250);
     k.jump(3).unwrap();

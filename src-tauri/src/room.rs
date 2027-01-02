@@ -2180,15 +2180,22 @@ pub fn path(app_dir: &Path, project: &str) -> PathBuf {
     app_dir.join("rooms").join(format!("{project}.json"))
 }
 
-/// The members in `project`'s saved room; none when it has no room.
-pub(crate) fn saved_members(app_dir: &Path, project: &str) -> io::Result<Vec<Member>> {
+/// The members in `project`'s saved room and the names each has had; none when it has no room.
+pub(crate) fn saved_people(
+    app_dir: &Path,
+    project: &str,
+) -> io::Result<(Vec<Member>, crate::accountable::MemberNames)> {
     #[derive(Deserialize)]
     struct Saved {
         #[serde(default)]
         members: Vec<Member>,
+        #[serde(default)]
+        member_names: BTreeMap<String, Vec<String>>,
     }
     let saved: Option<Saved> = crate::store::read_json(&path(app_dir, project))?;
-    Ok(saved.map(|s| s.members).unwrap_or_default())
+    Ok(saved
+        .map(|s| (s.members, s.member_names))
+        .unwrap_or_default())
 }
 
 /// The invited Owners who count now in each open room, by its file: what [`HostRoom::save`] last
@@ -3887,6 +3894,9 @@ impl HostRoom {
                                 f.action.push_str(" (a steer)");
                                 // As the steer's own entry hashes it.
                                 f.input = Some(crate::audit::hash(text));
+                                if let Some(said) = &mut f.said {
+                                    said.mid_work = true;
+                                }
                                 let placed = (self.log_gate(&[f]))
                                     .map_err(|()| NOT_LOGGED.to_string())
                                     .and_then(|()| self.place(&asked))
@@ -7057,7 +7067,7 @@ impl HostRoom {
 
     fn enter_facts(&self, facts: &[crate::audit::Fact]) -> io::Result<()> {
         let project = &self.room.project;
-        crate::audit::record_in_room(&self.store_dir, project, facts, &self.room.members)
+        crate::audit::record_in_room(&self.store_dir, project, facts, &self.room)
     }
 
     fn log_gate(&self, facts: &[crate::audit::Fact]) -> Result<(), ()> {
@@ -7150,6 +7160,13 @@ impl HostRoom {
         // As a message's own entry hashes it, so the two can be matched.
         let context = h.context.as_deref().unwrap_or("");
         f.input = Some(hash(&format!("{}:{context}{}", context.len(), h.text)));
+        // It isn't in the thread until it is sent.
+        f.said = Some(crate::audit_subject::Said {
+            text: h.text.clone(),
+            context: context.into(),
+            by: Some(Author::guest(&h.member, &name)),
+            ..Default::default()
+        });
         f
     }
 

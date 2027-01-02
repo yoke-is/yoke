@@ -5,10 +5,12 @@
 //! request, approval, denial and automatic approval with `record`. A task the host changes on the
 //! Board is entered with `host_changed_task`.
 //!
-//! An entry says who acted, which agent and whose agent it is, who is
-//! Accountable for the project, who asked, the approval in force, the kind of
-//! login the agent ran on when that is known, a link to what it is about, and
-//! hashes of what went in and came out, never the words themselves.
+//! An entry says who acted, which agent and whose agent it is, the task it is
+//! about, who is Accountable for that and who first asked for it (each "Not
+//! known" when the records don't say, `audit_subject`), who asked this time,
+//! the approval in force, the kind of login the agent ran on when that is
+//! known, a link to what it is about, and hashes of what went in and came out,
+//! never the words themselves.
 //!
 //! The file is only ever appended to. Each line carries the SHA-256 of the
 //! line before it, so a line changed or taken out after the fact breaks the
@@ -23,11 +25,11 @@
 //! A project's log stays when the project is removed: it is the record of what
 //! happened in it.
 
-use crate::accountable;
+use crate::audit_subject::{self, Said};
 use crate::auth;
 use crate::chat::{Author, Delivered, Event, Role, Threads};
 use crate::owners;
-use crate::room::{self, Member};
+use crate::room::Room;
 use crate::store::{read_json, Config};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -144,6 +146,8 @@ pub struct Fact {
     pub link: Option<String>,
     pub input: Option<String>,
     pub output: Option<String>,
+    /// The words it is about, to find its task by; none to go by `link`. Never written.
+    pub said: Option<Said>,
 }
 
 impl Fact {
@@ -161,7 +165,20 @@ impl Fact {
             link: None,
             input: None,
             output: None,
+            said: None,
         }
+    }
+
+    /// The person who did it, as someone who asked: none for an agent or for Yoke.
+    fn person(&self) -> Option<Author> {
+        let a = &self.actor;
+        (a.kind == "person").then(|| match &a.id {
+            Some(id) => Author::guest(id, &a.name),
+            None => Author {
+                name: a.name.clone(),
+                ..Author::default()
+            },
+        })
     }
 
     /// Something `by` did just now on this Mac.
@@ -186,9 +203,23 @@ pub struct Entry {
     /// The person the agent belongs to, as Yoke recorded its owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_owner: Option<owners::Who>,
-    /// The person Accountable for the project when this was entered. None when that couldn't be read.
+    /// The task or epic it is about, as people write it (`task-ab12`), or "Not known". None only
+    /// in an entry from before entries said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// The person Accountable for that task, or for the project when it is about none, or "Not
+    /// known". An entry with no `task` has whoever was Accountable for the project then (the host,
+    /// in the earliest ones), or none when that couldn't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accountable: Option<String>,
+    /// Their room member id, for someone other than the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accountable_id: Option<String>,
+    /// The person who first asked for the task, or wrote the message it is about, or "Not known".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_asked_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_asked_by_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requester: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -266,29 +297,6 @@ pub(crate) fn host_name(app_dir: &Path) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-/// Who is Accountable for `project` now, as its details show: whom the host picked, while that
-/// person may be, or else the host. `members` are its room's, read from the saved room when None.
-/// A pick or a room that can't be read names no one, rather than someone it may not be.
-fn accountable_for(app_dir: &Path, project: &str, members: Option<&[Member]>) -> Option<String> {
-    let host = host_name(app_dir);
-    let picks = accountable::saved(app_dir, project).ok()?;
-    if !picks.contains_key(accountable::PROJECT) {
-        return host;
-    }
-    let saved;
-    let members = match members {
-        Some(m) => m,
-        None => {
-            saved = room::saved_members(app_dir, project).ok()?;
-            &saved
-        }
-    };
-    let host = host.unwrap_or_default();
-    let choices = accountable::choices(&host, members);
-    let name = accountable::project_accountable(&picks, &host, &choices).name;
-    (!name.is_empty()).then_some(name)
-}
-
 fn load_owners(app_dir: &Path) -> Option<owners::Owners> {
     read_json(&app_dir.join("owners.json")).ok().flatten()
 }
@@ -314,30 +322,38 @@ pub fn record(app_dir: &Path, project: &str, facts: &[Fact]) -> io::Result<()> {
     record_as(app_dir, project, facts, None, &auth::local_user)
 }
 
-/// `record` for the project's open room, whose `members` can be newer than the saved room's.
+/// `record` for the project's open `room`, whose people can be newer than the saved room's.
 pub(crate) fn record_in_room(
     app_dir: &Path,
     project: &str,
     facts: &[Fact],
-    members: &[Member],
+    room: &Room,
 ) -> io::Result<()> {
-    record_as(app_dir, project, facts, Some(members), &auth::local_user)
+    record_as(app_dir, project, facts, Some(room), &auth::local_user)
 }
 
-/// `record`, with the open room's `members`, if it is one's, and `me` saying who is signed in on
+/// `record`, with the project's open `room`, if it is one's, and `me` saying who is signed in on
 /// this Mac.
 fn record_as(
     app_dir: &Path,
     project: &str,
     facts: &[Fact],
-    members: Option<&[Member]>,
+    room: Option<&Room>,
     me: &dyn Fn() -> auth::LocalUser,
 ) -> io::Result<()> {
     if facts.is_empty() {
         return Ok(());
     }
     let file = path(app_dir, project)?;
-    let accountable = accountable_for(app_dir, project, members);
+    // Before the lock: it reads the thread, the room and the picks.
+    let mut about = audit_subject::Reader::new(app_dir, project, room, facts.len());
+    let subjects: Vec<_> = facts
+        .iter()
+        .map(|f| {
+            let (said, link) = (f.said.as_ref(), f.link.as_deref());
+            about.of(said, link, f.person().as_ref())
+        })
+        .collect();
     let owners = load_owners(app_dir);
     let agent_owners: Vec<_> = facts
         .iter()
@@ -370,7 +386,7 @@ fn record_as(
         hash_line(&last)
     };
     let mut buf = String::new();
-    for (fact, agent_owner) in facts.iter().zip(agent_owners) {
+    for ((fact, agent_owner), about) in facts.iter().zip(agent_owners).zip(subjects) {
         // The host asking an agent someone else owns needs that person's approval, which is
         // the approval gate's entry to make, not this one's.
         let approval = match &fact.approval {
@@ -387,7 +403,11 @@ fn record_as(
             actor: fact.actor.clone(),
             agent_owner,
             agent: fact.agent.clone(),
-            accountable: accountable.clone(),
+            task: Some(about.task),
+            accountable: Some(about.accountable.name),
+            accountable_id: about.accountable.id,
+            first_asked_by: Some(about.first_asked.name),
+            first_asked_by_id: about.first_asked.id,
             requester: fact.requester.clone(),
             approval,
             credential: fact.credential,
@@ -642,6 +662,13 @@ fn input_of(context: Option<&str>, text: &str) -> String {
 
 /// What a thread event adds to its project's log.
 pub fn from_event(e: &Event) -> Fact {
+    Fact {
+        said: audit_subject::said(e),
+        ..entered_as(e)
+    }
+}
+
+fn entered_as(e: &Event) -> Fact {
     match e {
         Event::Sent {
             id,
@@ -915,6 +942,7 @@ pub fn from_event(e: &Event) -> Fact {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accountable;
     use crate::store::write_json;
 
     fn dir() -> tempfile::TempDir {
@@ -1101,6 +1129,11 @@ mod tests {
         f.workspace = Some("kitchen-1".into());
         f.link = Some("message:m2".into());
         f.input = Some(hash("Draft the launch post"));
+        f.said = Some(Said {
+            text: "Draft the launch post".into(),
+            by: Some(megan()),
+            ..Said::default()
+        });
         f
     }
 
@@ -1306,10 +1339,10 @@ mod tests {
         };
         assert_eq!(enter().as_deref(), Some("Megan"));
         fs::write(crate::room::path(d.path(), "p"), "{").unwrap();
-        assert_eq!(enter(), None);
+        assert_eq!(enter().as_deref(), Some("Not known"));
         save_room(d.path(), "owner");
         fs::write(d.path().join("accountable.json"), "{").unwrap();
-        assert_eq!(enter(), None);
+        assert_eq!(enter().as_deref(), Some("Not known"));
     }
 
     #[test]

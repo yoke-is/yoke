@@ -47,11 +47,12 @@ try {
     assert.match(rows[1], /Denied by Marlow/);
     assert.match(rows[2], /Waiting for approval#Generalmsg-1MOCKM3Show/);
     assert.match(rows[3], /Approved by Marlow/);
-    assert.match(rows[4], /By Tamsin · Rdragon \(Marlow's agent\) · AMarlow/);
+    assert.match(rows[4], /By Tamsin · Rdragon \(Marlow's agent\) · Task: Not known · First asked by: Tamsin · AMarlow/);
     const letters = await dialog.locator('.audit-row').evaluateAll((els) => els.map((el) => [...el.querySelectorAll('.audit-who .arci')].map((x) => x.textContent).join('')));
     assert.deepEqual(letters, Array(6).fill('RA'), 'each entry marks its agent and its Accountable person');
     assert.match(rows[4], /Waiting for approval#Generalmsg-1MOCKM2Show/);
     assert.match(rows[5], /No approval needed/);
+    assert.match(rows[5], /Task: task-m1 · First asked by: Tamsin · AMarlow/);
     const alert = await dialog.locator('[role="alert"]').count();
     assert.equal(alert, query ? 1 : 0, 'only a broken log says so');
     await page.locator('.dialog').first().screenshot({ path: `${out}/${shot}.png` });

@@ -193,6 +193,19 @@ pub(crate) fn held(b: &KitchenBridge, project: &Project) -> Option<(Vec<Bead>, b
     Some((list.beads?, list.current))
 }
 
+/// [`held`] by project id, for the audit log: at once, and none for a project Yoke hasn't read.
+pub(crate) fn held_by_project(
+    b: &std::sync::Arc<KitchenBridge>,
+) -> impl Fn(&str) -> Option<Vec<Bead>> + Send + Sync + 'static {
+    let b = std::sync::Arc::downgrade(b);
+    move |id| {
+        let b = b.upgrade()?;
+        let projects = b.store().load_projects().ok()??;
+        let project = projects.iter().find(|p| p.id == id)?;
+        Some(held(&b, project)?.0)
+    }
+}
+
 /// The list [`held`] gives, unless it is the one read at `known`: then `beads` is none.
 pub(crate) struct HeldList {
     pub beads: Option<Vec<Bead>>,

@@ -11,15 +11,20 @@ describe("audit log rows", () => {
     const rows = auditRows({ broken_at: null, entries: [
       entry({ id: "a", at: 1 }),
       entry({ id: "b", at: 2, kind: "request", action: "Megan asked dragon", actor: { name: "Megan", kind: "person", id: "m1" }, agent: "dragon",
-        agent_owner: { name: "DROdio" }, requester: "Megan", accountable: "DROdio", approval: { mode: "pending" }, credential: "subscription", link: "message:m2" }),
+        agent_owner: { name: "DROdio" }, requester: "Megan", task: "task-ab12", first_asked_by: "Ana", accountable: "Ben", approval: { mode: "pending" }, credential: "subscription", link: "message:m2" }),
     ] });
     expect(rows.map((r) => r.id)).toEqual(["b", "a"]);
     expect(rows[0]).toMatchObject({
       action: "Megan asked dragon",
-      who: "By Megan · Agent dragon (DROdio's agent) · Accountable: DROdio",
+      who: "By Megan · Agent dragon (DROdio's agent) · Task: task-ab12 · First asked by: Ana · Accountable: Ben",
       terms: "Waiting for approval · Personal subscription",
       link: "Message m2",
     });
+  });
+
+  it("says Not known for what an entry doesn't say, as one from before entries said", () => {
+    const [row] = auditRows({ broken_at: null, entries: [entry({ accountable: "DROdio" })] });
+    expect(row.who).toBe("By DROdio · Task: Not known · First asked by: Not known · Accountable: DROdio");
   });
 
   it("dates an entry whose time was written in seconds as the day it happened", () => {
@@ -31,17 +36,17 @@ describe("audit log rows", () => {
     const by = "drodio";
     const log = { broken_at: null, entries: [
       entry({ action: "drodio asked dragon in p", actor: { name: by, kind: "person" }, agent: "dragon", agent_owner: { name: by }, accountable: by, approval: { mode: "approved_by", name: by } }),
-      entry({ actor: { name: "Megan", kind: "person" }, action: "Megan asked dragon", requester: by, approval: { mode: "yolo", by } }),
+      entry({ actor: { name: "Megan", kind: "person" }, action: "Megan asked dragon", requester: by, first_asked_by: by, approval: { mode: "yolo", by } }),
     ] };
     const rows = auditRows(log);
-    expect(rows[1]).toMatchObject({ action: "DROdio asked dragon", who: "By DROdio · Agent dragon (DROdio's agent) · Accountable: DROdio" });
-    expect(rows[0].who).toBe("By Megan · Asked by DROdio");
+    expect(rows[1]).toMatchObject({ action: "DROdio asked dragon", who: "By DROdio · Agent dragon (DROdio's agent) · Task: Not known · First asked by: Not known · Accountable: DROdio" });
+    expect(rows[0].who).toBe("By Megan · Asked by DROdio · Task: Not known · First asked by: DROdio · Accountable: Not known");
     expect(JSON.stringify(rows) + auditMarkdown("Site", log, rows, () => "", 1)).not.toContain("drodio");
   });
 
   it("names the agent's owner once when the agent itself acted", () => {
     const [row] = auditRows({ broken_at: null, entries: [entry({ actor: { name: "dragon", kind: "agent" }, agent: "dragon", agent_owner: { name: "DROdio" } })] });
-    expect(row.who).toBe("By dragon · DROdio's agent");
+    expect(row.who).toBe("By dragon · DROdio's agent · Task: Not known · First asked by: Not known · Accountable: Not known");
   });
 
   const roles = (...log: Partial<AuditEntry>[]) => {
@@ -54,11 +59,11 @@ describe("audit log rows", () => {
     expect(roles({ agent: "dragon", accountable: "DROdio" })).toEqual(["R dragon", "A DROdio"]);
     expect(roles({ agent: "dragon", accountable: "drodio" })).toEqual(["R dragon", "A DROdio"]);
     expect(roles({ kind: "reply", actor: dragon, agent: "dragon", accountable: "DROdio" })).toEqual(["R dragon", "A DROdio"]);
-    expect(roles({ kind: "bot", actor: dragon })).toEqual(["R dragon"]);
-    expect(roles({ kind: "denial", action: "DROdio denied dragon working on this for Megan", agent: "dragon", requester: "Megan" })).toEqual(["R dragon"]);
+    expect(roles({ kind: "bot", actor: dragon })).toEqual(["R dragon", "A Not known"]);
+    expect(roles({ kind: "denial", action: "DROdio denied dragon working on this for Megan", agent: "dragon", requester: "Megan" })).toEqual(["R dragon", "A Not known"]);
     expect(roles({ kind: "notice", action: "Yoke told dragon in p", actor: { name: "Yoke", kind: "yoke" }, agent: "dragon", accountable: "DROdio" })).toEqual(["I dragon", "A DROdio"]);
-    expect(roles({ kind: "agent_message", action: "dragon wrote to vale", actor: dragon, agent: "dragon", requester: "dragon" })).toEqual(["R dragon"]);
-    expect(roles({ kind: "reaction" })).toEqual([]);
+    expect(roles({ kind: "agent_message", action: "dragon wrote to vale", actor: dragon, agent: "dragon", requester: "dragon" })).toEqual(["R dragon", "A Not known"]);
+    expect(roles({ kind: "reaction" })).toEqual(["A Not known"]);
   });
 
   it("keeps the A when the log doesn't know who is Accountable, and says so in the copied words", () => {
@@ -66,24 +71,24 @@ describe("audit log rows", () => {
     expect(roles(e)).toEqual(["R dragon", "A Not known"]);
     const [row] = auditRows({ broken_at: null, entries: [e] });
     expect(row.whoRuns.at(-1)).toEqual({ text: "Not known", agents: false });
-    expect(row.who).toBe("By DROdio · Agent dragon · Accountable: Not known");
+    expect(row.who).toBe("By DROdio · Agent dragon · Task: Not known · First asked by: Not known · Accountable: Not known");
   });
 
   it("gives no role to an agent an entry is only about", () => {
     const nova = { agent: "nova", requester: "Megan", link: "message:h1" };
     const ask = { ...nova, kind: "request", action: "Megan asked to add nova", actor: { name: "Megan", kind: "person" } };
-    expect(roles(ask)).toEqual([]);
-    expect(roles({ ...nova, kind: "approval", action: "DROdio approved adding nova for Megan" })).toEqual([]);
-    expect(roles({ ...nova, kind: "denial", action: "DROdio denied adding nova for Megan" })).toEqual([]);
-    expect(roles({ ...nova, kind: "withdrawal", action: "DROdio withdrew Megan's request to add nova" })).toEqual([]);
+    expect(roles(ask)).toEqual(["A Not known"]);
+    expect(roles({ ...nova, kind: "approval", action: "DROdio approved adding nova for Megan" })).toEqual(["A Not known"]);
+    expect(roles({ ...nova, kind: "denial", action: "DROdio denied adding nova for Megan" })).toEqual(["A Not known"]);
+    expect(roles({ ...nova, kind: "withdrawal", action: "DROdio withdrew Megan's request to add nova" })).toEqual(["A Not known"]);
     // It says only why; the ask it links to says what it was.
-    expect(roles(ask, { ...nova, kind: "withdrawal", action: "Withdrawn: Megan left the project" })).toEqual([]);
-    expect(roles({ ...nova, kind: "denial", action: "DROdio denied their agent nova joining for Megan" })).toEqual([]);
-    expect(roles({ kind: "join", action: "Bo brought their own agent nova, which runs on their Mac", agent: "nova" })).toEqual([]);
-    expect(roles({ kind: "start", action: "Started nova on this Mac's node; Stop it ends it", agent: "nova" })).toEqual([]);
-    expect(roles({ kind: "prompt", action: "prompt answered with option 1", actor: { name: "sous", kind: "agent" }, agent: "dragon" })).toEqual(["R sous"]);
-    expect(roles({ kind: "prompt", action: "prompt left its screen", actor: dragon, agent: "dragon" })).toEqual([]);
-    expect(roles({ kind: "notice", action: "Yoke told Concierge in p", actor: { name: "Yoke", kind: "yoke" }, agent: "Concierge" })).toEqual([]);
+    expect(roles(ask, { ...nova, kind: "withdrawal", action: "Withdrawn: Megan left the project" })).toEqual(["A Not known"]);
+    expect(roles({ ...nova, kind: "denial", action: "DROdio denied their agent nova joining for Megan" })).toEqual(["A Not known"]);
+    expect(roles({ kind: "join", action: "Bo brought their own agent nova, which runs on their Mac", agent: "nova" })).toEqual(["A Not known"]);
+    expect(roles({ kind: "start", action: "Started nova on this Mac's node; Stop it ends it", agent: "nova" })).toEqual(["A Not known"]);
+    expect(roles({ kind: "prompt", action: "prompt answered with option 1", actor: { name: "sous", kind: "agent" }, agent: "dragon" })).toEqual(["R sous", "A Not known"]);
+    expect(roles({ kind: "prompt", action: "prompt left its screen", actor: dragon, agent: "dragon" })).toEqual(["A Not known"]);
+    expect(roles({ kind: "notice", action: "Yoke told Concierge in p", actor: { name: "Yoke", kind: "yoke" }, agent: "Concierge" })).toEqual(["A Not known"]);
   });
 
   it("says each approval in words, and nothing for a login type nobody recorded", () => {
@@ -129,7 +134,7 @@ describe("audit log rows", () => {
     expect(text).toContain("# Audit log for Yoke\\_1\n");
     expect(text).toContain("1 entry, newest first.");
     expect(text).toContain("doesn't check out from entry 1 of 1");
-    expect(text).toContain("**DROdio asked dragon**\n  By Me\\*an \\[x\\](http://e) \\# Hi · Approved by DROdio · \\#Launch · Message m1\n");
+    expect(text).toContain("**DROdio asked dragon**\n  By Me\\*an \\[x\\](http://e) \\# Hi · Task: Not known · First asked by: Not known · Accountable: Not known · Approved by DROdio · \\#Launch · Message m1\n");
   });
 
   it("says where the log stops checking out", () => {

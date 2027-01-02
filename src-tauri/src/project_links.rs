@@ -161,9 +161,9 @@ fn load(dir: &Path) -> io::Result<(Saved, Vec<Project>)> {
     let here = |id: &str| all.iter().any(|p| p.id == id && !moved(dir, p));
     // A room file that can't be read ends nothing: the open room says whether they are (`stands`).
     let is_admin = |l: &Link| {
-        let members = room::saved_members(dir, &l.source);
+        let people = room::saved_people(dir, &l.source);
         let is = |m: &Member| m.id == l.by && is_admin(m);
-        members.map_or(true, |all| all.iter().any(is))
+        people.map_or(true, |(all, _)| all.iter().any(is))
     };
     saved.end(dir, |l| {
         if !here(&l.reader) || !here(&l.source) {

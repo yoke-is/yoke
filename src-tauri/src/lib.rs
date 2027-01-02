@@ -23,6 +23,7 @@ pub mod arci_lists;
 pub mod asks;
 pub mod attention;
 pub mod audit;
+pub mod audit_subject;
 pub mod auth;
 pub mod autonomy_policy;
 mod autoscale;
@@ -10116,7 +10117,7 @@ fn start_on_node(
     fact.agent = Some(name.to_string());
     fact.workspace = Some(folder.to_string());
     fact.link = Some(format!("node-agent:{started}"));
-    if let Err(e) = audit::record(b.store().dir(), id, &[fact]) {
+    if let Err(e) = audit_subject::record_start(b.store().dir(), id, fact) {
         applog::write(&format!("audit log for {id} not written: {e}"));
     }
     Ok(started)
@@ -10478,6 +10479,11 @@ fn stop_on_node(b: &KitchenBridge, id: &str, agent: &str, by: audit::Actor) -> R
         by,
     );
     fact.link = Some(format!("node-agent:{agent}"));
+    // It ends whatever the agent was doing, which isn't said here.
+    fact.said = Some(audit_subject::Said {
+        mid_work: true,
+        ..Default::default()
+    });
     if let Err(e) = audit::record(b.store().dir(), id, &[fact]) {
         applog::write(&format!("audit log for {id} not written: {e}"));
     }
@@ -11584,6 +11590,7 @@ pub fn run() {
     help_tickets::clean_threads(&store_dir);
     let presence = Arc::new(presence::Presence::new(store_dir.clone()));
     let bridge = Arc::new(KitchenBridge::open_unresolved(store));
+    audit_subject::read_tasks_with(&store_dir, beads::held_by_project(&bridge));
     let guest = Arc::new(guest::Guest::new(store_dir.clone()));
     let host = tools_at_launch(&guest, &bridge);
     if host {

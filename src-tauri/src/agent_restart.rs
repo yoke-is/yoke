@@ -271,6 +271,11 @@ fn log(b: &KitchenBridge, project: &Project, cook: &str, end: &End) {
         host,
     );
     fact.agent = Some(cook.into());
+    // It cuts in on whatever the agent was doing, which isn't said here.
+    fact.said = Some(crate::audit_subject::Said {
+        mid_work: true,
+        ..Default::default()
+    });
     if let Err(e) = crate::audit::record(dir, &project.id, &[fact]) {
         crate::applog::write(&format!("audit log for {} not written: {e}", project.id));
     }
@@ -318,6 +323,19 @@ mod tests {
     }
 
     const TAKEN: &str = r#"cp "$d/next.json" "$d/now.json"; echo '{}'"#;
+
+    #[test]
+    fn a_restarts_entry_doesnt_guess_whose_work_it_cut_in_on() {
+        let (rig, p) = held(TAKEN);
+        says(&rig, "next.json", "idle", "null");
+        assert_eq!(press(&rig, &p).unwrap(), End::Back);
+        let log = crate::audit::read(rig.bridge.store().dir(), &p.id).unwrap();
+        let e = &log.entries[0];
+        assert_eq!(
+            [&e.task, &e.accountable, &e.first_asked_by].map(|f| f.as_deref()),
+            [Some("Not known"); 3]
+        );
+    }
 
     #[test]
     fn a_restart_names_one_agent_and_says_how_it_ended() {

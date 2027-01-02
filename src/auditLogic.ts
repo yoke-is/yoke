@@ -24,7 +24,12 @@ export interface AuditEntry {
   actor: { name: string; kind: string; id?: string };
   agent?: string;
   agent_owner?: { name: string; user_id?: string };
+  /** The task or epic it is about, such as "task-ab12", or "Not known"; absent in an entry from before entries said. */
+  task?: string;
   accountable?: string;
+  accountable_id?: string;
+  first_asked_by?: string;
+  first_asked_by_id?: string;
   requester?: string;
   approval?: Approval;
   credential: Credential;
@@ -61,7 +66,8 @@ export interface AuditRow {
   /** `action` and `who`, split where they may name agents. */
   actionRuns: Run[];
   whoRuns: Run[];
-  /** Who acted, whose agent, who asked and who is Accountable, as far as known. */
+  /** Who acted, whose agent and who asked, as far as known; then the task, who first asked for it
+   *  and who is Accountable, each "Not known" when the entry doesn't say. */
   who: string;
   /** The approval in force and the kind of login, as far as known. */
   terms: string;
@@ -152,7 +158,7 @@ function roleOf(e: AuditEntry, joining: boolean): ArciLetter | undefined {
   return e.actor.kind === "person" && ASKS.includes(e.kind) && !joining ? "R" : undefined;
 }
 
-/** Who acted, whose agent, who asked and who is Accountable. */
+/** Who acted, whose agent and who asked; then the task, who first asked for it and who is Accountable. */
 function whoRuns(e: AuditEntry, joining: boolean): Run[] {
   const words = (text: string, letter?: ArciLetter): Run => ({ text, agents: false, ...(letter ? { letter } : {}) });
   const owner = spelled(e.agent_owner?.name ?? "");
@@ -163,7 +169,7 @@ function whoRuns(e: AuditEntry, joining: boolean): Run[] {
   if (e.agent && (e.agent !== e.actor.name || e.actor.kind !== "agent")) parts.push([words("Agent ", roleOf(e, joining)), { text: e.agent, agents: true }, ...(owner ? [words(` (${owner}'s agent)`)] : [])]);
   else if (e.agent && owner) parts.push([words(`${owner}'s agent`)]);
   if (e.requester && e.requester !== e.actor.name) parts.push([words(`Asked by ${spelled(e.requester)}`)]);
-  if (e.accountable) parts.push([words("Accountable: ", "A"), words(spelled(e.accountable))]);
+  parts.push([words(`Task: ${e.task || NOT_KNOWN}`)], [words(`First asked by: ${spelled(e.first_asked_by || NOT_KNOWN)}`)], [words("Accountable: ", "A"), words(spelled(e.accountable || NOT_KNOWN))]);
   return parts.flatMap((p, i) => (i ? [words(" · "), ...p] : p));
 }
 
@@ -196,6 +202,9 @@ export function linkText(link: string | undefined): string {
   const word = { message: "Message", agent: "Agent message", posted: "Post", bot: "Bot line", reaction: "Reaction" }[kind] ?? kind;
   return `${word} ${id}`;
 }
+
+/** As the log itself writes it (`NOT_KNOWN` in audit_subject.rs). */
+const NOT_KNOWN = "Not known";
 
 /** An entry's time in milliseconds. Yoke once wrote some entries' times in seconds, and the log's
  *  lines can't be changed: a number this small is 1973 or earlier in milliseconds. */

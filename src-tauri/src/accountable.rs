@@ -155,7 +155,7 @@ pub fn saved(dir: &Path, project: &str) -> Result<BTreeMap<String, Entry>> {
 
 pub type MemberNames = BTreeMap<String, Vec<String>>;
 
-fn name_key(name: &str) -> String {
+pub(crate) fn name_key(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
@@ -489,9 +489,40 @@ pub fn names_a_bead(text: &str) -> bool {
     NAMED.is_match(text)
 }
 
+/// The beads `text` names, each once. None when it names one that isn't among `beads`, or that two
+/// of them could be.
+pub fn beads_named<'b>(text: &str, beads: &'b [Bead]) -> Option<Vec<&'b Bead>> {
+    let mut found: Vec<&Bead> = Vec::new();
+    for m in NAMED.captures_iter(text) {
+        let mut named = beads.iter().filter(|b| tail(b) == Some(&m[2]));
+        let (Some(bead), None) = (named.next(), named.next()) else {
+            return None;
+        };
+        if !found.iter().any(|b| b.id == bead.id) {
+            found.push(bead);
+        }
+    }
+    Some(found)
+}
+
+/// The part of a bead's id people write after `task-` or `epic-`.
+fn tail(bead: &Bead) -> Option<&str> {
+    bead.id.rsplit_once('-').map(|(_, tail)| tail)
+}
+
+/// `bead` as people write it, by its own kind.
+pub fn shown(bead: &Bead) -> String {
+    let kind = if bead.issue_type == "epic" {
+        "epic"
+    } else {
+        "task"
+    };
+    format!("{kind}-{}", tail(bead).unwrap_or(&bead.id))
+}
+
 /// The task or epic whose id ends in `tail`, the part people write after `task-`.
 fn with_tail<'b>(beads: &'b [Bead], tail: &str) -> Option<&'b Bead> {
-    (beads.iter()).find(|b| b.id.rsplit_once('-').is_some_and(|(_, t)| t == tail))
+    beads.iter().find(|b| self::tail(b) == Some(tail))
 }
 
 /// The first of `beads` that `text` names.

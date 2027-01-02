@@ -273,7 +273,13 @@ fn log(b: &KitchenBridge, project: &Project, end: End, was: &str, model: &str) {
     let action =
         format!("Asked the Concierge to restart and change its model from {was} to {model}: {how}");
     let host = crate::audit::Actor::host(dir);
-    let fact = crate::audit::Fact::now("concierge_model", action, host);
+    let mut fact = crate::audit::Fact::now("concierge_model", action, host);
+    // It may have cut in on whatever the Concierge was doing, which isn't said here. One that isn't
+    // running now may have been until this.
+    fact.said = Some(crate::audit_subject::Said {
+        mid_work: true,
+        ..Default::default()
+    });
     let shared = sharing(b.store(), project).unwrap_or_default();
     for p in shared.iter().chain([project]) {
         if let Err(e) = crate::audit::record(dir, &p.id, std::slice::from_ref(&fact)) {
@@ -540,6 +546,24 @@ mod tests {
     fn logged(rig: &Rig, p: &Project) -> Vec<String> {
         let log = crate::audit::read(rig.bridge.store().dir(), &p.id).unwrap();
         log.entries.into_iter().map(|e| e.action).collect()
+    }
+
+    #[test]
+    fn an_entry_doesnt_guess_whose_work_was_cut_into() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        let config = rig.bridge.store().dir().join("config.json");
+        std::fs::write(config, r#"{"user_name":"DROdio"}"#).unwrap();
+        log(&rig.bridge, &p, End::Switched, "Opus", "Sonnet");
+        log(&rig.bridge, &p, End::NotRunning, "Opus", "Sonnet");
+        let entries = crate::audit::read(rig.bridge.store().dir(), &p.id)
+            .unwrap()
+            .entries;
+        let named: Vec<_> = entries
+            .iter()
+            .map(|e| [&e.accountable, &e.first_asked_by].map(|n| n.as_deref()))
+            .collect();
+        assert_eq!(named, [[Some("Not known"); 2]; 2]);
     }
 
     fn ran(rig: &Rig, sub: &str) -> Vec<Vec<String>> {
