@@ -2223,6 +2223,9 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const beside = drawing?.panel ? "thread" : "chat";
     const attached = attachedButtons(p.id, t.id, files?.files ?? [], pictures, beside);
     const words = sentWords(p, body, roster, `${p.id}:${t.id}`, mine ? pictureTools(p.id, t.id, beside) : imageTools(p, t.id, drawing?.panel), sourceOfPart(t));
+    // The cards of the Library items it names always show, as attached files do.
+    const cards = words.filter((w) => w.classList.contains("attach-strip"));
+    const said = words.filter((w) => !cards.includes(w));
     // One that @-mentions the viewer shows whole: seeing it on screen marks the mention read.
     const named = namesYou(p, t.text, mine);
     const sentTools = [...downloadAll(p.id, t.id, pictures, beside), copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
@@ -2252,7 +2255,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         "div",
         { class: "bubble" },
         imessageNote(t),
-        ...(named ? words : cut(t.id, words)),
+        ...(named || !said.length ? words : [...cut(t.id, said), ...cards]),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(
           files.files, p.id, hostFiles, t.id,

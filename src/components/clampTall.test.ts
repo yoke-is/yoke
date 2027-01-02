@@ -99,3 +99,14 @@ it("shows whole what counts as seen once it is on screen: a mention of the viewe
   const view = chatView(p);
   expect(["named#0", "urgent#0", "theirs", "plain", "plain#0", "mine", "asks#0", "quotes#0", "quiet#0"].filter((key) => more(view, key))).toEqual(["plain", "plain#0", "mine", "quotes#0", "quiet#0"]);
 });
+
+it("never cuts off the card of a Library item a message names", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./threadTestHelpers");
+  const sent = (id: string, at: number, text: string) => ({ type: "sent" as const, id, at, text, to: p.id, label: "Concierge" });
+  chat.threads.set(p.id, [sent("both", 1, "Use the brief lib-01KY5B8G6Z8D4PPK6TY3TV8QWA for this."), sent("card", 2, "lib-01KY5B8G6Z8D4PPK6TY3TV8QWA")]);
+  const view = chatView(p);
+  const cards = (key: string) => [...view.querySelectorAll(`[data-msg="${key}"] .attach-strip`)].map((el) => !!el.closest(".clamp"));
+  expect([cards("both"), cards("card")]).toEqual([[false], [false]]);
+  expect([more(view, "both"), more(view, "card")].map(Boolean)).toEqual([true, false]);
+});
