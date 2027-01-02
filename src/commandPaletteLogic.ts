@@ -1,4 +1,4 @@
-import { conciergeName } from "./agentLogic";
+import { answererApart } from "./answererLogic";
 import type { Project } from "./logic";
 import { previewWords, withoutStrikes } from "./markdown";
 import { authorName, turns, type ChatEvent } from "./thread";
@@ -58,13 +58,15 @@ export interface MessageHit { project: string; key: string; at: number; who: str
 interface Indexed extends MessageHit { norm: string }
 
 // Built once per thread array, and again if it grew in place. Threads are append-only: an event
-// is never edited or replaced where it stands.
-const indexes = new WeakMap<ChatEvent[], { length: number; messages: Indexed[] }>();
+// is never edited or replaced where it stands. `naming` is what names an answer's lead.
+const indexes = new WeakMap<ChatEvent[], { length: number; naming: string; messages: Indexed[] }>();
 const plain = (s: string) => previewWords(withoutStrikes(s.replace(/<!--[\s\S]*?-->/g, " "))).replace(/\s+/g, " ").trim();
 
-function messagesOf(p: Pick<Project, "id" | "chief">, events: ChatEvent[]): Indexed[] {
+type Named = Pick<Project, "id" | "name" | "chief">;
+
+function messagesOf(p: Named, events: ChatEvent[], projects: Named[], naming: string): Indexed[] {
   const had = indexes.get(events);
-  if (had?.length === events.length) return had.messages;
+  if (had?.length === events.length && had.naming === naming) return had.messages;
   const out: Indexed[] = [];
   const add = (key: string, at: number, who: string, raw: string) => {
     const text = plain(raw);
@@ -72,10 +74,10 @@ function messagesOf(p: Pick<Project, "id" | "chief">, events: ChatEvent[]): Inde
   };
   for (const t of turns(events)) {
     if (!t.posted) add(t.id, t.at, authorName(t.author), t.text);
-    const answerer = t.bot || t.cook ? t.label : conciergeName(p);
+    const answerer = answererApart(t, p.id, projects);
     for (const [n, r] of t.replies.entries()) if (!r.note) add(`${t.id}#${n}`, r.at, r.from || answerer, r.text);
   }
-  indexes.set(events, { length: events.length, messages: out });
+  indexes.set(events, { length: events.length, naming, messages: out });
   return out;
 }
 
@@ -84,12 +86,13 @@ export type MessageFilter = (all: readonly { project: string; events: ChatEvent[
 
 /** Messages in `threads` holding every word of `query`, newest first, at most `limit`. A `filter`
  *  narrows them, and lists what it keeps when there are no words. */
-export function messageMatches(projects: Pick<Project, "id" | "chief">[], threads: Map<string, ChatEvent[]>, query: string, limit = MESSAGE_LIMIT, filter?: MessageFilter): MessageHit[] {
+export function messageMatches(projects: Named[], threads: Map<string, ChatEvent[]>, query: string, limit = MESSAGE_LIMIT, filter?: MessageFilter): MessageHit[] {
   const words = normalized(query.trim()).split(/\s+/).filter(Boolean);
   if (!filter && words.join(" ").length < 2) return [];
+  const naming = JSON.stringify(projects.map((p) => [p.id, p.name, p.chief]));
   const all = projects.flatMap((p) => {
     const events = threads.get(p.id);
-    return events ? [{ project: p.id, events, messages: messagesOf(p, events) }] : [];
+    return events ? [{ project: p.id, events, messages: messagesOf(p, events, projects, naming) }] : [];
   });
   const keep = filter?.(all);
   const hits: Indexed[] = [];

@@ -4,6 +4,7 @@ import "../memory.css";
 import { memoryStorage } from "./memoryStorage";
 import { Bot, CircleHelp, Code, Gavel, GraduationCap, Pencil, PencilLine, SlidersHorizontal, Trash2, TriangleAlert, User } from "lucide";
 import { call, loadProjects, render, setMode, setView } from "../app";
+import { answererIn } from "../answerer";
 import { SOON } from "../renderSoon";
 import type { Bead } from "../boardLogic";
 import { button, focusKeyed, h } from "../dom";
@@ -631,7 +632,7 @@ export function memoryView(p: Project): HTMLElement {
   const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments.filter((item) => !m.feedback?.some((action) => action.moment === item.id)), known, "all") : [];
   const allSaved = Array.isArray(got.saved) ? savedItems(got.saved, known, "all") : [];
   const everything = [...allSaved, ...found];
-  const graphFor = (items: Item[]) => mapGraph(items, got.beads, here.turns, chat.threads.get(p.id) ?? [], p.name, p.id);
+  const graphFor = (items: Item[]) => mapGraph(items, got.beads, here.turns, chat.threads.get(p.id) ?? [], p.name, p.id, answererIn(p.id));
   const graph = graphFor(everything);
   const kinds = kindsIn(graph.items);
   const creators = creatorChoices(everything);

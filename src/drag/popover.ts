@@ -6,6 +6,7 @@
 import { used } from "../called";
 import { render, state } from "../app";
 import { sentAttachments } from "../attachLogic";
+import { answererIn } from "../answerer";
 import { chat, sendMessage, threadTurns } from "../chat";
 import { channelGone, channelName, currentChannel, whereLine } from "../components/channelsPanel";
 import { sentAttachmentStrip } from "../components/attachmentTile";
@@ -16,7 +17,7 @@ import { reviewBadge } from "../components/reviewBadge";
 import { markdown } from "../components/markdownView";
 import type { Project } from "../logic";
 import { chiefLabel, deliveryDetail, elapsed, onlyRoomMarker, OPENING_QUESTION, SLOW_MS, stripMarkers, type Turn } from "../thread";
-import { HELP, isHelpTurn, pendingTicket, toHelp, withoutTicket } from "../help";
+import { HELP, pendingTicket, toHelp, withoutTicket } from "../help";
 import { isGuestIn } from "../role";
 import { SEND_FAILED } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
@@ -104,7 +105,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   let shown = "";
 
   // The main view re-renders on its own schedule; this only redraws when its turns change.
-  const unsure = (t: Turn) => deliveryDetail(chat.threads.get(p.id) ?? [], t, answerer(t));
+  const unsure = (t: Turn) => deliveryDetail(chat.threads.get(p.id) ?? [], t, answererIn(p.id)(t));
   const mine = (): Turn[] => threadTurns(p.id).filter((t) => t.context === block);
   function refresh() {
     const turns = mine();
@@ -246,11 +247,8 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   return { el, close };
 }
 
-/** Who answers `t`: the Concierge answers as Help when Help was asked. */
-const answerer = (t: Turn) => (isHelpTurn(t) ? HELP : t.label);
-
 function turnEl(p: Project, t: Turn, unsure: string | null): HTMLElement {
-  const label = answerer(t);
+  const label = answererIn(p.id)(t);
   const parts: HTMLElement[] = [];
   if (!t.posted) {
     const attached = sentAttachments(t.text);

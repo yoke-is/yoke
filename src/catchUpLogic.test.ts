@@ -14,7 +14,7 @@ const under = (id: string) => ({ context: encodeReply({ id, source: `message|${i
 
 const listed = (events: object[], asked: string[] = []) => {
   const all = turns(events as ChatEvent[]);
-  return updatesIn(all, threadsOf(all, ONLY_GENERAL, host, [], "p"), host, new Set(asked)).map((u) => [u.key, u.decision ? "decision" : u.thread ? "thread" : "post"]);
+  return updatesIn(all, threadsOf(all, ONLY_GENERAL, host, [], "p", () => []), host, new Set(asked)).map((u) => [u.key, u.decision ? "decision" : u.thread ? "thread" : "post"]);
 };
 
 it("lists only the viewer's own messages that wait for an agent", () => {

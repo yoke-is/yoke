@@ -27,8 +27,9 @@ export interface MemoryNavigation {
   pages?: Record<string, number>;
 }
 
-/** `beads` only tells which message made a task a memory names: tasks themselves aren't drawn. */
-export function mapGraph(items: Item[], beads: Bead[], turns: Turn[], events: ChatEvent[], project = "Project", projectId = ""): MemoryGraph {
+/** `beads` only tells which message made a task a memory names: tasks themselves aren't drawn.
+ *  `answerer` names who a turn's answers are from when they don't say. */
+export function mapGraph(items: Item[], beads: Bead[], turns: Turn[], events: ChatEvent[], project = "Project", projectId = "", answerer: (t: Turn) => string = (t) => t.label): MemoryGraph {
   const nodes = new Map<string, Thought>();
   const edges: MemoryGraph["edges"] = [];
   for (const item of items) {
@@ -39,7 +40,7 @@ export function mapGraph(items: Item[], beads: Bead[], turns: Turn[], events: Ch
       const turn = turns.find((t) => t.id === message)!;
       const part = reply === undefined ? undefined : turn.replies[Number(reply)];
       const chat = `chat:${key}`;
-      nodes.set(chat, { id: chat, kind: "chat", label: `msg-${message.slice(-7)}`, title: part?.text ?? turn.text, credit: part ? part.from ?? turn.cook ?? turn.label : authorName(turn.author), message: key });
+      nodes.set(chat, { id: chat, kind: "chat", label: `msg-${message.slice(-7)}`, title: part?.text ?? turn.text, credit: part ? part.from || answerer(turn) : authorName(turn.author), message: key });
       edges.push({ from: chat, to: id, kind: "source" });
     }
   }

@@ -86,6 +86,7 @@ export const replyInThread = (t: Turn, r: { front?: boolean } | undefined): bool
 export const rootInThread = (group: TurnGroup): TurnGroup =>
   group.map((t) => (t.replies.some((r) => r.front) ? { ...t, replies: t.replies.filter((r) => !r.front) } : t)) as TurnGroup;
 
+/** `agent` is empty for an answer that is from whoever `turn` went to. */
 export type Participant = { person: Author } | { agent: string; turn: Turn };
 export interface ThreadSummary {
   /** Messages under the first: people's, and agents' answers. */
@@ -101,8 +102,9 @@ export interface ThreadSummary {
   newest: { by: Participant; text: string; own: boolean } | null;
 }
 
-/** `project` is the one the thread is in, whose Concierge posts there. */
-export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: (t: Turn) => boolean, project: string): ThreadSummary | null {
+/** `project` is the one the thread is in, whose Concierge posts there. `leads`: the names a turn's lead
+ *  signs its answers with, so a signed one and one that says nothing are one writer's. */
+export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: (t: Turn) => boolean, project: string, leads: (t: Turn) => readonly string[]): ThreadSummary | null {
   root = rootInThread(root);
   const sum: ThreadSummary = { count: 0, progress: false, who: [], last: 0, lastOther: 0, newest: null };
   const said: { at: number; key: string; by: Participant; own: boolean; text: string }[] = [];
@@ -116,7 +118,9 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
         continue;
       }
       const agent = r.from || t.cook || "";
-      said.push({ at: r.at, key: `a|${t.posted ? project : t.to}|${agent || t.bot || ""}`, by: { agent, turn: t }, own: false, text: r.text });
+      const lead = agent ? agent !== t.cook && leads(t).includes(agent) : !t.bot;
+      const asked = t.posted ? project : t.to;
+      said.push({ at: r.at, key: lead ? `lead|${asked}` : `a|${asked}|${agent || t.bot || ""}`, by: { agent: lead && !t.cook ? "" : agent, turn: t }, own: false, text: r.text });
     }
   }
   if (!said.length && !sum.progress) return null;
@@ -148,7 +152,7 @@ export const takesPart = (turns: readonly Turn[], viewer: Author, me: readonly s
 /** The threads with replies that `viewer` started, wrote in, was @-mentioned in (by one of the
  *  handles `me`) or follows (`followed`, by first message), in every channel of `view`, the one with
  *  the newest reply first. `project` is the one they are in. */
-export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Author, me: readonly string[], project: string, followed: ReadonlySet<string> = new Set()): MyThread[] {
+export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Author, me: readonly string[], project: string, leads: (t: Turn) => readonly string[], followed: ReadonlySet<string> = new Set()): MyThread[] {
   const byChannel = new Map<string, Turn[]>();
   for (const t of turns) {
     const channel = channelOf(t, view);
@@ -165,7 +169,7 @@ export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Au
       const [root] = group;
       if (top(root.id) !== root.id || isHelpTurn(root)) continue;
       const replies = under.get(root.id) ?? [];
-      const sum = summarize(group, replies, mine, project);
+      const sum = summarize(group, replies, mine, project, leads);
       const turns = [group, ...replies].flat();
       const named = lastNamed(turns, viewer, me);
       if (sum?.count && (named || turns.some(mine) || followed.has(root.id))) out.push({ root, turns, channel, sum, named });

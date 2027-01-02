@@ -41,6 +41,8 @@ import { measureNarrowChat } from "../chatNarrow";
 import { beadsLabel, kitchenLabel, peopleOnly, type KitchenStatus, type Project, type UiError } from "../logic";
 import { environments } from "../registryLogic";
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
+import { answererIn, leadNamesIn } from "../answerer";
+import { answerer, answererApart } from "../answererLogic";
 import { retireText } from "../autoRetire";
 import { forSeveral, isYokeNote, notStarted, noteOutcome, noteRecipient, cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, withoutStatusLine, waitState, waitingSince, retriesRanOut, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, mentionSource, namesBead } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
@@ -473,7 +475,7 @@ export function threadReply(p: Project, root: string): ReplyReference | null {
   for (const t of posts) {
     if ((!waiting || waiting.has(t.id)) && t.at >= newest.at) newest = { ...newest, at: t.at, key: `${t.id}#0` };
   }
-  const ref = sourceAt(events, newest.key) ?? sourceAt(events, topKey(top, root));
+  const ref = sourceAt(events, newest.key, answererIn(p.id)) ?? sourceAt(events, topKey(top, root), answererIn(p.id));
   return ref && { ...ref, unchosen: true };
 }
 
@@ -755,7 +757,7 @@ export function myThreads(p: Project): MyThread[] {
   const viewer = viewerIn(p.id);
   const followed = followedIn(p);
   const key = JSON.stringify([p.id, viewer.role, viewer.id, me, [...askOnly], [...followed]]);
-  if (!inThreads || inThreads.events !== events || inThreads.view !== view || inThreads.key !== key) inThreads = { events, view, key, threads: threadsOf(chatTurns(p), view, viewer, me, p.id, followed) };
+  if (!inThreads || inThreads.events !== events || inThreads.view !== view || inThreads.key !== key) inThreads = { events, view, key, threads: threadsOf(chatTurns(p), view, viewer, me, p.id, leadNamesIn(p.id), followed) };
   return inThreads.threads;
 }
 
@@ -888,7 +890,7 @@ function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>, asks: read
   const task = named.length === 1 ? named[0] : null;
   const name = channelName(p.id, channel);
   const by = sum.newest!.by;
-  const who = sum.newest!.own ? "You" : "person" in by ? factsIn(p, by.person).name : by.agent || answererOf(p, by.turn);
+  const who = sum.newest!.own ? "You" : "person" in by ? factsIn(p, by.person).name : by.agent || answererApart(by.turn, p.id, [p, ...state.projects]);
   const words = (text: string) => firstLine(quoteText(withoutStatusLine(withoutTicket(sentWithFiles(text)))), 200);
   const open = openThread(p.id)?.root === root.id;
   const count = h("span", { class: "threads-count" },
@@ -898,7 +900,7 @@ function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>, asks: read
   const row: HTMLElement = focusKeyed(button([
     h("span", { class: "threads-where" }, h("span", { class: "threads-channel" }, `#${name}`), h("span", { class: "threads-when" }, lastReplyAt(sum.last))),
     h("span", { class: "threads-about" }, threadTitle(p, root.id, channelThreads(p, t.turns)).name),
-    h("span", { class: "threads-last" }, h("b", {}, `${ask ? answererOf(p, ask.turn) : who}: `), words(ask?.text ?? sum.newest!.text)),
+    h("span", { class: "threads-last" }, h("b", {}, `${ask ? answererApart(ask.turn, p.id, [p, ...state.projects]) : who}: `), words(ask?.text ?? sum.newest!.text)),
     h("span", { class: "threads-foot" }, count,
       waiting && !task ? h("span", { class: "threads-needs-you" }, "Needs you") : null),
   ], () => {
@@ -1117,7 +1119,7 @@ function threadSending(p: Project, threads: Threads, root: string): { text: stri
 /** Under a message with a thread: who is in it, how many replies, when the last came. */
 function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: ReadonlySet<string>, state: { text: string; bad?: boolean } | null): HTMLElement | null {
   const viewer = viewerIn(p.id);
-  const sum = summarize(top, replies, (t) => isMine(t, viewer), p.id);
+  const sum = summarize(top, replies, (t) => isMine(t, viewer), p.id, leadNamesIn(p.id));
   if (!sum && !state) return null;
   const root = top[0].id;
   const here = [top, ...replies].flatMap((group) => group.filter((t) => underRoot(t, top[0].id)));
@@ -1180,7 +1182,7 @@ function previewRows(p: Project, root: string, top: TurnGroup, threads: Threads)
     }
   }
   rows.sort((a, b) => a.at - b.at);
-  return { rows: rows.slice(-MOST).map(({ key, who, at, words, progress }) => ({ key, who, when: lastReplyAt(at), text: words(), progress })), count: summarize(top, replies, (t) => isMine(t, viewer), p.id)?.count ?? 0 };
+  return { rows: rows.slice(-MOST).map(({ key, who, at, words, progress }) => ({ key, who, when: lastReplyAt(at), text: words(), progress })), count: summarize(top, replies, (t) => isMine(t, viewer), p.id, leadNamesIn(p.id))?.count ?? 0 };
 }
 
 export function lastReplyAt(at: number): string {
@@ -1202,9 +1204,9 @@ function participantFace(p: Project, who: ThreadSummary["who"][number]): HTMLEle
   const { turn } = who;
   const target = turn.posted ? p : state.projects.find((x) => x.id === turn.to);
   const agent = agentFor(target ?? p, turn, who.agent || undefined);
-  const name = who.agent && who.agent !== turn.cook ? who.agent : turn.bot || turn.cook || !target ? turn.label : conciergeName(target);
+  const name = who.agent && who.agent !== turn.cook ? who.agent : answererApart(turn, p.id, [p, ...state.projects]);
   const kind = kindOf(agent?.backend);
-  if (!kind) return memberAvatar(initials(name), name);
+  if (!kind) return memberAvatar(initials(name.replace(/[()]/g, "")), name);
   const mark = kindIcon(kind);
   mark.title = name;
   mark.setAttribute("aria-label", name);
@@ -1241,7 +1243,7 @@ export function threadMessages(p: Project, root: string): { top: Node[]; replies
     top: replies.length ? [...top, ...notes] : top,
     replies: rows.sort((a, b) => a.at - b.at).map((r) => r.node),
     notes: [...(replies.length ? [] : notes), ...pendingTurns(p, mine), ...sendingTurns(p, mine)],
-    sum: summarize(first, replies, (t) => isMine(t, viewer), p.id),
+    sum: summarize(first, replies, (t) => isMine(t, viewer), p.id, leadNamesIn(p.id)),
   };
 }
 
@@ -1262,8 +1264,7 @@ function answerName(p: Project, t: Turn, group: TurnGroup): string {
 
 /** Who answers `t`: the bot, else that project's Concierge (the label, if its project is gone). */
 export function answererOf(p: Project, t: Turn): string {
-  const target = t.posted ? p : state.projects.find((x) => x.id === t.to);
-  return isHelpTurn(t) ? HELP : t.bot || t.cook || !target ? t.label : conciergeName(target);
+  return answerer(t, p.id, [p, ...state.projects]);
 }
 
 /** What the thread under `root` is called: the host's name for it, else its answers', else its first
@@ -2432,7 +2433,7 @@ export function messageStatus(p: Project, ids: readonly string[]): { words: stri
   if (!sent.length) return null;
   const events = chat.threads.get(p.id) ?? [];
   const said = sent.map((t) => {
-    const name = answererOf(p, t);
+    const name = answererApart(t, p.id, [p, ...state.projects]);
     const lines = [...waitNodes(p, t, name, sent.length > 1).children] as HTMLElement[];
     const words = t.replies.some((r) => r.isFinal && !r.note) ? `Answered by ${name}` : t.cancelled || server || t.sending || t.notSent ? "" : pickupConfirmed(events, t.id) ? `Picked up by ${name}` : `Sent to ${name}`;
     return { words, lines };

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { mapGraph, neighborhood } from "./memoryMapLogic";
 import { memoryItems, savedItems } from "./memoryLogic";
-import { turns } from "./thread";
+import { turns, type ChatEvent } from "./thread";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "../dev/memoryFixture";
 import type { Bead } from "./boardLogic";
 
@@ -31,6 +31,13 @@ describe("focused Memory connections", () => {
     expect(graph.items.some((it) => it.id === "m15")).toBe(true);
     expect(view.visible.has("item:m15")).toBe(false);
     expect(graph.items.every((it, i) => !i || graph.items[i - 1].at >= it.at)).toBe(true);
+  });
+  it("credits an answer that doesn't say who it is from to whoever the caller names, and a signed one to its signer", () => {
+    const answer = (file: string, at: number, from?: string) => ({ type: "reply" as const, id: "b", at, file, seq: null, is_final: true, text: "Ship it", ...(from ? { from } : {}) });
+    const events: ChatEvent[] = [{ type: "sent", id: "b", at: 1, text: "Ready?", to: "birch", label: "Birch" }, answer("1.md", 2), answer("2.md", 3, "otter")];
+    const item = { ...build().items[0], message: null, turnIds: ["reply-b-1.md", "reply-b-2.md"] };
+    const graph = mapGraph([item], [], turns(events), events, "Search", "p", () => "Concierge (Birch)");
+    expect([graph.nodes.get("chat:b#0")!.credit, graph.nodes.get("chat:b#1")!.credit]).toEqual(["Concierge (Birch)", "otter"]);
   });
 });
 

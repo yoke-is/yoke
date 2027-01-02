@@ -5,7 +5,8 @@ import { AGENT_LINE } from "./epicDiscussionLogic";
 import { parseMarkdown } from "./markdown";
 import { quoteText, compactQuote, MAX_QUOTE, type ReplyReference } from "./replyLogic";
 
-type Row = Omit<ReplyReference, "text"> & { anchor: string; part: Turn | ReplyPart };
+/** `from` is null for an answer that doesn't say: who answers `turn` is named when asked. */
+type Row = Omit<ReplyReference, "text" | "from"> & { from: string | null; anchor: string; turn: Turn; part: Turn | ReplyPart };
 
 const fingerprint = (text: string): string => {
   let hash = 2166136261;
@@ -43,13 +44,13 @@ function rowsOf(events: ChatEvent[], id: string): Row[] {
   if (found) return found;
   const result: Row[] = [];
   for (const turn of index.turns.get(id) ?? []) {
-    if (!turn.posted) result.push({ id, source: `message|${id}`, from: authorName(turn.author), part: turn, anchor: id });
+    if (!turn.posted) result.push({ id, source: `message|${id}`, from: authorName(turn.author), turn, part: turn, anchor: id });
     turn.replies.forEach((part, n) => {
       if (part.note) return;
       const event = eventOf(part);
       if (event?.type !== "reply" && event?.type !== "posted" && event?.type !== "bot") return;
       const source = event.type === "bot" ? `bot|${event.id}|${event.at}|${JSON.stringify(event.from)}|${fingerprint(event.text)}` : eventKey(event);
-      result.push({ id, source, from: part.from || turn.label || "Concierge", part, anchor: `${id}#${n}` });
+      result.push({ id, source, from: part.from || null, turn, part, anchor: `${id}#${n}` });
     });
   }
   index.rows.set(id, result);
@@ -64,9 +65,10 @@ const rowOf = (events: ChatEvent[], ref: ReplyReference) => rowsOf(events, ref.i
 const agentLine = (events: ChatEvent[], id: string) =>
   events.find((e): e is AgentChat => e.type === "agent_chat" && e.id === id && !e.from.person);
 
-export function sourceAt(events: ChatEvent[], anchor: string): ReplyReference | null {
+/** `answerer` names who a turn's answers are from when they don't say. */
+export function sourceAt(events: ChatEvent[], anchor: string, answerer: (t: Turn) => string = (t) => t.label || "Concierge"): ReplyReference | null {
   const row = rowAt(events, anchor);
-  if (row) return { id: row.id, source: row.source, from: row.from, text: readPart(row.part, "quote", (text) => compactQuote(quoteText(text))) };
+  if (row) return { id: row.id, source: row.source, from: row.from ?? answerer(row.turn), text: readPart(row.part, "quote", (text) => compactQuote(quoteText(text))) };
   const line = agentLine(events, anchor);
   return line ? { id: line.id, source: eventKey(line), from: line.from.name, text: compactQuote(quoteText(line.text)) } : null;
 }

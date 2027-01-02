@@ -6,6 +6,7 @@ import { composing, sendsNow } from "../sendKey";
 import { render, setMode, setView, state } from "../app";
 import { routeBot } from "../bots";
 import { andList } from "../addAgent";
+import { answererIn } from "../answerer";
 import { chat, composerAgent, draftRecipients, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -474,8 +475,8 @@ function withRef(id: string | undefined, text: string): string {
  *  but a reply goes to whoever was asked first. */
 function answeringWhom(p: Project): ReplyReference | null {
   const ref = answering(p);
-  const asked = ref?.source.startsWith("reply|") && threadTurns(p.id).find((t) => t.id === ref.id)?.label;
-  return ref && asked ? { ...ref, from: asked } : ref;
+  const asked = ref?.source.startsWith("reply|") && threadTurns(p.id).find((t) => t.id === ref.id);
+  return ref && asked ? { ...ref, from: answererIn(p.id)(asked) } : ref;
 }
 
 /** Who the box writes to: the Concierge, by its name as it is now, or the agent a channel has instead. */
@@ -634,7 +635,7 @@ function draftFor(p: Project, key: string, edit: (draft: string) => string) {
   const root = id && openThreadOf(p, id) ? openThread(p.id)!.root : "";
   if (!root) toChannel(p);
   if (key) {
-    const about = sourceAt(chat.threads.get(p.id) ?? [], key);
+    const about = sourceAt(chat.threads.get(p.id) ?? [], key, answererIn(p.id));
     const held = root ? heldAt(p.id, root) : p.id;
     if (about && !about.source.startsWith("message|")) chooseReply(held, about);
     // As a press of Reply does, this replaces what an earlier one left chosen there.

@@ -56,6 +56,22 @@ describe("selection popover", () => {
     await pop.close();
   });
 
+  it("names a lead with no name Concierge, and another project's by its project too", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p, { ...p, id: "q", name: "Birch" }];
+    const at = Date.now() + 1000;
+    chat.threads.set("p", [
+      { type: "sent", id: "n1", at, text: "Which?", to: "p", label: "Yoke", context: "[Selected] n" },
+      { type: "reply", id: "n1", at: at + 1, file: "n1.md", seq: null, is_final: true, text: "This one." },
+      { type: "sent", id: "n2", at: at + 2, text: "And you?", to: "q", label: "Birch", context: "[Selected] n" },
+    ]);
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] n", () => {});
+    await vi.waitFor(() => expect(pop.el.querySelector(".msg .who b")?.textContent).toBe("Concierge"));
+    expect(pop.el.querySelector(".working")?.textContent).toContain("Waiting for Concierge (Birch), ");
+    await pop.close();
+  });
+
   it("shows the front line's first word as a message, not as progress", async () => {
     const { chat } = await import("../chat");
     const { openPopover } = await import("./popover");

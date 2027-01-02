@@ -244,6 +244,20 @@ it("never says Sent for a message still being sent, or one that didn't go", asyn
   }
 });
 
+it("says which project's lead has a message when neither lead has a name", async () => {
+  const { messageStatus } = await import("./chatView");
+  const { chat } = await import("../chat");
+  const sent = { type: "sent", at: Date.now(), group_id: "g", text: "re: task-1 look?" };
+  app.state.projects = [p, { ...p, id: "birch", name: "Birch" }];
+  chat.threads.set("p", [{ ...sent, id: "ours", to: "p", label: "Yoke" }, { ...sent, id: "theirs", to: "birch", label: "Birch" }] as never);
+  try {
+    expect(messageStatus(p as never, ["ours", "theirs"])!.words).toBe("Sent to Concierge · Sent to Concierge (Birch)");
+  } finally {
+    chat.threads.delete("p");
+    app.state.projects = [p];
+  }
+});
+
 it("tells a screen reader which @ row is chosen in a card's box, and closes the menu when the draft is replaced", async () => {
   const { DRAFT_REPLACED } = await import("../voice/draftReplaced");
   const { cardBox } = await import("../boardTestFixtures");

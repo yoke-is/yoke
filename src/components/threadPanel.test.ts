@@ -191,6 +191,52 @@ describe("the thread panel", () => {
     expect([...document.querySelectorAll<HTMLElement>(".thread [data-msg]")].map((m) => m.dataset.msg)).toEqual(["a", "z"]);
   });
 
+  it("shows a lead once and quotes it by its name, whatever its messages and answers were saved with", async () => {
+    const { chat, draw, to } = await start();
+    const { threadsView } = await import("./chatView");
+    (await import("../threadOpen")).pickThreads({ all: true });
+    const early = { label: "Yoke" };
+    chat.threads.set("p", [
+      sent("a", 1, "Which logo?", early), { ...answer("a", 2, "Asking."), file: "a.1.md", from: "Concierge" }, answer("a", 3, "This one."),
+    ] as never);
+    draw();
+    expect(document.querySelectorAll(".thread-bar .thread-faces > *")).toHaveLength(1);
+    expect(threadsView(p as never).querySelectorAll(".threads-item .thread-faces > *")).toHaveLength(1);
+    await to("a");
+    write("Make it blue");
+    document.querySelector<HTMLButtonElement>(".thread-panel .vc-send")!.click();
+    await flush();
+    expect(decodeReply(sends()[0].context)).toMatchObject({ id: "a", source: "reply|a|a.md", from: "AD" });
+  });
+
+  it("tells apart the unnamed leads one message went to, signed or not, beside the thread and in the list", async () => {
+    const { chat, draw } = await start();
+    const { threadsView } = await import("./chatView");
+    (await import("../threadOpen")).pickThreads({ all: true });
+    const other = (id: string, name: string) => ({ ...p, id, name, chief: "" });
+    app.state.projects = [p, other("birch", "Birch"), other("cedar", "Cedar")];
+    try {
+      const both = { group_id: "g" };
+      chat.threads.set("p", [
+        sent("a", 1, "Ready?", { ...both, to: "birch", label: "Birch" }), sent("c", 1, "Ready?", { ...both, to: "cedar", label: "Cedar" }),
+        answer("a", 2, "Yes."), { ...answer("c", 3, "Not yet."), from: "Concierge" },
+      ] as never);
+      draw();
+      const faces = (el: ParentNode) => [...el.querySelectorAll<HTMLElement>(".thread-faces > *")].map((x) => [x.title, x.textContent]);
+      const want = [["Concierge (Birch)", "CB"], ["Concierge (Cedar)", "CC"]];
+      expect(faces(document.querySelector(".thread-bar")!)).toEqual(want);
+      const list = threadsView(p as never);
+      expect(faces(list.querySelector(".threads-item")!)).toEqual(want);
+      expect(list.querySelector(".threads-last")!.textContent).toBe("Concierge (Cedar): Not yet.");
+      // A question is quoted ahead of the newest reply, under the name of the lead that asks it.
+      (await import("../chat")).replaceThread("p", [
+        sent("a", 1, "Ready?", { ...both, to: "birch", label: "Birch" }), sent("c", 1, "Ready?", { ...both, to: "cedar", label: "Cedar" }),
+        answer("a", 2, "<!-- yoke:needs-answer -->\nShip it?"), answer("c", 3, "Not yet."),
+      ] as never);
+      expect(threadsView(p as never).querySelector(".threads-last")!.textContent).toBe("Concierge (Birch): Ship it?");
+    } finally { app.state.projects = [p]; }
+  });
+
   it("holds what an agent posts to answer a message in it, and a link to that post opens it there", async () => {
     const { chat, draw, openThread } = await start();
     chat.threads.set("p", [...events, { type: "posted", id: "f", at: 6, file: "f.md", text: "It is live.", answers: "b" }] as never);
@@ -1117,6 +1163,29 @@ describe("the thread panel", () => {
       await to(null);
       expect(await press(() => quote("Nice", "b"), "@Lee look")).toMatchObject({ unchosen: true });
     });
+  });
+
+  it("calls a lead with no name Concierge in the box and in words quoted from its answer", async () => {
+    const { chat, draw, to } = await start();
+    const { replyQuoting } = await import("./composer");
+    const [project] = app.state.projects as { chief: string }[];
+    const { chief } = project;
+    project.chief = "";
+    try {
+      chat.threads.set("p", [sent("a", 1, "Which logo?", { label: "Yoke" }), answer("a", 2, "This one.")] as never);
+      draw();
+      await to("a");
+      expect(box().placeholder).toMatch(/^Reply to Concierge in this thread…/);
+      replyQuoting(p as never, "This one.", "a#0");
+      app.render();
+      await vi.waitFor(() => expect(box().value).toMatch(/^> .*\n\n$/));
+      write(`${box().value}Bigger`);
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await vi.waitFor(() => expect(sends()).toHaveLength(1));
+      expect(decodeReply(sends()[0].context)).toMatchObject({ source: "reply|a|a.md", from: "Concierge" });
+    } finally {
+      project.chief = chief;
+    }
   });
 
   it("takes words quoted from an agent's own line, which has no thread, as answering that agent", async () => {

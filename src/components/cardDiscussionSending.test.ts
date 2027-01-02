@@ -55,3 +55,28 @@ it("lists a card's post as Sending… while it is handed over, once when it went
     chat.threads.delete("p");
   }
 });
+
+it("names a lead with no name Concierge in a task's discussion and beside its pictures", async () => {
+  const { boardView } = await import("./boardView");
+  const { openBead, stopBoard } = await import("../board");
+  const { chat } = await import("../chat");
+  const { beads } = await import("../boardTestFixtures");
+  app.call.mockImplementation(async (cmd: string) => (cmd === "beads_list" ? beads : cmd === "bead_show" ? { bead: beads[0], comments: [] } : null));
+  chat.threads.set("p", [
+    { type: "sent", id: "m1", at: 1, text: "How does demo-1 look?", to: "p", label: "Yoke" },
+    { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: "Like this.\n\n![Blue](data:image/png;base64,YQ==)" },
+  ]);
+  const el = document.createElement("div");
+  app.render.mockImplementation(() => el.replaceChildren(boardView(p as never)));
+  app.render();
+  try {
+    await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+    await openBead("demo-1");
+    await vi.waitFor(() => expect(el.querySelectorAll(".drawer .discussion-line")).toHaveLength(2));
+    expect(el.querySelectorAll(".drawer .discussion-line")[1].textContent).toContain("Concierge");
+    expect([...el.querySelectorAll<HTMLElement>(".drawer [title*='· From ']")].map((x) => x.title.replace(/^.* · /, ""))).toEqual(["From Concierge"]);
+  } finally {
+    stopBoard();
+    chat.threads.delete("p");
+  }
+});

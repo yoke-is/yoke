@@ -157,7 +157,7 @@ describe("a thread's name", () => {
 describe("a thread's line", () => {
   const line = (...events: object[]) => {
     const t = threads(...events);
-    return summarize(t.groups[0], t.under.get(t.groups[0][0].id) ?? [], (x) => x.author.role === "host", "p");
+    return summarize(t.groups[0], t.under.get(t.groups[0][0].id) ?? [], (x) => x.author.role === "host", "p", (x) => (x.cook ? ["Concierge"] : ["Concierge", x.label]));
   };
 
   it("counts people's replies and agents' answers, and names each writer once in the order they joined", () => {
@@ -165,6 +165,18 @@ describe("a thread's line", () => {
     expect(sum.count).toBe(4);
     expect(sum.who.map((w) => ("person" in w ? w.person.name || w.person.role : "agent"))).toEqual(["agent", "Sam", expect.any(String)]);
     expect([sum.last, sum.lastOther]).toEqual([6, 5]);
+  });
+
+  it("counts a lead once, whether or not its answer is signed, and an agent beside it", () => {
+    const writers = (...events: object[]) => {
+      const t = threads(...events);
+      return summarize(t.groups[0], t.under.get("a") ?? [], () => false, "p", () => ["Concierge", "Yoke"])!.who.map((w) => ("agent" in w ? w.agent : "person"));
+    };
+    const lead = { label: "Yoke" };
+    expect(writers(sent("a", 1, lead), { ...said("a", 2), from: "Concierge" }, said("a", 3), { ...said("a", 4), from: "Yoke" })).toEqual([""]);
+    expect(writers(sent("a", 1, lead), said("a", 2), { ...said("a", 3), from: "otter" })).toEqual(["", "otter"]);
+    // The lead answered for the agent it was sent to; an agent named like the project is no lead.
+    expect(writers(sent("a", 1, { cook: "Yoke", label: "Yoke" }), said("a", 2), { ...said("a", 3), from: "Concierge" })).toEqual(["Yoke", "Concierge"]);
   });
 
   it("counts a post as the Concierge's reply, in its last reply time too", () => {

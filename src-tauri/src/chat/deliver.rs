@@ -552,7 +552,16 @@ impl Threads {
         }];
         // The people it names read it in the chat, whether or not the lead got it too.
         if state == Delivered::Unconfirmed && !to_people {
-            came.push(maybe_sent_note(&id, &label));
+            // Who the note says may not have it: a lead with no name isn't called by its project's.
+            let leads = cook.is_none() || left.is_some();
+            let whom = if !leads || !to.chief.trim().is_empty() {
+                label.clone()
+            } else if to.id == thread {
+                desk_label(to)
+            } else {
+                format!("{} ({})", desk_label(to), to.name)
+            };
+            came.push(maybe_sent_note(&id, &whom));
         }
         // It went, or may have: failing to record that mustn't invite sending it twice. The next
         // look finds it still `sending`, and says it may have gone.

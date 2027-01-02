@@ -17,7 +17,7 @@ const find = (events: ChatEvent[], f: { on?: Toggle[]; with?: string[] }, words 
   const filters: Filters = { on: new Set(f.on ?? []), with: f.with ?? [] };
   const names = (a: Author) => (a.role === "host" ? ["Dan"] : a.id === "u2" ? ["Kim", "Kim-Lee"] : ["Kima", "Kima-Obi"]);
   const full: Viewpoint = { viewer: dan, handles: ["Dan", "all"], names, agents: {}, view, inbox: [], ...v };
-  return messageMatches([{ id: "p", chief: "AD" }], new Map([["p", events]]), words, 50, (all) => keeps(filters, all.map((s) => ({ ...s, v: full })))).map((m) => m.key).sort();
+  return messageMatches([{ id: "p", name: "Yoke", chief: "AD" }], new Map([["p", events]]), words, 50, (all) => keeps(filters, all.map((s) => ({ ...s, v: full })))).map((m) => m.key).sort();
 };
 const talk = () => [
   sent("ask", dan, "Is the build green?"), reply("ask", "Green: https://ci.example.com/9"),

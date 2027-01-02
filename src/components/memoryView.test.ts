@@ -442,6 +442,24 @@ describe("the Memory view", () => {
     expect(memoryView(p).querySelector(".mem-note")!.textContent).toBe("Nothing matches these filters.");
   });
 
+  it("credits another project's unnamed lead for the chat answer a memory came from", async () => {
+    const { chat } = await import("../chat");
+    const { state } = await import("../app");
+    chat.threads.set("p1", [{ type: "sent", id: "b", at: 1, text: "Ready?", to: "birch", label: "Birch" }, { type: "reply", id: "b", at: 2, file: "b.md", seq: null, is_final: true, text: "Ship it" }] as never);
+    state.projects = [p, { ...p, id: "birch", name: "Birch" }];
+    memory = { state: "ready", moments: [{ ...moment("d", "decision", "Ship today", "person:Pat", 3, "Pat"), turn_ids: ["reply-b-b.md"] }] };
+    try {
+      show("Graph");
+      focusMemory("d");
+      const el = await drawn();
+      el.querySelector<HTMLElement>('[data-node="chat:b#0"]')!.click();
+      expect(memoryView(p).querySelector(".mem-thought-credit")!.textContent).toBe("Concierge (Birch)");
+    } finally {
+      chat.threads.delete("p1");
+      state.projects = [];
+    }
+  });
+
   it("lists decisions and memories, each credited to its human, without tasks, and filters by who created them", async () => {
     memory = {
       state: "ready",

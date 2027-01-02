@@ -1,3 +1,4 @@
+import { answererIn } from "../answerer";
 import type { ChatEvent } from "../thread";
 import { read } from "../messageReads";
 import { decodeReply, type ReplyReference } from "../replyLogic";
@@ -29,7 +30,7 @@ export function replyActions(
 ): HTMLElement[] {
   // The icon is a CSS mask (--reply-icon): one element per message, not an SVG.
   const reply = button([], () => {
-    const ref = sourceAt(thread.events(), key);
+    const ref = sourceAt(thread.events(), key, answererIn(thread.project));
     if (ref) thread.choose(ref);
   }, "message-reply");
   const words = thread.thread === false ? "Reply" : "Reply in thread";

@@ -6065,6 +6065,31 @@ mod tests {
     }
 
     #[test]
+    fn an_unconfirmed_send_names_a_lead_with_no_name_concierge() {
+        let rig = crate::bridge::tests::Rig::new();
+        let mut p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        fs::write(rig.dir.path().join("ticket-reply-unreadable"), "").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let note = |thread: &str, p: &Project| {
+            t.send_with(&rig.bridge, thread, p, "Ship it", None, &Author::default())
+                .unwrap();
+            match t.load(thread).unwrap().pop() {
+                Some(Event::Posted { text, .. }) => text,
+                e => panic!("{e:?}"),
+            }
+        };
+        p.name = "Chart Room".into();
+        p.chief = " ".into();
+        let id = p.id.clone();
+        assert!(note(&id, &p).contains("couldn't confirm that Concierge got this message."));
+        // Sent from another project's chat, it says whose.
+        assert!(note("other", &p)
+            .contains("couldn't confirm that Concierge (Chart Room) got this message."));
+        p.chief = "AP".into();
+        assert!(note("other", &p).contains("couldn't confirm that AP got this message."));
+    }
+
+    #[test]
     fn the_note_that_an_imessage_may_not_have_arrived_stays_with_the_host() {
         let from = FromImessage {
             chat: "c1".into(),

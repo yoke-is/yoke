@@ -343,6 +343,12 @@ impl Threads {
         );
         // The lead has one meant for an agent that left, and the thread then names the lead.
         let lead = (a.to.name == LEAD && named).then(|| label.clone());
+        // What a note calls it: a lead with no name isn't called by its project's.
+        let whom = if a.to.name == LEAD {
+            desk_label(reach.project)
+        } else {
+            label
+        };
         let line = |state: Delivered| Event::Delivery {
             id: r.id.clone(),
             at: now_ms(),
@@ -356,7 +362,7 @@ impl Threads {
                 if lead.is_some() {
                     self.note(reach.thread, &[line(Delivered::Saved)])?;
                 }
-                self.unconfirmed(reach.thread, &events, &r.id, &label, a.n)
+                self.unconfirmed(reach.thread, &events, &r.id, &whom, a.n)
             }
             Delivered::Refused if a.state != State::Refused => {
                 let note = Event::Posted {
@@ -364,7 +370,7 @@ impl Threads {
                     at: now_ms(),
                     file: refused_file(&r.id),
                     text: format!(
-                        "{}Yoke couldn't send a message to {label} for a day, so it stopped trying. Ask again on that message, or send it again.",
+                        "{}Yoke couldn't send a message to {whom} for a day, so it stopped trying. Ask again on that message, or send it again.",
                         crate::reply_review::URGENT_MARKER,
                     ),
                     by_concierge: false,
@@ -2230,6 +2236,34 @@ mod tests {
         w.later(MINUTE);
         assert_eq!(w.progress(), Some(Progress::PickedUp));
         assert_eq!(w.delivered(), Some(Delivered::Queued));
+    }
+
+    #[test]
+    fn its_notes_call_a_lead_with_no_name_concierge() {
+        for (chief, whom) in [("", "Concierge"), ("AP", "AP")] {
+            for (flag, says) in [
+                ("unsure", format!("couldn't confirm that {whom} got")),
+                (
+                    "down",
+                    format!("couldn't send a message to {whom} for a day"),
+                ),
+            ] {
+                let mut w = World::on(LOCAL);
+                w.project.name = "Chart Room".into();
+                w.project.chief = chief.into();
+                (w.rig.bridge.store().save_projects(&[w.project.clone()])).unwrap();
+                w.flag(flag, true);
+                w.message("sous", false);
+                w.later(2 * SEND_WITHIN);
+                let said = (w.events().into_iter())
+                    .find_map(|e| match e {
+                        Event::Posted { text, .. } => Some(text),
+                        _ => None,
+                    })
+                    .unwrap();
+                assert!(said.contains(&says), "{said}");
+            }
+        }
     }
 
     #[test]
