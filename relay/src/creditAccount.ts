@@ -32,10 +32,13 @@ export function mailbox(address: string): string {
 
 /** Clerk answered, and the person has no verified email address, so their account can't start yet. */
 export class NoVerifiedEmail extends Error {}
+/** A deletion marker may outlive the Clerk access token that asked for the account. */
+export class CreditAccountClosed extends Error {}
 
-/** The answer to a request refused because `creditAccount` threw NoVerifiedEmail, or null for any
- * other failure. The app tells the person to verify an address (`VERIFY_EMAIL` in src-tauri/src/ai.rs). */
+/** A closed account or missing verified address is an explicit refusal, not an upstream outage.
+ * The app tells the person to verify an address (`VERIFY_EMAIL` in src-tauri/src/ai.rs). */
 export function noVerifiedEmail(e: unknown): Response | null {
+  if (e instanceof CreditAccountClosed) return Response.json({ error: "account_closed" }, { status: 409, headers: { "cache-control": "no-store" } });
   if (!(e instanceof NoVerifiedEmail)) return null;
   return Response.json({ error: "verified_email_required" }, { status: 409, headers: { "cache-control": "no-store" } });
 }
@@ -83,6 +86,7 @@ export class StartLimited extends Error {}
 export async function creditAccount(env: CreditEnv, person: { user: string; issuer: string }) {
   const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
   const state = await account.signupState();
+  if (state === "closed") throw new CreditAccountClosed("account is closed");
   if (state !== "undecided") {
     // Its grant came before mailboxes were marked. The account works whatever comes of this.
     if (state === "unmarked" && env.SIGNUP_MAILBOX_KEY && grantsSignup(env, person.issuer) && secretFor(env, person.issuer)) {

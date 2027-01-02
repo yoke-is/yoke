@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn() }));
-const { msgMenu } = await import("./msgMenu");
+const { msgMenu, openAgain } = await import("./msgMenu");
 it("starts the overflow menu with a message pill and a full-id copy action", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("navigator", { clipboard: { writeText } });
@@ -67,4 +67,30 @@ it("a press on an item doesn't take focus from the menu, which would close it be
   const press = (on: Element) => on.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
   expect([...menu.querySelectorAll("button.item")].map(press)).toEqual([false, false, false]);
   expect(press(menu.querySelector("summary")!)).toBe(true);
+});
+
+it("keeps the channel list when the menu's toggle event comes after Move to channel was pressed, and starts over at the next opening", () => {
+  const menu = msgMenu(() => "Text", undefined, null, null, { to: () => [{ id: "c1", name: "design" }], run: vi.fn() }) as HTMLDetailsElement;
+  const toggled = () => menu.dispatchEvent(new Event("toggle"));
+  const channels = () => menu.querySelectorAll(".choosing .move-channel").length;
+  menu.open = true; toggled();
+  menu.querySelector<HTMLButtonElement>(".move-message")!.click();
+  toggled();
+  expect(channels()).toBe(1);
+  menu.open = false;
+  menu.querySelector("summary")!.click();
+  expect(channels()).toBe(0);
+});
+
+it("a redraw opens the menu again with the channel list that was showing, and leaves focus where it is", () => {
+  const draw = () => msgMenu(() => "Text", { key: "m1", show: vi.fn() }, null, null, { to: () => [{ id: "c1", name: "design" }], run: vi.fn() }) as HTMLDetailsElement;
+  const channels = (menu: HTMLElement) => menu.querySelectorAll(".choosing .move-channel").length;
+  const [first, chosen] = [draw(), draw()];
+  document.body.replaceChildren(first, chosen);
+  openAgain(first, false);
+  openAgain(chosen, true);
+  chosen.dispatchEvent(new Event("toggle")); // the browser's own, which comes later
+  expect([channels(first), channels(chosen)]).toEqual([0, 1]);
+  expect(document.activeElement).toBe(document.body);
+  document.body.replaceChildren();
 });
