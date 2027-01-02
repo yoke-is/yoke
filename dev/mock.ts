@@ -156,6 +156,8 @@
 //   slowmemories        saved memories take 20 s to read, with a copy from the last launch (all but one)
 //   memory=off          as an Owner guest: the host hasn't turned on Memory for the project
 //   merge=N             one more needs-you task asking to merge PR #N (default 49)
+//   setup-unchecked     with mode=fresh: whether Claude is signed in can't be checked
+//   setup-fail          with mode=fresh: installing Claude Code fails the first time
 //   mode=fresh          a first run, on a Mac with none of the agents' tools: no projects until Host
 //                       setup opens one or Add project makes one, which has no agents until setup installs them
 //   mode=guest          this Mac is a guest in every project
@@ -1939,6 +1941,7 @@ const load = (): Project[] => firstRun ?? JSON.parse(localStorage.getItem(KEY) ?
 const added = (id: unknown) => typeof id === "string" && id.startsWith("01MOCK");
 /** Host setup steps installed so far; on a first run, none. */
 const setupDone = new Set(params.get("mode") === "fresh" ? [] : ["kitchen", "bd", "claude", "tmux", "sign_in"]);
+let setupFails = params.has("setup-fail");
 /** A Mac without what agents run in, as `cant_run_agents` in bridge.rs: a project made there has none. */
 const agentless = (host: string) => host === "local" && ["kitchen", "claude", "tmux"].some((t) => !setupDone.has(t));
 const save = (p: Project[]) => (firstRun ? (firstRun = p) : localStorage.setItem(KEY, JSON.stringify(p)));
@@ -4322,6 +4325,11 @@ mockIPC(async (cmd, args) => {
       throw { kind: "failed", message: "bd init: mock has no remote folder" };
     case "setup_install":
       await new Promise((r) => setTimeout(r, 800));
+      if (a.step === "claude" && setupFails) {
+        setupFails = false;
+        throw { kind: "failed", message: "Claude Code's installer failed: curl: (6) Could not resolve host: claude.ai" };
+      }
+      if (a.step === "sign_in" && !setupDone.has("claude")) throw { kind: "refused", message: "Install Claude Code first." };
       setupDone.add(a.step);
       return null;
     case "choose_host":
@@ -4331,7 +4339,8 @@ mockIPC(async (cmd, args) => {
       return ["kitchen", "bd", "claude", "tmux", "sign_in"].map((id) => {
         const done = setupDone.has(id);
         const detail = id === "sign_in" ? (done ? "signed in" : "sign in to Claude, then come back") : done ? (id === "kitchen" ? "/Users/me/.yoke/kitchen/0.1.0-39/kitchen" : `/Users/me/.local/bin/${id}`) : "not installed";
-        return { id, done, detail };
+        if (id === "sign_in" && setupDone.has("claude") && params.has("setup-unchecked")) return { id, done: false, unchecked: true, detail: "couldn't check: claude auth status: timed out" };
+        return { id, done, unchecked: false, detail };
       });
     case "setup_open": {
       const name = folderName(a.folder);
