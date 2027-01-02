@@ -1,16 +1,12 @@
 // Shared reply playback and the visible Speak composer's conversation preferences.
 import type { PlayerState } from "./player";
-export type SpeechOutput = { active: boolean; muted: boolean; levels: number[] };
-let output: SpeechOutput = { active: false, muted: false, levels: [] };
+export type SpeechOutput = { active: boolean; levels: number[] };
+let output: SpeechOutput = { active: false, levels: [] };
 const listeners = new Set<(active: boolean) => void>();
 const outputListeners = new Set<(state: SpeechOutput) => void>();
 const modeListeners = new Set<(active: boolean) => void>();
-const muteListeners = new Set<(muted: boolean) => void>();
 const speakSources = new Set<object>();
 const DEFAULT_SOURCE = {};
-const MUTE_KEY = "yoke.voice.replyMuted";
-let muted = false;
-try { muted = globalThis.localStorage?.getItem(MUTE_KEY) === "1"; } catch { /* Storage can be unavailable. */ }
 let lastSample = "", lastReply: string | null = null;
 function publish(next: SpeechOutput) {
   const changed = output.active !== next.active;
@@ -32,7 +28,7 @@ export function updateSpeechOutput(state: PlayerState) {
     lastSample = sample;
   }
   lastReply = state.key;
-  publish({ active, muted: state.muted ?? false, levels });
+  publish({ active, levels });
 }
 export function onSpeechPlaying(fn: (active: boolean) => void): () => void {
   listeners.add(fn); fn(output.active); return () => void listeners.delete(fn);
@@ -47,7 +43,6 @@ export function setSpeakMode(active: boolean, source: object = DEFAULT_SOURCE) {
   if (before !== next) for (const fn of [...modeListeners]) fn(next);
   publishEligibility();
 }
-export const speakModeActive = () => speakSources.size > 0;
 /** A person selected Speak. A rebuilt composer restoring its saved mode is not a selection. */
 const pickListeners = new Set<() => void>();
 export function speakPicked() { for (const fn of [...pickListeners]) fn(); }
@@ -92,14 +87,21 @@ export async function prepareAutomaticReply(): Promise<{ eligible(): boolean; re
   return null;
 }
 
-export const repliesMuted = () => muted;
-export function setRepliesMuted(next: boolean) {
-  muted = next;
-  try { globalThis.localStorage?.setItem(MUTE_KEY, next ? "1" : "0"); } catch { /* Keep this window's choice. */ }
-  for (const fn of [...muteListeners]) fn(next);
+/** Earlier versions kept a mute for reply audio under this key. It still means off, so a person who
+ *  had muted replies doesn't start hearing them. */
+const REPLIES_OFF_KEY = "yoke.voice.replyMuted";
+let spoken = true;
+try { spoken = globalThis.localStorage?.getItem(REPLIES_OFF_KEY) !== "1"; } catch { /* Storage can be unavailable. */ }
+const spokenListeners = new Set<(on: boolean) => void>();
+/** Whether Speak reads new replies aloud, as chosen in Settings. Off, none is made or charged. */
+export const spokenReplies = () => spoken;
+export function setSpokenReplies(on: boolean) {
+  spoken = on;
+  try { globalThis.localStorage?.setItem(REPLIES_OFF_KEY, on ? "0" : "1"); } catch { /* Keep this window's choice. */ }
+  for (const fn of [...spokenListeners]) fn(on);
 }
-export function onRepliesMuted(fn: (muted: boolean) => void): () => void {
-  muteListeners.add(fn); return () => void muteListeners.delete(fn);
+export function onSpokenReplies(fn: (on: boolean) => void): () => void {
+  spokenListeners.add(fn); return () => void spokenListeners.delete(fn);
 }
 
 export type ReplyAudioNotice = { text: string; openSettings?: () => void; dismiss: () => void };

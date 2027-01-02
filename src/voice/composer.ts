@@ -1,3 +1,4 @@
+import { appModals } from "../components/modal";
 // The chat composer with voice: listening bar (which carries the send countdown), text box,
 // Send / Push to talk / Speak, Auto-send and Send button. Amber on a mode button means the mic is live: Speak whenever it's
 // the mode, Push to talk while held (the talk key or the button itself); red means the mic failed. Self-contained: give it a `send` callback and mount `el`.
@@ -10,9 +11,9 @@ import { cmdReturn, cmdReturnSends, sendKeyHint, sendsNow } from "../sendKey";
 import "./voice.css";
 import { DRAFT_REPLACED } from "./draftReplaced";
 import { replyAudioNotice } from "../components/replyAudioNotice";
-import { createElement as createIcon, Volume2, VolumeX } from "lucide";
+import { createElement as createIcon } from "lucide";
 import { onStop } from "../stopSignal";
-import { onSpeechOutput, onRepliesMuted, repliesMuted, setRepliesMuted, setSpeakMode, setSpeakPolicy, speakPicked, type SpeechOutput } from "../speech/playback";
+import { onSpeechOutput, setSpeakMode, setSpeakPolicy, speakPicked, type SpeechOutput } from "../speech/playback";
 import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
 import { BACKGROUND, ELSEWHERE, OUTPUT_PAUSED, SPEAK_TIP, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
@@ -147,7 +148,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   root.addEventListener("focusin", () => { shortcutRoots.delete(root); shortcutRoots.add(root); takeVoice(root); });
   // WebKit doesn't focus a button that is pressed, and the mode buttons are how voice is started.
   root.addEventListener("pointerdown", () => takeVoice(root), true);
-  let output: SpeechOutput = { active: false, muted: false, levels: [] };
+  let output: SpeechOutput = { active: false, levels: [] };
 
   const listen = el("div", "vc-listen", { "aria-live": "polite" });
   const level = el("div", "vc-level", { "aria-hidden": "true" });
@@ -164,9 +165,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   };
   const returnKey = el("kbd", "kbd-pill");
   void stateDot;
-  const muteBtn = el("button", "vc-mute", { type: "button" });
-  muteBtn.addEventListener("click", () => setRepliesMuted(!(output.active ? output.muted : repliesMuted())));
-  listen.append(level, stateEl, hintEl, muteBtn);
+  listen.append(level, stateEl, hintEl);
 
   const bannerEl = el("div", "vc-banner", { role: "status" });
   const bannerText = bannerEl.appendChild(el("span"));
@@ -387,7 +386,6 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     controller.setPlayback(state.active);
     render(controller.view());
   });
-  const unmute = onRepliesMuted(() => render(controller.view()));
   const unstop = onStop(() => controller.setMode("send"));
 
   function publishSpeakMode(v: VoiceView) {
@@ -400,21 +398,10 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
 
   function render(v: VoiceView) {
     publishSpeakMode(v);
-    const shownBar = barState(v, output.muted);
+    const shownBar = barState(v);
     // Yoke is in front, but the person is using another message box.
     const elsewhere = shownBar.caption === BACKGROUND && !document.hidden && document.hasFocus() && !hears();
     const bar = elsewhere ? { ...shownBar, caption: ELSEWHERE } : shownBar;
-    const muted = output.active ? output.muted : repliesMuted();
-    muteBtn.hidden = v.mode !== "speak" || !v.available;
-    // One toggle: its name stays and its pressed state says whether it's on. Muted replies are
-    // still made and charged, only silent, so the tooltip says so.
-    if (muteBtn.getAttribute("aria-pressed") !== String(muted)) {
-      const glyph = createIcon(muted ? VolumeX : Volume2, { width: 14, height: 14, "aria-hidden": "true" });
-      muteBtn.replaceChildren(glyph);
-      muteBtn.setAttribute("aria-label", "Mute reply audio");
-      muteBtn.setAttribute("aria-pressed", String(muted));
-      muteBtn.title = muted ? "Reply audio is muted. Replies still play silently and use credits as usual." : "Mute reply audio. Muted replies still play silently and use credits as usual.";
-    }
     listen.hidden = !bar.visible;
     listen.dataset.tone = bar.tone;
     listen.toggleAttribute("data-notice", bar.caption === v.notice);
@@ -588,7 +575,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     const target = e.target instanceof Element ? e.target : null;
     const modeButton = modeBtns.includes(target as HTMLButtonElement);
     const page = !target || target === document.body || target === document.documentElement || target === root;
-    if ((!modeButton && !page) || !visibleForReturn(root) || document.querySelector('dialog[open], [aria-modal="true"]')) return;
+    if ((!modeButton && !page) || !visibleForReturn(root) || appModals('dialog[open], [aria-modal="true"]').length) return;
     if (!modeButton && [...shortcutRoots].filter(el => visibleForReturn(el) && el.dataset.sendNow === "true").at(-1) !== root) return;
     e.preventDefault();
     controller.sendNow();
@@ -657,7 +644,6 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       keyTarget.removeEventListener("keydown", onReturn);
       unstop();
       unplayback();
-      unmute();
       replyNotice.destroy();
       attachment.disconnect();
       setSpeakMode(false, controller);

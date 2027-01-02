@@ -8,7 +8,7 @@
 //! kitchen it saw running and when the Mac running it last booted (`kern.boottime`), and reopens
 //! a remembered kitchen it finds "not open" only when that Mac has booted since. It reopens it
 //! once, on whichever Mac runs it, the way Resume does: with `agents_start::bring_back`, which
-//! brings the same agents back or changes nothing. An older Kitchen is refused. A kitchen that
+//! brings the same agents back, with `open --resume` on a Kitchen without `resume-only`. A kitchen that
 //! went down with no restart (a `kitchen suspend` in Terminal) stays down and is forgotten, so a
 //! later restart doesn't bring it back either; so does one when the boot time can't be read,
 //! unless it crashed.
@@ -1004,10 +1004,7 @@ pub fn status(
                     || with_opened(b.store().dir(), &kitchen, |all, key| all.contains_key(&key)))
             {
                 return Err(down.unwrap_or_else(|| {
-                    Down::Failed(
-                        "The agents did not become ready after starting. Use Start agents in this project to try again safely."
-                            .into(),
-                    )
+                    Down::Failed("The agents did not become ready after starting.".into())
                 }));
             }
             // A read that answers while the stop holds this swarm (one begun before its
@@ -1069,7 +1066,7 @@ fn up_within(
 /// Bring `s` back off the caller's thread through safe recovery, trying again after each of
 /// `RETRY_AFTER` while it is too slow. No kitchen turn is held while its lead starts: Stop can
 /// suspend it immediately, and a late start is suspended too. A Stop before the attempt, or between
-/// two, leaves its old boot and phase so Resume can retry. Older engines refuse.
+/// two, leaves its old boot and phase so Resume can retry.
 fn reopen_later(b: &Arc<KitchenBridge>, stop: &Arc<crate::stop::Stop>, s: &Seen, before: Seen) {
     let (b, stop, mut s) = (Arc::clone(b), Arc::clone(stop), s.clone());
     crate::stop::spawn("kitchen-revive", move || {
@@ -1167,7 +1164,8 @@ fn still_reopening(dir: &Path, s: &mut Seen) -> bool {
 enum Tried {
     /// It is up, or can't be brought back.
     Ended(Result<(), BridgeError>),
-    /// It took too long. `resume-only` can be asked again: it replaces no agent.
+    /// It took too long. It can be asked again: `resume-only` replaces no agent,
+    /// and `open --resume` leaves one that runs as it is.
     Slow(BridgeError),
     /// Its lead is up, and can't take work until a person answers it or its limit resets.
     Held(BridgeError),
@@ -1194,8 +1192,7 @@ fn try_reopen(b: &KitchenBridge, stop: &Arc<crate::stop::Stop>, s: &Seen) -> Tri
     };
     match can {
         Err(_) if stop.is_stopped() => Tried::Stopped,
-        Ok(true) => brought_back(b, stop, &k, s.id.as_deref()),
-        Ok(false) => Tried::Ended(Err(BridgeError::Refused("This Mac cannot safely bring saved agents back yet. Update Yoke on that Mac, then use Start agents in this project.".into()))),
+        Ok(_) => brought_back(b, stop, &k, s.id.as_deref()),
         Err(e @ (BridgeError::Unreachable(_) | BridgeError::Timeout(_))) => Tried::Slow(e),
         Err(e) => Tried::Ended(Err(e)),
     }
@@ -1303,9 +1300,9 @@ fn tried(started: crate::agents_start::Started) -> Tried {
         Started::Mismatch { problem } | Started::Failed { problem } => {
             Tried::Ended(Err(failed(problem)))
         }
-        Started::Unsupported => Tried::Ended(Err(failed(
-            "its agents can't be started safely there".into(),
-        ))),
+        Started::Unsupported => {
+            Tried::Ended(Err(failed("That Mac can't bring its agents back".into())))
+        }
     }
 }
 
@@ -1346,7 +1343,7 @@ mod tests {
         fn opens(&self) -> usize {
             self.calls()
                 .iter()
-                .filter(|c| c[0] == "resume-only")
+                .filter(|c| ["resume-only", "open"].contains(&c[0].as_str()))
                 .count()
         }
 
@@ -1634,14 +1631,16 @@ case "$1" in
     if [ -e "$root/paused" ]; then rm "$root/paused"; echo '{"code":"suspended","text":"t"}'; exit 0; fi
     if [ -e "$root/refuses" ]; then echo '{"code":"not_signed_in","text":"Claude is signed out."}'; exit 0; fi
     : > "$root/up"; echo '{"code":"resumed","text":"t","attempt":"a1"}'; exit 0 ;;
-  open) : > "$root/up"; exit 0 ;;
+  open)
+    if [ -e "$root/refuses" ]; then echo "ERR_KITCHEN Claude is signed out." >&2; exit 1; fi
+    : > "$root/up"; exit 0 ;;
   suspend) rm -f "$root/up"; exit 0 ;;
   start-delivery) echo '{"code":"released"}'; exit 0 ;;
   ls)
     if [ -e "$root/away" ]; then mv "$root/away" "$root/dropped"; exit 1; fi
     if [ -e "$root/slow-ls" ] && [ ! -e "$root/listing" ]; then : > "$root/listing"; while [ -e "$root/slow-ls" ]; do sleep 0.05; done; fi
-    ops='"resume-only","start-delivery"'; [ -e "$root/old" ] && ops='"open"'
-    echo "{\"operations\":[$ops],\"kitchens\":[{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":$up}]}"; exit 0 ;;
+    ops='"operations":["resume-only","start-delivery"],'; [ -e "$root/old" ] && ops=$(cat "$root/old")
+    echo "{$ops\"kitchens\":[{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":$up}]}"; exit 0 ;;
   *) exit 99 ;;
 esac
 "#;
@@ -1685,23 +1684,70 @@ esac
     }
 
     #[test]
-    fn a_restart_on_an_old_kitchen_refuses_without_changing_saved_agents() {
+    fn a_restart_opens_a_kitchen_without_resume_only_again_once() {
+        for host in ["local", "box"] {
+            let (f, k) = restarted_on_new(host);
+            fs::write(f.path("old"), "").unwrap();
+            fs::write(f.path("slow"), "").unwrap();
+            assert!(matches!(read(&f, &k), Err(Down::Starting)));
+            until("the kitchen is opened", || f.path("up").exists());
+            // Its supervisor answers, and its Concierge isn't up.
+            assert!(matches!(read(&f, &k), Err(Down::Starting)), "{host}");
+            fs::remove_file(f.path("slow")).unwrap();
+            until("it reads as running", || read(&f, &k).is_ok());
+            assert_eq!(phase(&f.b, &k), Some(Phase::Running));
+            let mut starts = f.calls();
+            starts.retain(|c| ["open", "resume-only", "start-delivery"].contains(&c[0].as_str()));
+            assert_eq!(
+                starts,
+                [[
+                    "open",
+                    "--kitchen-id",
+                    "i1",
+                    "--resume",
+                    "--detach",
+                    "--no-wait"
+                ]],
+                "{host}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_restart_brings_agents_back_with_what_the_kitchen_yoke_installs_has() {
+        let has = crate::setup::KITCHEN_OPERATIONS;
+        for host in ["local", "box"] {
+            let (f, k) = restarted_on_new(host);
+            let lists = match has {
+                [] => String::new(),
+                has => format!("\"operations\":{},", serde_json::json!(has)),
+            };
+            fs::write(f.path("old"), lists).unwrap();
+            assert!(matches!(read(&f, &k), Err(Down::Starting)));
+            until("its agents are back", || read(&f, &k).is_ok());
+            assert!(f.path("up").exists(), "{host}");
+            for c in f.calls() {
+                let newer = ["resume-only", "start-delivery"].contains(&c[0].as_str());
+                assert!(!newer || has.contains(&c[0].as_str()), "{c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_restart_an_older_kitchen_cannot_recover_from_gives_kitchens_words() {
         let (f, k) = restarted_on_new("local");
         fs::write(f.path("old"), "").unwrap();
-        fs::write(f.path("saved-conversation"), b"saved-session-123").unwrap();
+        fs::write(f.path("refuses"), "").unwrap();
         assert!(matches!(read(&f, &k), Err(Down::Starting)));
-        until("unsupported Kitchen is reported", || {
+        until("the refusal is reported", || {
             matches!(phase(&f.b, &k), Some(Phase::Failed { .. }))
         });
+        let Err(Down::Failed(why)) = read(&f, &k) else {
+            panic!("it reads as failed")
+        };
+        assert!(why.contains("Claude is signed out."), "{why}");
+        assert!(!why.contains("Yoke"), "{why}");
         assert!(!f.path("up").exists());
-        assert_eq!(
-            fs::read(f.path("saved-conversation")).unwrap(),
-            b"saved-session-123"
-        );
-        assert!(f
-            .calls()
-            .iter()
-            .all(|c| !matches!(c[0].as_str(), "open" | "resume-only" | "start-delivery")));
     }
 
     #[test]
@@ -2480,7 +2526,7 @@ exit $rc
 
     /// A kitchen whose supervisor is too slow for its first `slow` starts: each fails as Kitchen's
     /// does, and leaves the supervisor up (`super`) with both its agents exited. With
-    /// `gone` every start is refused.
+    /// `gone` every start is refused. `old` has it without `resume-only`.
     const SLOW: &str = r#"root=$(dirname "$0"); up=false; agents=exited
 { [ -e "$root/super" ] || [ -e "$root/up" ]; } && up=true
 [ -e "$root/up" ] && agents=idle
@@ -2495,9 +2541,14 @@ case "$1" in
     left=$(cat "$root/slow" 2>/dev/null || echo 0)
     if [ "$left" -gt 0 ]; then echo $((left-1)) > "$root/slow"; : > "$root/super"; echo "ERR_KITCHEN supervisor did not start; see /x/supervisor.log" >&2; exit 1; fi
     : > "$root/up"; echo '{"code":"resumed","text":"t","attempt":"a1"}'; exit 0 ;;
+  open)
+    left=$(cat "$root/slow" 2>/dev/null || echo 0)
+    if [ "$left" -gt 0 ]; then echo $((left-1)) > "$root/slow"; : > "$root/super"; echo "ERR_KITCHEN supervisor did not start; see /x/supervisor.log" >&2; exit 1; fi
+    : > "$root/up"; exit 0 ;;
   start-delivery) echo '{"code":"released"}'; exit 0 ;;
   suspend) rm -f "$root/up" "$root/super"; exit 0 ;;
-  ls) echo "{\"operations\":[\"resume-only\",\"start-delivery\"],\"kitchens\":[{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":$up}]}"; exit 0 ;;
+  ls) ops='"operations":["resume-only","start-delivery"],'; [ -e "$root/old" ] && ops=
+    echo "{$ops\"kitchens\":[{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":$up}]}"; exit 0 ;;
   *) exit 99 ;;
 esac
 "#;
@@ -2546,6 +2597,25 @@ esac
             });
             assert_eq!(f.opens(), 4, "{host}");
             assert!(f.calls().iter().all(|c| c[0] != "open"), "{host}");
+        }
+    }
+
+    #[test]
+    fn a_slow_supervisor_of_an_older_kitchen_gets_its_agents_back_by_itself_too() {
+        for host in ["local", "box"] {
+            let (f, k) = restarted_slow(host, 3);
+            fs::write(f.path("old"), "").unwrap();
+            assert!(matches!(read(&f, &k), Err(Down::Starting)));
+            until("its agents are back", || match read(&f, &k) {
+                Ok(()) => true,
+                Err(Down::Starting) => false,
+                other => panic!("{host}: {other:?}"),
+            });
+            assert!(f.path("up").exists(), "{host}: only its supervisor ran");
+            assert_eq!(phase(&f.b, &k), Some(Phase::Running));
+            assert_eq!(f.opens(), 4, "{host}");
+            let newer = ["resume-only", "start-delivery"];
+            assert!(f.calls().iter().all(|c| !newer.contains(&c[0].as_str())));
         }
     }
 

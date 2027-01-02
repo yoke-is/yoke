@@ -283,9 +283,8 @@ fn name_key(name: &str) -> String {
     crate::mention::mention_key(&words.join(" "))
 }
 
-/// Whether a name can end between `before` and `after`: at a closing "_", as Markdown writes, and
-/// where the letters change script, as a handle does in src/thread.ts (`SCRIPTS`): "Fernさん".
-fn ends_name(before: &str, after: &str) -> bool {
+/// Whether `letters` are all of one script, as a handle's are in src/thread.ts (`SCRIPTS`).
+pub(super) fn one_script(letters: &str) -> bool {
     static ONE_SCRIPT: LazyLock<Regex> = LazyLock::new(|| {
         let scripts = "Latin Cyrillic Greek Armenian Georgian Hebrew Arabic Thaana Devanagari \
             Bengali Gurmukhi Gujarati Oriya Tamil Telugu Kannada Malayalam Sinhala Thai Lao \
@@ -293,6 +292,12 @@ fn ends_name(before: &str, after: &str) -> bool {
         let runs = scripts.replace(' ', r"}+|\p{scx=");
         Regex::new(&format!(r"^(?:\p{{scx={runs}}}+)$")).unwrap()
     });
+    ONE_SCRIPT.is_match(letters)
+}
+
+/// Whether a name can end between `before` and `after`: at a closing "_", as Markdown writes, and
+/// where the letters change script, as a handle does: "Fernさん".
+fn ends_name(before: &str, after: &str) -> bool {
     let rest = after.trim_start_matches('_');
     let next = rest.strip_prefix(['.', '-']).unwrap_or(rest).chars().next();
     let Some(next) = next.filter(|&c| c.is_alphanumeric() || c == '_' || is_combining_mark(c))
@@ -300,11 +305,10 @@ fn ends_name(before: &str, after: &str) -> bool {
         return true;
     };
     let last = before.chars().rfind(|&c| !is_combining_mark(c));
-    let one_script = |letters: String| ONE_SCRIPT.is_match(&letters);
     rest.len() == after.len()
         && next.is_alphabetic()
-        && one_script(next.into())
-        && last.is_some_and(|c| c.is_alphabetic() && !one_script(format!("{c}{next}")))
+        && one_script(&next.to_string())
+        && last.is_some_and(|c| c.is_alphabetic() && !one_script(&format!("{c}{next}")))
 }
 
 /// Where the name with key `key` ends in `rest`, when `rest` starts with all of it on one line.
