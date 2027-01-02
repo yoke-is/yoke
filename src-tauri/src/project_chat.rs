@@ -99,7 +99,7 @@ pub struct Place {
     pub secret: String,
 }
 
-fn path(dir: &Path, project: &str) -> PathBuf {
+pub(crate) fn path(dir: &Path, project: &str) -> PathBuf {
     dir.join(DIR).join(format!("{project}.json"))
 }
 
@@ -211,7 +211,8 @@ struct Outgoing<'a> {
     /// Each send's agent and group, by id.
     sends: HashMap<&'a str, (String, Option<&'a str>)>,
     /// Those of `posts` that go as a request to one of the host's agents here. One to several
-    /// agents doesn't, since a request names one, nor Yoke's setup message, which no one waits on.
+    /// agents doesn't, since a request names one, nor Yoke's setup message or a message to people,
+    /// which wait on no agent.
     requests: HashSet<&'a str>,
     /// What the Concierge posted unasked, and what the host typed to an agent at work. Posting
     /// starts where the thread stood at the move, so those from before it aren't looked at.
@@ -404,7 +405,7 @@ impl<'a> Outgoing<'a> {
     }
 
     /// The request thread event `e` changes, and the state it is then in: taken once it is sent,
-    /// since its agent here already has it, done on the final reply, or cancelled.
+    /// since this Mac then sees to it that its agent gets it, done on the final reply, or cancelled.
     fn change(&self, e: &'a Event) -> Option<(&'a str, &'static str)> {
         let (id, state) = match e {
             Event::Sent { id, .. } => (id, "taken"),
@@ -454,6 +455,18 @@ impl<'a> Outgoing<'a> {
             _ => return None,
         };
         Some((self.edit(e).filter(|_| of_gone)?, gone))
+    }
+
+    /// What [`Place::deleted`] names the message sent at `i` by, when it was deleted here and never
+    /// went to the server: `place` has posted none of its sends, nor tried to.
+    fn never_went(&self, i: usize, place: &Place) -> Option<String> {
+        let sends = self
+            .gone()
+            .find(|sends| sends.iter().any(|(at, _)| *at == i))?;
+        let may_be = sends.iter().any(|(at, id)| {
+            place.tried.contains_key(*id) || (*at < i && place.went_as.values().any(|w| w == id))
+        });
+        (!may_be).then(|| sends[0].1.to_string())
     }
 
     /// The host's messages deleted here, each one's sends: one to several agents once every send
@@ -661,14 +674,52 @@ fn post_deletes(
             (true, Some(_)) => tell(threads, project, words.gone)?,
             (true, None) => {}
         }
-        place.delete_told.retain(|t| *t != message);
-        for id in &ids {
-            place.tried.remove(id);
-        }
-        place.deleted.insert(message);
+        done_with(place, message, &ids);
         save(dir, project, place)?;
     }
     failed.map_or(Ok(()), |r| Err(r.why))
+}
+
+/// Nothing more is to be done, or said, of what was deleted as `name` and went as one of `ids`.
+fn done_with(place: &mut Place, name: String, ids: &[String]) {
+    place.delete_told.retain(|t| *t != name);
+    for id in ids {
+        place.tried.remove(id);
+    }
+    place.deleted.insert(name);
+}
+
+/// Be done with each of the host's messages the server says is gone, by its id there in `said`:
+/// asked again once the project is in another room, or can't be asked, it would be said to maybe
+/// still be there.
+fn said_gone(
+    dir: &Path,
+    threads: &Threads,
+    project: &str,
+    said: &[String],
+    place: &mut Place,
+) -> Result<(), String> {
+    if said.is_empty() {
+        return Ok(());
+    }
+    let events = threads.load(project).map_err(|e| e.to_string())?;
+    let (went_as, secret) = (place.went_as.clone(), place.secret.clone());
+    let outgoing = Outgoing::of(project, &events, place.start, &went_as, &secret);
+    for sends in outgoing.gone() {
+        let name = sends[0].1.to_string();
+        if place.deleted.contains(&name)
+            || !sends.iter().any(|(_, id)| said.iter().any(|s| s == id))
+        {
+            continue;
+        }
+        if place.delete_told.contains(&name) {
+            tell(threads, project, MESSAGE.gone)?;
+        }
+        let ids: Vec<String> = sends.iter().map(|(_, id)| id.to_string()).collect();
+        done_with(place, name, &ids);
+        save(dir, project, place)?;
+    }
+    Ok(())
 }
 
 /// The server of a project that can't be asked now.
@@ -935,6 +986,10 @@ fn post_each(
                 place.deleted.insert(id);
             }
         }
+        // Nor does a message deleted since this pass looked for deletes.
+        if let Some(name) = outgoing.never_went(i, place) {
+            place.deleted.insert(name);
+        }
         if let Some((id, mut body)) = goes {
             let mut channel = channels::GENERAL;
             if let Some(here) = channels::added_of(&view, e) {
@@ -1081,12 +1136,16 @@ fn read_new(
             .map_err(|e| e.to_string())?
             .placed;
         let mut new = Vec::new();
+        let mut said = Vec::new();
         for ev in page["events"].as_array().into_iter().flatten() {
             if ev["kind"] == "message_deleted" {
                 let names = match &names {
                     Some(n) => n,
                     None => names.insert(members(server)?),
                 };
+                if ev["by"] == names.host.as_str() {
+                    said.extend(ev["data"]["id"].as_str().map(str::to_string));
+                }
                 new.extend(deleted_here(
                     &events,
                     ev,
@@ -1148,6 +1207,7 @@ fn read_new(
         threads
             .add_from_server(project, &new)
             .map_err(|e| e.to_string())?;
+        said_gone(dir, threads, project, &said, place)?;
         if let Some(seq) = page["seq"].as_u64() {
             place.seq = place.seq.max(seq);
         }
@@ -1254,6 +1314,18 @@ fn corrected_post(text: &str) -> Option<&str> {
         .strip_suffix('.')?
         .rsplit_once("\n\nReply check for msg-")?;
     Some(of)
+}
+
+/// For a reviewer's edit, how a delete's line names it, and how one names what it corrects.
+pub(crate) fn edit_lines(e: &Event) -> Option<(String, String)> {
+    match e {
+        Event::Reply { id, file, text, .. } => {
+            let of = corrected_reply(text)?;
+            Some((answer_line(id, file), answer_line(id, of)))
+        }
+        Event::Posted { id, text, .. } => Some((id.clone(), corrected_post(text)?.to_string())),
+        _ => None,
+    }
 }
 
 /// Whether the chat no longer shows the reply to `message` in `file`, which says `text`: it was
@@ -1373,13 +1445,19 @@ fn members(server: &dyn Server) -> Result<Members, String> {
     let said = server.ask("GET", "/members", None).map_err(String::from)?;
     Ok(Members {
         host: said["host"].as_str().unwrap_or_default().to_string(),
-        names: said["members"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|m| Some((m["id"].as_str()?.into(), m["name"].as_str()?.into())))
-            .collect(),
+        names: names(&said),
     })
+}
+
+/// Each person's name by id, from what `GET /members` answers: those in the project, and those who
+/// have left where the server still has their name.
+pub(crate) fn names(said: &Value) -> BTreeMap<String, String> {
+    ["former", "members"]
+        .into_iter()
+        .filter_map(|list| said[list].as_array())
+        .flatten()
+        .filter_map(|m| Some((m["id"].as_str()?.into(), m["name"].as_str()?.into())))
+        .collect()
 }
 
 /// One pass over every moved project this Mac hosts. One project that can't be brought up to date

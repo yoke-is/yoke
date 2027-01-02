@@ -1,3 +1,4 @@
+import { spelled } from "./spelledName";
 /** Channels in a project's chat: which messages each one shows. Kept by `src-tauri/src/channels.rs`. */
 
 /** The channel every project starts with. */
@@ -22,6 +23,12 @@ export interface ChannelsView {
   placed: Record<string, string>;
   /** The project moved to its server, where a private channel can't be opened to everyone again. */
   moved?: boolean;
+  /** Message id → since when what comes for it is the host's alone (ms): who it was for isn't known. */
+  host_only?: Record<string, number>;
+  /** The names the host gave threads, by the message each hangs from. */
+  threads?: Record<string, string>;
+  /** The channels with earlier messages Yoke can't tell the people of, on the host's Mac. */
+  unsure?: string[];
 }
 
 /** A project before its channels are read: General alone. */
@@ -41,8 +48,16 @@ export function readChannels(x: unknown): ChannelsView | null {
       ...(Array.isArray(joined) ? { joined: joined.filter((a): a is string => typeof a === "string") } : {}),
     }));
   if (!channels.some((c) => c.id === GENERAL)) return null;
-  const placed = Object.fromEntries(Object.entries(v.placed).filter((e): e is [string, string] => typeof e[1] === "string"));
-  return { channels, placed, ...(v.moved === true ? { moved: true } : {}) };
+  const words = (map: object) => Object.fromEntries(Object.entries(map).filter((e): e is [string, string] => typeof e[1] === "string"));
+  const threads = words(typeof v.threads === "object" && v.threads ? v.threads : {});
+  const hosts = Object.entries(v.host_only ?? {}).filter((e): e is [string, number] => typeof e[1] === "number");
+  return { channels, placed: words(v.placed), ...(v.moved === true ? { moved: true } : {}), ...(hosts.length ? { host_only: Object.fromEntries(hosts) } : {}), ...(Object.keys(threads).length ? { threads } : {}), ...(Array.isArray(v.unsure) ? { unsure: v.unsure } : {}) };
+}
+
+/** Why the host alone sees an answer to `message` that came at `at`; null when others may see it too. */
+export function hostOnlyLine(view: ChannelsView, message: string, at: number): string | null {
+  const since = view.host_only?.[message];
+  return since !== undefined && at >= since ? "Only you can see this answer: an older Yoke didn't keep who its message was for." : null;
 }
 
 /** The channel a message is in: the one it was sent or posted in, or General when the file doesn't
@@ -113,14 +128,14 @@ export function channelAgent<T extends { name: string }>(agents: readonly string
 }
 
 /** Who a channel row says it is for: nothing for everyone in the project, else the host and the
- *  people chosen, short ("for you + 2", or "for you" alone) and in full by name ("you, Bo and Cy"). Someone no longer in
+ *  people chosen, short ("+2", or "only you") and in full by name ("you, Bo and Cy"). Someone no longer in
  *  the room is counted, as "someone who left". */
 export function channelPeopleLine(c: Channel, people: readonly { id: string; label: string }[]): { short: string; full: string } | null {
   if (!c.people) return null;
   const names = c.people.map((id) => people.find((p) => p.id === id)?.label ?? "someone who left");
   const all = ["you", ...names];
   const full = all.length < 2 ? all[0] : `${all.slice(0, -1).join(", ")} and ${all[all.length - 1]}`;
-  return { short: names.length ? `for you + ${names.length}` : "for you", full };
+  return { short: names.length ? `+${names.length}` : "only you", full };
 }
 
 /** Whether the member `me` joined public channel `c`; null for one no one joins or leaves: a private
@@ -130,7 +145,7 @@ export function joinedIn(c: Channel, me: string): boolean | null {
 }
 
 /** An invited person's channels as the panel draws them, or null when the host hasn't shared any.
- *  A private one is for the host and its other people, as its row says "for you + 2"; `people`
+ *  A private one is for the host and its other people, as its row says "+2"; `people`
  *  names them. A message still on its way is in the channel it was sent in. */
 export function guestChannels(
   v: { member: string; host?: { name: string } | null; outbox: readonly { id: string; channel?: string }[]; channels?: (ChannelsView & { names: Record<string, string> }) | null },
@@ -140,14 +155,14 @@ export function guestChannels(
   const channels = view.channels.map((c) => (c.people ? { ...c, people: [HOST_HERE, ...c.people.filter((id) => id !== v.member)] } : c));
   const placed = { ...view.placed };
   for (const m of v.outbox) if (m.channel) placed[m.id] = m.channel;
-  const people = Object.entries(v.channels?.names ?? {}).map(([id, label]) => ({ id, label }));
-  return { view: { channels, placed }, people: [{ id: HOST_HERE, label: v.host?.name.trim() || "the owner" }, ...people] };
+  const people = Object.entries(v.channels?.names ?? {}).map(([id, name]) => ({ id, label: spelled(name) }));
+  return { view: { ...view, channels, placed }, people: [{ id: HOST_HERE, label: spelled(v.host?.name ?? "") || "the owner" }, ...people] };
 }
 /** The host among a channel's people, whom its own list leaves out. */
-const HOST_HERE = "host";
+export const HOST_HERE = "host";
 
 /** Who of a private channel's people can't read it, as a sentence; null when all can. */
-export function channelOldLine(c: Channel, people: readonly { id: string; label: string; old?: boolean }[]): string | null {
+export function channelOldLine(c: Partial<Channel>, people: readonly { id: string; label: string; old?: boolean }[]): string | null {
   const names = people.filter((p) => p.old && c.people?.includes(p.id)).map((p) => p.label);
   if (!names.length) return null;
   const who = names.length < 2 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;

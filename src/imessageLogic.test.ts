@@ -21,10 +21,15 @@ describe("what only the host sees", () => {
     expect([...hostOnlyIds([notice("n1", `${undelivered}\nIt didn't reach the lead.`), notice("n2", `A task named ${undelivered}`)])]).toEqual(["n1"]);
   });
 
-  it("counts Yoke's note that one may not have arrived, and no other post", () => {
+  it("counts Yoke's note that one may not have arrived or couldn't be sent, and no other post", () => {
     const post = (id: string, file: string): ChatEvent => ({ type: "posted", id, at: 4, file, text: "Yoke couldn't confirm that AD got this message." });
-    const posts = [post("u1", "send-unconfirmed-i1.md"), post("u2", "send-unconfirmed-m1.md"), post("u3", "i1.md")];
-    expect([...hostOnlyIds([...events, ...posts])]).toEqual(["i1", "a1", "u1"]);
+    const posts = [post("u1", "send-unconfirmed-i1.md"), post("u2", "send-unconfirmed-m1.md"), post("u3", "i1.md"), post("u4", "send-refused-i1.md"), post("u5", "send-refused-m1.md")];
+    expect([...hostOnlyIds([...events, ...posts])]).toEqual(["i1", "a1", "u1", "u4"]);
+  });
+
+  it("counts Yoke's post that what one asked for shipped", () => {
+    const post = (id: string, file: string): ChatEvent => ({ type: "posted", id, at: 4, file, text: "What you asked for is live." });
+    expect([...hostOnlyIds([...events, post("s1", "shipped-i1-demo-1+demo-2.1.md"), post("s2", "shipped-m1-demo-1.md")])]).toEqual(["i1", "a1", "s1"]);
   });
 
   it("knows its words wherever they are drawn, and leaves other words alone", () => {
@@ -38,6 +43,23 @@ describe("what only the host sees", () => {
     expect(repeatsHostOnly(short, "AD: your sister lands at noon")).toBe(true);
     expect(repeatsHostOnly(short, "Yes, it isn't working on your message")).toBe(false);
     expect(repeatsHostOnly(events.slice(2, 3), "Book the clinic on Baker Street")).toBe(false);
+  });
+
+  it("knows its words in each form they can be written in, and still each it knew", () => {
+    const knows = (theirs: string, said: string) => repeatsHostOnly([sent("i1", MARK + theirs)], said) && repeatsHostOnly([sent("i1", MARK + said)], theirs);
+    for (const [theirs, said] of [
+      ["Zo\u00eb books the caf\u00e9 today", "Zoe\u0308 books the cafe\u0301 today"],
+      ["\u0130zmir gate code is 4821", "izmir gate code is 4821"],
+      ["KAPI KODU 4821", "kap\u0131 kodu 4821"],
+      ["Book the clinic on Baker Street", "Book the cli\u00adnic on\ufeff Ba\u200bk\u200der Street"],
+      ["The cafe\u200b\u0301 is booked", "the caf\u00e9 is booked"],
+      // Here the unseen character parts two words, as a space does.
+      ["\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u0628\u0631\u0648\u0645", "\u0645\u06cc \u062e\u0648\u0627\u0647\u0645 \u0628\u0631\u0648\u0645"],
+      ["\u{1f469}\u200d\u2695\ufe0f gate code 4821", "Gate code 4821 \u{1f469}\u200d\u2695\ufe0f"],
+    ]) expect(knows(theirs!, said!), said).toBe(true);
+    // Another accent is another word, and unseen characters alone are none.
+    expect(knows("The caf\u00e9 is", "The caf\u00e8 is")).toBe(false);
+    expect(knows("\u3164 \u3164 \u200b", "Ship \u3164 it")).toBe(false);
   });
 
   it("reads a message that quotes one by its own words, everywhere a turn is read", () => {

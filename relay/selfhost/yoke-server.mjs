@@ -43,6 +43,7 @@ const OPTIONAL = [
   "CLERK_ALT_ISSUER", "CLERK_ALT_AUDIENCE", "CLERK_ALT_JWT_KEY", "CLERK_ALT_MAC_AUDIENCE", "CLERK_ALT_SECRET_KEY", "CLERK_ALT_PUBLISHABLE_KEY",
   "APNS_KEY_ID", "APNS_TEAM_ID", "APNS_TOPIC", "APNS_KEY",
   "RESEND_API_KEY", "INVITE_FROM",
+  "LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET",
   "PROJECT_REQUEST_DAYS", "PROJECT_ID_DAYS", "NODE_PING_SECONDS", "NODE_OFFLINE_SECONDS", "LEASE_MINUTES", "AUTH_TIMEOUT_MS",
   "WEB_JOIN_RELAY", "NODE_SERVER_ORIGIN",
   // Made and kept in the data folder when unset (below), so credits work with no setting of yours.
@@ -71,6 +72,17 @@ const proxied = env.YOKE_TRUST_PROXY === "1";
 // Sign-in tokens travel with every request, so anything off this machine must reach the server over HTTPS.
 if (!loopback && !tls && !proxied)
   fail(`not starting: ${listen} is reachable from other machines, and the Yoke app's sign-in tokens must not cross a network unencrypted. HTTPS is needed: set YOKE_TLS_CERT and YOKE_TLS_KEY, or put a reverse proxy that serves HTTPS in front of a loopback YOKE_LISTEN (or set YOKE_TRUST_PROXY=1 when that proxy reaches this server over a private network).`);
+// Paired Macs sign their connections to this origin, and the front door serves only its host.
+let origin = env.NODE_SERVER_ORIGIN?.trim();
+if (origin) {
+  let url;
+  try { url = new URL(origin); } catch {}
+  const bare = url && /^https?:$/.test(url.protocol) && url.pathname === "/" && !url.search && !url.hash && !url.username && !url.password;
+  if (!bare || /[?#]$/.test(origin))
+    fail(`NODE_SERVER_ORIGIN should be the address people reach this server at, with no path, query, fragment or user name, such as https://yoke.example.com, not ${origin}.`);
+  // Written the way the server builds it, so a capital letter, a default port or a trailing slash doesn't count as another address.
+  env.NODE_SERVER_ORIGIN = origin = url.origin;
+}
 
 const data = resolve(env.YOKE_DATA || join(here, "data"));
 
@@ -163,7 +175,7 @@ child.on("error", (e) => {
 });
 let front;
 try {
-  front = serveFront({ host, port: Number(parsed[3]), socketPath, proxied, origin: env.NODE_SERVER_ORIGIN?.trim(), ...certificate });
+  front = serveFront({ host, port: Number(parsed[3]), socketPath, proxied, origin, ...certificate });
 } catch (e) {
   child.kill("SIGTERM");
   clean();

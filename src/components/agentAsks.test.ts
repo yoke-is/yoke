@@ -43,6 +43,23 @@ describe("a message to one of this person's own agents", () => {
     expect(agentAskCards({ id: "s" } as never).map((c) => c.querySelector(".question")!.textContent)).toEqual(["@finch b1"]);
   });
 
+  it("names who wrote it as they spell it, on its card and its Inbox row", async () => {
+    const { agentAskCards, agentAskRow } = await import("./agentAsks");
+    const from = ask("c1", { name: "drodio" });
+    app.state.joined = [view("r", from)];
+    const [card] = agentAskCards(p);
+    expect(card.querySelector("h3")!.textContent).toBe("DROdio wrote to finch, your agent");
+    expect(card.outerHTML).not.toContain("drodio");
+    expect(agentAskRow(p, from).who).toBe("DROdio → @finch");
+  });
+
+  it("draws a picture it carries instead of the picture's code", async () => {
+    app.state.joined = [view("r", ask("a1", { text: "Match this\n![Main chat](data:image/png;base64,iVBORw0KGgo=)" }))];
+    const [card] = await cards();
+    expect(card.querySelector(".question")!.textContent).toBe("Match thisMain chat");
+    expect(card.querySelector("img")!.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+  });
+
   for (const [name, yes] of [["Approve", true], ["Deny", false]] as const) {
     it(`${name} goes once, and the card leaves when it is answered`, async () => {
       const [, card] = await cards();

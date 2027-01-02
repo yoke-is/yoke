@@ -16,7 +16,8 @@ const STEPS = 24;
 const STEP_PX = -40;
 
 const events = Array.from({ length: TURNS }, (_, i) => [
-  { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}\n\nAnswer ${i}.\n\n${'A long paragraph of the answer. '.repeat(20)}\n\n${'And a second one. '.repeat(12)}` },
+  // Questions, since plain news from an agent folds under one line.
+  { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}?\n\nAnswer ${i}.\n\n${'A long paragraph of the answer. '.repeat(20)}\n\n${'And a second one. '.repeat(12)}` },
 ]).flat();
 
 /** In the page: the message under the middle of the thread, and where its top is on screen. */
@@ -117,11 +118,85 @@ async function run(engine) {
     assert.equal(lost, 0, `${engine.name()}: the message being read stayed drawn in every frame`);
     assert.ok(sameNode, `${engine.name()}: the arrivals redrew the thread without replacing the message being read`);
     assert.ok(Math.abs(end.top - (start.top + wheeled)) <= 1, `${engine.name()}: the message being read moved ${(end.top - start.top).toFixed(1)}px, the wheel ${wheeled}px`);
+
+    // A message waiting for its answer: redraws that each land on a new second of its clock move the
+    // clock alone, and a smooth scroll under way runs its full length.
+    const waits = await page.evaluate(async (id) => {
+      const { call, render } = await import('/src/app.ts');
+      const { chat } = await import('/src/chat.ts');
+      const until = async (f) => { for (const end = performance.now() + 15_000; !f() && performance.now() < end;) await new Promise((r) => setTimeout(r, 50)); return f(); };
+      const t = document.querySelector('.thread');
+      await call('chat_record', { id, event: { type: 'sent', id: 'waits', at: Date.now(), to: id, label: 'Concierge', text: 'Anyone there?' } });
+      const msg = () => t.querySelector('[data-msg="waits"]');
+      const clock = () => msg()?.parentElement.querySelector('[data-since]') ?? null;
+      // Its first reply poll can change what the wait line says, once.
+      if (!(await until(() => clock() && chat.stillAsking.has(id)))) return { ready: false };
+      await new Promise((r) => setTimeout(r, 500));
+      const [node, face, before] = [msg(), clock(), clock().textContent];
+      t.scrollTop = t.scrollHeight - t.clientHeight - 600;
+      await new Promise((r) => setTimeout(r, 500));
+      const from = t.scrollTop;
+      const frames = [];
+      let raf;
+      const tick = () => { frames.push(t.scrollTop); raf = requestAnimationFrame(tick); };
+      const now = Date.now;
+      let ahead = 0;
+      Date.now = () => now() + ahead;
+      t.scrollBy({ top: 300, behavior: 'smooth' });
+      tick();
+      for (let n = 0; n < 4; n++) { await new Promise((r) => setTimeout(r, 40)); ahead += 1000; render(); }
+      const after = clock()?.textContent;
+      await new Promise((r) => setTimeout(r, 1200));
+      cancelAnimationFrame(raf);
+      Date.now = now;
+      return { ready: true, sameMessage: node === msg(), sameClock: face === clock(), before, after, moved: Math.round(t.scrollTop - from), back: frames.some((y, i) => i > 0 && y < frames[i - 1] - 1) };
+    }, ID);
+    console.log(`${engine.name()}: a waiting message redrawn on new seconds, ${JSON.stringify(waits)}`);
+    assert.ok(waits.ready, `${engine.name()}: the waiting message shows its clock`);
+    assert.ok(waits.sameMessage && waits.sameClock, `${engine.name()}: a new second leaves the waiting message in place`);
+    assert.notEqual(waits.after, waits.before, `${engine.name()}: its clock moved on`);
+    assert.ok(Math.abs(waits.moved - 300) <= 1 && !waits.back, `${engine.name()}: the smooth scroll ran its full length (${waits.moved} of 300)`);
     assert.deepEqual(errors, [], `${engine.name()}: no page errors`);
   } finally {
     await browser.close();
   }
 }
 
+/** The Library too: with the cursor in its search box and the list scrolled past it, a refresh leaves the
+ *  list where it was. WebKit scrolled back to the box, a frame after the redraw gave it focus again. */
+async function library(engine) {
+  const browser = await engine.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 700 } });
+    await page.goto(`${process.env.YOKE_MOCK_URL}?library=demo&update=none`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    const add = (titles) => page.evaluate(async (titles) => {
+      const { call, state } = await import('/src/app.ts');
+      for (const title of titles) await call('library_add', { id: state.selected, item: { kind: 'text', title, text: 'Words' } });
+    }, titles);
+    await add(Array.from({ length: 40 }, (_, i) => `Note ${i}`));
+    await page.locator('nav.side').getByRole('button', { name: 'Library', exact: true }).click();
+    await page.locator('.lib-item', { hasText: 'Note 39' }).waitFor();
+    await page.getByLabel('Search the Library').click();
+    await page.keyboard.type('note');
+    await page.keyboard.press('ArrowLeft');
+    await page.evaluate(() => { document.querySelector('main.library').scrollTop = 600; });
+    await page.waitForTimeout(500);
+    // A teammate's item, which the Library's own refresh brings within 10 s.
+    await add(['Note from a teammate']);
+    await page.locator('.lib-item', { hasText: 'Note from a teammate' }).waitFor({ state: 'attached' });
+    await page.waitForTimeout(500);
+    const after = await page.evaluate(() => {
+      const box = document.activeElement;
+      return [document.querySelector('main.library').scrollTop, box.className, box.value, box.selectionStart, box.selectionEnd];
+    });
+    console.log(`${engine.name()}: the Library after a refresh: ${after}`);
+    assert.deepEqual(after, [600, 'lib-search', 'note', 3, 3], `${engine.name()}: the Library's place, and its search box's focus, words and caret`);
+  } finally {
+    await browser.close();
+  }
+}
+
 for (const engine of [chromium, webkit]) await run(engine);
+await Promise.all([chromium, webkit].map(library));
 console.log('ok');

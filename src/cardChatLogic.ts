@@ -1,7 +1,8 @@
 // A conversation held inside an Inbox card: messages to the project lead about that card. Each one
 // is an ordinary chat message whose context names the card, so the lead reads what it is about and
 // the main chat can leave it out. Taking it to the main chat posts the exchange there in the open.
-import { authorName, stripMarkers, type Turn } from "./thread";
+import { withoutLineMarks } from "./markdown";
+import { authorName, onlyRoomMarker, stripMarkers, type Turn } from "./thread";
 
 export interface CardChat {
   /** Which card: its kind, project and the message or task it is about. */
@@ -81,13 +82,13 @@ export interface CardLine {
 export function cardLines(turns: Turn[]): CardLine[] {
   return turns.flatMap((t) => [
     ...(t.text.trim() ? [{ key: t.id, at: t.at, who: authorName(t.author), text: t.text, reply: false }] : []),
-    ...t.replies.filter((r) => r.isFinal && !r.note).map((r) => ({ key: r.key, at: r.at, who: r.from || t.label, text: stripMarkers(r.text), reply: true })),
+    ...t.replies.filter((r) => r.isFinal && !r.note && !onlyRoomMarker(r.text)).map((r) => ({ key: r.key, at: r.at, who: r.from || t.label, text: stripMarkers(r.text), reply: true })),
   ]);
 }
 
 /** The main-chat message that takes the conversation there: what it is about and what was said. */
 export function movedMessage(title: string, lines: CardLine[]): string {
-  const said = lines.map((l) => `**${l.who}:** ${l.text.trim().replace(/\n+/g, " ")}`).join("\n\n");
+  const said = lines.map((l) => `**${l.who}:** ${withoutLineMarks(l.text.trim()).replace(/\n+/g, " ")}`).join("\n\n");
   return [`Taking our discussion of “${title}” to the main chat.`, shorten(said)].filter(Boolean).join("\n\n");
 }
 
