@@ -18,6 +18,9 @@ pub struct Scope {
     pub name: String,
     /// The project's folder on the sous's machine.
     pub folder: String,
+    /// The @name that reaches each of the project's people, without its @
+    /// ([`crate::chat::names_to_mention`]).
+    pub people: Vec<String>,
     /// A delegated reply gets its own file while citations name the original message.
     pub helper_reply: Option<String>,
     /// The block that goes ahead of a person's words, such as what they selected. Kept apart from
@@ -425,6 +428,19 @@ fn asked_brief(lines: &[String]) -> String {
         out.push_str(&format!("  - {}\n", inline(line)));
     }
     out
+}
+
+/// The preamble's line on how to @-mention the project's people: a name an agent knows someone by
+/// from elsewhere reaches nobody.
+fn people_brief(names: &[String]) -> String {
+    if names.is_empty() {
+        return String::new();
+    }
+    let names: Vec<String> = names.iter().map(|n| format!("@{}", inline(n))).collect();
+    format!(
+        "- People here: {}. Mention them by exactly these names: no other reaches them.\n",
+        names.join(", ")
+    )
 }
 
 /// Free text that goes inside a preamble line: one line.
@@ -838,6 +854,7 @@ fn scope(id: &str) -> Scope {
         id: id.into(),
         name: "Proj".into(),
         folder: "/work/proj".into(),
+        people: Vec::new(),
         helper_reply: None,
         context: None,
         peers: Vec::new(),
@@ -1143,6 +1160,7 @@ pub fn render_with_risks(
         ("library", &library),
         ("jobs", project.jobs.as_deref().unwrap_or_default()),
         ("waiting", project.waiting.as_deref().unwrap_or_default()),
+        ("people", &people_brief(&project.people)),
         ("asked", &asked_brief(&project.asked)),
         (
             "name_thread",
@@ -3963,6 +3981,9 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         s.library = Some("\n  - lib-01A: pasted text \"Brief\", file \"01A.txt\"".into());
         s.asked = vec!["- Pat asked for yoke-1; Sam is Accountable.".into()];
         s.names_thread = true;
+        s.people = ["DROdio", "Mark-Smith", "Mark-Ku", "Andi"]
+            .map(String::from)
+            .into();
         let loaded = head(render_with("01J", &s, &host("Pat"), "Be brief.", "hi", 0));
         let own = head(crate::standing::tests::already_there(&render_with(
             "01J",
