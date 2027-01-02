@@ -1,8 +1,8 @@
 // Headless check: what a press led to (showNotice) is in sight in a chat longer than the window, read at
 // its newest messages, and in a status a screen reader reads out. It stays put through redraws and
 // goes when closed. With a thread, or a panel dragged wide, over it, or the agents in a narrow window, a toast says it.
-//   python3 scripts/check-ui.py --base origin/main -- node dev/chatNotice.check.mjs OUT_DIR
-import { chromium } from 'playwright-core';
+//   [ENGINE=webkit] python3 scripts/check-ui.py --base origin/main -- node dev/chatNotice.check.mjs OUT_DIR
+import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
 
 const out = process.argv[2] ?? '.';
@@ -11,7 +11,7 @@ const chat = Array.from({ length: 40 }, (_, i) => [
   { type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: '01SEEDLOCAL', label: 'Concierge', text: `Question ${i}` },
   { type: 'reply', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, seq: null, is_final: true, text: `Answer ${i}.\n\nIts second paragraph.` },
 ]).flat();
-const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+const browser = await (process.env.ENGINE === 'webkit' ? webkit.launch() : chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) }));
 const errors = [];
 async function open(query, width) {
   const page = await browser.newPage({ viewport: { width, height: 820 }, deviceScaleFactor: 2 });
@@ -29,6 +29,7 @@ try {
   const page = await open('members=3&owneragent=1', 1280);
   await page.locator('.thread').evaluate((t) => { t.scrollTop = t.scrollHeight; });
   await page.waitForTimeout(500);
+  await page.getByRole('button', { name: 'Details for finch' }).click();
   await page.locator('.owner-agent-stop').click();
   const notice = page.locator('main.chat .notice');
   await notice.filter({ hasText: 'give finch nothing more to do for now' }).waitFor({ state: 'attached' });
