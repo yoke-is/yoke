@@ -767,8 +767,9 @@ export class VoiceController {
       this.timer = resumeCountdown(this.timer, now);
     }
     // What was attached came off the message: nothing is left to count down to.
-    if (this.s.countdown && !this.s.draft.trim() && !this.o.canSendEmpty?.()) {
+    if ((this.s.countdown || this.resumeAfterPlayback) && !this.s.draft.trim() && !this.o.canSendEmpty?.()) {
       this.timer = noteSpeechResumed(this.timer);
+      this.resumeAfterPlayback = false;
     }
     const before = this.timer.phase;
     const d = evaluate(this.timer, now);

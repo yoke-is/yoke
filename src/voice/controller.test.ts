@@ -1191,6 +1191,17 @@ describe("Push to talk", () => {
     expect(c.view().countdown, "taken off the message").toBeNull();
     expect(barState(c.view()).caption).not.toContain("Sending");
 
+    const before = sent.length;
+    attached = true;
+    c.setPlayback(true);
+    await holdSaying(c, fb, "", advance);
+    attached = false;
+    advance(100);
+    c.typed("Ship the memo to Bob.");
+    c.setPlayback(false);
+    advance(20_000);
+    expect(sent.length, "taken off while a reply played").toBe(before);
+
     attached = true;
     await holdSaying(c, fb, "", advance);
     c.setPlayback(true);
