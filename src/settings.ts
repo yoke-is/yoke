@@ -870,7 +870,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         settingsHelp("Experimental. The picture opens with buttons to copy it, save it, draw on it, share it, ask about it or record the area as a video. With this off, dragging never opens it. You can still select text, move cards and take a screenshot from the message box.")),
       h("section", {},
         h("h2", {}, "Risk levels"),
-        settingsHelp("Your Concierges use these definitions to rate every task they file. Changes apply to their next message."),
+        settingsHelp("Your Concierges use these definitions to rate every task they file. Changes apply to their next message. Everyone in a project you share can read them."),
         d?.risk_levels_error ? h("p", { class: "notice" }, d.risk_levels_error) : null,
         settingsDetails("Definitions", ...riskInputs.flatMap(({ name, input, kept }) => [h("label", {}, name, input), kept.note]),
         h("div", { class: "row" }, btn("Save risk levels", async () => {

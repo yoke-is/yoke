@@ -190,7 +190,7 @@ try {
       assert.equal(await header.getByRole('tab', { name: 'Details', exact: true }).count(), 0, 'there is no Details tab');
       await checkHeaderButtons(header);
       const cardRisk = card.locator('.risk-pill');
-      assert.equal(await cardRisk.textContent(), 'High', 'the card names the level, as the task panel does');
+      assert.equal(await cardRisk.textContent(), 'High · Asks first', 'the card names the level, as the task panel does');
       assert.match(await cardRisk.getAttribute('title'), /^High risk: Auth, API keys/);
       assert.equal(await drawer.locator('details:not(.task-audit)').count(), 0, 'only the audit log collapses');
       const audit = drawer.locator('details.task-audit');
@@ -202,7 +202,7 @@ try {
       await audit.locator('.audit-list li').last().scrollIntoViewIfNeeded();
       await shot('audit');
       const risk = drawer.locator('.task-labels .risk-pill');
-      assert.equal(await risk.textContent(), 'High', 'the panel names the level');
+      assert.equal(await risk.textContent(), 'High · Asks first', 'the panel names the level');
       assert.match(await risk.getAttribute('title'), /^High risk: Auth, API keys/);
       await drawer.locator('.task-scroll').evaluate((el) => { el.scrollTop = 0; });
       // Under the title, or the status row a narrow panel keeps there: Details and Chat, then what the task is about.

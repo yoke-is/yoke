@@ -121,6 +121,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'server_stop_task': return p.lease(args.bead, 'stop');
       case 'server_allow_task': await p.lease(args.bead, 'allow'); return undefined;
       case 'room_task_changes': return null;
+      case 'risk_line': return null;
       case 'guest_leave': {
         const { removed, revoked } = p.view();
         // Capture the join before the access token can wait or another device joins again.
@@ -532,6 +533,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'beads_list': result = need((requested?.beads as any)?.beads, 'task list'); break;
       case 'has_beads': result = need<unknown[]>((requested?.beads as any)?.beads, 'task list').length > 0; break;
       // A first look records the boundary; later alerts wait until the person is at this tab.
+      case 'risk_line': result = matchesRoom(args.id) ? (room?.record.beads as any)?.risks ?? null : null; break;
       case 'room_task_changes': result = matchesRoom(args.id) && room?.record.beads && (args.first || document.hasFocus()) ? [...((room.record.beads as any).changes ?? []), ...((room.record.beads as any).added ?? [])] : null; break;
       case 'kitchen_status': {
         const sent = need(requested?.agents, 'list of agents') as { closed?: boolean; owner_agents?: unknown };
