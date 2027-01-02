@@ -144,7 +144,7 @@ fn watch(
 
 /// Whether kitchen holds the agent for a turn it never saw end; `needsRestart` in
 /// `src/agentLogic.ts` goes by the same words.
-fn needs_restart(a: &AgentState) -> bool {
+pub(crate) fn needs_restart(a: &AgentState) -> bool {
     let blocked = a.blocked.as_ref();
     blocked.is_some_and(|b| reason(b).contains("hasn't seen it end"))
 }

@@ -1,6 +1,7 @@
 //! What each project's Concierge runs on, picked in Settings and kept in Yoke's
 //! `concierge-models.json`. A project with no entry leaves it to Claude Code's own default model.
 
+use crate::agent_restart::needs_restart;
 use crate::bridge::{AgentState, BridgeError, KitchenBridge, Result};
 use crate::stop::Stop;
 use crate::store::{read_json, write_json, KitchenRef, Project, Store};
@@ -304,7 +305,7 @@ fn restart(
             already = true;
             None
         }
-        Err(e @ BridgeError::Failed(_)) => return Err(refusal(project, e)),
+        Err(e @ BridgeError::Failed(_)) => return Err(refusal(b, project, e)),
         // The answer was lost, so the change may have been taken: the status says.
         Err(e @ (BridgeError::Timeout(_) | BridgeError::Unreachable(_))) => Some(e),
         Err(e) => return Err(e),
@@ -366,14 +367,15 @@ fn restart(
     }
 }
 
-/// Its process is there and its session has checked in; one at a prompt is up too.
+/// Its process is there and its session has checked in; one at a prompt is up too, and so is one
+/// kitchen holds for a turn it never saw end, which needs a Restart, not a start.
 fn is_up(a: &AgentState) -> bool {
-    a.ready && a.state != EXITED
+    a.state != EXITED && (a.ready || needs_restart(a))
 }
 
 /// It won't come up by itself; one that is neither this nor up is still starting.
 fn is_down(a: &AgentState) -> bool {
-    a.state == EXITED || (a.blocked.is_some() && !a.ready)
+    a.state == EXITED || (a.blocked.is_some() && !is_up(a))
 }
 
 /// Kitchen's word for an agent whose process is gone, which it says before it clears `ready`.
@@ -445,7 +447,7 @@ fn put_back(
 }
 
 /// Kitchen's refusal of a change, in words for the person.
-fn refusal(project: &Project, e: BridgeError) -> BridgeError {
+fn refusal(b: &KitchenBridge, project: &Project, e: BridgeError) -> BridgeError {
     let said = e.to_string();
     eprintln!(
         "yoke: kitchen didn't change {}'s Concierge's model: {said}",
@@ -465,6 +467,10 @@ fn refusal(project: &Project, e: BridgeError) -> BridgeError {
         "This project's Concierge isn't running. Start it, then pick the model again.".into()
     } else if has("change of account or model pending") {
         "The Concierge is already restarting. Try again in a minute.".into()
+    } else if (b.status(project))
+        .is_ok_and(|s| s.sous().is_some_and(|a| is_up(a) && needs_restart(a)))
+    {
+        "The Concierge can't change its model until it's restarted: its last turn was never seen to end. Choose Restart in its ⋯ menu under Agents, then pick the model again.".into()
     } else {
         "The Concierge can't change its model right now. Try again once it has answered a message."
             .into()
@@ -708,6 +714,57 @@ mod tests {
             chosen(rig.bridge.store(), &p).unwrap(),
             on("claude", Some("opus"))
         );
+    }
+
+    /// The hold that only Restart ends; its process is still there.
+    const HELD: &str = r#"{"id":"startup","kind":"startup","reason":"sous's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end, so it doesn't restart sous by itself."}"#;
+
+    #[test]
+    fn a_held_concierge_is_said_to_need_a_restart_before_a_pick() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        answers(&rig, "echo 'ERR_KITCHEN lead model change refused: the sous is not running a ready Claude session' >&2; exit 1", "exit 1");
+        let said = |blocked: &str, state: &str| {
+            says_state(&rig, "null", false, blocked, false, state);
+            try_switch(&rig, &p, "opus").unwrap_err().to_string()
+        };
+        let e = said(HELD, "blocked");
+        assert!(e.contains("Choose Restart in its ⋯ menu"), "{e}");
+        assert!(!e.contains("answered a message"), "{e}");
+        // Nothing else is ended by a Restart, nor is a hold whose process has gone since.
+        for (blocked, state) in [(ASKS, "blocked"), ("null", "busy"), (HELD, "exited")] {
+            let e = said(blocked, state);
+            assert!(!e.contains("Restart"), "{blocked} {state}: {e}");
+        }
+        assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
+    }
+
+    #[test]
+    fn a_held_concierge_already_on_the_pick_isnt_said_to_be_down() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        answers(&rig, ALREADY, "exit 1");
+        says_state(&rig, r#""opus""#, false, HELD, false, "blocked");
+        assert_eq!(try_switch(&rig, &p, "opus"), Ok(Switch::Done));
+        assert_eq!(
+            chosen(rig.bridge.store(), &p).unwrap(),
+            on("claude", Some("opus"))
+        );
+        says_state(&rig, r#""opus""#, false, HELD, false, "exited");
+        assert_eq!(try_switch(&rig, &p, "opus"), Ok(Switch::Down));
+    }
+
+    #[test]
+    fn a_held_concierge_isnt_started_again_after_a_lost_answer() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        lossy(&rig);
+        says_state(&rig, "null", false, HELD, false, "blocked");
+        answers(&rig, r#": > "$(dirname "$0")/drop""#, "echo '{}'");
+        let e = settle(&rig, &p, "opus").unwrap_err();
+        assert!(matches!(e, BridgeError::Unreachable(_)), "{e:?}");
+        assert!(ran(&rig, "resume-only").is_empty());
+        assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
     }
 
     /// Kitchen compares models before it looks whether the Concierge is up.
