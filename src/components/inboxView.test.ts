@@ -25,8 +25,9 @@ vi.mock("../chat", () => ({
   beadTitle: (_p: string, id: string) => (id === "t-1" ? "Approve the release" : undefined),
   beadPriority: (p: string, id: string) => chat.priorities.get(`${p}/${id}`),
 }));
-const hands = vi.hoisted(() => ({ count: 0, tasks: [] as string[], hide: false }));
-vi.mock("./hands", () => ({ handledTaskIds: () => new Set<string>(), markTaskHandled: () => null, handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
+const hands = vi.hoisted(() => ({ count: 0, tasks: [] as string[], hide: false, known: true, section: null as null | typeof import("./hands").handsSection }));
+vi.mock("./hands", () => ({ handsReadKnown: () => hands.known, handledTaskIds: () => new Set<string>(), markTaskHandled: () => null, handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: (...args: Parameters<typeof import("./hands").handsSection>) => {
+  if (hands.section) return hands.section(...args);
   if (hands.hide) return null;
   const s = document.createElement("section");
   s.setAttribute("aria-label", "Only you can do");
@@ -74,7 +75,7 @@ beforeEach(async () => {
   handles.self = [];
   hands.count = 0;
   hands.tasks = [];
-  hands.hide = false;
+  hands.hide = false; hands.known = true; hands.section = null;
   lights.clear();
   wholeLights.clear();
   needs.ids = [];
@@ -371,6 +372,46 @@ it("marks each row chat or task with a named icon, and a bead the Board marked a
   expect(kinds("Needs you")).toEqual([["img", "Chat", true]]);
   expect(kinds("Tasks that need you")).toEqual([["img", "Task", true], ["img", "Epic", true]]);
   expect(kinds("Requests to your agents")).toEqual([["img", "Chat", true]]);
+});
+
+it("doesn't claim nothing needs you before the checklist was read", async () => {
+  chat.threads = new Map([["p", events.slice(0, 2)]]);
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: eventKey(events[1]), n: 1 } } }));
+  hands.hide = true; hands.known = false;
+  const { inboxView } = await import("./inboxView");
+  await vi.waitFor(() => expect(inboxView().querySelector(".inbox-note")).toBeNull());
+  const el = inboxView();
+  expect(el.textContent).not.toContain("Nothing needs you right now.");
+  expect(el.querySelectorAll("section")).toHaveLength(0);
+  expect(el.querySelector(".inbox-empty")?.textContent).toBe("Your checklist hasn't been read yet.");
+  hands.known = true;
+  expect(inboxView().querySelector(".inbox-empty")?.textContent).toBe("Nothing needs you right now.");
+});
+
+it.each(["none", "done", "pending"])("counts a named fallback once with an earlier %s checklist item", async (earlier) => {
+  Object.assign(chat, { beadColumns: new Map(), beadNeedsYou: new Map(), beadPriority: new Map(), beadSizes: new Map() });
+  chat.threads = new Map([["p", []]]);
+  needs.ids = ["yoke-human"];
+  const { default: fallback } = await import("../../test-fixtures/hands-review-fallback.json");
+  const previous = { id: "old", project: "p", source: "task/p/yoke-human", need: { title: "Earlier sign-in", steps: ["An earlier step."] }, active: true, done: earlier === "done" };
+  const checked = { ...fallback, items: earlier === "none" ? [] : [previous] };
+  const usual = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (...args: unknown[]) => args[0] === "hands_list" ? checked as never : usual());
+  try {
+    const actual = await vi.importActual<typeof import("./hands")>("./hands");
+    await actual.refreshHands(true); await Promise.resolve();
+    hands.section = actual.handsSection;
+    hands.tasks = [...actual.handsTaskIds("p")];
+    expect(actual.handledTaskIds("p")).toEqual(new Set());
+    hands.count = actual.handsCount();
+    const { inboxView, inboxBadge } = await import("./inboxView");
+    await vi.waitFor(() => expect(inboxView().querySelector(".inbox-note")).toBeNull());
+    const el = inboxView();
+    expect(el.textContent).toContain(fallback.problem);
+    expect(el.querySelectorAll("section[aria-label='Tasks that need you'] .inbox-item")).toHaveLength(earlier === "pending" ? 0 : 1);
+    expect(inboxBadge()).toBe(1);
+    expect(el.querySelector(".inbox-sum")?.firstElementChild?.textContent).toBe("1 waiting:");
+  } finally { hands.section = null; app.call.mockImplementation(usual); }
 });
 
 it("hides every empty section and says once that nothing needs you", async () => {

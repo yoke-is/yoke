@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import fallback from "../../test-fixtures/hands-review-fallback.json";
 import { beforeEach, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({ state: { role: "host", mode: { kind: "inbox" }, projects: [{ id: "p", name: "Project" }] }, call: vi.fn(), render: vi.fn(), select: vi.fn(), setMode: vi.fn(), setView: vi.fn(), inboxShown: () => app.state.mode.kind === "inbox" }));
 vi.mock("../app", () => app);
@@ -259,15 +260,60 @@ it("gives each item its task's priority, lists P0 first and handled last, and ke
   expect(hands.handsSection(() => false, priority)).toBeNull();
 });
 
-it("keeps a checklist error in sight while the section is closed, where no count stands for it", async () => {
+it.each(["hands_list", "hands_refresh"])("leaves a failed automatic %s read out of the Inbox when nothing needs the person", async (failed) => {
+  const hands = await import("./hands");
+  let finishRefresh!: (value: unknown) => void;
+  const refreshing = new Promise(resolve => { finishRefresh = resolve; });
+  app.call.mockImplementation(async (cmd) => {
+    if (cmd === failed) throw new Error("offline");
+    if (failed === "hands_list" && cmd === "hands_refresh") return refreshing;
+    return snap([]);
+  });
+  try {
+    await hands.refreshHands(true); await Promise.resolve(); draw(hands);
+    expect(hands.handsCount()).toBe(0);
+    expect(hands.handsSection()).toBeNull();
+    expect(document.querySelector('[role="status"]')).toBeNull();
+  } finally { finishRefresh(snap([])); }
+});
+
+it("keeps known work visible through a failed automatic read without inventing another action", async () => {
+  const hands = await import("./hands");
+  app.call.mockResolvedValue(snap());
+  await hands.refreshHands(true); await Promise.resolve(); draw(hands);
+  app.call.mockRejectedValue(new Error("offline"));
+  await hands.refreshHands(true); await Promise.resolve(); draw(hands);
+  expect(document.body.textContent).toContain("Finish browser sign-in.");
+  expect(hands.handsCount()).toBe(1);
+  expect(document.querySelector('[role="status"]')).toBeNull();
+});
+
+it("keeps a named human-only task visible while an automatic read is retried", async () => {
+  const hands = await import("./hands");
+  const { problem } = fallback;
+  app.call.mockResolvedValue(fallback);
+  await hands.refreshHands(true); await Promise.resolve(); draw(hands);
+  expect(document.querySelector('[role="status"]')?.textContent).toBe(problem);
+  app.call.mockRejectedValue(new Error("offline"));
+  await hands.refreshHands(true); await Promise.resolve(); draw(hands);
+  expect(document.querySelector('[role="status"]')?.textContent).toBe(problem);
+});
+
+it("keeps a failed Mark handled action in sight while the section is closed", async () => {
   (await import("./needsDisclosure")).resetNeedsDisclosures();
   const hands = await import("./hands");
-  app.call.mockImplementation(async () => { throw new Error("offline"); });
+  app.call.mockImplementation(async (cmd) => {
+    if (cmd === "hands_set_done") throw new Error("offline");
+    return snap();
+  });
   await hands.refreshHands(true); draw(hands);
+  document.querySelector<HTMLButtonElement>("[data-hands-id] button")!.click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("hands_set_done", { id: "one", done: true }));
+  await Promise.resolve(); draw(hands);
   const section = document.querySelector("section")!;
   section.querySelector<HTMLButtonElement>(".needs-toggle")!.click();
   expect(section.classList.contains("collapsed")).toBe(true);
-  expect(section.querySelector(":scope > .notice.needs-keep")?.textContent).toBe("Your checklist couldn't be fully checked. Try again shortly.");
+  expect(section.querySelector(":scope > .notice.needs-keep")?.textContent).toBe("That change wasn't saved. Try again.");
 });
 
 it("keeps a project's place in the Inbox when its only question closes, and leaves it out of the count", async () => {
@@ -287,4 +333,36 @@ it("keeps a project's place in the Inbox when its only question closes, and leav
   } finally {
     app.state.projects.pop();
   }
+});
+
+it("knows the checklist only after a successful read and keeps that knowledge on retry failure", async () => {
+  const hands = await import("./hands");
+  const logged = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    app.call.mockRejectedValue(new Error("private transport detail"));
+    await hands.refreshHands(true); await Promise.resolve();
+    expect(hands.handsReadKnown()).toBe(false);
+    expect(logged).toHaveBeenCalledTimes(1);
+    expect(logged.mock.calls.flat().join(" ")).not.toContain("private transport detail");
+    app.call.mockResolvedValue(snap([]));
+    await hands.refreshHands(true); await Promise.resolve();
+    expect(hands.handsReadKnown()).toBe(true);
+    app.call.mockRejectedValue(new Error("offline"));
+    await hands.refreshHands(true); await Promise.resolve();
+    expect(hands.handsReadKnown()).toBe(true);
+    expect(hands.handsSection()).toBeNull();
+  } finally { logged.mockRestore(); }
+});
+
+it("keeps a named task action only in its project and the unfiltered Inbox", async () => {
+  const hands = await import("./hands");
+  app.call.mockResolvedValue(fallback);
+  await hands.refreshHands(true); await Promise.resolve();
+  expect(hands.handsProblem("q")).toBe("");
+  expect(hands.handsIn("q", () => null)).toEqual([]);
+  expect(hands.handsSection(project => project === "q")).toBeNull();
+  document.body.replaceChildren(hands.handsSection(project => project === "p")!);
+  expect(document.querySelector('[role="status"]')?.textContent).toBe(fallback.problem);
+  expect(document.querySelector('.inbox-count')).toBeNull();
+  expect(hands.handsProblem("p")).toBe(fallback.problem);
 });

@@ -18,11 +18,22 @@ import { roleIn } from "../role";
 import type { Project } from "../logic";
 
 export interface HandsItem { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean; settled?: string | null; todo?: string | null }
-interface Snapshot { items: HandsItem[]; problem?: string | null }
+interface TaskProblem { project: string; task: string; text: string }
+interface Snapshot { items: HandsItem[]; problem?: string | null; task_problems?: TaskProblem[] }
 interface TaskWarning { project: string; title: string; body: string }
 let snapshot: Snapshot = { items: [] };
+let known = false, readFailureLogged = false;
+/** An unread checklist is unknown, rather than proof that nothing waits. */
+export const handsReadKnown = () => state.role !== "host" || known;
+function logReadFailure() {
+  if (!readFailureLogged) console.warn("Could not read the checklist; the automatic poll will retry.");
+  readFailureLogged = true;
+}
 let loading = false, refreshing = false, saving = false, version = 0, loadedAt = -Infinity, error = "";
 const NOT_SAVED = "That change wasn't saved. Try again.";
+const savedProblem = (next: Snapshot) => next.task_problems?.length ? "" : next.problem ?? "";
+const taskProblems = (keep: (project: string, task: string) => boolean) => (snapshot.task_problems ?? []).filter(p => keep(p.project, p.task));
+const problemIn = (project?: string) => [error, ...taskProblems(p => project === undefined || p === project).map(p => p.text)].filter(Boolean).join(" ");
 const pending = () => snapshot.items.filter(i => i.active && !i.done);
 const screenCount = () => state.projects.reduce((n, p) => n + realPrompts(p.id).length, 0);
 
@@ -33,11 +44,12 @@ export function handsCount(): number {
 
 /** The tasks in `project` that a checklist item already stands for, so the Inbox lists and counts
  *  each of them once, with its steps. One marked handled stays out of the Needs you rows too: the
- *  person already dealt with what it asks. */
+ *  person already dealt with what it asks, unless a newer reviewed action points back to the task. */
 export function handsTaskIds(project: string): Set<string> {
   // The backend names a task's item `task/<project id>/<task id>` (src-tauri/src/hands.rs).
   const prefix = `task/${project}/`;
-  return new Set(snapshot.items.filter(i => i.active && i.source.startsWith(prefix)).map(i => i.source.slice(prefix.length)));
+  const renewed = new Set(taskProblems(p => p === project).map(p => p.task));
+  return new Set(snapshot.items.filter(i => i.active && i.source.startsWith(prefix) && (!i.done || !renewed.has(i.source.slice(prefix.length)))).map(i => i.source.slice(prefix.length)));
 }
 
 /** Those of them the person marked handled: listed only under Only you can do, for its Undo. */
@@ -57,16 +69,16 @@ export async function refreshHands(force = false) {
   loading = true;
   loadedAt = Date.now();
   const requestedAt = version;
-  const before = JSON.stringify([snapshot, error]);
+  const before = JSON.stringify([snapshot, error, known]);
   try {
     const next = await call<Snapshot>("hands_list");
     if (!next || !Array.isArray(next.items)) throw new Error("Invalid checklist");
-    if (requestedAt === version) { snapshot = next; error = next.problem ?? ""; }
+    if (requestedAt === version) { snapshot = next; error = savedProblem(next); known = true; readFailureLogged = false; }
   }
-  catch { if (requestedAt === version) error = "Your checklist couldn't be fully checked. Try again shortly."; }
+  catch { logReadFailure(); /* Keep the last known work while the automatic read is retried. */ }
   finally {
     loading = false;
-    if (before !== JSON.stringify([snapshot, error])) render();
+    if (before !== JSON.stringify([snapshot, error, known])) render();
   }
   if (requestedAt !== version) return;
   if (!refreshing && connectionsRunning() && state.role === "host") {
@@ -79,10 +91,10 @@ export async function refreshHands(force = false) {
         for (const { project, title, body } of warnings) tellAboutTask(project, title, body);
       }
       if (scanVersion !== version) return;
-      const changed = JSON.stringify(snapshot) !== JSON.stringify(checked);
-      snapshot = checked; error = checked.problem ?? "";
+      const changed = !known || JSON.stringify(snapshot) !== JSON.stringify(checked);
+      snapshot = checked; error = savedProblem(checked); known = true; readFailureLogged = false;
       if (changed) render();
-    }).catch(() => { if (scanVersion === version) { error = "Some tasks couldn't be checked yet."; render(); } }).finally(() => { refreshing = false; });
+    }).catch(() => { logReadFailure(); /* The next poll retries; no action is needed from the person. */ }).finally(() => { refreshing = false; });
   }
 }
 
@@ -92,7 +104,7 @@ async function setDone(item: HandsItem) {
   try {
     const next = await call<Snapshot>("hands_set_done", { id: item.id, done: !item.done });
     if (!next || !Array.isArray(next.items)) throw new Error("Invalid checklist");
-    snapshot = next; error = next.problem ?? "";
+    snapshot = next; error = savedProblem(next);
   } catch { error = NOT_SAVED; }
   version++; saving = false;
   render();
@@ -146,18 +158,19 @@ export function handsWaiting(project: Project, listed: ReadonlySet<string>): num
   return pending().filter(i => i.project === project.id && !listed.has(taskOf(i) ?? "")).length + waitingAgents(project).length;
 }
 
-/** Why that count may be short, when the checklist couldn't be fully read; else empty. */
-export const handsProblem = (): string => (error === NOT_SAVED ? "" : error);
+/** A reviewed task whose human-only steps need opening on the task itself; else empty. */
+export const handsProblem = (project?: string): string => (error === NOT_SAVED ? taskProblems(p => project === undefined || p === project).map(p => p.text).join(" ") : problemIn(project));
 
 /** What only the host can do in one project, as the Inbox lists it there: each unhandled checklist
  *  item, P0 first, then each agent's open on-screen choice. Empty for an invited person. */
 export function handsIn(project: string, priority: (task: string | null) => Priority): HTMLElement[] {
   if (roleIn(project) !== "host") return [];
   void refreshHands();
+  const problem = problemIn(project);
   const rows = byPriority(pending().filter(i => i.project === project), i => priority(taskOf(i))).map(item => handsRow(item, priority(taskOf(item))));
   const p = state.projects.find(x => x.id === project);
   const live = p && listsPrompts(p.id) ? [h("div", { class: "hands-live" }, ...promptCards(p, () => setView("chat")))] : [];
-  return [...(rows.length ? [h("ul", { class: "hands-list" }, ...rows)] : []), ...(error ? [h("p", { class: "notice", role: "status" }, error)] : []), ...live];
+  return [...(rows.length ? [h("ul", { class: "hands-list" }, ...rows)] : []), ...(problem ? [h("p", { class: "notice", role: "status" }, problem)] : []), ...live];
 }
 
 /** The Inbox's section of what only the person can do: each checklist item with its steps and
@@ -175,13 +188,15 @@ export function handsSection(keep: (project: string, task: string | null) => boo
   });
   const rows = byPriority(active, i => priority(i.project, taskOf(i))).sort((a, b) => Number(a.done) - Number(b.done)).map(item => handsRow(item, priority(item.project, taskOf(item)), asks));
   const live = state.projects.flatMap(p => listsPrompts(p.id) && keepLive(p.id) ? [h("div", { class: "hands-live" }, h("h3", {}, inboxKindIcon("chat"), p.name), ...promptCards(p, () => { goTo(p.id); setView("chat"); }))] : []);
+  const tasks = taskProblems(keep);
+  const problem = [error, ...tasks.map(p => p.text)].filter(Boolean).join(" ");
   // Left out of the Inbox while there is nothing in it to show, the filter's hidden items included.
-  if (!rows.length && !live.length && !error) return null;
+  if (!rows.length && !live.length && !problem) return null;
   // The count is what the filter shows.
   const n = active.filter(i => !i.done).length + state.projects.reduce((k, p) => k + (keepLive(p.id) ? realPrompts(p.id).length : 0), 0);
   return needsDisclosure("inbox", ONLY_YOU_TITLE, { class: "inbox-section hands" },
     h("h2", {}, ONLY_YOU_TITLE, n ? h("span", { class: "inbox-count" }, String(n)) : null),
-    ...(error ? [h("p", { class: `notice ${KEEP_SHOWN}`, role: "status" }, error)] : []),
+    ...(problem ? [h("p", { class: `notice ${KEEP_SHOWN}`, role: "status" }, problem)] : []),
     ...(rows.length ? [h("p", { class: "muted" }, "Mark an item handled once you've done its steps; Undo puts it back."), h("ul", { class: "hands-list" }, ...rows)] : []),
     ...(snapshot.items.some(i => i.active && i.source.startsWith("task/")) ? [h("p", { class: "muted" }, "A task you close on the Board, or take the needs-you label off, usually leaves this list within about 2 minutes.")] : []),
     ...live);

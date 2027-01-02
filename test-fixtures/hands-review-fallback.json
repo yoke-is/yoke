@@ -1,0 +1,11 @@
+{
+  "items": [],
+  "problem": "Finish sign-in (task-human, P): Open the task for its steps.",
+  "task_problems": [
+    {
+      "project": "p",
+      "task": "yoke-human",
+      "text": "Finish sign-in (task-human, P): Open the task for its steps."
+    }
+  ]
+}

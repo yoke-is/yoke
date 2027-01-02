@@ -51,6 +51,9 @@ struct Saved {
     problem: Option<String>,
     #[serde(default)]
     warned: BTreeSet<String>,
+    /// Reviewed human-only tasks whose steps remain on the task instead of an item.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    task_problems: BTreeMap<String, String>,
     changes: Vec<Change>,
 }
 #[derive(Serialize, Deserialize)]
@@ -69,7 +72,15 @@ pub struct Snapshot {
     pub items: Vec<Item>,
     pub problem: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub task_problems: Vec<TaskProblem>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<TaskWarning>,
+}
+#[derive(Serialize)]
+pub struct TaskProblem {
+    project: String,
+    task: String,
+    text: String,
 }
 #[derive(Serialize)]
 pub struct TaskWarning {
@@ -84,9 +95,28 @@ fn load(bridge: &KitchenBridge) -> Result<Saved> {
     Ok(store::read_json(&path(bridge))?.unwrap_or_default())
 }
 fn snapshot(saved: Saved) -> Snapshot {
+    let task_problems = saved
+        .task_problems
+        .into_iter()
+        .filter_map(|(source, text)| {
+            let (project, task) = source.strip_prefix("task/")?.split_once('/')?;
+            Some(TaskProblem {
+                project: project.into(),
+                task: task.into(),
+                text,
+            })
+        })
+        .collect();
     Snapshot {
+        task_problems,
         items: saved.items.into_values().collect(),
-        problem: saved.problem,
+        // Older sweeps saved aggregate review progress with no action for the person.
+        problem: saved.problem.filter(|problem| !matches!(problem.as_str(),
+            "Some tasks are still being reviewed or couldn't be checked."
+            | "Some tasks couldn't be checked."
+            | "Some tasks' steps couldn't be added here; they're on the task."
+            | "Some tasks are still being reviewed or couldn't be checked. Some tasks' steps couldn't be added here; they're on the task."
+        )),
         warnings: Vec::new(),
     }
 }
@@ -1280,6 +1310,50 @@ pub(crate) fn sync_tasks(
 ) -> Result<Snapshot> {
     sync_tasks_at(bridge, threads, allowed, std::time::Instant::now())
 }
+fn task_read_kind(error: &BridgeError) -> &'static str {
+    match error {
+        BridgeError::Unreachable(_) => "unreachable",
+        BridgeError::MissingTool(_) => "missing tool",
+        BridgeError::Failed(_) => "command failed",
+        BridgeError::Timeout(_) => "timeout",
+        BridgeError::Parse(_) => "invalid output",
+        BridgeError::Invalid(_) => "invalid request",
+        BridgeError::NotDelivered(_) => "not delivered",
+        BridgeError::Store(_) => "store read failed",
+        BridgeError::Refused(_) => "refused",
+        BridgeError::Changed(_) => "changed",
+        BridgeError::MaybeMade(_) => "may have been made",
+        BridgeError::Unconfirmed(_) => "unconfirmed",
+        BridgeError::ScreenDenied => "screen recording denied",
+    }
+}
+/// Only ids and error kinds reach diagnostics; tool output can hold task text or credentials.
+fn task_read_line(
+    bridge: &KitchenBridge,
+    project: &str,
+    source: &str,
+    kind: Option<&'static str>,
+) -> Option<String> {
+    use std::sync::{Mutex, OnceLock};
+    type Key = (std::path::PathBuf, String, String);
+    static FAILURES: OnceLock<Mutex<BTreeMap<Key, &'static str>>> = OnceLock::new();
+    let mut failures = FAILURES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let key = (path(bridge), project.into(), source.into());
+    let Some(kind) = kind else {
+        failures.remove(&key);
+        return None;
+    };
+    (failures.insert(key, kind) != Some(kind))
+        .then(|| format!("Task checklist read failed: project {project}, source {source}, {kind}"))
+}
+fn task_read_log(bridge: &KitchenBridge, project: &str, source: &str, kind: Option<&'static str>) {
+    if let Some(line) = task_read_line(bridge, project, source, kind) {
+        crate::applog::write(&line);
+    }
+}
 fn sync_tasks_at(
     bridge: &KitchenBridge,
     threads: &crate::chat::Threads,
@@ -1296,13 +1370,6 @@ fn sync_tasks_at(
     }
     let config = bridge.config();
     let task_review_enabled = !config.no_reply_review && !config.no_ai_enabled;
-    if !task_review_enabled {
-        let _lock = bridge.store().lock();
-        let mut saved = load(bridge)?;
-        if saved.problem.take().is_some() {
-            store::write_json(&path(bridge), &saved)?;
-        }
-    }
     static CHECKED: OnceLock<Mutex<BTreeMap<std::path::PathBuf, Instant>>> = OnceLock::new();
     let mut checked = CHECKED
         .get_or_init(Default::default)
@@ -1350,10 +1417,12 @@ fn sync_tasks_at(
         return read(bridge);
     }
     let policy = crate::reply_review::policy(bridge)?;
-    let mut incomplete = false;
     // Reviewed as needing a person, but the item couldn't be kept on the list (too long, or
     // not saved): its steps are on the task instead.
-    let mut unkept = false;
+    let mut unkept = {
+        let _lock = bridge.store().lock();
+        load(bridge)?.task_problems
+    };
     let mut warnings = Vec::new();
     let mut round = crate::reply_review::Round::default();
     for project in bridge.store().load_projects()?.unwrap_or_default() {
@@ -1361,9 +1430,12 @@ fn sync_tasks_at(
             return read(bridge);
         }
         let listed = match crate::beads::list_in_turn(bridge, &project) {
-            Ok(tasks) => tasks,
-            Err(_) => {
-                incomplete = true;
+            Ok(tasks) => {
+                task_read_log(bridge, &project.id, "list", None);
+                tasks
+            }
+            Err(error) => {
+                task_read_log(bridge, &project.id, "list", Some(task_read_kind(&error)));
                 continue;
             }
         };
@@ -1385,6 +1457,13 @@ fn sync_tasks_at(
         };
         let key_of = |id: &str| (path(bridge), project.id.clone(), id.to_string());
         let tasks: Vec<_> = listed.iter().filter(|b| asks(b)).collect();
+        let prefix = format!("task/{}/", project.id);
+        unkept.retain(|source, _| {
+            !source.starts_with(&prefix)
+                || tasks
+                    .iter()
+                    .any(|task| source == &format!("{prefix}{}", task.id))
+        });
         read_tasks().retain(|(at, of, id), _| {
             *at != path(bridge) || *of != project.id || tasks.iter().any(|t| t.id == *id)
         });
@@ -1424,7 +1503,16 @@ fn sync_tasks_at(
             };
             due.rotate_left(first);
             together = crate::beads::blocked_comments_in(bridge, &project, &listed, &due)
-                .unwrap_or_else(|_| due.into_iter().map(|id| (id, None)).collect());
+                .inspect(|_| task_read_log(bridge, &project.id, "comments", None))
+                .unwrap_or_else(|error| {
+                    task_read_log(
+                        bridge,
+                        &project.id,
+                        "comments",
+                        Some(task_read_kind(&error)),
+                    );
+                    due.into_iter().map(|id| (id, None)).collect()
+                });
         }
         for task in tasks {
             if stopped() {
@@ -1444,6 +1532,7 @@ fn sync_tasks_at(
             let kept = kept
                 .filter(|kept| crate::reply_review::decided(bridge, &kept.hash).unwrap_or(false));
             if let Some(kept) = kept {
+                unkept.remove(&format!("task/{}/{}", project.id, task.id));
                 if kept.urgent {
                     warnings.push((
                         kept.hash.clone(),
@@ -1463,7 +1552,10 @@ fn sync_tasks_at(
             let detail = match (held, together.remove(&task.id)) {
                 (Some(detail), _) => Some(detail),
                 // Its comments couldn't be read with the others': a later sweep tries again.
-                (None, Some(None)) => None,
+                (None, Some(None)) => {
+                    task_read_log(bridge, &project.id, &source, Some("comments unavailable"));
+                    None
+                }
                 (None, comments) => {
                     let before_comments = || {
                         if stopped() {
@@ -1480,6 +1572,10 @@ fn sync_tasks_at(
                         comments.flatten(),
                         before_comments,
                     )
+                    .inspect(|_| task_read_log(bridge, &project.id, &source, None))
+                    .inspect_err(|error| {
+                        task_read_log(bridge, &project.id, &source, Some(task_read_kind(error)))
+                    })
                     .ok()
                 }
             };
@@ -1487,12 +1583,12 @@ fn sync_tasks_at(
                 return read(bridge);
             }
             let Some(detail) = detail else {
-                incomplete = true;
                 unknown.insert(source);
                 continue;
             };
             // Closed, or its label taken off, since the list was read: a sweep can take a while.
             if !asks(&detail.bead) {
+                unkept.remove(&source);
                 continue;
             }
             if let Some(seen) = &seen {
@@ -1512,12 +1608,23 @@ fn sync_tasks_at(
                     .is_some_and(|t| t.ends_with(crate::reply_review::CHECKLIST_NOT_UPDATED))
             });
             if not_kept {
-                unkept = true;
+                let id = detail
+                    .bead
+                    .id
+                    .rsplit_once('-')
+                    .map_or(detail.bead.id.as_str(), |(_, id)| id);
+                unkept.insert(
+                    source.clone(),
+                    format!(
+                        "{} (task-{id}, {}): Open the task for its steps.",
+                        detail.bead.title, project.name
+                    ),
+                );
                 unknown.insert(source);
             } else if reviewed.is_err() || !crate::reply_review::settled(bridge, &hash)? {
-                incomplete = true;
                 unknown.insert(source);
             } else {
+                unkept.remove(&source);
                 let urgent = reviewed.as_ref().is_ok_and(|text| {
                     text.as_deref()
                         .is_some_and(|text| text.starts_with(crate::reply_review::URGENT_MARKER))
@@ -1604,20 +1711,15 @@ fn sync_tasks_at(
         .into_iter()
         .filter_map(|(id, warning)| saved.warned.insert(id).then_some(warning))
         .collect();
-    let said: Vec<&str> = [
-        (
-            incomplete,
-            "Some tasks are still being reviewed or couldn't be checked.",
-        ),
-        (
-            unkept,
-            "Some tasks' steps couldn't be added here; they're on the task.",
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(yes, line)| yes.then_some(line))
-    .collect();
-    saved.problem = (!said.is_empty()).then(|| said.join(" "));
+    // An unread source keeps its last known action; only a checked outcome retires it.
+    unkept.retain(|source, _| {
+        present
+            .iter()
+            .any(|id| source.starts_with(&format!("task/{id}/")))
+    });
+    saved.problem =
+        (!unkept.is_empty()).then(|| unkept.values().cloned().collect::<Vec<_>>().join(" "));
+    saved.task_problems = unkept;
     store::write_json(&path(bridge), &saved)?;
     Ok(Snapshot {
         warnings,
@@ -1633,6 +1735,22 @@ mod task_intake_tests {
         sync::{Mutex, MutexGuard},
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn task_read_diagnostics_repeat_only_after_recovery_and_omit_tool_output() {
+        let rig = crate::bridge::tests::Rig::new();
+        let error = BridgeError::Failed("private-tool-output-marker".into());
+        let kind = Some(task_read_kind(&error));
+        let first = task_read_line(&rig.bridge, "p", "task/p/yoke-human", kind).unwrap();
+        assert!(first.contains("project p, source task/p/yoke-human, command failed"));
+        assert!(!first.contains("private-tool-output-marker"));
+        assert!(task_read_line(&rig.bridge, "p", "task/p/yoke-human", kind).is_none());
+        assert!(task_read_line(&rig.bridge, "p", "task/p/yoke-human", None).is_none());
+        assert_eq!(
+            task_read_line(&rig.bridge, "p", "task/p/yoke-human", kind),
+            Some(first)
+        );
+    }
 
     fn need(step: &str) -> Need {
         Need {
@@ -1692,7 +1810,7 @@ mod task_intake_tests {
                 .any(|call| call.first().is_some_and(|arg| arg == "comments")),
             "Stop must prevent the next remote read"
         );
-        assert_eq!(read(&rig.bridge).unwrap().problem, saved.problem);
+        assert_eq!(load(&rig.bridge).unwrap().problem, saved.problem);
     }
 
     #[test]
@@ -1974,7 +2092,10 @@ mod task_intake_tests {
         for minute in 0..3 {
             let at = now + Duration::from_secs(61 * minute);
             let swept = sync_tasks_at(&rig.bridge, &|| true, at).unwrap();
-            assert!(swept.problem.is_some(), "they are still being reviewed");
+            assert!(
+                swept.problem.is_none(),
+                "pending review asks nothing of the person"
+            );
         }
         let calls = rig.calls();
         let tickets: Vec<_> = calls.iter().filter(|c| c[0] == "ticket").collect();
@@ -2271,9 +2392,9 @@ mod task_intake_tests {
 
         let swept = sweep(1);
         assert_eq!(bd_runs(&rig), [4, 0, 1], "no verdict yet, and no new read");
-        assert_eq!(
-            swept.problem.as_deref(),
-            Some("Some tasks are still being reviewed or couldn't be checked.")
+        assert!(
+            swept.problem.is_none(),
+            "a background review asks nothing of the person"
         );
 
         list_asks(&rig, &[1, 2, 1, 2]);
@@ -2299,7 +2420,10 @@ mod task_intake_tests {
         let swept = sync_tasks_at(&rig.bridge, &|| true, start).unwrap();
         assert_eq!(bd_runs(&rig), [2, 2, 1], "a couple are read alone");
         assert_eq!(asked(&rig), [vec!["p-0", "p-1"]]);
-        assert!(swept.problem.is_some());
+        assert!(
+            swept.problem.is_none(),
+            "unread comments are retried without asking the person"
+        );
 
         // The two left are read at the next sweep, few enough to be read alone.
         sync_tasks_at(&rig.bridge, &|| true, start + Duration::from_secs(61)).unwrap();
@@ -2750,8 +2874,9 @@ mod task_intake_tests {
 
     #[test]
     fn a_task_whose_item_couldnt_be_kept_says_where_its_steps_are() {
+        const FALLBACK: &str = include_str!("../../test-fixtures/hands-review-fallback.json");
         let _sweep = lock_task_sweeps();
-        let (rig, _) = sign_in_task();
+        let (rig, project) = sign_in_task();
         let now = Instant::now();
         sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
         answer_task_review(
@@ -2761,11 +2886,73 @@ mod task_intake_tests {
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
         let snapshot = read(&rig.bridge).unwrap();
         assert!(snapshot.items.is_empty());
+        let problem = snapshot
+            .problem
+            .as_deref()
+            .expect("the person must open the task");
+        assert!(problem.contains("Finish sign-in"), "{problem}");
+        assert!(problem.contains("task-human"), "{problem}");
+        assert!(problem.contains("Open the task"), "{problem}");
+        let mut actual = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(actual["task_problems"][0]["project"], project.id);
+        // Project ids are generated by the isolated store; the shared consumer fixture uses p.
+        actual["task_problems"][0]["project"] = "p".into();
         assert_eq!(
-            snapshot.problem.as_deref(),
-            Some("Some tasks' steps couldn't be added here; they're on the task."),
-            "a reviewed request with no item on the list says where its steps are"
+            actual,
+            serde_json::from_str::<serde_json::Value>(FALLBACK).unwrap()
         );
+        rig.bridge.set_ai_enabled(false).unwrap();
+        let disabled =
+            sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
+        assert_eq!(
+            disabled.problem, snapshot.problem,
+            "switching review off is not a checked resolution"
+        );
+        assert_eq!(disabled.task_problems.len(), 1);
+        rig.bridge.set_ai_enabled(true).unwrap();
+        // A later automatic read cannot erase a known action, including across reloads.
+        let list = fs::read_to_string(rig.dir.path().join("list.json")).unwrap();
+        fs::write(rig.dir.path().join("list.json"), "not json").unwrap();
+        let unread = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(183)).unwrap();
+        assert_eq!(unread.problem, snapshot.problem);
+        assert_eq!(unread.task_problems[0].project, project.id);
+        assert_eq!(read(&rig.bridge).unwrap().problem, snapshot.problem);
+        fs::write(rig.dir.path().join("list.json"), list).unwrap();
+        fs::write(rig.dir.path().join("bead.json"), "not json").unwrap();
+        let unread_detail =
+            sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(244)).unwrap();
+        assert_eq!(unread_detail.problem, snapshot.problem);
+        assert_eq!(unread_detail.task_problems[0].project, project.id);
+        fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
+        let closed = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(305)).unwrap();
+        assert!(closed.task_problems.is_empty());
+        assert!(
+            closed.problem.is_none(),
+            "a successful list retires the resolved request"
+        );
+    }
+
+    #[test]
+    fn a_saved_background_review_notice_is_not_an_inbox_action() {
+        let rig = crate::bridge::tests::Rig::new();
+        for problem in [
+            "Some tasks are still being reviewed or couldn't be checked.",
+            "Some tasks couldn't be checked.",
+            "Some tasks' steps couldn't be added here; they're on the task.",
+            "Some tasks are still being reviewed or couldn't be checked. Some tasks' steps couldn't be added here; they're on the task.",
+        ] {
+            let saved = Saved { problem: Some(problem.into()), ..Saved::default() };
+            store::write_json(&path(&rig.bridge), &saved).unwrap();
+            assert!(read(&rig.bridge).unwrap().problem.is_none(), "{problem}");
+        }
+        let named =
+            "Some tasks need a decision (task-human, Project): Open the task for its steps.";
+        let saved = Saved {
+            problem: Some(named.into()),
+            ..Saved::default()
+        };
+        store::write_json(&path(&rig.bridge), &saved).unwrap();
+        assert_eq!(read(&rig.bridge).unwrap().problem.as_deref(), Some(named));
     }
 
     #[test]
@@ -2863,8 +3050,8 @@ mod task_intake_tests {
         sync_tasks_at(&rig.bridge, &|| true, Instant::now()).unwrap();
         let snapshot = read(&rig.bridge).unwrap();
         assert!(
-            snapshot.problem.is_some(),
-            "the new revision is still under review"
+            snapshot.problem.is_none(),
+            "the new revision waits on its reviewer, not the person"
         );
         assert_eq!(
             snapshot
