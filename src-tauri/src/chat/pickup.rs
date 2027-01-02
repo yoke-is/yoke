@@ -2982,7 +2982,7 @@ pub(crate) mod tests {
         s.message(id, "t1");
     }
 
-    fn settle(s: &Swarm, at: u64) {
+    pub(crate) fn settle(s: &Swarm, at: u64) {
         s.threads
             .settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), at);
     }
@@ -4001,7 +4001,7 @@ pub(crate) mod tests {
 
     /// Messages "m1" and "m2" to the agent eng, m2 joined to m1's ticket t1. The swarm then
     /// queues tickets as t2 and refuses one for eng, which is about to leave it.
-    fn sent_to_eng(s: &Swarm) {
+    pub(crate) fn sent_to_eng(s: &Swarm) {
         s.says(&[("eng", idle())], &[("t1", "eng", "queued")]);
         let author = s.rig.bridge.host_author();
         for id in ["m1", "m2"] {
@@ -4033,7 +4033,7 @@ pub(crate) mod tests {
     }
 
     /// What the move of eng to another account records: its replacement is eng-2.
-    fn eng_moved(s: &Swarm) {
+    pub(crate) fn eng_moved(s: &Swarm) {
         moved(s, "eng", "eng-2");
     }
 
@@ -4054,7 +4054,7 @@ pub(crate) mod tests {
     }
 
     /// The tickets sent after the first, as (agent, text).
-    fn sent_again(s: &Swarm) -> Vec<(String, String)> {
+    pub(crate) fn sent_again(s: &Swarm) -> Vec<(String, String)> {
         let calls = s.rig.calls().into_iter().filter(|c| c[0] == "ticket");
         calls
             .skip(1)

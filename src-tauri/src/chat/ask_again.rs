@@ -1044,7 +1044,7 @@ fn replied_to(events: &[Event], message: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::pickup::tests::{idle, Swarm};
+    use super::super::pickup::tests::{eng_moved, idle, sent_again, sent_to_eng, settle, Swarm};
     use super::*;
     use crate::store::LOCAL;
 
@@ -2104,6 +2104,36 @@ printf '%s\n' "$s" | {real} "$@"
         s.rig
             .kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#);
         assert_eq!(sent_after_resume(&s), [whole_again()]);
+    }
+
+    #[test]
+    fn a_waiting_message_cut_off_on_its_way_to_a_replacement_stays_under_its_first_agent() {
+        let s = Swarm::on("box");
+        sent_to_eng(&s);
+        eng_moved(&s);
+        s.rig
+            .kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#);
+        let statuses = [("t1", "eng", "completed"), ("t2", "eng-2", "queued")];
+        s.says(&[("eng-2", idle())], &statuses);
+        stop_while_connecting(&s, "replies/m2.md");
+        let now = now_ms();
+        settle(&s, now);
+        settle(&s, now + MINUTE);
+        assert!(stop_file(&s).exists(), "Stop was pressed");
+        assert!(sent_again(&s).is_empty());
+        let dir = s.rig.bridge.store().dir();
+        let kept = crate::waiting::kept(dir, "m2").unwrap();
+        // The next look finds who has the work by then from the agent it was first for.
+        assert_eq!((kept.agent.as_str(), kept.ticket.as_str()), ("eng", "t1"));
+        assert!(!kept.resent && kept.body.starts_with(MAYBE_SENT));
+        fs::remove_file(stop_file(&s)).unwrap();
+        for minute in 2..6 {
+            settle(&s, now + minute * MINUTE);
+        }
+        let again = sent_again(&s);
+        assert_eq!(again.len(), 1, "{again:?}");
+        assert_eq!(again[0].0, "eng-2");
+        assert_eq!(again[0].1.matches(MAYBE_SENT).count(), 1);
     }
 
     #[test]
