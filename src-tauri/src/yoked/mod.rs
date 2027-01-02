@@ -657,6 +657,9 @@ pub(crate) const ALL_STOPPED: &str =
 /// Why a Concierge's start fails above its own level.
 const ABOVE_CONCIERGE: &str =
     "A Concierge can't start an agent above the autonomy level its person chose for it.";
+/// Why a Concierge's start fails when its level was lowered below the agent's meanwhile.
+const LOWERED: &str =
+    "The Concierge's autonomy level was lowered while this agent was starting, so the agent can't go on.";
 
 /// Whether start `id` may go on: it wasn't stopped since it was asked for, even if everything was
 /// resumed.
@@ -668,6 +671,11 @@ fn not_stopped(s: &Server, id: &str) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+/// Whether `level` is above the one Concierge `by` has now.
+fn above_concierge(s: &Server, by: &str, level: Autonomy) -> bool {
+    Some(level) > s.agents.get(by).and_then(|c| c.autonomy)
 }
 
 /// Save the agent `start` asks for as starting, as request `id`, once its level is allowed: where
@@ -688,8 +696,7 @@ fn begin_start(
     not_stopped(&s, id)?;
     if let Some(by) = by {
         // Read here, as the person may have lowered it since the Concierge asked.
-        let upto = s.agents.get(by).and_then(|c| c.autonomy);
-        if upto.is_none_or(|upto| level > upto) {
+        if above_concierge(&s, by, level) {
             return Err(ABOVE_CONCIERGE.into());
         }
     }
@@ -808,8 +815,10 @@ fn run_agent(
     );
     // A Stop that came while it was being spawned didn't see it running: it ends now.
     let late = s.start_stopped(id);
+    // So does one whose Concierge was lowered below it meanwhile. It was sent nothing to do yet.
+    let above = (by.zip(start.autonomy)).is_some_and(|(by, l)| above_concierge(&s, by, l));
     drop(s);
-    if late || cancelled {
+    if late || cancelled || above {
         let (ended, left) = stop_agent(shared, id);
         if ended == State::Failed {
             stop_again(shared, id.to_string(), sp);
@@ -819,9 +828,11 @@ fn run_agent(
             let _ = sp.child.wait();
         }
         let why = match ended {
+            State::Failed if above => return (State::Failed, format!("{LOWERED} {left}")),
             State::Failed => return (State::Failed, left),
             _ if late => ALL_STOPPED,
-            _ => CANCELLED,
+            _ if cancelled => CANCELLED,
+            _ => LOWERED,
         };
         return (State::Failed, why.into());
     }
@@ -886,7 +897,7 @@ fn run_agent(
 /// How long [`stop_again`] waits between Stops.
 const STOP_AGAIN: Duration = Duration::from_secs(1);
 
-/// Go on stopping agent `id`, which was stopped while it started, after a Stop that failed, until
+/// Go on stopping agent `id`, which had to end as it started, after a Stop that failed, until
 /// one ends all of it. Its own process may be all that leads to something else it started, so it
 /// isn't killed alone. It was sent nothing to do, and `sp` keeps its pipes open, so it doesn't end by
 /// itself for want of them and leave that behind.
