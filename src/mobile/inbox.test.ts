@@ -72,8 +72,9 @@ describe("the phone Inbox", () => {
   });
   it("says an item is still opening instead of dropping a press on its row", () => {
     const act = actor();
-    const el = inboxView([question], newInbox(), act, { states: [{ ...newInbox(), selected: question, busy: true, reading: true }] });
-    expect(el.querySelector(".row-said")!.textContent).toBe("Still opening this on the Mac…");
+    const el = inboxView([question], newInbox(), act, { states: [{ ...newInbox(), selected: question, busy: true, reading: true, phase: "queued", notice: "Queued on this phone. Not received by the Mac yet." }] });
+    expect(el.querySelector(".row-said")!.textContent).toBe("Queued on this phone. Not received by the Mac yet.");
+    expect(labels(el.querySelector("li")!)).toContain("Don't send");
     expect([...el.querySelectorAll<HTMLButtonElement>(".row-answers button")].map((b) => [b.textContent, b.disabled])).toEqual([["Approve", true], ["Open", false]]);
   });
   it("keeps the Mac's Undo on a row already dealt with", () => {

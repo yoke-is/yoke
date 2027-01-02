@@ -51,12 +51,11 @@ function rows(items: readonly PhoneInboxItem[], act: InboxActions, { filter = "a
 }
 
 function row(i: PhoneInboxItem, s: InboxState | undefined, act: InboxActions): HTMLElement {
-  // Only an answer shows on its row: opening an item and reading it says nothing here.
   const sending = !!s?.busy && !s.reading;
   const gone = !!s?.done && !i.actions.length;
-  // Until the Mac has answered an open, it takes nothing else for this item from here.
+  // One command at a time for an item: while it opens, the row says where that is, and waits.
   const opening = !!s?.busy && s.reading;
-  const said = opening ? "Still opening this on the Mac…" : sending ? s!.notice : s?.done && (gone || i.settled) ? "Done" : s?.actionNotice ?? "";
+  const said = s?.busy ? s.notice : s?.done && (gone || i.settled) ? "Done" : s?.actionNotice ?? "";
   const open = button([
     h("span", { class: "row-meta" }, h("span", { class: "row-mark", "aria-hidden": "true" }, [...i.project.trim()][0]?.toUpperCase() ?? ""),
       h("span", { class: "row-where" }, [i.project, i.from].filter(Boolean).join(" · ")), i.at ? h("time", {}, rowTime(i.at)) : null),
@@ -72,7 +71,7 @@ function row(i: PhoneInboxItem, s: InboxState | undefined, act: InboxActions): H
   const el = h("li", { "data-inbox-item": i.id, class: i.settled || gone ? "settled" : "" }, open,
     said ? h("p", { class: "row-said", role: "status" }, said) : null,
     buttons.length ? h("div", { class: "row-answers" }, ...buttons) : null,
-    sending && s!.phase === "queued" ? button("Don't send", () => act.withdrawInbox(i.id), "row-other") : null);
+    s?.busy && s.phase === "queued" ? button("Don't send", () => act.withdrawInbox(i.id), "row-other") : null);
   if (canSwipe(i) && !s?.busy) swipeable(el, () => act.rowAction(i.id, "seen"));
   return el;
 }
