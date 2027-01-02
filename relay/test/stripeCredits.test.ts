@@ -63,7 +63,7 @@ async function event(type = "checkout.session.completed", object = session, chan
   return worker.fetch(new Request(origin + "/api/stripe/webhook", { method: "POST", headers: { "stripe-signature": header }, body: payload }), settings);
 }
 
-it("binds an authenticated attempt before Stripe and creates only one session across lost-response retries", async () => {
+it("binds an authenticated attempt before Stripe and creates only one session across completed-response retries", async () => {
   const first = await create(), second = await create();
   expect(first).toEqual(second);
   const creates = requests.filter(r => r.method === "POST"); expect(creates).toHaveLength(1);
@@ -224,4 +224,67 @@ it("an unpaid session without a PaymentIntent remains readable and expiry never 
   session.status = "expired";
   expect(await (await call(`/api/credits/orders/${order}`)).json()).toMatchObject({ state: "expired", problem: "order_expired" });
   expect((await account.account()).balance_units).toBe(0);
+});
+
+it("a later partial refund opens a new hold after the first was settled", async () => {
+  const { order } = await create(); await event();
+  const charge = { id: "ch_testpayment", object: "charge", payment_intent: pi.id, amount_refunded: 200, currency: "usd", livemode: false };
+  expect((await event("charge.refunded", charge)).status).toBe(200);
+  const hold = (await account.purchaseOrder(order))!.holds[0].hold;
+  const preview = await account.previewPurchaseResolution(hold, -200_000_000);
+  if (!preview.ok) throw new Error("preview refused");
+  expect(await account.resolvePurchase({ ...preview.plan, resolution: await billingId("settle", order), operator: "operator_test" })).toMatchObject({ ok: true });
+  expect((await event("charge.refunded", { ...charge, amount_refunded: 500 })).status).toBe(200);
+  expect((await account.account()).problem).toBe("billing_hold");
+  expect((await account.purchaseOrder(order))!.holds[0].hold).not.toBe(hold);
+  expect((await event("charge.refunded", { ...charge, amount_refunded: 500 })).status).toBe(200);
+  expect((await account.purchaseOrder(order))!.holds).toHaveLength(1);
+});
+it("a partial refund delivered before success preserves credited facts for review", async () => {
+  const { order } = await create();
+  expect((await event("charge.refunded", { id: "ch_testpayment", object: "charge", payment_intent: pi.id, amount_refunded: 200, currency: "usd", livemode: false })).status).toBe(200);
+  expect((await account.purchaseOrder(order))!.credited_units).toBe(1_000_000_000);
+  const response = await call(`/api/credits/orders/${order}`);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ state: "review", problem: "billing_hold" });
+});
+it("operator preview refuses another order's hold for the same buyer", async () => {
+  const { order } = await create(); await event();
+  const other = await billingId("other", order), hold = await billingId("other-hold", order);
+  const facts = (await account.purchaseOrder(order))!;
+  expect(await account.createPurchaseOrder({ order: other, buyer, issuer: facts.issuer, merchant, mode: "test", catalog: facts.catalog, pack: facts.pack, price: facts.price, tax_behavior: "unspecified", amount_minor: 1000, currency: "usd", credit_units: facts.credit_units })).toMatchObject({ ok: true });
+  expect(await account.holdPurchase({ order: other, hold, reason: "partial_refund" })).toMatchObject({ ok: true });
+  const operator = new StripeTestOperator({} as ExecutionContext, { ...settings, STRIPE_TEST_OPERATORS: "operator_test" });
+  await expect(operator.preview({ buyer, order, operator: "operator_test", acknowledge_event_window: true, hold, delta_units: 0 })).rejects.toThrow("operator_unavailable");
+});
+it("signed unrelated refunds and disputes without a PaymentIntent are acknowledged", async () => {
+  for (const type of ["charge.refunded", "charge.dispute.created"]) expect((await event(type, { id: "unrelated", payment_intent: null })).status).toBe(200);
+  expect(requests).toHaveLength(0);
+});
+it("a lost Session response retries the same Stripe idempotency key", async () => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  let lost = true;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const req = new Request(input, init);
+    const response = await original(req);
+    if (lost && req.method === "POST" && new URL(req.url).pathname === "/v1/checkout/sessions") { lost = false; throw new Error("lost response"); }
+    return response;
+  });
+  expect((await call("/api/credits/checkout", "POST", { pack: "credits_1000", attempt })).status).toBe(503);
+  await create();
+  const creates = requests.filter(r => r.method === "POST");
+  expect(creates).toHaveLength(2);
+  expect(creates[0].headers.get("idempotency-key")).toBe(creates[1].headers.get("idempotency-key"));
+});
+it("an unbound order older than 23 hours never creates a second Session", async () => {
+  upstream = 503;
+  expect((await call("/api/credits/checkout", "POST", { pack: "credits_1000", attempt })).status).toBe(503);
+  upstream = 200;
+  await create();
+  await runInDurableObject(account, async (_instance, state) => {
+    state.storage.sql.exec("UPDATE purchase_orders SET session = NULL, intent = NULL, created = ?", Date.now() - 24 * 60 * 60_000);
+  });
+  const count = requests.filter(r => r.method === "POST").length;
+  expect((await call("/api/credits/checkout", "POST", { pack: "credits_1000", attempt })).status).toBe(503);
+  expect(requests.filter(r => r.method === "POST")).toHaveLength(count);
 });

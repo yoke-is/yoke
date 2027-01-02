@@ -223,7 +223,7 @@ async function webhook(request: Request, env: StripeCreditEnv, c: Config): Promi
     pi = await c.client.paymentIntents.retrieve(intent);
   } else {
     const intent = type === "payment_intent.succeeded" ? obj.id : ref((obj as Stripe.Charge | Stripe.Dispute).payment_intent);
-    if (!intent) fail();
+    if (!intent) return reply({ received: true });
     pi = await c.client.paymentIntents.retrieve(intent);
     if (!pi.metadata.yoke_buyer || !pi.metadata.yoke_order) return reply({ received: true });
     session = await sessionFor(c, pi);
@@ -240,7 +240,8 @@ async function webhook(request: Request, env: StripeCreditEnv, c: Config): Promi
     const dispute = type === "charge.dispute.created";
     const amount = dispute ? (loss as Stripe.Dispute).amount : (loss as Stripe.Charge).amount_refunded;
     if (loss.livemode || loss.currency !== "usd" || !Number.isSafeInteger(amount) || amount <= 0 || amount > pi.amount) fail("operation_conflict", 409);
-    const hold = await billingId(c.merchant, pi.id, dispute ? "dispute" : "partial_refund");
+    const hold = await billingId(c.merchant, pi.id, dispute ? "dispute" : `partial_refund:${amount}`);
+    if (amount !== pi.amount) await grant(c, account, buyer, session);
     if (dispute || amount !== pi.amount) check(await account.holdPurchase({ order: order.order, hold, reason: dispute ? "dispute" : "partial_refund" }));
     if (amount === pi.amount) {
       const result = await account.reversePurchase({ order: order.order, session: session.id, payment_intent: pi.id, mode: "test", refund: `loss_${pi.id}` });

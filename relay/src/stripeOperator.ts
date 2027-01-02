@@ -30,6 +30,7 @@ export class StripeTestOperator extends WorkerEntrypoint<StripeOperatorEnv> {
   }
   async preview(input: Request & { hold: string; delta_units: number }) {
     const { account, order, payment } = await this.#account(input);
+    if (!order.holds.some(h => h.hold === input.hold)) throw new Error("operator_unavailable");
     const preview = await account.previewPurchaseResolution(input.hold, input.delta_units);
     return { preview, payment, ledger: { credited_units: order.credited_units, reversed_units: order.reversed_units, holds: order.holds },
       known_limit: "Refund/dispute state is learned from signed events; no Charge read. An operator must verify the test Dashboard before deciding an adjustment." };
