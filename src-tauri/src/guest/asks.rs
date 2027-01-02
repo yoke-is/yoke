@@ -696,9 +696,20 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
         if !a.vouched {
             if running {
                 match node.said(&run) {
-                    // It may have run: asking about it, or calling it over, could be wrong.
-                    None | Some(Said::Unsure) => {
+                    None => {
                         done.troubled = true;
+                        continue;
+                    }
+                    // It may have run: asking about it, or calling it over, could be wrong. It isn't
+                    // running now, so the agent's other messages needn't wait for it.
+                    Some(Said::Unsure) => {
+                        done.troubled = true;
+                        let running = |o: &HeldAsk| {
+                            matches!(o.step, Step::Running { .. }) && o.ask.agent == a.ask.agent
+                        };
+                        if !(lock().j.asks.iter()).any(|o| o.ask.id != id && running(o)) {
+                            busy.remove(&a.ask.agent);
+                        }
                         continue;
                     }
                     Some(Said::NeverHad) => {}

@@ -612,6 +612,25 @@ fn a_run_the_node_took_as_yoke_closed_is_neither_sent_nor_asked_about_again() {
     );
 }
 
+#[test]
+fn a_message_the_node_cant_account_for_doesnt_hold_up_the_agents_next() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    *node.taken.borrow_mut() = Taken::Later;
+    t.kim_asks("first", None).unwrap();
+    t.step(&node);
+    t.sams_yoke_restarts();
+    *node.taken.borrow_mut() = Taken::Yes;
+    *node.said.borrow_mut() = Some(Said::Unsure);
+    t.kim_asks("second", None).unwrap();
+    t.step(&node);
+    assert_eq!(node.words(), ["first", "second"]);
+    // The agent has one at a time: the next waits for the second to end.
+    t.kim_asks("third", None).unwrap();
+    t.step(&node);
+    assert_eq!(node.words(), ["first", "second"]);
+}
+
 /// Kim asks scout "just us" in Plans, `private` to Kim and Sam or not, while Sam's Yoke is closed;
 /// Sam is `taken_out` or not, and Plans is open to everyone after. What the relay kept for Sam:
 /// the message, and the host's word that it is over, if any.
