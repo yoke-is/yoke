@@ -80,13 +80,18 @@ export function showPasted(text: string, n: number, asText: () => void, from?: H
   regular.focus();
 }
 
+/** The scope a sent message had while it waited, by the one it has now. */
+const waitedAs = new Map<string, string>();
+/** The message that waited as `was` goes on as `scope`: its pastes stay as they were shown. */
+export const goesOnAs = (was: string, scope: string) => void waitedAs.set(scope, was);
+
 /** Sent pastes shown as regular text, by message and position, so a redraw keeps them open. */
 const expanded = new Set<string>();
 
 /** A sent message's `n`th paste: the pill, or the text itself once asked for. `scope` names the
  *  message, so a redraw keeps it shown as text; without one it is kept only until the next redraw. */
 export function sentPaste(text: string, n: number, scope: string): HTMLElement {
-  const key = scope ? `${scope}#${n}` : null;
+  const key = scope ? `${waitedAs.get(scope) ?? scope}#${n}` : null;
   let open = false;
   const isOpen = () => (key ? read(() => expanded.has(key)) : open);
   const setOpen = (on: boolean) => {
