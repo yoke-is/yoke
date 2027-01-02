@@ -112,8 +112,10 @@ def asked(ref):
 
 
 def excludes_markdown():
-    said = subprocess.run([ROBOREV, "config", "get", "exclude_patterns"], capture_output=True, text=True, timeout=60).stdout
-    return any(p.strip() in ("*.md", "**/*.md") for p in said.split(","))
+    got = subprocess.run([ROBOREV, "config", "get", "exclude_patterns"], capture_output=True, text=True, timeout=60)
+    if got.returncode:
+        raise OSError(f"couldn't read roborev's exclude_patterns: {got.stderr.strip()[:300]}")
+    return any(p.strip() in ("*.md", "**/*.md") for p in got.stdout.split(","))
 
 
 def unread(sha, skipped, markdown):

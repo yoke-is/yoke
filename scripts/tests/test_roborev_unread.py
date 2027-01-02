@@ -152,6 +152,11 @@ class Unread(unittest.TestCase):
         self.excludes("vendor/")
         self.assertEqual(self.after(self.commit("rule", {"AGENTS.md": "one\n"}), "done"), [])
 
+    def test_settings_it_cannot_read_are_a_failure_not_nothing_left_out(self):
+        ref = self.commit("rule", {"AGENTS.md": "one\n"})
+        (self.root / "roborev").write_text("#!/bin/sh\necho 'bad config' >&2\nexit 1\n")
+        self.assertEqual(self.after(ref, code=1), [])
+
     def test_a_range_is_read_commit_by_commit(self):
         base = self.git("rev-parse", "HEAD")
         first = self.commit("first", {"AGENTS.md": "first\n"})
