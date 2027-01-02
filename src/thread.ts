@@ -119,7 +119,7 @@ export type ChatEvent =
   | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor }
   /** `author` asked again for an answer to message `id`, which waits afresh from `at`. `resent`: its
    *  words went again, since its agent no longer had it; otherwise its agent was reminded of it.
-   *  With a `retry` of `FROM_LIST`, nobody asked: only its ticket changed. */
+   *  With a `retry` of `FROM_LIST`, nobody asked: only its ticket changed, or without a `ticket` nothing did. */
   | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; retry?: number; author?: Author }
   /** How far sending message `id` has got, which was saved before anything was sent; the latest one
    *  holds. `lead`: the agent it was for had left, so the project's lead, so labelled, has it. */
@@ -163,11 +163,19 @@ function toPeople(e: ChatEvent): boolean {
   return role === "guest" || (role === "host" && (!e.label || authoredMentions(e.text).length > 0));
 }
 
+/** Whether `e` is a message to people that no agent was given: an invited person's
+ *  (`given_to_no_agent` in src-tauri/src/chat/people.rs), or the host's own in a project without agents. */
+function noAgent(e: ChatEvent): boolean {
+  return e.type === "sent" && !e.label && !e.cook && toPeople(e);
+}
+
 /** One message from the human and what came back for it. */
 export interface Turn {
   id: string;
   /** Written to people, not to an agent: no agent's answer is awaited, though one may come. */
   toPeople?: boolean;
+  /** No agent was given it, so none can be told to drop it. */
+  noAgent?: boolean;
   /** Shared by deliveries of one message. Each delivery keeps its own id for actions and replies. */
   group_id?: string;
   at: number;
@@ -296,6 +304,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       if (e.cook) t.cook = e.cook;
       if (e.group_id) t.group_id = e.group_id;
       if (toPeople(e)) t.toPeople = true;
+      if (noAgent(e)) t.noAgent = true;
       byId.set(e.id, t);
       out.push(part(e, t));
     } else if (e.type === "bot" && e.role === "me") {
@@ -369,7 +378,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       t.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final, ...(isFrontReply(e) ? { front: true } : {}), ...(e.from ? { from: e.from } : {}), ...(models.has(`${e.id}/${e.file}`) ? { model: models.get(`${e.id}/${e.file}`) } : {}) }));
       t.answered ||= e.is_final;
       // A researcher's findings on what the lead handed it: the message waits for the lead again.
-      if (e.from && !e.is_final) [t.handedOff, t.foundAt] = [false, e.at];
+      if (e.from && !e.is_final && !isFrontReply(e)) [t.handedOff, t.foundAt] = [false, e.at];
     }
   }
   // Progress notes in order, the answer last.
@@ -419,7 +428,7 @@ export function busyLeadLine(name: string, queued: number | null | undefined): s
 export const AUTO_RETRIES = 13;
 /** The `retry` of a message that joined another's ticket and went again as its own (`FROM_LIST` in
  *  src-tauri/src/chat.rs): no retry, and not a person asking. */
-const FROM_LIST = 0;
+export const FROM_LIST = 0;
 /** After this many the thread says there is no answer: about five minutes after the message. */
 const TELL_AFTER = 5;
 
@@ -737,6 +746,10 @@ const GREETING_WORD = String.raw`(?:hey|hi|hello|ok|okay|so|thanks|thank you)`;
 // Words that turn a leading name into a request without a comma: "otter can you…", "otter please…".
 const ASKING = String.raw`(?:(?:can|could|would|will) you|please|pls)`;
 
+/** Bold, italic and strikethrough marks beside words: "**otter:** look" speaks to otter. A list's star has a space after it. */
+const EMPHASIS = /(?<=\S)\*+|\*+(?=\S)|~~/gu;
+const UNDERSCORES = /(?<![\p{L}\p{N}_])_+(?=\S)|(?<=\S)_+(?![\p{L}\p{N}_])/gu;
+
 /**
  * The project's own agent that `text` speaks to by plain name, with no "@": one it opens with
  * ("otter, can you…", "Hey otter: …", "otter can you…") or closes on after a comma ("…, otter?").
@@ -744,7 +757,12 @@ const ASKING = String.raw`(?:(?:can|could|would|will) you|please|pls)`;
  * don't count, as with @-mentions.
  */
 export function addressedCook(text: string, cooks: readonly Cook[]): Cook | undefined {
-  const prose = mentionSource(text).replace(/\0+/g, " ");
+  const prose = mentionSource(text).replace(/\0+/g, " ").replace(EMPHASIS, "");
+  // An underscore can be a mark or the name's own.
+  return spokenTo(prose, cooks) ?? spokenTo(prose.replace(UNDERSCORES, ""), cooks);
+}
+
+function spokenTo(prose: string, cooks: readonly Cook[]): Cook | undefined {
   for (const cook of cooks) {
     for (const said of new Set([cook.name, cook.label])) {
       if (!said || /\s/.test(said)) continue;
@@ -888,11 +906,16 @@ export const asksPerson = (e: ChatEvent, text = "text" in e ? e.text : "") => "t
 /** Yoke's note on a request, addressed to the agent that sent it. One on a person's message names
  *  them "you", or marks them a person. */
 const toAgentOnRequest = (e: ChatEvent & { type: "agent_chat" }) =>
-  [NOT_DELIVERED, NOT_PICKED_UP, CUT_SHORT].some((kind) => e.id.startsWith(kind)) && !e.to.person && e.to.name !== "you";
+  isYokeNote(e.id) && !e.to.person && e.to.name !== "you";
 // Protocol examples are not instructions; hex backticks keep uiKitchenWords' literal scan intact.
 /** The text's lines outside code, trimmed: a marker counts only on a line of its own there. */
 export const markerLines = (text: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
   .split(/\r?\n/).map(line => line.trim());
+
+/** Whether an agent's message asks a question outside code and quotes, for an ask its agent
+ *  didn't mark. presence.rs decides the same for Away (test-fixtures/unasked-posts.json). */
+export const asksUnmarked = (text: string) =>
+  markerLines(text).some((line) => !line.startsWith(">") && /[？؟]|\?(?:$|[^\p{L}\p{N}])/u.test(line.replace(/"[^"]*"|“[^“”]*”/g, "")));
 // Most messages hold no marker, and a long thread asks this of each one several times a draw.
 const hasMarker = (text: string, marker: string) => text.includes(marker) && markerLines(text).includes(marker);
 
@@ -1182,6 +1205,58 @@ const NOT_DELIVERED = "not-delivered-";
 const CUT_SHORT = "cut-short-";
 /** Yoke writes these only about a message that reached its agent's swarm or inbox. */
 const AFTER_DELIVERY = ["picked-up-", NOT_PICKED_UP, CUT_SHORT];
+
+/** Whether `id` is a note of Yoke's own that a message didn't reach its agent, or wasn't picked up or
+ *  finished. The sender it is stored with is the app, which reads as a project or agent named Yoke. */
+export const isYokeNote = (id: string) => [NOT_DELIVERED, NOT_PICKED_UP, CUT_SHORT].some((kind) => id.startsWith(kind));
+
+const BUSY = /^Not picked up: (.+?) is busy and hasn't started on (.+)\. Check \1's (live screen|session)\.$/s;
+/** Yoke's note that an agent is busy and hasn't started on a message, in its parts; else null. Nothing
+ *  is asked of the person: they can wait, or look. */
+export function notStarted(id: string, text: string): { agent: string; message: string; look: string } | null {
+  const m = id.startsWith(NOT_PICKED_UP) ? BUSY.exec(stripMarkers(text).trim()) : null;
+  return m && { agent: m[1], message: m[2], look: `${m[1]}'s ${m[3]}` };
+}
+
+/** Whether a note's text stands for several agents' notes (`oncePerMessage`), so no one agent is its own. */
+export const forSeveral = (text: string) => /^\d+ agents need checking: /.test(stripMarkers(text).trim());
+
+/** The agent a note of Yoke's names, in the two shapes pickup.rs writes. */
+const NAMED = [/[.”] Check ([^“”]+?)'s (?:live screen|session)\.$/, /^(?:Not picked up: )?([^“”]+?) (?:is paused on a usage limit|has left the swarm|was disconnected)/];
+
+/** Who the message a note of Yoke's is about waits for: as its sender saw them, and the agent's own
+ *  name, which a message to the lead has none of. One that moved to another agent names that one. */
+export function noteRecipient(events: readonly ChatEvent[], e: ChatEvent): { label: string; cook?: string } | null {
+  const about = yokeLineOn(e);
+  if (about === undefined || !isYokeNote(e.id)) return null;
+  const sent = events.find((x) => x.id === about && agentSent(x) !== undefined);
+  const named = "text" in e && !forSeveral(e.text ?? "") ? NAMED.map((r) => r.exec(stripMarkers(e.text ?? "").trim())?.[1]).find(Boolean) : undefined;
+  const to = sent?.type === "sent" ? sent.label : sent?.type === "agent_chat" ? sent.to.name : undefined;
+  if (named && to !== undefined && named !== to) return { label: named, cook: named };
+  if (sent?.type === "sent") return { label: sent.label, ...(sent.cook ? { cook: sent.cook } : {}) };
+  return sent?.type === "agent_chat" ? { label: sent.to.name, cook: sent.to.name } : null;
+}
+
+/** What came of the message that a note of Yoke's said wasn't picked up, in `events` after the note:
+ *  its agent answered it (`key`, as `showInChat` takes it), started on it, or finished something else.
+ *  Null for anything else that ends the note, which the person did themselves, and once they write to
+ *  that agent, or to none by name. */
+export function noteOutcome(events: ChatEvent[], note: ChatEvent, viewer: Author): { kind: "answered"; key: string } | { kind: "started" | "finished_other" } | null {
+  const about = yokeLineOn(note);
+  const at = events.indexOf(note);
+  if (about === undefined || at < 0 || !note.id.startsWith(NOT_PICKED_UP)) return null;
+  const later = events.slice(at + 1);
+  // As findWaitingAsks closes it: by whom the message was sent to, also once it has moved.
+  const cook = recipientsOf(events).get(about);
+  if (later.some((e) => (e.type === "cancelled" && e.id === about) || ((e.type === "sent" || e.type === "steered") && (e.cook === undefined || e.cook === cook) && sameAuthor(e.author ?? HOST, viewer)))) return null;
+  const own = later.filter((e) => e.type === "reply" && e.id === about && !e.text.startsWith(RECEIPT) && !isFrontReply(e));
+  if (own.some((e) => e.type === "reply" && e.is_final)) {
+    const place = turns(events).find((t) => t.id === about)?.replies.map((r) => r.isFinal).lastIndexOf(true) ?? -1;
+    return place < 0 ? null : { kind: "answered", key: `${about}#${place}` };
+  }
+  if (own.length || later.some((e) => e.id === `picked-up-${about}`)) return { kind: "started" };
+  return clearedNotes(events, drawnPlaces(events)).has(at) ? { kind: "finished_other" } : null;
+}
 
 /** The agent a message went to, told apart from one of the same name in another project. */
 const agentSent = (e: ChatEvent): string | undefined =>

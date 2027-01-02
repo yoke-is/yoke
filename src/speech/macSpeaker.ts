@@ -58,7 +58,7 @@ export function macSpeaker(call: Call, listen: Listen): MacSpeaker {
         .then(() => {
           // Stopped or replaced while the listeners were being set up: say nothing.
           if (!mine(id)) return;
-          return call("tts_speak", { id, text: u.text, voice: u.voice, rate: u.rate, replyKey: u.reply, last: u.last, ...(u.muted ? { muted: true } : {}) });
+          return call("tts_speak", { id, text: u.text, voice: u.voice, rate: u.rate, replyKey: u.reply, last: u.last });
         })
         .catch((err) => {
           const live = mine(id);

@@ -19,7 +19,7 @@ mod memories;
 mod pg;
 mod tasks;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

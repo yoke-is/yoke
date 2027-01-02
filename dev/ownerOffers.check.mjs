@@ -5,7 +5,7 @@
 // waiting while that Yoke is away), and Offer again, its undo, puts it back without asking anyone;
 // only the one the host removed waits for the host's Approve. Each press says on the agent's own row
 // that it is under way and how it ended, a refusal's reason included, in sight of someone reading the
-// newest messages, and after an Add or a refusal the keyboard's place stays on that row.
+// newest messages, and after an Add, a Withdraw or a refusal the keyboard's place stays on that row.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -44,9 +44,9 @@ try {
 
   let group = page.locator('.owner-agents-group');
   await group.waitFor();
-  const head = (await group.locator('.owner-agents-head.own .owner-name').innerText()).trim();
+  const head = (await group.locator('.owner-agents-head.own h2').innerText()).trim();
   console.log(`Own group: ${JSON.stringify(head)}`);
-  assert.equal(head, 'Sam (you)');
+  assert.equal(head, 'Your agents');
   const rows = () => group.locator('.owner-offer');
   const text = async () => (await rows().allInnerTexts()).map((r) => r.replace(/\s+/g, ' ').trim());
   const shown = await text();
@@ -79,6 +79,77 @@ try {
     await rows().filter({ hasText: name }).locator('.owner-offer-again').click();
     await rows().filter({ hasText: name }).filter({ hasText: then }).waitFor();
   }
+
+  // By keyboard, the row holds the focus while the Withdraw waits, then its Offer again does, unless
+  // the person has moved on. Tab goes on from there.
+  const focused = () => page.evaluate(() => `${document.activeElement.closest('.owner-offer')?.querySelector('.name').textContent} ${document.activeElement.tagName}`);
+  const tab = () => page.keyboard.press(engine === 'webkit' ? 'Alt+Tab' : 'Tab');
+  for (const moves of [false, true]) {
+    await page.goto(urlWith('1'));
+    await rows().filter({ hasText: 'probe' }).locator('.owner-offer-withdraw').press('Enter');
+    await rows().filter({ hasText: WITHDRAWING }).waitFor();
+    assert.equal(await focused(), 'probe LI');
+    if (moves) await tab();
+    await rows().filter({ hasText: 'You withdrew it from this project' }).waitFor();
+    assert.equal(await focused(), moves ? 'scout BUTTON' : 'probe BUTTON');
+    // Said once: a repeat would end in a no-break space.
+    assert.equal(await page.locator('body > .visually-hidden[role="status"]').textContent(), `probe: ${WITHDRAWING}`);
+    if (!moves) await tab();
+    assert.equal(await focused(), moves ? 'scout BUTTON' : 'ranger BUTTON');
+  }
+
+  // By mouse, no ring would show where the focus is, so Offer again doesn't get it: Space must not undo
+  // the Withdraw. The second round starts with the focus that the first one's Offer again left on Withdraw.
+  await page.goto(urlWith('1'));
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  const probe = rows().filter({ hasText: 'probe' });
+  for (const again of [false, true]) {
+    if (again) await probe.locator('.owner-offer-again').click();
+    await probe.locator('.owner-offer-withdraw').click();
+    await probe.filter({ hasText: 'You withdrew it from this project' }).waitFor();
+    assert.equal(await page.evaluate(() => !!document.activeElement.closest('.owner-offer')), false, 'no row has the focus after a click');
+    await page.keyboard.press('Space');
+    await page.waitForTimeout(500);
+    assert.equal(await probe.locator('.owner-offer-again').count(), 1, 'Space leaves it withdrawn');
+  }
+  // A click on the waiting row doesn't give it the focus either, where its button was or on its text, nor
+  // after a Withdraw by keyboard once the person has moved on.
+  for (const where of ['button', 'text', 'moved on']) {
+    await page.goto(urlWith('1'));
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    const withdraw = probe.locator('.owner-offer-withdraw');
+    // Where the button is on its row, which can move as the list is drawn again.
+    const position = await withdraw.evaluate((el) => {
+      const [b, r] = [el, el.closest('.owner-offer')].map((x) => x.getBoundingClientRect());
+      return { x: b.x + b.width / 2 - r.x, y: b.y + b.height / 2 - r.y };
+    });
+    if (where === 'moved on') await withdraw.press('Enter');
+    else await withdraw.click();
+    await probe.filter({ hasText: WITHDRAWING }).waitFor();
+    if (where === 'moved on') await tab();
+    if (where === 'button') await probe.click({ position });
+    else await probe.locator('.note').click();
+    await probe.filter({ hasText: 'You withdrew it from this project' }).waitFor();
+    await page.keyboard.press('Space');
+    await page.waitForTimeout(500);
+    assert.equal(await probe.locator('.owner-offer-again').count(), 1, `Space leaves it withdrawn after a click on the waiting row (${where})`);
+  }
+  // By keyboard after that, the row holds the focus again.
+  await probe.locator('.owner-offer-again').click();
+  await probe.locator('.owner-offer-withdraw').press('Enter');
+  await rows().filter({ hasText: WITHDRAWING }).waitFor();
+  assert.equal(await focused(), 'probe LI');
+
+  // Refused by the host's Yoke: Withdraw, the row's only button then, takes the focus, and the reason
+  // is said once, however often the row is drawn again.
+  await page.goto(urlWith('refuses'));
+  await rows().filter({ hasText: 'probe' }).locator('.owner-offer-withdraw').press('Enter');
+  await rows().filter({ hasText: WITHDRAWING }).waitFor();
+  const refused = "Withdraw didn't go through: relay error";
+  await rows().filter({ hasText: refused }).waitFor();
+  assert.equal(await focused(), 'probe BUTTON');
+  await page.evaluate(async () => (await import('/src/app.ts')).render());
+  assert.equal(await page.locator('body > .visually-hidden[role="status"]').textContent(), `probe: ${refused}`);
 
   // While the host's Yoke is away, the Withdraw keeps waiting: it never says the agent is out.
   await page.goto(urlWith('away'));

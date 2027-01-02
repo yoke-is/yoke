@@ -6,6 +6,14 @@ acknowledgement does not approve agent work, finish a task or claim the steps
 succeeded. Source task pills open the task in its project. Live agent choices use
 the existing prompt controls, including their fresh-screen and authority checks.
 
+In the Inbox, an item that stands for a task also shows the task's blocker, the proposed fix
+and what the person can do, from its latest Unblock note, and opens the card a Needs you row
+opens. When the note asks for an approval, Approve on the item reads the task again, then posts
+"Approved. Go ahead." there and tells the Concierge. It approves nothing if the note changed, was
+answered or the task closed meanwhile. A request that mentions a merge gets Review instead, which
+opens the card. Undo posts "Approval withdrawn. Don't go ahead." and tells the Concierge; what
+agents already did stays (`src/components/handsAsk.ts`, `src/components/taskApproval.ts`).
+
 An agent's replies and posts are shown as written: nothing reviews them, and none adds
 to this list. What does is a sweep of open `needs-you` tasks with their current comments.
 It asks the project's Concierge about all the tasks that wait for a review in one ticket,

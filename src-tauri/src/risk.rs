@@ -189,7 +189,13 @@ impl Definitions {
         } else {
             " a deployment (automatic deploys are off),"
         };
-        format!("- Autonomy is {name}. Act on everything below {at} risk without asking the owner: pick the option you'd recommend, do it, and say what you chose in your reply. Ask only for work at {at} risk or higher,{deploys} spending money, acting as the owner with people outside the project, or a step only a person can do (a sign-in, a password, a device in their hands). Below that, never end with \"Approve?\" or \"Shall I…?\".\n")
+        // At YOLO a rough version that works goes out first, and questions don't hold it up.
+        let first = if self.profile() == Autonomy::Yolo {
+            " ship the smallest version that works and is safe now and improve it after, give an open question a sensible default instead of waiting for an answer, and"
+        } else {
+            ""
+        };
+        format!("- Autonomy is {name}. Act on everything below {at} risk without asking the owner: pick the option you'd recommend, do it, and say what you chose in your reply. Ask only for work at {at} risk or higher,{deploys} spending money, acting as the owner with people outside the project, or a step only a person can do (a sign-in, a password, a device in their hands). Below that,{first} never end with \"Approve?\" or \"Shall I…?\".\n")
     }
 
     /// The policy a task reviewer judges against: this level's agent instructions, the host's

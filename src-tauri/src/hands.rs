@@ -1322,7 +1322,9 @@ fn task_read_kind(error: &BridgeError) -> &'static str {
         BridgeError::Store(_) => "store read failed",
         BridgeError::Refused(_) => "refused",
         BridgeError::Changed(_) => "changed",
+        BridgeError::MaybeMade(_) => "may have been made",
         BridgeError::Unconfirmed(_) => "unconfirmed",
+        BridgeError::ScreenDenied => "screen recording denied",
     }
 }
 /// Only ids and error kinds reach diagnostics; tool output can hold task text or credentials.

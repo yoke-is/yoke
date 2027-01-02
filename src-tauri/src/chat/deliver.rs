@@ -45,8 +45,9 @@ pub(super) fn handoff_of(events: &[Event], id: &str) -> Option<Handoff> {
 
 /// Whether message `id` went to its swarm, or may have.
 pub(super) fn went(events: &[Event], id: &str) -> bool {
-    handoff_of(events, id)
-        .is_none_or(|h| matches!(h.state, Delivered::Queued | Delivered::Unconfirmed))
+    !sent_with_id(events, id).is_some_and(given_to_no_agent)
+        && handoff_of(events, id)
+            .is_none_or(|h| matches!(h.state, Delivered::Queued | Delivered::Unconfirmed))
 }
 
 /// A message an agent that had left was meant for went to the lead: its `Sent` line, written
@@ -107,7 +108,7 @@ impl Drop for Turn<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fate {
     /// Sent, or saved and about to be. One to people is, once it is in the thread they read, and
-    /// counts against its sender's day as any other.
+    /// counts against its sender's day as any other when an agent is given it too.
     Sent,
     /// It couldn't be sent after a restart, and the thread says so.
     NotSent,
@@ -490,7 +491,9 @@ impl Threads {
                 ))));
             }
         }
-        let hand_off = may_hand_off && front_desk::has_researcher(bridge, to);
+        let to_people = people::to_people(e);
+        let words = people::words_for_agent(e, &text);
+        let hand_off = may_hand_off && !to_people && front_desk::has_researcher(bridge, to);
         self.note(thread, &[delivery(&id, attempt, Delivered::Sending, None)])
             .map_err(|e| before(e.into()))?;
         step("sending");
@@ -498,7 +501,7 @@ impl Threads {
             bridge.send_ticket_in_thread(
                 to,
                 agent,
-                &text,
+                &words,
                 context.as_deref(),
                 &author,
                 &id,
@@ -548,7 +551,6 @@ impl Threads {
             lead: lead.clone(),
         }];
         // The people it names read it in the chat, whether or not the lead got it too.
-        let to_people = people::to_people(e);
         if state == Delivered::Unconfirmed && !to_people {
             came.push(maybe_sent_note(&id, &label));
         }
@@ -1449,7 +1451,14 @@ mod tests {
 
     #[test]
     fn a_connection_lost_once_the_ticket_ran_may_have_sent_it_and_one_never_made_did_not() {
-        for author in [Author::default(), Author::guest("m1", "Sam")] {
+        let denied = "/etc/zprofile:3: Permission denied";
+        let unknown = "ssh: Could not resolve hostname box: not known";
+        for (author, printed) in [
+            (Author::default(), denied),
+            (Author::guest("m1", "Sam"), denied),
+            (Author::default(), "Host key verification failed."),
+            (Author::default(), unknown),
+        ] {
             let rig = Rig::new();
             let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
             let ssh = rig.dir.path().join("ssh");
@@ -1461,7 +1470,7 @@ mod tests {
             let lost = format!(
                 r#"/bin/sh -c "$1"; rc=$?
 if tr '\036' '\n' < '{}' | grep -aq '^ticket'; then
-  echo '/etc/zprofile:3: Permission denied' >&2
+  echo '{printed}' >&2
   echo 'Connection to box closed by remote host.' >&2; exit 255
 fi
 exit $rc"#,

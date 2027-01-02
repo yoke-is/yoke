@@ -6,9 +6,11 @@
 //! folder gives only the id of its commit. The commit is fetched from the project's own git
 //! directory, as it was when the project was added, into a repository only the node writes, and
 //! pushed from there to the project's remote: no hook, remote or setting the agent wrote is used,
-//! and no other repository's commits can be sent.
+//! and no other repository's commits can be sent. What would go is checked for keys first
+//! ([`super::outgoing`]).
 
 use super::contract::valid_id;
+use super::outgoing::{Found, Outgoing};
 use crate::exec::{self, Output, Spec};
 use std::collections::BTreeMap;
 use std::fs;
@@ -25,6 +27,8 @@ pub struct Work<'a> {
     pub task: &'a str,
     /// The agent's checkout.
     pub folder: &'a Path,
+    /// The project's folder on this Mac.
+    pub home: &'a Path,
     /// The project's git directory on this Mac.
     pub git_dir: &'a Path,
     /// The project's remote, an https or ssh address.
@@ -51,6 +55,8 @@ pub enum Pushed {
     Behind,
     /// This Mac no longer holds the task.
     Lost,
+    /// It has a key or a value from a `.env` file in it, so none of it went.
+    Refused(Found),
 }
 
 /// The branch a task's work goes to, or `None` for an id that can't name one.
@@ -123,11 +129,22 @@ fn borrows(git_dir: &Path) -> bool {
         || holds_link(objects)
 }
 
+/// Where the project's `.env` files are: the checkout its folder is in, and the one the agent is in.
+fn env_folders(work: &Work) -> Vec<PathBuf> {
+    let checkout = |folder: &Path| {
+        let root = folder.ancestors().find(|d| d.join(".git").exists());
+        root.unwrap_or(folder).to_path_buf()
+    };
+    let mut all = vec![checkout(work.home), checkout(work.folder)];
+    all.dedup();
+    all
+}
+
 pub struct Wip {
     dir: PathBuf,
     path: String,
     /// What git may push over: `https:ssh`.
-    protocols: &'static str,
+    pub(super) protocols: &'static str,
 }
 
 impl Wip {
@@ -147,6 +164,18 @@ impl Wip {
         cwd: &Path,
         env: &[&str],
         args: &[&str],
+        timeout: Duration,
+    ) -> Result<Output, String> {
+        self.git_fed(cwd, env, args, None, timeout)
+    }
+
+    /// `git`, with `stdin` for what it reads there.
+    pub(super) fn git_fed(
+        &self,
+        cwd: &Path,
+        env: &[&str],
+        args: &[&str],
+        stdin: Option<&str>,
         timeout: Duration,
     ) -> Result<Output, String> {
         // It never asks anyone anything: a prompt would wait for a person who isn't there.
@@ -171,10 +200,15 @@ impl Wip {
             args: &all,
             cwd,
             path: &self.path,
-            stdin: None,
+            stdin,
             timeout,
         })
         .map_err(|e| format!("git {}: {e}", args[0]))
+    }
+
+    /// The setting that lets git reach the project's remote.
+    pub(super) fn over(&self) -> String {
+        format!("GIT_ALLOW_PROTOCOL={}", self.protocols)
     }
 
     fn ok(out: Output, what: &str) -> Result<String, String> {
@@ -293,10 +327,20 @@ impl Wip {
         if borrows(work.git_dir) {
             return Err(borrowed.into());
         }
+        let going = Outgoing {
+            wip: self,
+            repo: &repo,
+            commit: &commit,
+            remote: work.remote,
+            folders: &env_folders(work),
+        };
+        if let Some(found) = going.check()? {
+            return Ok(Pushed::Refused(found));
+        }
         if !holds() {
             return Ok(Pushed::Lost);
         }
-        let over = format!("GIT_ALLOW_PROTOCOL={}", self.protocols);
+        let over = self.over();
         let to = format!("{commit}:refs/heads/{branch}");
         let send = |more: Option<&str>| {
             let mut args = vec![
@@ -405,6 +449,7 @@ mod tests {
                 project: "p",
                 task: "t-1",
                 folder: &self.at("agent"),
+                home: &self.at("project"),
                 git_dir: &self.at("project/.git"),
                 remote: &self.remote,
             };
@@ -449,6 +494,50 @@ mod tests {
         commit(&agent, "unsaved");
         git(&agent, &["push", "-q", &r.remote, "HEAD:yoke/t-1"]);
         let next = commit(&agent, "after");
+        assert_eq!(r.push(), Ok(Pushed::Commit(next)));
+    }
+
+    #[test]
+    fn work_with_a_key_in_any_commit_isnt_sent_nor_is_work_that_couldnt_be_checked() {
+        let r = Rig::new();
+        let agent = r.at("agent");
+        let key = ["gh", "p_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].concat();
+        fs::write(agent.join("config"), format!("a\ntoken={key}\n")).unwrap();
+        git(&agent, &["add", "config"]);
+        git(&agent, &["commit", "-q", "-m", "config"]);
+        let bad = git(&agent, &["rev-parse", "HEAD"]);
+        git(&agent, &["rm", "-q", "config"]);
+        git(&agent, &["commit", "-q", "-m", "removed"]);
+        let Ok(Pushed::Refused(found)) = r.push() else {
+            panic!("it went")
+        };
+        let said = format!(
+            "A recognised key is in config, line 2, in commit {}.",
+            &bad[..7]
+        );
+        assert_eq!(found.to_string(), said);
+        assert_eq!(r.branches(), "");
+        // Taken out of the history, it goes.
+        git(&agent, &["reset", "-q", "--hard", "HEAD~2"]);
+        fs::write(r.at("project/.env"), "PASSWORD=correct-horse-battery\n").unwrap();
+        let c = commit(&agent, "clean");
+        assert_eq!(r.push(), Ok(Pushed::Commit(c.clone())));
+        // The project's own file counts, and so does the one in the agent's checkout.
+        commit(&agent, "correct-horse-battery");
+        assert!(matches!(r.push(), Ok(Pushed::Refused(_))));
+        git(&agent, &["reset", "-q", "--hard", "HEAD~1"]);
+        fs::write(agent.join(".env.local"), "OTHER='staple-battery-horse'\n").unwrap();
+        commit(&agent, "staple-battery-horse");
+        assert!(matches!(r.push(), Ok(Pushed::Refused(_))));
+        git(&agent, &["reset", "-q", "--hard", "HEAD~1"]);
+        // One that can't be read might have a value that is in the work.
+        use std::os::unix::fs::PermissionsExt;
+        let env = r.at("project/.env");
+        fs::set_permissions(&env, fs::Permissions::from_mode(0o0)).unwrap();
+        let next = commit(&agent, "next");
+        assert!(r.push().unwrap_err().contains(".env"));
+        assert_eq!(r.branches(), format!("refs/heads/yoke/t-1 {c}"));
+        fs::set_permissions(&env, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(r.push(), Ok(Pushed::Commit(next)));
     }
 
@@ -613,6 +702,7 @@ mod tests {
             project: "p",
             task: "t-1",
             folder: &r.at("agent"),
+            home: &r.at("project"),
             git_dir: &r.at("project/.git"),
             remote: &r.remote,
         };

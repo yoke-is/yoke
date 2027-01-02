@@ -1,9 +1,13 @@
 // Owners' own agents, which run on their Macs, as the agents panel lists them under each person.
+import { countMarks, type MarkCounts } from "./agentCountsLogic";
+import { arciLabeller } from "./arciPeople";
 import { spelled } from "./spelledName";
 import { mentionKey, type Mentionable } from "./thread";
 
 /** One Owner's agent, as the host's app shares it (`SharedOwnerAgent` in src-tauri/src/room.rs). */
 export interface SharedOwnerAgent {
+  /** Project-scoped device identity; never the Mac's hardware id. Absent on older clients. */
+  mac?: { id: string; name: string };
   /** Its person's member id. */
   member: string;
   /** Its person's name; empty when the room has none for them. */
@@ -19,6 +23,9 @@ export interface SharedOwnerAgent {
 export interface OwnerAgentGroup {
   member: string;
   name: string;
+  /** Whose agents these are. Two people of one name are told apart by the end of their id, as in
+   *  the Accountable picker. */
+  heading: string;
   agents: SharedOwnerAgent[];
 }
 
@@ -30,13 +37,26 @@ const NO_NAME = "Someone who joined";
 export function ownerAgentGroups(list: readonly SharedOwnerAgent[]): OwnerAgentGroup[] {
   const groups = new Map<string, OwnerAgentGroup>();
   for (const a of list) {
-    const g = groups.get(a.member) ?? { member: a.member, name: a.owner.trim() || NO_NAME, agents: [] };
+    const g = groups.get(a.member) ?? { member: a.member, name: a.owner.trim() || NO_NAME, heading: "", agents: [] };
     g.agents.push(a);
     groups.set(a.member, g);
   }
   const all = [...groups.values()];
-  for (const g of all) g.agents.sort((x, y) => Number(!!x.waiting) - Number(!!y.waiting) || x.name.localeCompare(y.name));
+  const people = all.map((g) => ({ id: g.member, name: g.name }));
+  const label = arciLabeller(people, () => undefined);
+  all.forEach((g, i) => {
+    g.agents.sort((x, y) => Number(!!x.waiting) - Number(!!y.waiting) || x.name.localeCompare(y.name));
+    const name = spelled(g.name);
+    const apart = label(people[i]).slice(name.length);
+    g.heading = `${g.name === NO_NAME ? "Agents of someone who joined" : `${name}'s agents`}${apart}`;
+  });
   return all.sort((x, y) => x.name.localeCompare(y.name));
+}
+
+/** The counts over `list`: every agent in the project, so not one waiting for Approve. Its person's
+ *  Yoke doesn't say yet what it is doing, so each counts as unknown, never as idle. */
+export function ownerAgentCounts(list: readonly SharedOwnerAgent[]): MarkCounts {
+  return { ...countMarks([]), unknown: list.filter((a) => !a.waiting).length };
 }
 
 /** The line under an Owner's agent. Its person's Yoke doesn't say yet what it is doing, so the
@@ -90,6 +110,7 @@ export interface AgentAsk {
 /** One of this Mac's own agents offered to a joined project, and how it stands
  *  (`OfferView` in src-tauri/src/guest.rs). */
 export interface OwnerOffer {
+  mac?: { id: string; name: string };
   name: string;
   /** Which kind of agent it is: claude, codex, gemini, antigravity or grok. */
   runtime: string;

@@ -98,6 +98,18 @@ describe("@-mentioning the project's people", () => {
     expect([...document.querySelectorAll(".vc-ghost-draft .vc-mark")].map((m) => m.textContent)).toEqual(["@Mark"]);
   });
 
+  it("leaves a person's name ahead of a code block, which would hide it", async () => {
+    const { text, type } = await composerOn();
+    for (const [words, now] of [
+      ["@Mark run npm ci", "@Mark\n```\nrun npm ci\n```"],
+      ["npm i @types/node", "```\nnpm i @types/node\n```"],
+    ]) {
+      await type(words);
+      document.querySelector<HTMLButtonElement>('.vc-format [aria-label="Code block"]')!.click();
+      expect(text.value).toBe(now);
+    }
+  });
+
   it("sends a message that mentions a person to the Concierge, as written", async () => {
     const { chat, sendMessage } = await import("../chat");
     chat.threads.set("p", []);
@@ -141,6 +153,31 @@ describe("@-mentioning the project's people", () => {
     expect(app.setMode).not.toHaveBeenCalled();
     (pills[2] as HTMLElement).click();
     expect(openAgentPanel).toHaveBeenLastCalledWith(p, "marble");
+  });
+
+  it("draws a one-word name right after an ARCI letter in an agent's reply as that person's pill, and marks the reader's", async () => {
+    members.push({ id: "m5", name: "Andi", admitted: true, role: "owner" });
+    try {
+      const { chat } = await import("../chat");
+      const view = await import("./threadTestHelpers");
+      const draw = () => document.body.replaceChildren(view.chatView(p as never));
+      const reply = (id: string, at: number, text: string) => ({ type: "reply", id, at, file: `${id}.md`, seq: null, is_final: true, text });
+      chat.threads.set("p", [
+        { type: "sent", id: "s1", at: 1, text: "who?", to: "p", label: "AD" }, reply("s1", 2, "[I] @Andi, anything you'd like? @Andi too."),
+        { type: "sent", id: "s2", at: 3, text: "and me?", to: "p", label: "AD" }, reply("s2", 4, "[I] @Ana, it is up."),
+      ] as never);
+      for (let i = 0; i < 3; i++) {
+        draw();
+        await settle();
+      }
+      const [first, second] = [...document.querySelectorAll(".reply-body")];
+      const drawn = (reply: Element) => [...reply.querySelectorAll(".arci, .mention")].map((m) => [m.textContent, m.classList.contains("person-mention")]);
+      expect(drawn(first)).toEqual([["I", false], ["A@Andi", true], ["A@Andi", true]]);
+      expect(drawn(second)).toEqual([["I", false], ["AL@Ana", true]]);
+      expect([...document.querySelectorAll<HTMLElement>(".msg.names-you")].map((m) => m.dataset.msg)).toEqual(["s2#0"]);
+    } finally {
+      members.pop();
+    }
   });
 
   it("leaves addresses and link words as written in a reply, and draws a group by its name", async () => {

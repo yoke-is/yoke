@@ -21,7 +21,7 @@ imac-
 /Users/me/projects
 ```
 
-An agent called `wren` in that swarm then claims as `imac-wren`. Leave a line empty to keep that part as it is. The next claim reads the file, so nothing needs a restart. If the file can't be read or the folder can't be opened, no task is claimed. This changes only that command, not the scheduled checks that look for ready work.
+An agent called `wren` in that swarm then claims as `imac-wren`. Leave a line empty to keep that part as it is. The next claim reads the file, so nothing needs a restart. If the file can't be read or the folder can't be opened, no task is claimed. This changes only that command, not the scheduled checks that look for ready work. The daily clearing of build output reads the tracker named there too, and a mistyped path stops it for every project on that Mac: see [What goes](build-cleanup.md#what-goes).
 
 ## Concierge
 
