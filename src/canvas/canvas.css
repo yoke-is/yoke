@@ -1,10 +1,5 @@
-/* A bead's canvas: a wide panel over the board's right side. */
-.board-view .canvas-panel {
-  position: absolute; top: 0; right: 0; bottom: 0; width: min(1100px, 96%); z-index: 3;
-  display: flex; flex-direction: column;
-  background: var(--white); border-left: 1px solid var(--b-rule); box-shadow: -8px 0 24px rgb(var(--shade) / 0.08);
-  padding: 14px 20px 16px;
-}
+/* A card's Sketch uses the same full-window workspace as a chat Sketch. */
+
 .board-view .canvas-panel .canvas-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; min-height: 22px; }
 .board-view .canvas-panel .canvas-status { min-width: 0; overflow-wrap: anywhere; margin: 0; font-size: 12px; color: var(--b-faint); }
 .board-view .canvas-panel .canvas-status.error, .board-view .canvas-panel .canvas-note.error { color: var(--danger); }

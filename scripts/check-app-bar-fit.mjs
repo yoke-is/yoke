@@ -30,15 +30,47 @@ async function settled(page, at) {
     throw new Error(`${at}: the app bar kept changing for 10s, so it was never measured`, { cause: e });
   });
 }
+// Each page fetches the app's modules afresh, tens of thousands of requests in a run. One that fails
+// or never ends leaves the page blank for good, whatever the bar looks like, so the page is opened
+// again, in a new window. A third such page fails the check, with what each was waiting for.
+const READY_MS = 20_000;
+async function open(at, width, query, prepare = async () => {}) {
+  for (let tries = 1; ; tries++) {
+    const page = await browser.newPage({ viewport: { width, height: 700 } });
+    page.setDefaultTimeout(READY_MS);
+    const waiting = new Set();
+    const wrong = [];
+    const name = (request) => request.url().replace(/^https?:\/\/[^/]+/, '');
+    page.on('request', (request) => waiting.add(request));
+    page.on('requestfinished', (request) => waiting.delete(request));
+    page.on('requestfailed', (request) => { waiting.delete(request); wrong.push(`${name(request)} failed: ${request.failure()?.errorText}`); });
+    const broken = new Promise((_, no) => page.on('pageerror', (error) => {
+      wrong.push(error.message);
+      if (/dynamically imported module/.test(error.message)) no(error);
+    }));
+    broken.catch(() => {});
+    try {
+      await prepare(page);
+      await page.goto(process.env.YOKE_MOCK_URL + query);
+      await Promise.race([page.locator('html[data-mock-ready]').waitFor({ state: 'attached' }), broken]);
+      return page;
+    } catch (cause) {
+      const left = [...waiting].map(name);
+      const why = `${at}: the page never got ready (${[...wrong, `${left.length} requests unanswered${left.length ? `: ${left.slice(0, 5).join(', ')}` : ''}`].join('; ')})`;
+      if (tries === 3) throw new Error(`${why}, three times in a row`, { cause });
+      console.log(`${why}. Opening it again.`);
+      await page.close();
+    }
+  }
+}
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
 try {
   for (const [relay, variant] of [['down', ''], ['up', ''], ['up', 'ten'], ['up', 'members'], ['up', 'folded'], ['up', 'folded-unreachable']]) {
     for (const width of widths) {
-      const page = await browser.newPage({ viewport: { width, height: 700 } });
+      const at = `${width}px, relay ${relay}${variant ? `, ${variant}` : ''}`;
       const folded = variant.startsWith('folded');
-      if (folded) await page.addInitScript(() => localStorage.setItem('yoke.panes.main', JSON.stringify({ panelCollapsed: true })));
-      await page.goto(process.env.YOKE_MOCK_URL + `?silent=1&update=none${relay === 'up' ? '&relay=up' : ''}${variant && !folded ? '&needs=12' : ''}${variant === 'members' ? '&members=7' : ''}${variant === 'folded-unreachable' ? '&unreachable' : ''}`);
-      await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+      const fold = (page) => page.addInitScript(() => localStorage.setItem('yoke.panes.main', JSON.stringify({ panelCollapsed: true })));
+      const page = await open(at, width, `?silent=1&update=none${relay === 'up' ? '&relay=up' : ''}${variant && !folded ? '&needs=12' : ''}${variant === 'members' ? '&members=7' : ''}${variant === 'folded-unreachable' ? '&unreachable' : ''}`, folded ? fold : undefined);
       await page.locator('.app-bar h1').waitFor({ state: 'attached' });
       // What each case adds arrives with the mock's data; the quiet window starts after it.
       if (relay === 'up') await page.locator('.side button.people-invite').waitFor({ state: 'attached' });
@@ -46,7 +78,7 @@ try {
       if (folded) await page.locator('.build-bar button.agents-panel-open .agent-count.count-red').waitFor({ state: 'attached' });
       if (variant === 'folded-unreachable') await page.locator('.build-bar button.agents-panel-open .agents-unread-mark').waitFor({ state: 'attached' });
       if (variant === 'members') await page.locator('.member-avatar').first().waitFor({ state: 'attached' });
-      await settled(page, `${width}px, relay ${relay}${variant ? `, ${variant}` : ''}`);
+      await settled(page, at);
       const m = await page.evaluate(() => {
         const bar = document.querySelector('.app-bar');
         const shown = (el) => (el?.getBoundingClientRect().width ?? 0) > 0;
@@ -80,7 +112,6 @@ try {
           })(document.querySelector('button.agents-panel-open')),
         };
       });
-      const at = `${width}px, relay ${relay}${variant ? `, ${variant}` : ''}`;
       if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}-${relay}${variant ? `-${variant}` : ''}-${width}.png`, clip: { x: 0, y: 0, width, height: 100 } });
       if (folded) assert.deepEqual(m.opener, { whole: true, red: true, ...(variant === 'folded-unreachable' ? { mark: true } : {}) }, `${at}: the button that opens the agents panel, its red count or its mark is cut off, missing or not on the row below the app bar`);
       else assert.equal(m.opener, null, `${at}: there is a button to open an agents panel that is open`);
@@ -111,11 +142,9 @@ try {
   }
   // An invited person's bar says who they are; however long that is, the tabs and controls keep their places.
   for (const access of ['collaborator', 'owner']) for (const width of [910, 1000, 1280, 1500]) {
-    const page = await browser.newPage({ viewport: { width, height: 700 } });
-    await page.goto(process.env.YOKE_MOCK_URL + `?silent=1&update=none&mode=guest&access=${access}`);
-    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-    await page.locator('.app-bar .bar-end .meta').waitFor({ state: 'attached' });
     const at = `${width}px, guest ${access}`;
+    const page = await open(at, width, `?silent=1&update=none&mode=guest&access=${access}`);
+    await page.locator('.app-bar .bar-end .meta').waitFor({ state: 'attached' });
     const m = await page.evaluate(async () => {
       const { state, render } = await import('/src/app.ts');
       state.joined[0].name = 'Maximiliana Featherstonehaugh-Cholmondeley the Third of Somewhere';

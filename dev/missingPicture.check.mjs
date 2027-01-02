@@ -15,7 +15,8 @@ const seed = ([id, sizes]) => {
     const c = Object.assign(document.createElement('canvas'), { width, height });
     c.getContext('2d').fillRect(0, 0, width, height);
     const broken = `data:image/png;base64,${btoa(atob(c.toDataURL('image/png').split(',')[1]).slice(0, 33))}`;
-    return { type: 'posted', id: name, at: 1_001 + i * 10, file: `${name}.md`, text: `Size: ${name}\n\n![Picture ${name}](${broken})\n\nThe words under it.` };
+    // Questions, since plain news from an agent folds under one line.
+    return { type: 'posted', id: name, at: 1_001 + i * 10, file: `${name}.md`, text: `Size: ${name}?\n\n![Picture ${name}](${broken})\n\nThe words under it.` };
   });
   localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events));
 };
