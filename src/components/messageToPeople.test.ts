@@ -86,6 +86,12 @@ describe("a message to people waits on no agent", () => {
     expect(await menu({}, { ...mine, unwatched: undefined })).toBeNull();
   });
 
+  it("offers no Cancel on one no agent was given, and shows nothing under it", async () => {
+    const mine = toDana(0, { author: { id: "g", name: "Lee", role: "guest" }, label: "" });
+    expect(await menu({}, mine)).toBeNull();
+    expect(await under(mine)).toBe("");
+  });
+
   it("names no agent, and offers no cancel, on one kept in a project without agents", async () => {
     const kept = (more = {}) => toDana(0, { label: "", ...more });
     expect((await menu(null, kept()))?.title).toBe("Deletes this message for everyone in the project.");

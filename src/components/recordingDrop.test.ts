@@ -154,6 +154,25 @@ describe("a recording dropped on the chat", () => {
     expect(chat.querySelector(".attach-note")!.textContent).toContain("isn't a readable PNG");
   });
 
+  it("goes in the Library alone, while another file dropped with it attaches", async () => {
+    const { chat } = await open();
+    const usual = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, a) => (cmd === "dropped_paths" ? (a!.names as string[]).map((n) => `/Users/me/${n}`) : cmd === "chat_attach" ? { path: a!.path, name: "Notes.pdf" } : usual(cmd, a)));
+    const asked = (name: string) => call.mock.calls.filter(([cmd]) => cmd === name).map(([, a]) => a);
+    try {
+      drop(box(), new File(["x"], "Notes.pdf", { type: "application/pdf" }), sound());
+      await vi.waitFor(() => expect(box().value).toBe(`lib-${ID} `));
+      await vi.waitFor(() => expect(asked("chat_attach")).toHaveLength(1));
+      await flush();
+      expect(adds()).toHaveLength(1);
+      expect(asked("dropped_paths")).toEqual([{ id: "p", names: ["Notes.pdf"] }]);
+      expect(asked("chat_attach")).toEqual([expect.objectContaining({ path: "/Users/me/Notes.pdf" })]);
+      expect(chat.querySelector(".attach-note.error")).toBeNull();
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
+
   it("says when the project's agents can't open it from the message", async () => {
     const far = { ...p, kitchen: { host: "studio", name: "yoke" } };
     app.state.projects = [far];

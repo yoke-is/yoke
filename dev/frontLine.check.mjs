@@ -149,6 +149,25 @@ for (const [engine, type] of engines) {
     await shot(late, 'mac-7-moved');
     await late.close();
 
+    // To an agent by name: the front line still writes as the lead. An agent that has left is said to
+    // have, with Cancel to press.
+    const named = await open(browser, 'frontline&researchers', [
+      { type: 'sent', id: 'named', at: now - 40_000, to: HERE, label: 'researcher-1', cook: 'researcher-1', text: ASKED },
+      { type: 'sent', id: 'left', at: now - 20_000, to: HERE, label: 'fern', cook: 'fern', text: 'Is the relay up?' },
+      { type: 'reply', id: 'left', at: now - 10_000, file: 'front-left', seq: null, is_final: false, text: "I'm passing this to Fern now.", from: 'AD' },
+    ]);
+    await named.evaluate(([here, since, said]) => {
+      window.__frontLine.stands(here, 'named', { stage: 'sent', to: 'researcher-1', since });
+      window.__frontLine.stands(here, 'left', { stage: 'sent', to: 'fern', unseen: true, since });
+      window.__frontLine.writes(here, 'named', said);
+    }, [HERE, now - 10_000, 'When did it start?']);
+    await named.locator('.thread .being-written.needs-person').waitFor({ timeout: 1500 });
+    await named.waitForFunction(() => document.querySelectorAll('.thread .working.handoff').length === 2, null, { timeout: 1500 });
+    assert.deepEqual(await named.locator('.thread .msg.under-ask .who b').allInnerTexts(), ['AD', 'AD']);
+    assert.match((await named.locator('.thread .working.handoff').last().innerText()).replace(/\s+/g, ' ').trim(), /^fern isn't in this project's swarm any more Cancel$/);
+    await shot(named, 'mac-8-named-and-left');
+    await named.close();
+
     // Not sent for a day: Ask again, and Cancel beside it.
     const day = Date.now() - 25 * 3600_000;
     const old = await open(browser, 'frontline', [{ type: 'sent', id: 'old', at: day, to: HERE, label: 'AD', text: 'Is the relay up?' }, { type: 'delivery', id: 'old', at: day + 1, attempt: 1, state: 'refused' }]);

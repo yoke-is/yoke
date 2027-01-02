@@ -38,7 +38,7 @@ fn both_copies_are_whole_each_in_an_image_and_with_a_key_of_its_own() {
     let sources = originals(d.path());
     let before = contents(d.path());
     let both = twice(&p, &keys, &disk, &sources).unwrap();
-    assert_eq!((both.first.files, both.second.files), (20, 20));
+    assert_eq!((both.first.files, both.second.files), (21, 21));
     assert_eq!(both.first.bytes, both.second.bytes);
     let second = p.second();
     assert!(disk.mounted(&p.at));
@@ -197,13 +197,13 @@ fn the_second_copy_is_kept_30_days_from_when_the_originals_go_then_deleted_with_
     // A clock set back isn't 30 days either.
     for now in [days_on(0), early, SystemTime::UNIX_EPOCH] {
         assert_eq!(drop_second(&p, &keys, &disk, now), Ok(false));
-        assert_eq!(held(&second, &keys, &disk).len(), 20);
+        assert_eq!(held(&second, &keys, &disk).len(), 21);
     }
     assert_eq!(drop_second(&p, &keys, &disk, days_on(30)), Ok(true));
     assert!(!second.bundle.exists());
     let left: Vec<String> = keys.items.borrow().keys().cloned().collect();
     assert_eq!(left, [first_key]);
-    assert_eq!(read(&p.at.join("files")).len(), 20);
+    assert_eq!(read(&p.at.join("files")).len(), 21);
     assert_eq!(drop_second(&p, &keys, &disk, days_on(31)), Ok(false));
 }
 
@@ -213,7 +213,7 @@ fn a_second_copy_whose_originals_were_never_said_to_go_is_never_deleted() {
     drop(twice(&p, &keys, &disk, &originals(d.path())).unwrap());
     std::fs::rename(p.at.join("incoming/p-1"), p.at.join("files")).unwrap();
     assert_eq!(drop_second(&p, &keys, &disk, days_on(9999)), Ok(false));
-    assert_eq!(held(&p.second(), &keys, &disk).len(), 20);
+    assert_eq!(held(&p.second(), &keys, &disk).len(), 21);
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn the_second_copy_stays_while_the_first_cant_be_seen_whole() {
         lose(&p, &keys, &disk);
         let done = drop_second(&p, &keys, &disk, days_on(40));
         assert_eq!(done, Ok(false), "{what}");
-        assert_eq!(held(&p.second(), &keys, &disk).len(), 20, "{what}");
+        assert_eq!(held(&p.second(), &keys, &disk).len(), 21, "{what}");
     }
 }
 
@@ -258,7 +258,7 @@ fn a_kept_second_copy_is_never_copied_over() {
         why,
         "the second copy is being kept, and can't be made again"
     );
-    assert_eq!(held(&p.second(), &keys, &disk).len(), 20);
+    assert_eq!(held(&p.second(), &keys, &disk).len(), 21);
 }
 
 /// Direct messages' image with p-1 and p-2 in both copies, and the days of each since its originals
@@ -303,7 +303,7 @@ fn one_image_of_several_projects_is_kept_until_the_last_ones_days_are_over() {
     use_files(&direct, "p-1");
     use_files(&direct, "p-2");
     assert_eq!(drop_second(&direct, &keys, &disk, days_on(49)), Ok(false));
-    assert_eq!(held(&direct.second(), &keys, &disk).len(), 20);
+    assert_eq!(held(&direct.second(), &keys, &disk).len(), 21);
     assert_eq!(drop_second(&direct, &keys, &disk, days_on(50)), Ok(true));
 }
 
@@ -319,7 +319,7 @@ fn one_image_of_several_projects_is_kept_until_the_files_of_each_are_in_use() {
     let (waits, aside) = (direct.at.join("incoming/p-2"), d.path().join("aside"));
     std::fs::rename(&waits, &aside).unwrap();
     assert_eq!(dropped(), Ok(false));
-    assert_eq!(held(&direct.second(), &keys, &disk).len(), 20);
+    assert_eq!(held(&direct.second(), &keys, &disk).len(), 21);
     std::fs::rename(&aside, &waits).unwrap();
     // Taking them into use stopped partway: some are there, and the rest still wait.
     use_files(&direct, "p-2");
@@ -399,7 +399,7 @@ fn a_note_of_the_days_that_cant_be_read_deletes_nothing_and_copies_over_nothing(
     let copied = twice(&p, &keys, &disk, &originals(d.path())).unwrap_err();
     assert!(dropped.starts_with(&want), "{dropped}");
     assert!(copied.starts_with(&want), "{copied}");
-    assert_eq!(held(&p.second(), &keys, &disk).len(), 20);
+    assert_eq!(held(&p.second(), &keys, &disk).len(), 21);
 }
 
 #[test]
@@ -433,7 +433,7 @@ fn a_second_copy_in_use_isnt_deleted() {
     assert_eq!(why, "the second copy couldn't be closed: Busy");
     disk.busy.set(false);
     close(&p.second(), &disk, false).unwrap();
-    assert_eq!(held(&p.second(), &keys, &disk).len(), 20);
+    assert_eq!(held(&p.second(), &keys, &disk).len(), 21);
 }
 
 /// 40 tries are 12 seconds of macOS holding the disk by itself.
@@ -453,7 +453,7 @@ fn a_second_copy_macos_holds_is_waited_for_and_then_goes_only_if_the_first_ones_
     keys.set(&id, b"other bytes").unwrap();
     let why = dropped().unwrap_err();
     assert!(why.ends_with("the second copy stays"), "{why}");
-    assert_eq!(held(&p.second(), &keys, &disk).len(), 20);
+    assert_eq!(held(&p.second(), &keys, &disk).len(), 21);
     keys.set(&id, &good).unwrap();
     assert_eq!(dropped(), Ok(true));
     assert!(!p.second().bundle.exists());
@@ -475,8 +475,8 @@ fn the_second_copy_stays_when_the_saved_key_no_longer_opens_the_first() {
     );
     // Closing the first to find out would have locked away what was written in it since the move.
     assert!(disk.mounted(&p.at));
-    assert_eq!(read(&p.at.join("files")).len(), 20);
-    assert_eq!(held(&p.second(), &keys, &disk).len(), 20);
+    assert_eq!(read(&p.at.join("files")).len(), 21);
+    assert_eq!(held(&p.second(), &keys, &disk).len(), 21);
     keys.set(&id, &good).unwrap();
     assert_eq!(drop_second(&p, &keys, &disk, days_on(40)), Ok(true));
     close(&p, &disk, false).unwrap();
@@ -490,7 +490,7 @@ fn the_second_copy_stays_when_the_first_ones_key_cant_be_tried() {
     disk.untried.set(true);
     let why = drop_second(&p, &keys, &disk, days_on(40)).unwrap_err();
     assert_eq!(why, "couldn't try the first image's key: timed out");
-    assert_eq!(held(&p.second(), &keys, &disk).len(), 20);
+    assert_eq!(held(&p.second(), &keys, &disk).len(), 21);
 }
 
 /// The first image is in use throughout: the proof neither needs it closed nor cuts anyone off.
@@ -501,7 +501,7 @@ fn the_second_copy_goes_while_a_program_is_using_the_first() {
     disk.busy.set(true);
     assert_eq!(drop_second(&p, &keys, &disk, days_on(30)), Ok(true));
     assert!(disk.mounted(&p.at));
-    assert_eq!(read(&p.at.join("files")).len(), 20);
+    assert_eq!(read(&p.at.join("files")).len(), 21);
 }
 
 /// One project's days are over while the copies of another, in the same image, are still vouched
@@ -526,7 +526,7 @@ fn the_second_copy_stays_while_another_projects_copies_are_vouched_for() {
     assert!(direct.second().bundle.exists());
     other.keep_from(days_on(30)).unwrap();
     drop(other);
-    assert_eq!(held(&direct.second(), &keys, &disk).len(), 20);
+    assert_eq!(held(&direct.second(), &keys, &disk).len(), 21);
     use_files(&direct, "p-2");
     assert_eq!(drop_second(&direct, &keys, &disk, days_on(59)), Ok(false));
     assert_eq!(drop_second(&direct, &keys, &disk, days_on(60)), Ok(true));

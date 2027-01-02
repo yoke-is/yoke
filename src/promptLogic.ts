@@ -43,6 +43,11 @@ export function pressedTooLate(name: string): string {
   return `Nothing was pressed: ${name}'s question had changed or left its screen before the answer reached it.`;
 }
 
+/** The line shown for a moment after an answer was pressed in its agent's terminal. */
+export function answerPressed(name: string, option: string): string {
+  return `Pressed \u201c${option}\u201d on ${name}'s terminal.`;
+}
+
 /**
  * Whose screens to read: every agent kitchen holds, one it says stopped picking up tickets
  * included, since that one can be at a prompt too and `prompt_route.rs` reads them all; and the
