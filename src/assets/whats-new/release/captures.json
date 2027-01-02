@@ -1,5 +1,74 @@
 {
   "version": "0.1.60",
-  "source": "f3934a01f09aa4b3599ddca1ba102f6fbe79a6db",
-  "images": []
+  "source": "5782e45cb61b125d8269a196b198c925bf5d68ff",
+  "images": [
+    {
+      "id": "own-agent-sign-in",
+      "file": "own-agent-sign-in.png",
+      "alt": "Add agents in a shared project, with the sign-in to Claude open in the form for your own agent",
+      "steps": [
+        {
+          "text": "Pick Claude or Codex for your own agent.",
+          "x": 37.7,
+          "y": 43.7
+        },
+        {
+          "text": "Not signed in on this Mac? Sign in right here.",
+          "x": 37.3,
+          "y": 86
+        }
+      ]
+    },
+    {
+      "id": "thread-link-follows",
+      "file": "thread-link-follows.png",
+      "alt": "The Secret link dialog of a reply thread, saying later messages are added while Yoke is open",
+      "steps": [
+        {
+          "text": "Press Secret link at the top of a thread. One link shares all of it.",
+          "x": 50,
+          "y": 51.4
+        },
+        {
+          "text": "Replies written later are added to the same link.",
+          "x": 49.9,
+          "y": 58.5
+        }
+      ]
+    },
+    {
+      "id": "agent-gives-up",
+      "file": "agent-gives-up.png",
+      "alt": "A blocked task where an agent says it gave up after 3 tries, and why",
+      "steps": [
+        {
+          "text": "The task is held in Blocked, and no agent has it.",
+          "x": 59.7,
+          "y": 28.6
+        },
+        {
+          "text": "How many tries it took, and why it stopped.",
+          "x": 75.1,
+          "y": 71.8
+        }
+      ]
+    },
+    {
+      "id": "first-log-in",
+      "file": "first-log-in.png",
+      "alt": "Yoke’s first screen, with Log in beside Start a project",
+      "steps": [
+        {
+          "text": "Have an account? Log in opens your browser.",
+          "x": 36.4,
+          "y": 62.5
+        },
+        {
+          "text": "Were you invited? Paste the link here and press Join.",
+          "x": 22.5,
+          "y": 81.3
+        }
+      ]
+    }
+  ]
 }
