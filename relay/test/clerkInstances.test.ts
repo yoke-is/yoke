@@ -51,6 +51,28 @@ describe("a relay that accepts two Clerk instances", () => {
     expect(await verifyToken(await altToken("user_next1", env.CLERK_AUDIENCE), settings)).toBeNull();
   });
 
+  it("counts each accepted sign-in by its instance only, and never a refused one", async () => {
+    const points: AnalyticsEngineDataPoint[] = [];
+    const counting = { ...settings, SIGN_INS: { writeDataPoint: (p?: AnalyticsEngineDataPoint) => points.push(p!) } } as Env;
+    await verifyToken(await mainToken("user_main4"), counting);
+    await verifyToken(await altToken("user_next4"), counting);
+    await verifyToken(await altToken("user_next4"), counting);
+    await verifyToken(await altToken("user_next4", env.CLERK_AUDIENCE), counting);
+    await verifyToken("not a token", counting);
+    expect(points).toEqual([
+      { blobs: ["primary"], doubles: [1], indexes: ["primary"] },
+      { blobs: ["alt"], doubles: [1], indexes: ["alt"] },
+      { blobs: ["alt"], doubles: [1], indexes: ["alt"] },
+    ]);
+  });
+
+  it("still takes a sign-in when counting it fails", async () => {
+    const failing = { ...settings, SIGN_INS: { writeDataPoint: () => { throw new Error("dataset down"); } } } as Env;
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await verifyToken(await altToken("user_next5"), failing)).toMatchObject({ user: "user_next5" });
+    expect(warned).toHaveBeenCalledWith("relay: couldn't count a sign-in (Error)");
+  });
+
   it("refuses a token that names the second instance but was signed with another key", async () => {
     const forged = await token("user_next2", { issuer: ALT.CLERK_ALT_ISSUER, client: ALT.CLERK_ALT_AUDIENCE, key: await mainKey() });
     expect(await verifyToken(forged, settings)).toBeNull();
