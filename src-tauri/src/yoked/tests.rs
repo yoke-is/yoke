@@ -9,6 +9,7 @@ mod output;
 use super::agents::{Agent, Life};
 use super::call::{self, Timing};
 use super::contract::{Message, PROTOCOL_MAX, PROTOCOL_MIN};
+use super::done::State;
 use super::kitchen::Kitchen;
 use super::server::{Server, Step, REPLACING, STOPPED};
 use super::{agents, Shared};
@@ -49,12 +50,12 @@ impl Kitchen for StandInKitchen {
     fn status(&self, _: &str) -> Result<String, String> {
         Ok(r#"{"kitchen_id":"k1","agents":[{"name":"eng1","role":"eng","state":"busy"}]}"#.into())
     }
-    fn suspend(&self, id: &str) -> Result<(), String> {
+    fn stop(&self) -> (State, String) {
         while self.hold.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        self.suspended.lock().unwrap().push(id.into());
-        Ok(())
+        self.suspended.lock().unwrap().push("k1".into());
+        (State::Done, "Stopped 1 swarms.".into())
     }
     fn version(&self) -> Option<String> {
         Some("kitchen 0.0.0".into())

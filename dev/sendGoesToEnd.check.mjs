@@ -13,7 +13,8 @@ if (out) mkdirSync(out, { recursive: true });
 const now = Date.now() - 600_000;
 const lines = (n, what) => Array.from({ length: n }, (_, i) => `${what} ${i + 1}: check the wording with Sam.`).join('\n\n');
 const events = [
-  ...Array.from({ length: 12 }, (_, i) => ({ type: 'posted', id: `p${i}`, at: now + i, file: `p${i}.md`, text: lines(4, `Step ${i + 1}.`) })),
+  // The person's own, which never fold: agents' posts would, and leave nothing to scroll.
+  ...Array.from({ length: 12 }, (_, i) => ({ type: 'sent', id: `p${i}`, at: now + i, to: ID, label: 'Concierge', text: lines(4, `Step ${i + 1}.`) })),
   { type: 'sent', id: 'a', at: now + 1000, to: ID, label: 'Concierge', text: 'What is left on the pricing page?' },
   { type: 'reply', id: 'a', at: now + 2000, file: 'a-1.md', seq: null, is_final: true, text: lines(30, 'Item') },
 ];
