@@ -303,13 +303,23 @@ pub(crate) fn can_recover_change(b: &KitchenBridge, k: &KitchenRef) -> crate::br
         return Ok(false);
     }
     // Even that serving client can be newer than its running supervisor.
-    let answer = b.kitchen_call_by(
+    let answer = match b.kitchen_call_by(
         &k.host,
         &program,
         &k.name,
         &[RECOVER_CHANGE, "--check"],
         CALL_TIMEOUT,
-    )?;
+    ) {
+        Ok(answer) => answer,
+        // An older supervisor can accept model changes but not this newer client's probe.
+        Err(BridgeError::Failed(said))
+            if said.contains("UNSUPPORTED:")
+                && said.contains(r#"doesn't know the request op "check-change-recovery""#) =>
+        {
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
+    };
     let answer: serde_json::Value = serde_json::from_str(&answer).map_err(|_| {
         BridgeError::Failed("The engine's recovery check could not be read.".into())
     })?;
@@ -1485,7 +1495,7 @@ mod tests {
     echo "{\"kitchen_id\":\"i1\",\"agents\":[{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"$state\",\"ready\":$ready,\"blocked\":$blocked,\"paused\":$paused,\"agent\":{\"name\":\"sous\",\"ready\":$ready,\"blocked\":$blocked,\"paused\":$paused},\"alive\":$alive}],\"delivery\":{\"awaiting_release\":$waits}}"; exit 0 ;;
   resume-only|recover-change)
     root=$(dirname "$0")
-    case " $* " in *" --check "*) if [ -e "$root/old-supervisor" ]; then echo '{"code":"version_unsupported"}'; else echo '{"code":"supported"}'; fi; exit 0 ;; esac
+    case " $* " in *" --check "*) if [ -e "$root/old-supervisor" ]; then echo "UNSUPPORTED: this kitchen doesn't know the request op \"check-change-recovery\"." >&2; exit 1; else echo '{"code":"supported"}'; fi; exit 0 ;; esac
     if [ -e "$root/unfinished-change" ] && [ "$1" = resume-only ]; then echo '{"code":"binding_unknown","text":"An unfinished model or account change."}'; exit 0; fi
     if [ -e "$root/old-supervisor" ] && [ "$1" = recover-change ]; then echo '{"code":"version_unsupported"}'; exit 0; fi
     if [ -e "$root/elsewhere" ]; then rm "$root/elsewhere"; : > "$root/up"; echo '{"code":"busy","text":"t"}'; exit 0; fi

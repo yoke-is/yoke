@@ -577,7 +577,7 @@ mod tests {
             };
             rig.kitchen_cases(&format!(
                 r#"  ls) echo '{{"operations":{operations},"kitchens":[]}}' ;;
-  recover-change) echo '{{"code":"version_unsupported"}}' ;;
+  recover-change) echo "UNSUPPORTED: this kitchen doesn't know the request op \"check-change-recovery\"." >&2; exit 1 ;;
   lead-model) [ "$#" = 4 ] && [ "$4" = opus ] || exit 1
     d=$(dirname "$0"); sed 's/"model":null/"model":"opus"/' "$d/lead.json" > "$d/next.json"; mv "$d/next.json" "$d/lead.json"; echo '{{}}' ;;
   status) cat "$(dirname "$0")/lead.json" ;;"#
@@ -603,6 +603,7 @@ mod tests {
             "echo garbled",
             "echo '{}'",
             r#"echo '{"code":"unknown"}'"#,
+            r#"echo "UNSUPPORTED: this kitchen doesn't know the request op \"other\"." >&2; exit 1"#,
         ] {
             let rig = Rig::new();
             let p = rig.project("local", "chef", "/work/chef");
